@@ -32,23 +32,49 @@ podcasts/app/src/main/kotlin/com/epod/podcasts/
 
 ## Build, Test & Sideload
 
-### Run Unit Tests, Lint & Build Debug APK
+### Option 1: Fast Local Dev Loop (`adb` over USB, Wi-Fi, or Tailscale)
+
+Requires `podcasts/keystore.properties` (or `EPOD_KEYSTORE_*` environment variables) so local builds use the exact same signing key as GitHub Releases—preventing `INSTALL_FAILED_UPDATE_INCOMPATIBLE` when switching between local `adb` builds and Obtainium updates.
+
+```bash
+# Build signed release APK (~5 MB R8-shrunk), install over adb, and launch
+./podcasts/scripts/adb-deploy.sh
+
+# Connect to a remote device (Wi-Fi / Tailscale) first
+./podcasts/scripts/adb-deploy.sh 100.x.y.z:5555
+
+# Fast unminified debug build (still signed with the shared epod key when present)
+./podcasts/scripts/adb-deploy.sh --debug [ip:port]
+```
+
+### Option 2: 1-Tap Phone Updates via GitHub Releases + Obtainium
+
+Releases are triggered **explicitly** (never automatically on regular `main` pushes):
+
+- **CLI**:
+  ```bash
+  ./podcasts/scripts/publish-release.sh         # defaults to 1.0.<run_number>
+  ./podcasts/scripts/publish-release.sh 1.1.0   # explicit version
+  ```
+- **GitHub UI**: **Actions → Release Podcasts APK → Run workflow** (or push a tag `podcasts-v1.1.0`).
+
+**Obtainium Configuration on Android / Mudita Kompakt**:
+- **App Source URL**: `https://github.com/eddiehu/epod`
+- **Filter Release Titles / Tags by Regular Expression**: `podcasts-v.*`
+- **Filter APKs by Regular Expression**: `epod-podcasts-.*\.apk`
+- **Private Repository**: Add a read-only GitHub Personal Access Token (`repo` / `contents: read`) in **Obtainium → Settings → GitHub PAT**.
+
+### Run Unit Tests, Lint & Manual Gradle Build
 
 ```bash
 cd podcasts
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-The debug APK is generated at:
-`podcasts/app/build/outputs/apk/debug/app-debug.apk`
+The debug APK is generated at `podcasts/app/build/outputs/apk/debug/app-debug.apk` (and signed release APKs at `podcasts/app/build/outputs/apk/release/app-release.apk`).
 
-### Install on Mudita Kompakt
+### Mudita Center & First-Launch Battery Optimization
 
-1. **Via `adb`**:
-   ```bash
-   adb install -r podcasts/app/build/outputs/apk/debug/app-debug.apk
-   ```
-2. **Via Mudita Center**:
-   Open **Mudita Center → Sideload App** and select `app-debug.apk`.
-3. **Recommended First-Launch Step**:
+1. **Via Mudita Center**: Open **Mudita Center → Sideload App** and select the signed APK (`app-release.apk` or `app-debug.apk`).
+2. **Recommended First-Launch Step**:
    Open **Settings (`⚙`) → Background Audio (MuditaOS) → Allow Background Audio** to grant unrestricted battery optimization so playback continues uninterrupted with the screen locked.

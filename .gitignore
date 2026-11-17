@@ -24,6 +24,9 @@ captures/
 .env.*
 *.keystore
 *.jks
+keystore.properties
+**/keystore.properties
+**/keystore/
 
 # OS
 .DS_Store

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,32 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+val epodVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
+val epodVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+val signingStoreFilePath = keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("EPOD_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+val signingStorePassword = keystoreProperties.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("EPOD_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val signingKeyAlias = keystoreProperties.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("EPOD_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val signingKeyPassword = keystoreProperties.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("EPOD_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+
+val resolvedStoreFile = signingStoreFilePath?.let { rootProject.file(it) }
+val hasEpodSigningConfig = resolvedStoreFile != null &&
+    resolvedStoreFile.exists() &&
+    signingStorePassword != null &&
+    signingKeyAlias != null &&
+    signingKeyPassword != null
 
 android {
     namespace = "com.epod.podcasts"
@@ -14,10 +42,21 @@ android {
         applicationId = "com.epod.podcasts"
         minSdk = 28
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = epodVersionCode
+        versionName = epodVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    if (hasEpodSigningConfig) {
+        signingConfigs {
+            create("epod") {
+                storeFile = resolvedStoreFile
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -28,9 +67,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            if (hasEpodSigningConfig) {
+                signingConfig = signingConfigs.getByName("epod")
+            }
         }
         debug {
             isMinifyEnabled = false
+            if (hasEpodSigningConfig) {
+                signingConfig = signingConfigs.getByName("epod")
+            }
         }
     }
 
