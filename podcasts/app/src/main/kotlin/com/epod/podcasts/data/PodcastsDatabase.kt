@@ -29,9 +29,6 @@ interface QueuedEpisodeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(episode: QueuedEpisodeEntity)
 
-    @Query("DELETE FROM queued_episodes WHERE uuid = :uuid")
-    suspend fun deleteByUuid(uuid: String)
-
     @Query("DELETE FROM queued_episodes WHERE uuid NOT IN (:keepUuids)")
     suspend fun deleteNotIn(keepUuids: List<String>)
 
@@ -40,10 +37,14 @@ interface QueuedEpisodeDao {
 
     @Transaction
     suspend fun replaceQueueAtomically(episodes: List<QueuedEpisodeEntity>) {
-        if (episodes.isEmpty()) {
+        val normalized = episodes.mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
+        val existing = getQueue()
+        if (existing == normalized) {
+            return
+        }
+        if (normalized.isEmpty()) {
             clearAll()
         } else {
-            val normalized = episodes.mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
             deleteNotIn(normalized.map { it.uuid })
             upsertAll(normalized)
         }
@@ -82,9 +83,6 @@ interface QueuedEpisodeDao {
         progressPct: Int,
         localAudioPath: String?,
     )
-
-    @Query("UPDATE queued_episodes SET showNotesHtml = :html WHERE uuid = :uuid")
-    suspend fun updateShowNotes(uuid: String, html: String?)
 }
 
 @Dao
@@ -92,17 +90,8 @@ interface SyncOutboxDao {
     @Query("SELECT * FROM sync_outbox ORDER BY clientModifiedMs ASC, id ASC")
     suspend fun getAllOrdered(): List<SyncOutboxEntity>
 
-    @Query("SELECT COUNT(*) FROM sync_outbox")
-    fun observeCount(): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM sync_outbox")
-    suspend fun count(): Int
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: SyncOutboxEntity): Long
-
-    @Query("DELETE FROM sync_outbox WHERE id = :id")
-    suspend fun deleteById(id: Long)
 
     @Query("DELETE FROM sync_outbox WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
@@ -128,6 +117,9 @@ interface ChapterDao {
     @Query("DELETE FROM episode_chapters WHERE episodeUuid = :episodeUuid")
     suspend fun deleteForEpisode(episodeUuid: String)
 
+    @Query("DELETE FROM episode_chapters WHERE episodeUuid NOT IN (:keepUuids)")
+    suspend fun deleteNotIn(keepUuids: List<String>)
+
     @Query("DELETE FROM episode_chapters")
     suspend fun clearAll()
 
@@ -140,13 +132,29 @@ interface ChapterDao {
     }
 }
 
+@Dao
+interface EpisodeShowNotesDao {
+    @Query("SELECT * FROM episode_show_notes WHERE episodeUuid = :episodeUuid LIMIT 1")
+    suspend fun getByEpisodeUuid(episodeUuid: String): EpisodeShowNotesEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entries: List<EpisodeShowNotesEntity>)
+
+    @Query("DELETE FROM episode_show_notes WHERE episodeUuid NOT IN (:keepUuids)")
+    suspend fun deleteNotIn(keepUuids: List<String>)
+
+    @Query("DELETE FROM episode_show_notes")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         QueuedEpisodeEntity::class,
+        EpisodeShowNotesEntity::class,
         SyncOutboxEntity::class,
         ChapterEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(PodcastsTypeConverters::class)
@@ -154,6 +162,7 @@ abstract class PodcastsDatabase : RoomDatabase() {
     abstract fun queuedEpisodeDao(): QueuedEpisodeDao
     abstract fun syncOutboxDao(): SyncOutboxDao
     abstract fun chapterDao(): ChapterDao
+    abstract fun episodeShowNotesDao(): EpisodeShowNotesDao
 
     companion object {
         fun build(context: Context): PodcastsDatabase {

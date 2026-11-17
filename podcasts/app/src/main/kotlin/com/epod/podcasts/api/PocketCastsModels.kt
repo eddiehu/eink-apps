@@ -15,15 +15,11 @@ object PocketCastsConstants {
      * Exact action codes from upstream `au.com.shiftyjelly.pocketcasts.models.entity.UpNextChange`.
      * - ACTION_PLAY_NOW (1): Moves/inserts episode at index 0, bumping previous index 0 down to index 1.
      * - ACTION_PLAY_NEXT (2): Moves/inserts episode at index 1 (immediately after Now Playing).
-     * - ACTION_PLAY_LAST (3): Appends episode at the end of Up Next.
      * - ACTION_REMOVE (4): Removes episode from Up Next.
-     * - ACTION_REPLACE (5): Replaces the entire Up Next list.
      */
     const val UP_NEXT_ACTION_PLAY_NOW = 1
     const val UP_NEXT_ACTION_PLAY_NEXT = 2
-    const val UP_NEXT_ACTION_PLAY_LAST = 3
     const val UP_NEXT_ACTION_REMOVE = 4
-    const val UP_NEXT_ACTION_REPLACE = 5
 }
 
 enum class EpisodePlayingStatus(val code: Int) {
@@ -33,8 +29,6 @@ enum class EpisodePlayingStatus(val code: Int) {
     ;
 
     companion object {
-        val PLAYED: EpisodePlayingStatus get() = COMPLETED
-
         fun fromCode(code: Int?): EpisodePlayingStatus = when (code) {
             1 -> NOT_PLAYED
             2 -> IN_PROGRESS

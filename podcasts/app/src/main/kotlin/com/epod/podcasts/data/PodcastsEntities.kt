@@ -47,7 +47,6 @@ data class QueuedEpisodeEntity(
     val downloadProgressPct: Int = 0,
     val localAudioPath: String? = null,
     val artworkUrl: String? = null,
-    val showNotesHtml: String? = null,
 ) {
     val remainingSec: Long
         get() = (durationSec - (playedUpToMs / 1000L)).coerceAtLeast(0L)
@@ -55,6 +54,13 @@ data class QueuedEpisodeEntity(
     val isDownloaded: Boolean
         get() = downloadStatus == DownloadStatus.DOWNLOADED && !localAudioPath.isNullOrBlank()
 }
+
+@Entity(tableName = "episode_show_notes")
+data class EpisodeShowNotesEntity(
+    @PrimaryKey val episodeUuid: String,
+    val html: String,
+    val fetchedAtMs: Long,
+)
 
 @Entity(
     tableName = "sync_outbox",

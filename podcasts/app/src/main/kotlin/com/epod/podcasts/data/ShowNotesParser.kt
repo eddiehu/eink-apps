@@ -36,8 +36,7 @@ object ShowNotesParser {
         Regex("(?i)</\\s*(p|div|section|article|blockquote|li|ul|ol|tr)\\s*>")
     private val ANY_TAG_REGEX = Regex("(?s)<[^>]+>")
     private val HORIZONTAL_WHITESPACE_REGEX = Regex("[ \\t\\x0B\\f\\r]+")
-    private val NUMERIC_DEC_ENTITY_REGEX = Regex("&#(\\d{1,7});")
-    private val NUMERIC_HEX_ENTITY_REGEX = Regex("&#[xX]([0-9a-fA-F]{1,6});")
+    private val ENTITY_REGEX = Regex("&(?:#(\\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z]+));")
 
     /**
      * Matches standalone `mm:ss`, `mmm:ss`, or `h:mm:ss` / `hh:mm:ss` timestamps
@@ -151,40 +150,50 @@ object ShowNotesParser {
 
     fun decodeHtmlEntities(input: String): String {
         if ('&' !in input) return input
-        var decoded = input
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&#39;", "'")
-            .replace("&ndash;", "–")
-            .replace("&mdash;", "—")
-            .replace("&lsquo;", "‘")
-            .replace("&rsquo;", "’")
-            .replace("&ldquo;", "“")
-            .replace("&rdquo;", "”")
-            .replace("&hellip;", "…")
-            .replace("&bull;", "•")
-            .replace("&copy;", "©")
-
-        decoded = NUMERIC_DEC_ENTITY_REGEX.replace(decoded) { m ->
-            val codePoint = m.groupValues[1].toIntOrNull()
-            if (codePoint != null && codePoint in 1..0x10FFFF) {
-                String(Character.toChars(codePoint))
-            } else {
-                m.value
+        return ENTITY_REGEX.replace(input) { m ->
+            val decGroup = m.groups[1]?.value
+            val hexGroup = m.groups[2]?.value
+            val namedGroup = m.groups[3]?.value
+            when {
+                decGroup != null -> {
+                    val codePoint = decGroup.toIntOrNull()
+                    if (codePoint != null && isValidUnicodeCodePoint(codePoint)) {
+                        String(Character.toChars(codePoint))
+                    } else {
+                        m.value
+                    }
+                }
+                hexGroup != null -> {
+                    val codePoint = hexGroup.toIntOrNull(16)
+                    if (codePoint != null && isValidUnicodeCodePoint(codePoint)) {
+                        String(Character.toChars(codePoint))
+                    } else {
+                        m.value
+                    }
+                }
+                namedGroup != null -> when (namedGroup.lowercase()) {
+                    "nbsp" -> " "
+                    "lt" -> "<"
+                    "gt" -> ">"
+                    "quot" -> "\""
+                    "apos" -> "'"
+                    "ndash" -> "–"
+                    "mdash" -> "—"
+                    "lsquo" -> "‘"
+                    "rsquo" -> "’"
+                    "ldquo" -> "“"
+                    "rdquo" -> "”"
+                    "hellip" -> "…"
+                    "bull" -> "•"
+                    "copy" -> "©"
+                    "amp" -> "&"
+                    else -> m.value
+                }
+                else -> m.value
             }
         }
-        decoded = NUMERIC_HEX_ENTITY_REGEX.replace(decoded) { m ->
-            val codePoint = m.groupValues[1].toIntOrNull(16)
-            if (codePoint != null && codePoint in 1..0x10FFFF) {
-                String(Character.toChars(codePoint))
-            } else {
-                m.value
-            }
-        }
-        return decoded
     }
+
+    private fun isValidUnicodeCodePoint(codePoint: Int): Boolean =
+        codePoint in 1..0x10FFFF && codePoint !in 0xD800..0xDFFF
 }

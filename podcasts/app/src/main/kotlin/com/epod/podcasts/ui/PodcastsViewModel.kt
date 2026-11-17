@@ -22,9 +22,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -92,6 +92,7 @@ class PodcastsViewModel(
     private val downloadController: EpisodeDownloadController,
     private val chapterExtractor: ChapterExtractor,
     private val playerController: PlayerController,
+    private val cachedArtworkLookup: (podcastUuid: String) -> Bitmap? = { null },
     private val artworkLoader: suspend (podcastUuid: String, fallbackUrl: String?) -> Bitmap? = { _, _ -> null },
 ) : ViewModel() {
 
@@ -116,7 +117,7 @@ class PodcastsViewModel(
 
     private val _artworkBitmap = MutableStateFlow<Pair<String, Bitmap?>>(Pair("", null))
     val artworkBitmapFlow: StateFlow<Bitmap?> = _artworkBitmap
-        .combine(_route) { pair, _ -> pair.second }
+        .map { it.second }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private var loadedArtworkPodcastUuid: String? = null
@@ -159,7 +160,14 @@ class PodcastsViewModel(
         playerController.playbackStateFlow,
         downloadController.storageStatsFlow,
     ) { queue, nowPlaying, playbackState, storageStats ->
-        MediaSnapshot(queue, nowPlaying, playbackState, storageStats)
+        // Strip transient downloadProgressPct from nowPlayingEpisode so background download ticks
+        // do not recompose NowPlayingScreen while QueueScreen still observes `queue`.
+        MediaSnapshot(
+            queue = queue,
+            nowPlaying = nowPlaying?.copy(downloadProgressPct = 0),
+            playbackState = playbackState,
+            storageStats = storageStats,
+        )
     }
 
     private val localUiFlow = combine(
@@ -206,7 +214,7 @@ class PodcastsViewModel(
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             syncStatus = syncCoordinator.syncStatusFlow.value,
             queue = syncCoordinator.queueFlow.value,
-            nowPlayingEpisode = syncCoordinator.nowPlayingFlow.value,
+            nowPlayingEpisode = syncCoordinator.nowPlayingFlow.value?.copy(downloadProgressPct = 0),
             playbackState = playerController.playbackStateFlow.value,
             storageStats = downloadController.storageStatsFlow.value,
         ),
@@ -239,10 +247,15 @@ class PodcastsViewModel(
                 }
                 if (podcastUuid.isNotBlank() && podcastUuid != loadedArtworkPodcastUuid) {
                     loadedArtworkPodcastUuid = podcastUuid
-                    _artworkBitmap.value = podcastUuid to null
-                    val bmp = runCatching { artworkLoader(podcastUuid, fallbackArtUrl) }.getOrNull()
-                    if (loadedArtworkPodcastUuid == podcastUuid) {
-                        _artworkBitmap.value = podcastUuid to bmp
+                    val cachedBmp = cachedArtworkLookup(podcastUuid)
+                    if (cachedBmp != null) {
+                        _artworkBitmap.value = podcastUuid to cachedBmp
+                    } else {
+                        _artworkBitmap.value = podcastUuid to null
+                        val bmp = runCatching { artworkLoader(podcastUuid, fallbackArtUrl) }.getOrNull()
+                        if (loadedArtworkPodcastUuid == podcastUuid) {
+                            _artworkBitmap.value = podcastUuid to bmp
+                        }
                     }
                 } else if (podcastUuid.isBlank()) {
                     loadedArtworkPodcastUuid = null
@@ -258,13 +271,19 @@ class PodcastsViewModel(
 
     fun onForegroundStart() {
         if (authStore.isLoggedIn) {
-            syncCoordinator.triggerSyncAsync()
+            syncCoordinator.triggerSyncAsync(silent = true)
+        }
+    }
+
+    fun onBackgroundPollSync() {
+        if (authStore.isLoggedIn) {
+            syncCoordinator.triggerSyncAsync(silent = true)
         }
     }
 
     fun syncNow() {
         if (authStore.isLoggedIn) {
-            syncCoordinator.triggerSyncAsync()
+            syncCoordinator.triggerSyncAsync(silent = false)
         }
     }
 
@@ -436,7 +455,6 @@ class PodcastsViewModel(
 
     fun onSpeedSelected(speed: Float) {
         playerController.setPlaybackSpeed(speed)
-        appPreferences.setPlaybackSpeed(speed)
         _bottomBarMode.value = NowPlayingBottomBarMode.Default
     }
 
@@ -450,12 +468,9 @@ class PodcastsViewModel(
 
     fun onConfirmMarkPlayed() {
         _bottomBarMode.value = NowPlayingBottomBarMode.Default
-        val targetUuid = playerController.playbackStateFlow.value.episodeUuid
-            ?: syncCoordinator.queueFlow.value.firstOrNull()?.uuid
-            ?: return
         val autoPlayNext = playerController.playbackStateFlow.value.isPlaying
         viewModelScope.launch {
-            syncCoordinator.markPlayedAndAdvance(targetUuid, autoPlayNext = autoPlayNext)
+            playerController.markCurrentPlayed(autoPlayNext = autoPlayNext)
         }
     }
 
@@ -560,6 +575,9 @@ class PodcastsViewModel(
                 downloadController = downloadController,
                 chapterExtractor = chapterExtractor,
                 playerController = playerController,
+                cachedArtworkLookup = { podcastUuid ->
+                    artworkRepository.getCachedBitmapOrNull(podcastUuid)
+                },
                 artworkLoader = { podcastUuid, fallbackUrl ->
                     artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
                 },

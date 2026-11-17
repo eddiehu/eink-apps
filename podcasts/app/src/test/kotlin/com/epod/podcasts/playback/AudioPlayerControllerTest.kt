@@ -1,0 +1,384 @@
+package com.epod.podcasts.playback
+
+import com.epod.podcasts.api.AuthSession
+import com.epod.podcasts.api.InMemoryAuthStore
+import com.epod.podcasts.data.FakeNetworkMonitor
+import com.epod.podcasts.data.InMemoryAppPreferences
+import com.epod.podcasts.data.InMemoryPodcastLocalStore
+import com.epod.podcasts.data.MonochromeArtworkRepository
+import com.epod.podcasts.data.NetworkState
+import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.data.SyncCoordinator
+import com.epod.podcasts.testutil.FakeEpisodeDownloadController
+import com.epod.podcasts.testutil.FakeMediaPlayerAdapter
+import com.epod.podcasts.testutil.FakePocketCastsApi
+import com.epod.podcasts.testutil.makeQueuedEpisode
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AudioPlayerControllerTest {
+
+    private lateinit var tempDir: File
+
+    @Before
+    fun setUp() {
+        tempDir = Files.createTempDirectory("epod-player-test").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        tempDir.deleteRecursively()
+    }
+
+    private fun TestScope.drainTasks() {
+        runCurrent()
+        advanceUntilIdle()
+        runCurrent()
+    }
+
+    private inner class PlayerHarness(
+        val controller: AudioPlayerController,
+        val adapter: FakeMediaPlayerAdapter,
+        val api: FakePocketCastsApi,
+        val localStore: InMemoryPodcastLocalStore,
+        val prefs: InMemoryAppPreferences,
+        val downloads: FakeEpisodeDownloadController,
+        val artworkRepo: MonochromeArtworkRepository,
+        val syncCoordinator: SyncCoordinator,
+        var nowMs: Long = 100_000L,
+    ) {
+        var serviceStartCount: Int = 0
+    }
+
+    private suspend fun TestScope.createPlayerHarness(
+        initialQueue: List<QueuedEpisodeEntity> = emptyList(),
+        initialClockMs: Long = 100_000L,
+    ): PlayerHarness {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+        val localStore = InMemoryPodcastLocalStore()
+        if (initialQueue.isNotEmpty()) {
+            localStore.replaceQueue(initialQueue)
+        }
+        val prefs = InMemoryAppPreferences()
+        val api = FakePocketCastsApi(authStore)
+        val downloads = FakeEpisodeDownloadController()
+        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val artworkDir = File(tempDir, "artwork").apply { mkdirs() }
+        val artworkRepo = MonochromeArtworkRepository(
+            artworkDir = artworkDir,
+            api = api,
+            ioDispatcher = dispatcher,
+            imageTranscoder = { it },
+        )
+        var clock = initialClockMs
+        val syncCoordinator = SyncCoordinator(
+            api = api,
+            authStore = authStore,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            networkMonitor = network,
+            scope = backgroundScope,
+            artworkRepository = artworkRepo,
+            ioDispatcher = dispatcher,
+            clockMs = { clock },
+        )
+        val adapter = FakeMediaPlayerAdapter()
+        lateinit var harness: PlayerHarness
+        val controller = AudioPlayerController(
+            appContext = null,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            artworkRepository = artworkRepo,
+            syncCoordinator = syncCoordinator,
+            appScope = backgroundScope,
+            mainDispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            clockMs = { harness.nowMs.also { clock = it } },
+            playerFactory = { adapter },
+            serviceStarter = { harness.serviceStartCount++ },
+        )
+        harness = PlayerHarness(
+            controller = controller,
+            adapter = adapter,
+            api = api,
+            localStore = localStore,
+            prefs = prefs,
+            downloads = downloads,
+            artworkRepo = artworkRepo,
+            syncCoordinator = syncCoordinator,
+            nowMs = initialClockMs,
+        )
+        return harness
+    }
+
+    @Test
+    fun `switching A to C while artwork suspends starts C immediately and never writes A progress onto C`() = runTest {
+        val epA = makeQueuedEpisode("A", 0, podcastUuid = "pod-A", playedUpToMs = 120_000L)
+        val epC = makeQueuedEpisode("C", 1, podcastUuid = "pod-C", playedUpToMs = 5_000L)
+        val h = createPlayerHarness(initialQueue = listOf(epA, epC))
+        drainTasks()
+
+        // Start playing A and advance position to 180_000 ms
+        h.controller.play()
+        runCurrent()
+        assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+        h.adapter.currentPositionMs = 180_000L
+
+        // Suspend C's network artwork fetch on a CompletableDeferred
+        val artworkGate = CompletableDeferred<ByteArray>()
+        h.api.onFetchRawBytes = { url ->
+            if ("pod-C" in url) artworkGate.await() else byteArrayOf(1, 2, 3)
+        }
+
+        // Switch to C via onActiveEpisodeChanged(autoPlay = true)
+        h.controller.onActiveEpisodeChanged(epC, autoPlay = true)
+        runCurrent()
+
+        // C is ALREADY playing immediately without waiting for network artwork!
+        assertEquals("C", h.controller.playbackStateFlow.value.episodeUuid)
+        assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+        assertEquals(5_000L, h.controller.playbackStateFlow.value.positionMs)
+        assertEquals("C", h.adapter.currentItem?.mediaId)
+        assertNull(h.adapter.currentItem?.artworkBytes)
+
+        // Outgoing A's 180_000ms was persisted onto A, NEVER onto C!
+        assertEquals(180_000L, h.localStore.getEpisode("A")?.playedUpToMs)
+        assertEquals(5_000L, h.localStore.getEpisode("C")?.playedUpToMs)
+
+        // Complete artwork fetch -> C's MediaItem metadata updates asynchronously in place
+        val expectedPng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        artworkGate.complete(expectedPng)
+        runCurrent()
+
+        assertEquals(1, h.adapter.metadataUpdateCount)
+        assertArrayEquals(expectedPng, h.adapter.currentItem?.artworkBytes)
+        assertEquals(5_000L, h.localStore.getEpisode("C")?.playedUpToMs)
+
+        h.controller.pause()
+        runCurrent()
+    }
+
+    @Test
+    fun `rapid overlapping switches C to D cancel C and prevent stale C artwork from overwriting D`() = runTest {
+        val epC = makeQueuedEpisode("C", 0, podcastUuid = "pod-C", playedUpToMs = 10_000L)
+        val epD = makeQueuedEpisode("D", 1, podcastUuid = "pod-D", playedUpToMs = 25_000L)
+        val h = createPlayerHarness(initialQueue = listOf())
+        drainTasks()
+
+        h.localStore.replaceQueue(listOf(epC, epD))
+
+        val cArtGate = CompletableDeferred<ByteArray>()
+        h.api.onFetchRawBytes = { url ->
+            if ("pod-C" in url) cArtGate.await() else byteArrayOf(9, 9, 9)
+        }
+
+        h.controller.onActiveEpisodeChanged(epC, autoPlay = true)
+        h.controller.onActiveEpisodeChanged(epD, autoPlay = true)
+        runCurrent()
+
+        assertEquals("D", h.controller.playbackStateFlow.value.episodeUuid)
+        assertEquals("D", h.adapter.currentItem?.mediaId)
+        assertEquals(25_000L, h.controller.playbackStateFlow.value.positionMs)
+
+        // Late completion of C's artwork must be ignored because prepareToken moved to D
+        cArtGate.complete(byteArrayOf(7, 7, 7))
+        runCurrent()
+        assertEquals("D", h.adapter.currentItem?.mediaId)
+        assertArrayEquals(byteArrayOf(9, 9, 9), h.adapter.currentItem?.artworkBytes)
+
+        h.controller.pause()
+        runCurrent()
+    }
+
+    @Test
+    fun `cold seekRelative adds delta to saved playedUpToMs when mediaItemCount is 0`() = runTest {
+        val epA = makeQueuedEpisode("A", 0, durationSec = 600L, playedUpToMs = 100_000L)
+        val h = createPlayerHarness(initialQueue = emptyList())
+        drainTasks()
+
+        // Seed episode A in store while player still has mediaItemCount == 0
+        h.localStore.replaceQueue(listOf(epA))
+        assertEquals(0, h.adapter.mediaItemCount)
+
+        h.controller.skipForward30s()
+        drainTasks()
+
+        assertEquals(130_000L, h.controller.playbackStateFlow.value.positionMs)
+        assertEquals(130_000L, h.localStore.getEpisode("A")?.playedUpToMs)
+    }
+
+    @Test
+    fun `play upgrades remote stream MediaItem to local audio file once downloaded and recovers from STATE_IDLE error`() =
+        runTest {
+            val epA = makeQueuedEpisode("A", 0, playedUpToMs = 45_000L)
+            val h = createPlayerHarness(initialQueue = listOf(epA))
+            drainTasks()
+
+            // Initially prepared with remote https:// URL
+            assertFalse(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertEquals("https://cdn.example.com/A.mp3", h.adapter.currentItem?.uri)
+
+            // Simulate PlaybackException -> STATE_IDLE + errorMessage
+            h.adapter.simulateError("Source error")
+            assertNotNull(h.controller.playbackStateFlow.value.errorMessage)
+            assertFalse(h.controller.playbackStateFlow.value.isPlaying)
+
+            val preparesBeforeRetry = h.adapter.prepareCallCount
+            h.controller.play()
+            runCurrent()
+
+            // Recovered from STATE_IDLE via prepare() + play() and cleared errorMessage!
+            assertEquals(preparesBeforeRetry + 1, h.adapter.prepareCallCount)
+            assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+            assertNull(h.controller.playbackStateFlow.value.errorMessage)
+
+            // Pause at 90_000ms, then finish downloading local A.audio
+            h.adapter.currentPositionMs = 90_000L
+            h.controller.pause()
+            drainTasks()
+
+            val localAudio = File(tempDir, "A.audio").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            h.downloads.localFilesByUuid["A"] = localAudio
+
+            // Next play() upgrades MediaItem to local file:// URI at 90_000ms!
+            h.controller.play()
+            runCurrent()
+
+            assertTrue(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertTrue(h.adapter.currentItem?.uri?.startsWith("file:") == true)
+            assertEquals(90_000L, h.adapter.currentPositionMs)
+            assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+
+            h.controller.pause()
+            runCurrent()
+        }
+
+    @Test
+    fun `rejects non-http enclosure URLs without passing unsafe schemes to MediaPlayerAdapter`() = runTest {
+        val fileSchemeEp = makeQueuedEpisode("evil-file", 0, enclosureUrl = "file:///etc/hosts")
+        val udpSchemeEp = makeQueuedEpisode("evil-udp", 0, enclosureUrl = "udp://127.0.0.1:9000/stream")
+        val h = createPlayerHarness(initialQueue = listOf(fileSchemeEp))
+        drainTasks()
+
+        assertEquals(0, h.adapter.mediaItemCount)
+        assertFalse(h.controller.playbackStateFlow.value.isPlaying)
+        assertEquals("Unsupported episode audio URL", h.controller.playbackStateFlow.value.errorMessage)
+
+        h.controller.onActiveEpisodeChanged(udpSchemeEp, autoPlay = true)
+        drainTasks()
+
+        assertEquals(0, h.adapter.mediaItemCount)
+        assertFalse(h.controller.playbackStateFlow.value.isPlaying)
+        assertEquals("Unsupported episode audio URL", h.controller.playbackStateFlow.value.errorMessage)
+    }
+
+    @Test
+    fun `STATE_ENDED marks episode played and advances to next episode, and pause deduplicates progress persistence`() =
+        runTest {
+            val ep1 = makeQueuedEpisode("ep-1", 0, durationSec = 600L)
+            val ep2 = makeQueuedEpisode("ep-2", 1, durationSec = 900L)
+            val h = createPlayerHarness(initialQueue = listOf(ep1, ep2))
+            drainTasks()
+
+            h.controller.play()
+            runCurrent()
+            assertEquals("ep-1", h.controller.playbackStateFlow.value.episodeUuid)
+
+            // Pause once -> must flush progress exactly ONCE (not duplicated between pause() and onIsPlayingChanged(false))
+            h.adapter.currentPositionMs = 60_000L
+            h.controller.pause()
+            drainTasks()
+            assertEquals(1, h.api.episodeProgressRequests.size)
+            assertEquals(60L, h.api.episodeProgressRequests.single().position)
+            assertEquals(0, h.api.upNextRequests.size) // Lightweight progress flush did NOT trigger full /up_next/sync!
+
+            // Remote position update applies while paused, and is ignored while actively playing
+            h.controller.onRemotePositionUpdated("ep-1", 150_000L)
+            drainTasks()
+            assertEquals(150_000L, h.controller.playbackStateFlow.value.positionMs)
+
+            h.controller.play()
+            runCurrent()
+            h.controller.onRemotePositionUpdated("ep-1", 300_000L)
+            runCurrent()
+            assertEquals(150_000L, h.controller.playbackStateFlow.value.positionMs)
+
+            // Simulate natural playback completion -> advances to ep-2 and auto-plays
+            h.adapter.simulatePlaybackEnded()
+            runCurrent()
+
+            assertEquals(listOf("ep-2"), h.localStore.getQueue().map { it.uuid })
+            assertEquals("ep-2", h.controller.playbackStateFlow.value.episodeUuid)
+            assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+
+            h.controller.pause()
+            runCurrent()
+        }
+
+    @Test
+    fun `checkpoint loop persists at 15s local and 60s remote intervals without mutating playbackStateFlow`() = runTest {
+        val ep1 = makeQueuedEpisode("ep-1", 0, durationSec = 1800L)
+        val h = createPlayerHarness(initialQueue = listOf(ep1), initialClockMs = 1_000_000L)
+        drainTasks()
+
+        h.controller.play()
+        runCurrent()
+        assertEquals(0L, h.controller.playbackStateFlow.value.positionMs)
+        assertEquals(0, h.api.episodeProgressRequests.size)
+
+        // Advance 15s (screen-off simulation: readCurrentPositionMs() not called)
+        h.adapter.currentPositionMs = 15_000L
+        h.nowMs += 15_000L
+        advanceTimeBy(15_000L)
+        runCurrent()
+
+        // First checkpoint since lastRemoteFlushEpochMs == 0 flushes remote & updates DB,
+        // while keeping _playbackStateFlow untouched (0 screen-off UI emissions!)
+        assertEquals(15_000L, h.localStore.getEpisode("ep-1")?.playedUpToMs)
+        assertEquals(0L, h.controller.playbackStateFlow.value.positionMs)
+        assertEquals(1, h.api.episodeProgressRequests.size)
+
+        // Next 15s tick (only 15s since last remote flush < 60s): saves locally ONLY, no remote call!
+        h.adapter.currentPositionMs = 30_000L
+        h.nowMs += 15_000L
+        advanceTimeBy(15_000L)
+        runCurrent()
+
+        assertEquals(30_000L, h.localStore.getEpisode("ep-1")?.playedUpToMs)
+        assertEquals(1, h.api.episodeProgressRequests.size)
+
+        // Advance another 45s (total 60s since first remote flush): flushes remote progress!
+        h.adapter.currentPositionMs = 75_000L
+        h.nowMs += 45_000L
+        advanceTimeBy(45_000L)
+        runCurrent()
+
+        assertEquals(75_000L, h.localStore.getEpisode("ep-1")?.playedUpToMs)
+        assertEquals(2, h.api.episodeProgressRequests.size)
+        assertEquals(75L, h.api.episodeProgressRequests.last().position)
+
+        h.controller.pause()
+        runCurrent()
+    }
+}

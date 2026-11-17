@@ -1,11 +1,14 @@
 package com.epod.podcasts.playback
 
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Process
 import androidx.annotation.OptIn
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -44,13 +47,26 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        mediaSession = MediaSession.Builder(this, exoPlayer)
+        val session = MediaSession.Builder(this, exoPlayer)
             .setSessionActivity(activityIntent)
+            .setCallback(SecureMediaSessionCallback())
             .build()
+
+        mediaSession = session
+        addSession(session)
     }
 
+    @OptIn(UnstableApi::class)
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        return mediaSession
+        val session = mediaSession ?: return null
+        val allowed = isAllowedController(
+            controllerUid = controllerInfo.uid,
+            packageName = controllerInfo.packageName,
+            isTrusted = controllerInfo.isTrusted,
+            isNotificationController = session.isMediaNotificationController(controllerInfo),
+            myUid = Process.myUid(),
+        )
+        return if (allowed) session else null
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -66,8 +82,80 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
+    @OptIn(UnstableApi::class)
+    private inner class SecureMediaSessionCallback : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val myUid = Process.myUid()
+            val isNotificationCtrl = session.isMediaNotificationController(controller)
+            val allowed = isAllowedController(
+                controllerUid = controller.uid,
+                packageName = controller.packageName,
+                isTrusted = controller.isTrusted,
+                isNotificationController = isNotificationCtrl,
+                myUid = myUid,
+            )
+            if (!allowed) {
+                return MediaSession.ConnectionResult.reject()
+            }
+
+            val playerCommands = buildPlayerCommandsForController(
+                isOwnOrNotificationController = controller.uid == myUid || isNotificationCtrl,
+            )
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailablePlayerCommands(playerCommands)
+                .build()
+        }
+    }
+
     companion object {
         const val PLAYBACK_NOTIFICATION_CHANNEL_ID = "epod_podcasts_playback_silent"
+        internal const val LEGACY_MEDIA_CONTROLLER_PACKAGE = "android.media.session.MediaController"
+
+        /**
+         * Allows our own process, Android System UI (`SYSTEM_UID`), Bluetooth AVRCP (`BLUETOOTH_UID`),
+         * MediaSessionManager-trusted controllers, Media3's own notification controller, and Media3's
+         * legacy media-button/notification stub (`uid == -1` & `"android.media.session.MediaController"`),
+         * while rejecting untrusted third-party apps.
+         */
+        @SuppressLint("InlinedApi")
+        internal fun isAllowedController(
+            controllerUid: Int,
+            packageName: String,
+            isTrusted: Boolean,
+            isNotificationController: Boolean,
+            myUid: Int,
+        ): Boolean {
+            return controllerUid == myUid ||
+                controllerUid == Process.SYSTEM_UID ||
+                controllerUid == Process.BLUETOOTH_UID ||
+                isTrusted ||
+                isNotificationController ||
+                (controllerUid == -1 && packageName == LEGACY_MEDIA_CONTROLLER_PACKAGE)
+        }
+
+        internal fun disallowedExternalPlayerCommands(): Set<Int> = setOf(
+            Player.COMMAND_SET_MEDIA_ITEM,
+            Player.COMMAND_CHANGE_MEDIA_ITEMS,
+        )
+
+        /**
+         * Strips `COMMAND_SET_MEDIA_ITEM` and `COMMAND_CHANGE_MEDIA_ITEMS` for external controllers
+         * so external callers cannot replace `ExoPlayer` media URIs while preserving AVRCP transport/seek.
+         */
+        @OptIn(UnstableApi::class)
+        internal fun buildPlayerCommandsForController(isOwnOrNotificationController: Boolean): Player.Commands {
+            if (isOwnOrNotificationController) {
+                return MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+            }
+            val builder = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+            for (cmd in disallowedExternalPlayerCommands()) {
+                builder.remove(cmd)
+            }
+            return builder.build()
+        }
 
         /**
          * MuditaOS K hardening: creates a strictly silent `IMPORTANCE_LOW` notification channel

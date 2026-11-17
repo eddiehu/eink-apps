@@ -6,10 +6,13 @@ import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.EpisodeSyncRequest
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PocketCastsConstants
+import com.epod.podcasts.api.PodcastCacheInfoDto
 import com.epod.podcasts.api.UpNextChangeDto
 import com.epod.podcasts.api.UpNextPayload
 import com.epod.podcasts.api.UpNextSyncRequest
 import com.epod.podcasts.api.UpNextSyncResult
+import com.epod.podcasts.api.UserPodcastEpisodeDto
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +50,7 @@ class SyncCoordinator(
     private val downloadController: EpisodeDownloadController,
     private val networkMonitor: NetworkMonitor,
     private val scope: CoroutineScope,
+    private val artworkRepository: MonochromeArtworkRepository? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
@@ -56,6 +60,17 @@ class SyncCoordinator(
     @Volatile
     var playbackBridge: PlaybackSyncBridge? = null
 
+    @Volatile
+    private var lastActiveUserUuid: String? = authStore.currentSession?.uuid?.takeIf { it.isNotBlank() }
+
+    @Volatile
+    private var hadActiveSession: Boolean = authStore.currentSession != null
+
+    private var lastFullReconcileEpochMs: Long = 0L
+    private val podcastMetadataCache = mutableMapOf<String, PodcastCacheInfoDto?>()
+    private val fullCatalogFetchedPodcasts = mutableSetOf<String>()
+    private val episodeLookupAttemptedUuids = mutableSetOf<String>()
+
     private val _syncStatusFlow = MutableStateFlow<SyncStatus>(
         appPreferences.lastSyncEpochMsFlow.value?.let { SyncStatus.Synced(it) } ?: SyncStatus.Idle,
     )
@@ -64,11 +79,43 @@ class SyncCoordinator(
     val queueFlow: StateFlow<List<QueuedEpisodeEntity>> = localStore.observeQueue()
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val nowPlayingFlow: StateFlow<QueuedEpisodeEntity?> = localStore.observeQueue()
+    val nowPlayingFlow: StateFlow<QueuedEpisodeEntity?> = queueFlow
         .map { it.firstOrNull() }
-        .stateIn(scope, SharingStarted.Eagerly, null)
+        .stateIn(scope, SharingStarted.Eagerly, queueFlow.value.firstOrNull())
 
     init {
+        // Watch session state so 4xx refresh-token rejections or external account changes purge local user state.
+        scope.launch(ioDispatcher) {
+            authStore.sessionFlow.collect { session ->
+                if (session == null) {
+                    if (hadActiveSession) {
+                        syncMutex.withLock {
+                            if (!authStore.isLoggedIn && hadActiveSession) {
+                                purgeLocalSessionDataLocked()
+                            }
+                        }
+                    }
+                } else {
+                    val prevUuid = lastActiveUserUuid
+                    if (prevUuid != null && session.uuid.isNotBlank() && prevUuid != session.uuid) {
+                        syncMutex.withLock {
+                            val current = authStore.currentSession
+                            if (current != null && lastActiveUserUuid != null && lastActiveUserUuid != current.uuid) {
+                                purgeLocalSessionDataLocked()
+                                lastActiveUserUuid = current.uuid.takeIf { it.isNotBlank() }
+                                hadActiveSession = true
+                            }
+                        }
+                    } else {
+                        if (session.uuid.isNotBlank()) {
+                            lastActiveUserUuid = session.uuid
+                        }
+                        hadActiveSession = true
+                    }
+                }
+            }
+        }
+
         // Automatically flush offline outbox when MuditaOS Offline+ / Wi-Fi reconnects.
         var wasConnected = networkMonitor.isOnline
         scope.launch(ioDispatcher) {
@@ -87,27 +134,77 @@ class SyncCoordinator(
 
     suspend fun signIn(email: String, password: String): Result<AuthSession> = withContext(ioDispatcher) {
         runCatching {
+            val previousUuid = lastActiveUserUuid
             val session = api.login(email, password)
-            appPreferences.resetSyncState()
-            syncNow().getOrThrow()
+            syncMutex.withLock {
+                if (previousUuid != null && previousUuid != session.uuid) {
+                    purgeLocalSessionDataLocked()
+                } else {
+                    appPreferences.resetSyncState()
+                    resetInMemorySyncCachesLocked()
+                }
+                lastActiveUserUuid = session.uuid.takeIf { it.isNotBlank() }
+                hadActiveSession = true
+            }
+            syncNow(silent = false).getOrThrow()
             session
         }
     }
 
     suspend fun signOut() = withContext(ioDispatcher) {
         syncMutex.withLock {
-            playbackBridge?.onActiveEpisodeChanged(null, autoPlay = false)
+            hadActiveSession = false
+            lastActiveUserUuid = null
             authStore.clear()
-            appPreferences.resetSyncState()
-            downloadController.deleteAllDownloads()
-            localStore.clearAllUserData()
-            _syncStatusFlow.value = SyncStatus.Idle
+            purgeLocalSessionDataLocked()
         }
     }
 
-    fun triggerSyncAsync(): Job {
+    private suspend fun purgeLocalSessionDataLocked() {
+        hadActiveSession = false
+        lastActiveUserUuid = null
+        resetInMemorySyncCachesLocked()
+        playbackBridge?.onActiveEpisodeChanged(null, autoPlay = false)
+        appPreferences.resetSyncState()
+        downloadController.deleteAllDownloads()
+        artworkRepository?.clearCache()
+        localMutationMutex.withLock {
+            localStore.clearAllUserData()
+        }
+        _syncStatusFlow.value = SyncStatus.Idle
+    }
+
+    private fun resetInMemorySyncCachesLocked() {
+        lastFullReconcileEpochMs = 0L
+        podcastMetadataCache.clear()
+        fullCatalogFetchedPodcasts.clear()
+        episodeLookupAttemptedUuids.clear()
+    }
+
+    fun triggerSyncAsync(silent: Boolean = false): Job {
         return scope.launch(ioDispatcher) {
-            syncNow()
+            syncNow(silent = silent)
+        }
+    }
+
+    fun flushProgressOutboxAsync(): Job {
+        return scope.launch(ioDispatcher) {
+            flushProgressOutbox()
+        }
+    }
+
+    suspend fun flushProgressOutbox() = withContext(ioDispatcher) {
+        syncMutex.withLock {
+            if (!authStore.isLoggedIn || !networkMonitor.isOnline) {
+                return@withLock
+            }
+            runCatching {
+                flushEpisodeOutbox()
+            }.onFailure {
+                if (!authStore.isLoggedIn) {
+                    purgeLocalSessionDataLocked()
+                }
+            }
         }
     }
 
@@ -158,7 +255,7 @@ class SyncCoordinator(
 
         playbackBridge?.onActiveEpisodeChanged(targetEpisode, autoPlay = true)
         downloadController.reconcileWithQueue(localStore.getQueue())
-        triggerSyncAsync()
+        triggerSyncAsync(silent = false)
     }
 
     /**
@@ -223,17 +320,18 @@ class SyncCoordinator(
 
         downloadController.deleteEpisodeFiles(uuid)
         downloadController.reconcileWithQueue(updatedQueue)
+        pruneOrphanedCaches(updatedQueue)
 
         if (wasIndexZero) {
             playbackBridge?.onActiveEpisodeChanged(nextNowPlaying, autoPlay = autoPlayNext)
         }
 
-        triggerSyncAsync()
+        triggerSyncAsync(silent = false)
         nextNowPlaying
     }
 
     /**
-     * Records local playback position immediately in SQLite and coalesces outbox progress entries.
+     * Records local playback position immediately in a single SQLite transaction and coalesces outbox progress entries.
      */
     suspend fun recordPlaybackProgress(
         uuid: String,
@@ -243,54 +341,28 @@ class SyncCoordinator(
     ) = withContext(ioDispatcher) {
         val clampedPosMs = positionMs.coerceAtLeast(0L)
         localMutationMutex.withLock {
-            val existing = localStore.getEpisode(uuid) ?: return@withLock
             val now = clockMs()
-            val durationSec = if (durationMs > 0L) {
-                durationMs / 1000L
-            } else {
-                existing.durationSec
-            }
-            val status = if (clampedPosMs > 0L) {
-                EpisodePlayingStatus.IN_PROGRESS.code
-            } else {
-                existing.playingStatus
-            }
-
-            localStore.updatePlaybackProgress(
+            localStore.recordPlaybackProgressTransaction(
                 uuid = uuid,
-                playedUpToMs = clampedPosMs,
-                durationSec = durationSec,
-                playingStatus = status,
+                positionMs = clampedPosMs,
+                durationMs = durationMs,
                 modifiedAtMs = now,
-            )
-
-            // Coalesce pending progress updates per episode so offline listening keeps the outbox compact.
-            localStore.deleteOutboxForEpisode(uuid, listOf(OutboxActionType.EPISODE_PROGRESS))
-            localStore.addOutboxEntry(
-                SyncOutboxEntity(
-                    type = OutboxActionType.EPISODE_PROGRESS,
-                    episodeUuid = uuid,
-                    podcastUuid = existing.podcastUuid,
-                    title = existing.title,
-                    enclosureUrl = existing.enclosureUrl,
-                    publishedIso = existing.publishedIso,
-                    positionSec = clampedPosMs / 1000L,
-                    durationSec = durationSec,
-                    playingStatus = status,
-                    clientModifiedMs = now,
-                ),
             )
         }
 
         if (flushRemote) {
-            triggerSyncAsync()
+            flushProgressOutboxAsync()
         }
     }
 
-    suspend fun syncNow(): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun syncNow(silent: Boolean = false): Result<Unit> = withContext(ioDispatcher) {
         syncMutex.withLock {
             if (!authStore.isLoggedIn) {
-                _syncStatusFlow.value = SyncStatus.Idle
+                if (hadActiveSession) {
+                    purgeLocalSessionDataLocked()
+                } else {
+                    _syncStatusFlow.value = SyncStatus.Idle
+                }
                 return@withLock Result.success(Unit)
             }
             if (!networkMonitor.isOnline) {
@@ -299,29 +371,54 @@ class SyncCoordinator(
                 return@withLock Result.success(Unit)
             }
 
-            _syncStatusFlow.value = SyncStatus.Syncing
+            if (!silent || _syncStatusFlow.value !is SyncStatus.Synced) {
+                _syncStatusFlow.value = SyncStatus.Syncing
+            }
             val syncStartedMs = clockMs()
 
             runCatching {
-                val previousIndexZeroUuid = localStore.getQueue().firstOrNull()?.uuid
+                val initialQueue = localStore.getQueue()
+                val previousIndexZeroUuid = initialQueue.firstOrNull()?.uuid
+                val hadPendingOutboxAtStart = localStore.getOutboxEntries().isNotEmpty()
 
                 // 1. Flush episode progress & mark-played outbox actions first
                 flushEpisodeOutbox()
 
                 // 2. Flush Up Next queue changes and merge authoritative server queue
-                val queueAfterUpNext = flushAndReconcileUpNext()
+                val (queueAfterUpNext, wasNotModified) = flushAndReconcileUpNext()
 
                 // 3. Enrich missing podcast titles/durations and reconcile remote playedUpTo positions
-                val fullyReconciledQueue = enrichAndReconcileEpisodes(queueAfterUpNext, syncStartedMs)
+                val hasMissingMetadata = queueAfterUpNext.any {
+                    it.podcastUuid.isNotBlank() &&
+                        (it.podcastTitle.isBlank() || it.durationSec <= 0L || it.enclosureUrl.isBlank())
+                }
+                val canSkipEpisodeReconcile = silent &&
+                    wasNotModified &&
+                    !hadPendingOutboxAtStart &&
+                    !hasMissingMetadata &&
+                    localStore.getOutboxEntries().isEmpty() &&
+                    lastFullReconcileEpochMs > 0L &&
+                    (syncStartedMs - lastFullReconcileEpochMs) < FULL_RECONCILE_TTL_MS
 
-                // 4. Prune removed/played audio files and enqueue downloads for 0..N
+                val fullyReconciledQueue = if (canSkipEpisodeReconcile) {
+                    localStore.getQueue()
+                } else {
+                    val enriched = enrichAndReconcileEpisodes(queueAfterUpNext, syncStartedMs)
+                    lastFullReconcileEpochMs = clockMs()
+                    enriched
+                }
+
+                // 4. Prune removed/played audio files, chapters, show notes, and artwork; enqueue downloads for 0..N
                 downloadController.reconcileWithQueue(fullyReconciledQueue)
+                pruneOrphanedCaches(fullyReconciledQueue)
 
-                // 5. Notify playback engine if index 0 changed due to remote queue edits
+                // 5. Notify playback engine if index 0 changed due to remote queue edits and nothing is actively playing
                 val newIndexZero = fullyReconciledQueue.firstOrNull()
-                if (newIndexZero?.uuid != previousIndexZeroUuid &&
-                    (previousIndexZeroUuid == null || playbackBridge?.isActivelyPlaying(previousIndexZeroUuid) != true)
-                ) {
+                val anyActivelyPlaying = fullyReconciledQueue.any {
+                    playbackBridge?.isActivelyPlaying(it.uuid) == true
+                } || (previousIndexZeroUuid != null && playbackBridge?.isActivelyPlaying(previousIndexZeroUuid) == true)
+
+                if (newIndexZero?.uuid != previousIndexZeroUuid && !anyActivelyPlaying) {
                     playbackBridge?.onActiveEpisodeChanged(newIndexZero, autoPlay = false)
                 }
 
@@ -329,14 +426,27 @@ class SyncCoordinator(
                 appPreferences.setLastSyncEpochMs(finishedMs)
                 _syncStatusFlow.value = SyncStatus.Synced(finishedMs)
             }.onFailure { err ->
-                val pending = localStore.getOutboxEntries().size
-                _syncStatusFlow.value = if (!networkMonitor.isOnline) {
-                    SyncStatus.Offline(pending)
+                if (!authStore.isLoggedIn) {
+                    purgeLocalSessionDataLocked()
                 } else {
-                    SyncStatus.Error(err.message ?: "Sync failed")
+                    val pending = localStore.getOutboxEntries().size
+                    _syncStatusFlow.value = if (!networkMonitor.isOnline) {
+                        SyncStatus.Offline(pending)
+                    } else {
+                        SyncStatus.Error(err.message ?: "Sync failed")
+                    }
                 }
             }
         }
+    }
+
+    private suspend fun pruneOrphanedCaches(activeQueue: List<QueuedEpisodeEntity>) {
+        val activeEpisodeUuids = activeQueue.mapTo(mutableSetOf()) { it.uuid }
+        val activePodcastUuids = activeQueue.mapNotNullTo(mutableSetOf()) {
+            it.podcastUuid.takeIf(String::isNotBlank)
+        }
+        localStore.pruneOrphanedMetadata(activeEpisodeUuids)
+        artworkRepository?.pruneOrphanedArtwork(activePodcastUuids)
     }
 
     private suspend fun flushEpisodeOutbox() {
@@ -355,11 +465,13 @@ class SyncCoordinator(
                     ),
                 )
             }
-            localStore.deleteOutboxEntries(listOf(entry.id))
+            localMutationMutex.withLock {
+                localStore.deleteOutboxEntries(listOf(entry.id))
+            }
         }
     }
 
-    private suspend fun flushAndReconcileUpNext(): List<QueuedEpisodeEntity> {
+    private suspend fun flushAndReconcileUpNext(): Pair<List<QueuedEpisodeEntity>, Boolean> {
         val upNextOutbox = localStore.getOutboxEntries().filter {
             it.type == OutboxActionType.UP_NEXT_PLAY_NOW ||
                 it.type == OutboxActionType.UP_NEXT_PLAY_NEXT ||
@@ -396,84 +508,121 @@ class SyncCoordinator(
 
         val result = api.syncUpNext(syncRequest)
         if (upNextOutbox.isNotEmpty()) {
-            localStore.deleteOutboxEntries(upNextOutbox.map { it.id })
+            localMutationMutex.withLock {
+                localStore.deleteOutboxEntries(upNextOutbox.map { it.id })
+            }
         }
 
         return when (result) {
-            is UpNextSyncResult.NotModified -> localStore.getQueue()
+            is UpNextSyncResult.NotModified -> localStore.getQueue() to true
             is UpNextSyncResult.Success -> {
                 val response = result.response
-                val currentLocal = localStore.getQueue()
-                val localByUuid = currentLocal.associateBy { it.uuid }
+                val reconciled = localMutationMutex.withLock {
+                    val currentLocal = localStore.getQueue()
+                    val shouldApplyServerList = existingServerModified == 0L ||
+                        response.hasChanged(existingServerModified) ||
+                        response.episodes != null
 
-                val shouldApplyServerList = existingServerModified == 0L ||
-                    response.hasChanged(existingServerModified) ||
-                    response.episodes != null
+                    if (!shouldApplyServerList) {
+                        return@withLock currentLocal
+                    }
 
-                if (!shouldApplyServerList) {
-                    return currentLocal
-                }
+                    val localByUuid = currentLocal.associateBy { it.uuid }
+                    val currentOutbox = localStore.getOutboxEntries()
 
-                // Check for episodes removed during this sync cycle locally (e.g. concurrent markPlayed)
-                val concurrentlyRemovedUuids = localStore.getOutboxEntries()
-                    .filter { it.type == OutboxActionType.UP_NEXT_REMOVE }
-                    .mapTo(mutableSetOf()) { it.episodeUuid }
+                    val concurrentlyRemovedUuids = currentOutbox
+                        .filter {
+                            it.type == OutboxActionType.UP_NEXT_REMOVE ||
+                                it.type == OutboxActionType.EPISODE_MARK_PLAYED
+                        }
+                        .mapTo(mutableSetOf()) { it.episodeUuid }
 
-                val merged = response.episodes.orEmpty()
-                    .filterNot { it.uuid in concurrentlyRemovedUuids }
-                    .mapIndexed { idx, remoteEp ->
-                        val prev = localByUuid[remoteEp.uuid]
-                        val podcastUuid = remoteEp.podcast ?: prev?.podcastUuid.orEmpty()
-                        QueuedEpisodeEntity(
-                            uuid = remoteEp.uuid,
-                            queuePosition = idx,
-                            podcastUuid = podcastUuid,
-                            podcastTitle = prev?.podcastTitle.orEmpty(),
-                            title = remoteEp.title?.takeIf { it.isNotBlank() } ?: prev?.title.orEmpty(),
-                            enclosureUrl = remoteEp.url?.takeIf { it.isNotBlank() } ?: prev?.enclosureUrl.orEmpty(),
-                            publishedIso = remoteEp.published ?: prev?.publishedIso.orEmpty(),
-                            durationSec = prev?.durationSec ?: 0L,
-                            playedUpToMs = prev?.playedUpToMs ?: 0L,
-                            playingStatus = prev?.playingStatus ?: EpisodePlayingStatus.NOT_PLAYED.code,
-                            localModifiedAtMs = prev?.localModifiedAtMs ?: 0L,
-                            downloadStatus = prev?.downloadStatus ?: DownloadStatus.PENDING,
-                            downloadProgressPct = prev?.downloadProgressPct ?: 0,
-                            localAudioPath = prev?.localAudioPath,
-                            artworkUrl = prev?.artworkUrl ?: podcastUuid.takeIf { it.isNotBlank() }?.let {
-                                api.podcastArtworkUrl(it)
-                            },
-                            showNotesHtml = prev?.showNotesHtml,
-                        )
-                    }.toMutableList()
+                    val merged = response.episodes.orEmpty()
+                        .filterNot { it.uuid in concurrentlyRemovedUuids }
+                        .mapIndexed { idx, remoteEp ->
+                            val prev = localByUuid[remoteEp.uuid]
+                            val podcastUuid = remoteEp.podcast ?: prev?.podcastUuid.orEmpty()
+                            QueuedEpisodeEntity(
+                                uuid = remoteEp.uuid,
+                                queuePosition = idx,
+                                podcastUuid = podcastUuid,
+                                podcastTitle = prev?.podcastTitle.orEmpty(),
+                                title = remoteEp.title?.takeIf { it.isNotBlank() } ?: prev?.title.orEmpty(),
+                                enclosureUrl = remoteEp.url?.takeIf { it.isNotBlank() } ?: prev?.enclosureUrl.orEmpty(),
+                                publishedIso = remoteEp.published ?: prev?.publishedIso.orEmpty(),
+                                durationSec = prev?.durationSec ?: 0L,
+                                playedUpToMs = prev?.playedUpToMs ?: 0L,
+                                playingStatus = prev?.playingStatus ?: EpisodePlayingStatus.NOT_PLAYED.code,
+                                localModifiedAtMs = prev?.localModifiedAtMs ?: 0L,
+                                downloadStatus = prev?.downloadStatus ?: DownloadStatus.PENDING,
+                                downloadProgressPct = prev?.downloadProgressPct ?: 0,
+                                localAudioPath = prev?.localAudioPath,
+                                artworkUrl = prev?.artworkUrl ?: podcastUuid.takeIf { it.isNotBlank() }?.let {
+                                    api.podcastArtworkUrl(it)
+                                },
+                            )
+                        }.toMutableList()
 
-                // Upstream safety invariant: if an episode is actively playing right now, keep it at index 0.
-                val activeLocal = currentLocal.firstOrNull { playbackBridge?.isActivelyPlaying(it.uuid) == true }
-                if (activeLocal != null && merged.firstOrNull()?.uuid != activeLocal.uuid &&
-                    activeLocal.uuid !in concurrentlyRemovedUuids
-                ) {
-                    merged.removeAll { it.uuid == activeLocal.uuid }
-                    merged.add(0, activeLocal)
-                    localStore.addOutboxEntry(
-                        SyncOutboxEntity(
-                            type = OutboxActionType.UP_NEXT_PLAY_NOW,
-                            episodeUuid = activeLocal.uuid,
-                            podcastUuid = activeLocal.podcastUuid,
-                            title = activeLocal.title,
-                            enclosureUrl = activeLocal.enclosureUrl,
-                            publishedIso = activeLocal.publishedIso,
-                            clientModifiedMs = clockMs(),
-                        ),
-                    )
-                }
+                    // Re-apply any concurrent local PLAY_NOW / PLAY_NEXT actions queued while /up_next/sync was in flight
+                    for (pending in currentOutbox) {
+                        if (pending.episodeUuid in concurrentlyRemovedUuids) continue
+                        when (pending.type) {
+                            OutboxActionType.UP_NEXT_PLAY_NOW -> {
+                                val target = merged.firstOrNull { it.uuid == pending.episodeUuid }
+                                    ?: localByUuid[pending.episodeUuid]
+                                if (target != null) {
+                                    merged.removeAll { it.uuid == target.uuid }
+                                    merged.add(0, target)
+                                }
+                            }
+                            OutboxActionType.UP_NEXT_PLAY_NEXT -> {
+                                val target = merged.firstOrNull { it.uuid == pending.episodeUuid }
+                                    ?: localByUuid[pending.episodeUuid]
+                                if (target != null) {
+                                    merged.removeAll { it.uuid == target.uuid }
+                                    val insertIdx = if (merged.isEmpty()) 0 else 1
+                                    merged.add(insertIdx, target)
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
 
-                val indexed = merged.mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
-                localMutationMutex.withLock {
+                    // Upstream safety invariant: if an episode is actively playing right now, keep it at index 0.
+                    val activeLocal = currentLocal.firstOrNull { playbackBridge?.isActivelyPlaying(it.uuid) == true }
+                    if (activeLocal != null &&
+                        merged.firstOrNull()?.uuid != activeLocal.uuid &&
+                        activeLocal.uuid !in concurrentlyRemovedUuids
+                    ) {
+                        merged.removeAll { it.uuid == activeLocal.uuid }
+                        merged.add(0, activeLocal)
+                        val alreadyQueuedPlayNow = currentOutbox.any {
+                            it.episodeUuid == activeLocal.uuid && it.type == OutboxActionType.UP_NEXT_PLAY_NOW
+                        }
+                        if (!alreadyQueuedPlayNow) {
+                            localStore.addOutboxEntry(
+                                SyncOutboxEntity(
+                                    type = OutboxActionType.UP_NEXT_PLAY_NOW,
+                                    episodeUuid = activeLocal.uuid,
+                                    podcastUuid = activeLocal.podcastUuid,
+                                    title = activeLocal.title,
+                                    enclosureUrl = activeLocal.enclosureUrl,
+                                    publishedIso = activeLocal.publishedIso,
+                                    clientModifiedMs = clockMs(),
+                                ),
+                            )
+                        }
+                    }
+
+                    val indexed = merged.mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
                     localStore.replaceQueue(indexed)
+                    indexed
                 }
+
                 if (response.serverModified != 0L) {
                     appPreferences.upNextServerModified = response.serverModified
                 }
-                indexed
+                reconciled to false
             }
         }
     }
@@ -484,9 +633,7 @@ class SyncCoordinator(
     ): List<QueuedEpisodeEntity> {
         if (queue.isEmpty()) return emptyList()
 
-        val podcastMetadataCache = mutableMapOf<String, com.epod.podcasts.api.PodcastCacheInfoDto?>()
-        val remoteUserEpisodesByPodcast = mutableMapOf<String, Map<String, com.epod.podcasts.api.UserPodcastEpisodeDto>>()
-
+        val remoteUserEpisodesByPodcast = mutableMapOf<String, Map<String, UserPodcastEpisodeDto>>()
         val uniquePodcasts = queue.map { it.podcastUuid }.filter { it.isNotBlank() }.distinct()
         for (podcastUuid in uniquePodcasts) {
             remoteUserEpisodesByPodcast[podcastUuid] = runCatching {
@@ -494,34 +641,92 @@ class SyncCoordinator(
             }.getOrDefault(emptyMap())
         }
 
-        val pendingOutboxEpisodes = localStore.getOutboxEntries()
-            .filter {
-                it.type == OutboxActionType.EPISODE_PROGRESS ||
-                    it.type == OutboxActionType.EPISODE_MARK_PLAYED
-            }
-            .mapTo(mutableSetOf()) { it.episodeUuid }
-
-        val updatedList = mutableListOf<QueuedEpisodeEntity>()
-        val remotelyCompletedUuids = mutableListOf<QueuedEpisodeEntity>()
-
+        // Resolve missing podcast/episode metadata outside localMutationMutex, handling sibling episodes cleanly
         for (ep in queue) {
-            // Re-read freshest local snapshot so in-flight playback ticks aren't overwritten
-            val latestLocal = localStore.getEpisode(ep.uuid) ?: ep
-            var podcastTitle = latestLocal.podcastTitle
-            var durationSec = latestLocal.durationSec
-            var enclosureUrl = latestLocal.enclosureUrl
+            if (ep.podcastUuid.isBlank()) continue
+            val needsMeta = ep.podcastTitle.isBlank() || ep.durationSec <= 0L || ep.enclosureUrl.isBlank()
+            if (!needsMeta) continue
 
-            if (latestLocal.podcastUuid.isNotBlank() &&
-                (podcastTitle.isBlank() || durationSec <= 0L || enclosureUrl.isBlank())
+            var meta = podcastMetadataCache[ep.podcastUuid]
+            if (meta == null &&
+                ep.uuid !in episodeLookupAttemptedUuids &&
+                ep.podcastUuid !in fullCatalogFetchedPodcasts
             ) {
-                val meta = podcastMetadataCache.getOrPut(latestLocal.podcastUuid) {
-                    runCatching { api.fetchPodcastMetadata(latestLocal.podcastUuid, latestLocal.uuid) }.getOrNull()
+                episodeLookupAttemptedUuids.add(ep.uuid)
+                meta = runCatching { api.fetchPodcastMetadata(ep.podcastUuid, ep.uuid) }.getOrNull()
+                if (meta != null) {
+                    podcastMetadataCache[ep.podcastUuid] = meta
                 }
+            }
+
+            val metaEp = meta?.episodes?.firstOrNull { it.uuid == ep.uuid }
+            val needsEpisodeFields = ep.durationSec <= 0L || ep.enclosureUrl.isBlank()
+            if ((meta == null || (metaEp == null && needsEpisodeFields)) &&
+                ep.podcastUuid !in fullCatalogFetchedPodcasts
+            ) {
+                fullCatalogFetchedPodcasts.add(ep.podcastUuid)
+                val fullMeta = runCatching { api.fetchPodcastMetadata(ep.podcastUuid, episodeUuid = null) }.getOrNull()
+                if (fullMeta != null) {
+                    val mergedEpisodes = (fullMeta.episodes.orEmpty() + meta?.episodes.orEmpty())
+                        .distinctBy { it.uuid }
+                    meta = fullMeta.copy(
+                        title = fullMeta.title?.takeIf { it.isNotBlank() } ?: meta?.title,
+                        episodes = mergedEpisodes,
+                    )
+                    podcastMetadataCache[ep.podcastUuid] = meta
+                }
+            }
+        }
+
+        var remotePositionSeek: Pair<String, Long>? = null
+        val remotelyCompletedUuids = mutableListOf<String>()
+
+        val reindexed = localMutationMutex.withLock {
+            val currentQueue = localStore.getQueue()
+            if (currentQueue.isEmpty()) return@withLock emptyList()
+
+            val byUuid = currentQueue.associateBy { it.uuid }
+            val currentOutbox = localStore.getOutboxEntries()
+
+            val removedUuids = currentOutbox
+                .filter {
+                    it.type == OutboxActionType.UP_NEXT_REMOVE ||
+                        it.type == OutboxActionType.EPISODE_MARK_PLAYED
+                }
+                .mapTo(mutableSetOf()) { it.episodeUuid }
+
+            val pendingProgressUuids = currentOutbox
+                .filter {
+                    it.type == OutboxActionType.EPISODE_PROGRESS ||
+                        it.type == OutboxActionType.EPISODE_MARK_PLAYED
+                }
+                .mapTo(mutableSetOf()) { it.episodeUuid }
+
+            val orderedLive = currentQueue
+                .filterNot { it.uuid in removedUuids }
+                .toMutableList()
+
+            for (pending in currentOutbox) {
+                if (pending.episodeUuid in removedUuids) continue
+                if (pending.type == OutboxActionType.UP_NEXT_PLAY_NOW) {
+                    val target = byUuid[pending.episodeUuid] ?: continue
+                    orderedLive.removeAll { it.uuid == target.uuid }
+                    orderedLive.add(0, target)
+                }
+            }
+
+            val updatedList = mutableListOf<QueuedEpisodeEntity>()
+            for (live in orderedLive) {
+                var podcastTitle = live.podcastTitle
+                var durationSec = live.durationSec
+                var enclosureUrl = live.enclosureUrl
+
+                val meta = podcastMetadataCache[live.podcastUuid]
                 if (meta != null) {
                     if (podcastTitle.isBlank() && !meta.title.isNullOrBlank()) {
                         podcastTitle = meta.title
                     }
-                    val metaEp = meta.episodes?.firstOrNull { it.uuid == latestLocal.uuid }
+                    val metaEp = meta.episodes?.firstOrNull { it.uuid == live.uuid }
                     if (durationSec <= 0L && metaEp?.duration != null && metaEp.duration > 0.0) {
                         durationSec = metaEp.duration.toLong()
                     }
@@ -529,66 +734,69 @@ class SyncCoordinator(
                         enclosureUrl = metaEp?.url.orEmpty()
                     }
                 }
-            }
 
-            val remoteState = remoteUserEpisodesByPodcast[latestLocal.podcastUuid]?.get(latestLocal.uuid)
-            if (durationSec <= 0L && (remoteState?.duration ?: 0L) > 0L) {
-                durationSec = remoteState?.duration ?: 0L
-            }
-
-            val isActivelyPlaying = playbackBridge?.isActivelyPlaying(latestLocal.uuid) == true
-            val hasNewerLocalProgress = latestLocal.uuid in pendingOutboxEpisodes ||
-                latestLocal.localModifiedAtMs > syncStartedMs
-
-            var playedUpToMs = latestLocal.playedUpToMs
-            var playingStatus = latestLocal.playingStatus
-            var localModifiedAtMs = latestLocal.localModifiedAtMs
-
-            if (remoteState != null && !isActivelyPlaying && !hasNewerLocalProgress) {
-                val remoteStatus = EpisodePlayingStatus.fromCode(remoteState.playingStatus)
-                if (remoteStatus == EpisodePlayingStatus.COMPLETED) {
-                    remotelyCompletedUuids.add(latestLocal)
-                    continue
+                val remoteState = remoteUserEpisodesByPodcast[live.podcastUuid]?.get(live.uuid)
+                if (durationSec <= 0L && (remoteState?.duration ?: 0L) > 0L) {
+                    durationSec = remoteState?.duration ?: 0L
                 }
 
-                val remotePosMs = (remoteState.playedUpTo ?: 0L).coerceAtLeast(0L) * 1000L
-                if (kotlin.math.abs(remotePosMs - playedUpToMs) > POSITION_RECONCILE_THRESHOLD_MS) {
-                    playedUpToMs = remotePosMs
-                    if (updatedList.isEmpty()) {
-                        // Index 0 position changed remotely while paused -> seek player cleanly
-                        playbackBridge?.onRemotePositionUpdated(latestLocal.uuid, remotePosMs)
+                val isActivelyPlaying = playbackBridge?.isActivelyPlaying(live.uuid) == true
+                val hasNewerLocalProgress = live.uuid in pendingProgressUuids ||
+                    live.localModifiedAtMs > syncStartedMs
+
+                var playedUpToMs = live.playedUpToMs
+                var playingStatus = live.playingStatus
+                var localModifiedAtMs = live.localModifiedAtMs
+
+                if (remoteState != null && !isActivelyPlaying && !hasNewerLocalProgress) {
+                    val remoteStatus = EpisodePlayingStatus.fromCode(remoteState.playingStatus)
+                    if (remoteStatus == EpisodePlayingStatus.COMPLETED) {
+                        remotelyCompletedUuids.add(live.uuid)
+                        continue
                     }
+
+                    val remotePosMs = (remoteState.playedUpTo ?: 0L).coerceAtLeast(0L) * 1000L
+                    if (abs(remotePosMs - playedUpToMs) > POSITION_RECONCILE_THRESHOLD_MS) {
+                        playedUpToMs = remotePosMs
+                        if (updatedList.isEmpty()) {
+                            remotePositionSeek = live.uuid to remotePosMs
+                        }
+                    }
+                    playingStatus = remoteStatus.code
+                    localModifiedAtMs = 0L
+                } else if (!hasNewerLocalProgress) {
+                    localModifiedAtMs = 0L
                 }
-                playingStatus = remoteStatus.code
-                localModifiedAtMs = 0L
-            } else if (!hasNewerLocalProgress) {
-                localModifiedAtMs = 0L
+
+                updatedList.add(
+                    live.copy(
+                        podcastTitle = podcastTitle,
+                        durationSec = durationSec,
+                        enclosureUrl = enclosureUrl,
+                        playedUpToMs = playedUpToMs,
+                        playingStatus = playingStatus,
+                        localModifiedAtMs = localModifiedAtMs,
+                    ),
+                )
             }
 
-            updatedList.add(
-                latestLocal.copy(
-                    podcastTitle = podcastTitle,
-                    durationSec = durationSec,
-                    enclosureUrl = enclosureUrl,
-                    playedUpToMs = playedUpToMs,
-                    playingStatus = playingStatus,
-                    localModifiedAtMs = localModifiedAtMs,
-                ),
-            )
+            val indexed = updatedList.mapIndexed { idx, item -> item.copy(queuePosition = idx) }
+            localStore.replaceQueue(indexed)
+            indexed
         }
 
-        for (completed in remotelyCompletedUuids) {
-            downloadController.deleteEpisodeFiles(completed.uuid)
+        for (completedUuid in remotelyCompletedUuids) {
+            downloadController.deleteEpisodeFiles(completedUuid)
+        }
+        remotePositionSeek?.let { (uuid, posMs) ->
+            playbackBridge?.onRemotePositionUpdated(uuid, posMs)
         }
 
-        val reindexed = updatedList.mapIndexed { idx, item -> item.copy(queuePosition = idx) }
-        localMutationMutex.withLock {
-            localStore.replaceQueue(reindexed)
-        }
         return reindexed
     }
 
     companion object {
         private const val POSITION_RECONCILE_THRESHOLD_MS = 2_000L
+        internal const val FULL_RECONCILE_TTL_MS = 5 * 60_000L
     }
 }

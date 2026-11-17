@@ -69,6 +69,7 @@ class AppContainer(context: Context) {
         downloadController = downloadController,
         networkMonitor = networkMonitor,
         scope = appScope,
+        artworkRepository = artworkRepository,
     )
 
     val audioPlayerController = AudioPlayerController(

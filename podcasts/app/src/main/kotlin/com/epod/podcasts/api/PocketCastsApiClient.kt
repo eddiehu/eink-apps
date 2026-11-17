@@ -1,15 +1,23 @@
 package com.epod.podcasts.api
 
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 
 interface PocketCastsApi {
     suspend fun login(email: String, password: String): AuthSession
@@ -36,6 +44,11 @@ class PocketCastsApiClient(
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .apply {
+            if (interceptors().none { it is UserAgentInterceptor }) {
+                addInterceptor(UserAgentInterceptor)
+            }
+        }
         .build()
 
     val authenticatedClient: OkHttpClient = unauthenticatedClient.newBuilder()
@@ -51,18 +64,12 @@ class PocketCastsApiClient(
                 scope = PocketCastsConstants.SCOPE_MOBILE,
             ),
         )
-        val request = Request.Builder()
-            .url("${apiBaseUrl.trimEnd('/')}/user/login_pocket_casts")
-            .header(BearerAuthInterceptor.HEADER_SKIP_AUTH, "true")
-            .header("User-Agent", USER_AGENT)
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        unauthenticatedClient.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw parseApiError(response.code, bodyStr)
-            }
+        executeJsonPost(
+            client = unauthenticatedClient,
+            pathSegments = "user/login_pocket_casts",
+            jsonPayload = payload,
+            skipAuth = true,
+        ) { _, bodyStr ->
             val tokenResponse = json.decodeFromString<LoginTokenResponse>(bodyStr)
             val session = AuthSession(
                 accessToken = tokenResponse.accessToken,
@@ -82,79 +89,58 @@ class PocketCastsApiClient(
                 refreshToken = refreshToken,
             ),
         )
-        val request = Request.Builder()
-            .url("${apiBaseUrl.trimEnd('/')}/user/token")
-            .header(BearerAuthInterceptor.HEADER_SKIP_AUTH, "true")
-            .header("User-Agent", USER_AGENT)
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        unauthenticatedClient.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw parseApiError(response.code, bodyStr)
-            }
-            return json.decodeFromString<LoginTokenResponse>(bodyStr)
+        return executeJsonPost(
+            client = unauthenticatedClient,
+            pathSegments = "user/token",
+            jsonPayload = payload,
+            skipAuth = true,
+        ) { _, bodyStr ->
+            json.decodeFromString<LoginTokenResponse>(bodyStr)
         }
     }
 
     override suspend fun syncUpNext(request: UpNextSyncRequest): UpNextSyncResult = withContext(Dispatchers.IO) {
         val payload = json.encodeToString(request)
-        val httpRequest = Request.Builder()
-            .url("${apiBaseUrl.trimEnd('/')}/up_next/sync")
-            .header("User-Agent", USER_AGENT)
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        authenticatedClient.newCall(httpRequest).execute().use { response ->
-            if (response.code == 304) {
-                return@use UpNextSyncResult.NotModified
-            }
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw parseApiError(response.code, bodyStr)
-            }
-            val parsed = if (bodyStr.isBlank()) {
-                UpNextSyncResponse()
+        executeJsonPost(
+            client = authenticatedClient,
+            pathSegments = "up_next/sync",
+            jsonPayload = payload,
+        ) { code, bodyStr ->
+            if (code == 304) {
+                UpNextSyncResult.NotModified
             } else {
-                json.decodeFromString<UpNextSyncResponse>(bodyStr)
+                val parsed = if (bodyStr.isBlank()) {
+                    UpNextSyncResponse()
+                } else {
+                    json.decodeFromString<UpNextSyncResponse>(bodyStr)
+                }
+                UpNextSyncResult.Success(parsed)
             }
-            UpNextSyncResult.Success(parsed)
         }
     }
 
     override suspend fun updateEpisodeProgress(request: EpisodeSyncRequest) = withContext(Dispatchers.IO) {
         val payload = json.encodeToString(request)
-        val httpRequest = Request.Builder()
-            .url("${apiBaseUrl.trimEnd('/')}/sync/update_episode")
-            .header("User-Agent", USER_AGENT)
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        authenticatedClient.newCall(httpRequest).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw parseApiError(response.code, bodyStr)
-            }
-        }
+        executeJsonPost(
+            client = authenticatedClient,
+            pathSegments = "sync/update_episode",
+            jsonPayload = payload,
+        ) { _, _ -> Unit }
     }
 
     override suspend fun fetchUserPodcastEpisodes(podcastUuid: String): List<UserPodcastEpisodeDto> =
         withContext(Dispatchers.IO) {
             val payload = json.encodeToString(PodcastEpisodesRequest(podcastUuid = podcastUuid))
-            val httpRequest = Request.Builder()
-                .url("${apiBaseUrl.trimEnd('/')}/user/podcast/episodes")
-                .header("User-Agent", USER_AGENT)
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-
-            authenticatedClient.newCall(httpRequest).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw parseApiError(response.code, bodyStr)
+            executeJsonPost(
+                client = authenticatedClient,
+                pathSegments = "user/podcast/episodes",
+                jsonPayload = payload,
+            ) { _, bodyStr ->
+                if (bodyStr.isBlank()) {
+                    emptyList()
+                } else {
+                    json.decodeFromString<PodcastEpisodesResponse>(bodyStr).episodes.orEmpty()
                 }
-                if (bodyStr.isBlank()) return@use emptyList()
-                json.decodeFromString<PodcastEpisodesResponse>(bodyStr).episodes.orEmpty()
             }
         }
 
@@ -162,29 +148,40 @@ class PocketCastsApiClient(
         podcastUuid: String,
         episodeUuid: String?,
     ): PodcastCacheInfoDto? = withContext(Dispatchers.IO) {
-        if (podcastUuid.isBlank()) return@withContext null
+        if (!isSafePathSegmentId(podcastUuid)) return@withContext null
 
+        val base = cacheBaseUrl.toHttpUrl()
         val candidateUrls = buildList {
-            if (!episodeUuid.isNullOrBlank()) {
-                add("${cacheBaseUrl.trimEnd('/')}/mobile/podcast/findbyepisode/$podcastUuid/$episodeUuid")
+            if (!episodeUuid.isNullOrBlank() && isSafePathSegmentId(episodeUuid)) {
+                add(
+                    base.newBuilder()
+                        .addPathSegments("mobile/podcast/findbyepisode")
+                        .addPathSegment(podcastUuid)
+                        .addPathSegment(episodeUuid)
+                        .build(),
+                )
             }
-            add("${cacheBaseUrl.trimEnd('/')}/mobile/podcast/full/$podcastUuid")
+            add(
+                base.newBuilder()
+                    .addPathSegments("mobile/podcast/full")
+                    .addPathSegment(podcastUuid)
+                    .build(),
+            )
         }
 
         for (url in candidateUrls) {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", USER_AGENT)
                 .get()
                 .build()
             try {
                 unauthenticatedClient.newCall(req).execute().use { response ->
                     if (response.isSuccessful) {
-                        val body = response.body?.string().orEmpty()
-                        if (body.isNotBlank()) {
-                            val parsed = json.decodeFromString<PodcastCacheResponse>(body).podcast
-                            if (parsed != null) return@withContext parsed
-                        }
+                        val parsed = decodeBoundedJsonStreamOrNull<PodcastCacheResponse>(
+                            body = response.body,
+                            maxBytes = MAX_API_JSON_BYTES,
+                        )?.podcast
+                        if (parsed != null) return@withContext parsed
                     }
                 }
             } catch (_: Exception) {
@@ -196,71 +193,86 @@ class PocketCastsApiClient(
 
     override suspend fun fetchPodcastShowNotes(podcastUuid: String): ShowNotesResponse? =
         withContext(Dispatchers.IO) {
-            if (podcastUuid.isBlank()) return@withContext null
-            val locationUrl =
-                "${cacheBaseUrl.trimEnd('/')}/mobile/show_notes/full/$podcastUuid?disableredirect=true"
+            if (!isSafePathSegmentId(podcastUuid)) return@withContext null
+            val locationUrl = cacheBaseUrl.toHttpUrl().newBuilder()
+                .addPathSegments("mobile/show_notes/full")
+                .addPathSegment(podcastUuid)
+                .addQueryParameter("disableredirect", "true")
+                .build()
             val locationReq = Request.Builder()
                 .url(locationUrl)
-                .header("User-Agent", USER_AGENT)
                 .get()
                 .build()
 
-            val firstBody = unauthenticatedClient.newCall(locationReq).execute().use { response ->
+            val firstEnvelope = unauthenticatedClient.newCall(locationReq).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
-                response.body?.string().orEmpty()
-            }
-            if (firstBody.isBlank()) return@withContext null
+                runCatching {
+                    decodeBoundedJsonStreamOrNull<ShowNotesEnvelopeDto>(
+                        body = response.body,
+                        maxBytes = MAX_SHOW_NOTES_BYTES,
+                    )
+                }.getOrElse { err ->
+                    if (err is IOException) throw err
+                    null
+                }
+            } ?: return@withContext null
 
             // Upstream returns {"url":"https://..."} when disableredirect=true, or direct {"podcast":...}
-            val redirectUrl = runCatching {
-                json.decodeFromString<ShowNotesLocationResponse>(firstBody).url.takeIf { it.isNotBlank() }
-            }.getOrNull()
+            val redirectHttpUrl = firstEnvelope.url
+                ?.takeIf { it.isNotBlank() }
+                ?.toHttpUrlOrNull()
 
-            if (redirectUrl != null) {
+            if (redirectHttpUrl != null) {
                 val notesReq = Request.Builder()
-                    .url(redirectUrl)
-                    .header("User-Agent", USER_AGENT)
+                    .url(redirectHttpUrl)
                     .get()
                     .build()
                 unauthenticatedClient.newCall(notesReq).execute().use { response ->
                     if (!response.isSuccessful) return@withContext null
-                    val notesBody = response.body?.string().orEmpty()
-                    if (notesBody.isBlank()) return@withContext null
-                    return@withContext json.decodeFromString<ShowNotesResponse>(notesBody)
+                    return@withContext decodeBoundedJsonStreamOrNull<ShowNotesResponse>(
+                        body = response.body,
+                        maxBytes = MAX_SHOW_NOTES_BYTES,
+                    )
                 }
             }
 
-            runCatching { json.decodeFromString<ShowNotesResponse>(firstBody) }.getOrNull()
+            if (firstEnvelope.podcast != null) {
+                ShowNotesResponse(podcast = firstEnvelope.podcast)
+            } else {
+                null
+            }
         }
 
     override suspend fun fetchChaptersJson(chaptersUrl: String): List<PodcastIndexChapterDto> =
         withContext(Dispatchers.IO) {
-            if (chaptersUrl.isBlank()) return@withContext emptyList()
+            val parsedUrl = chaptersUrl.trim().takeIf { it.isNotEmpty() }?.toHttpUrlOrNull()
+                ?: return@withContext emptyList()
             val req = Request.Builder()
-                .url(chaptersUrl)
-                .header("User-Agent", USER_AGENT)
+                .url(parsedUrl)
                 .get()
                 .build()
 
             unauthenticatedClient.newCall(req).execute().use { response ->
                 if (!response.isSuccessful) return@withContext emptyList()
-                val body = response.body?.string().orEmpty()
-                if (body.isBlank()) return@withContext emptyList()
-                json.decodeFromString<RawChaptersResponse>(body).chapters.orEmpty()
+                decodeBoundedJsonStreamOrNull<RawChaptersResponse>(
+                    body = response.body,
+                    maxBytes = MAX_API_JSON_BYTES,
+                )?.chapters.orEmpty()
             }
         }
 
     override suspend fun fetchRawBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
+        val parsedUrl = url.trim().toHttpUrlOrNull()
+            ?: throw IOException("Unsupported URL: $url")
         val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
+            .url(parsedUrl)
             .get()
             .build()
         unauthenticatedClient.newCall(req).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("Failed to fetch $url: HTTP ${response.code}")
             }
-            response.body?.bytes() ?: ByteArray(0)
+            response.body?.readBoundedBytes(MAX_ARTWORK_BYTES) ?: ByteArray(0)
         }
     }
 
@@ -270,7 +282,68 @@ class PocketCastsApiClient(
             size > 200 -> 480
             else -> 200
         }
-        return "${staticBaseUrl.trimEnd('/')}/discover/images/webp/$bucket/$podcastUuid.webp"
+        val safeLeaf = if (isSafePathSegmentId(podcastUuid)) "$podcastUuid.webp" else "invalid.webp"
+        return staticBaseUrl.toHttpUrl().newBuilder()
+            .addPathSegments("discover/images/webp")
+            .addPathSegment(bucket.toString())
+            .addPathSegment(safeLeaf)
+            .build()
+            .toString()
+    }
+
+    private inline fun <T> executeJsonPost(
+        client: OkHttpClient,
+        pathSegments: String,
+        jsonPayload: String,
+        skipAuth: Boolean = false,
+        block: (code: Int, bodyStr: String) -> T,
+    ): T {
+        val url = apiBaseUrl.toHttpUrl().newBuilder()
+            .addPathSegments(pathSegments.trimStart('/'))
+            .build()
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .post(jsonPayload.toRequestBody(JSON_MEDIA_TYPE))
+        if (skipAuth) {
+            requestBuilder.header(BearerAuthInterceptor.HEADER_SKIP_AUTH, "true")
+        }
+        return client.newCall(requestBuilder.build()).execute().use { response ->
+            if (response.code == 304) {
+                return@use block(304, "")
+            }
+            val maxBytes = if (response.isSuccessful) MAX_API_JSON_BYTES else MAX_ERROR_BODY_BYTES
+            val bodyStr = response.body?.readBoundedUtf8(maxBytes).orEmpty()
+            if (!response.isSuccessful) {
+                throw parseApiError(response.code, bodyStr)
+            }
+            block(response.code, bodyStr)
+        }
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private inline fun <reified T> decodeBoundedJsonStreamOrNull(
+        body: ResponseBody?,
+        maxBytes: Long,
+    ): T? {
+        if (body == null) return null
+        val reportedLength = body.contentLength()
+        if (reportedLength > maxBytes) {
+            throw IOException("Response content-length ($reportedLength) exceeds limit ($maxBytes bytes)")
+        }
+        val source = body.source()
+        // Skip leading ASCII whitespace to detect blank bodies without buffering the full payload
+        while (source.request(1L)) {
+            val b = source.buffer[0].toInt() and 0xFF
+            if (b == ' '.code || b == '\n'.code || b == '\r'.code || b == '\t'.code) {
+                source.readByte()
+            } else {
+                break
+            }
+        }
+        if (!source.request(1L)) return null
+
+        val boundedStream = BoundedInputStream(source.inputStream(), maxBytes)
+        return json.decodeFromStream<T>(boundedStream)
     }
 
     private fun parseApiError(statusCode: Int, rawBody: String): PocketCastsApiException {
@@ -286,9 +359,62 @@ class PocketCastsApiClient(
         )
     }
 
+    @Serializable
+    private data class ShowNotesEnvelopeDto(
+        val url: String? = null,
+        val podcast: ShowNotesPodcastDto? = null,
+    )
+
+    private object UserAgentInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): okhttp3.Response {
+            val req = chain.request()
+            val withUa = if (req.header("User-Agent") == null) {
+                req.newBuilder().header("User-Agent", USER_AGENT).build()
+            } else {
+                req
+            }
+            return chain.proceed(withUa)
+        }
+    }
+
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         const val USER_AGENT = "ePodPodcasts/1.0 (Android; E-Ink)"
+
+        internal const val MAX_API_JSON_BYTES = 8L * 1024L * 1024L
+        internal const val MAX_ARTWORK_BYTES = 10L * 1024L * 1024L
+        internal const val MAX_SHOW_NOTES_BYTES = 24L * 1024L * 1024L
+        private const val MAX_ERROR_BODY_BYTES = 256L * 1024L
+
+        internal fun isSafePathSegmentId(id: String): Boolean {
+            val trimmed = id.trim()
+            if (trimmed.isEmpty()) return false
+            if (trimmed == "." || trimmed == "..") return false
+            if (trimmed.equals("%2e", ignoreCase = true) ||
+                trimmed.equals("%2e.", ignoreCase = true) ||
+                trimmed.equals(".%2e", ignoreCase = true) ||
+                trimmed.equals("%2e%2e", ignoreCase = true)
+            ) {
+                return false
+            }
+            return true
+        }
+
+        internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray {
+            val reportedLength = contentLength()
+            if (reportedLength > maxBytes) {
+                throw IOException("Response content-length ($reportedLength) exceeds limit ($maxBytes bytes)")
+            }
+            val src = source()
+            if (src.request(maxBytes + 1L) && src.buffer.size > maxBytes) {
+                throw IOException("Response body exceeds limit ($maxBytes bytes)")
+            }
+            return src.readByteArray()
+        }
+
+        internal fun ResponseBody.readBoundedUtf8(maxBytes: Long): String {
+            return readBoundedBytes(maxBytes).toString(Charsets.UTF_8)
+        }
 
         fun defaultJson(): Json = Json {
             ignoreUnknownKeys = true
@@ -303,6 +429,40 @@ class PocketCastsApiClient(
             .writeTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addInterceptor(UserAgentInterceptor)
             .build()
+    }
+}
+
+private class BoundedInputStream(
+    private val delegate: InputStream,
+    private val maxBytes: Long,
+) : InputStream() {
+    private var totalRead: Long = 0L
+
+    override fun read(): Int {
+        val b = delegate.read()
+        if (b != -1) {
+            totalRead += 1L
+            if (totalRead > maxBytes) {
+                throw IOException("Response stream exceeds limit ($maxBytes bytes)")
+            }
+        }
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = delegate.read(b, off, len)
+        if (n > 0) {
+            totalRead += n.toLong()
+            if (totalRead > maxBytes) {
+                throw IOException("Response stream exceeds limit ($maxBytes bytes)")
+            }
+        }
+        return n
+    }
+
+    override fun close() {
+        delegate.close()
     }
 }

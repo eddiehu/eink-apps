@@ -1,5 +1,7 @@
 package com.epod.podcasts.data
 
+import androidx.room.withTransaction
+import com.epod.podcasts.api.EpisodePlayingStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -23,15 +25,22 @@ interface PodcastLocalStore {
         playingStatus: Int,
         modifiedAtMs: Long,
     )
+    suspend fun recordPlaybackProgressTransaction(
+        uuid: String,
+        positionMs: Long,
+        durationMs: Long,
+        modifiedAtMs: Long,
+    )
     suspend fun updateDownloadState(
         uuid: String,
         status: DownloadStatus,
         progressPct: Int,
         localAudioPath: String?,
     )
-    suspend fun updateShowNotes(uuid: String, html: String?)
 
-    fun observeOutboxCount(): Flow<Int>
+    suspend fun getShowNotes(episodeUuid: String): String?
+    suspend fun saveShowNotes(notesByEpisodeUuid: Map<String, String>, fetchedAtMs: Long = System.currentTimeMillis())
+
     suspend fun getOutboxEntries(): List<SyncOutboxEntity>
     suspend fun addOutboxEntry(entry: SyncOutboxEntity): Long
     suspend fun deleteOutboxEntries(ids: List<Long>)
@@ -41,6 +50,7 @@ interface PodcastLocalStore {
     suspend fun getChapters(episodeUuid: String): List<ChapterEntity>
     suspend fun replaceChapters(episodeUuid: String, chapters: List<ChapterEntity>)
 
+    suspend fun pruneOrphanedMetadata(activeEpisodeUuids: Set<String>)
     suspend fun clearAllUserData()
 }
 
@@ -50,6 +60,7 @@ class RoomPodcastLocalStore(
     private val queueDao = database.queuedEpisodeDao()
     private val outboxDao = database.syncOutboxDao()
     private val chapterDao = database.chapterDao()
+    private val showNotesDao = database.episodeShowNotesDao()
 
     override fun observeQueue(): Flow<List<QueuedEpisodeEntity>> = queueDao.observeQueue()
 
@@ -81,6 +92,46 @@ class RoomPodcastLocalStore(
         )
     }
 
+    override suspend fun recordPlaybackProgressTransaction(
+        uuid: String,
+        positionMs: Long,
+        durationMs: Long,
+        modifiedAtMs: Long,
+    ) {
+        val clampedPosMs = positionMs.coerceAtLeast(0L)
+        database.withTransaction {
+            val existing = queueDao.getByUuid(uuid) ?: return@withTransaction
+            val durationSec = if (durationMs > 0L) durationMs / 1000L else existing.durationSec
+            val status = if (clampedPosMs > 0L) {
+                EpisodePlayingStatus.IN_PROGRESS.code
+            } else {
+                existing.playingStatus
+            }
+            queueDao.updatePlaybackProgress(
+                uuid = uuid,
+                playedUpToMs = clampedPosMs,
+                durationSec = durationSec,
+                playingStatus = status,
+                modifiedAtMs = modifiedAtMs,
+            )
+            outboxDao.deleteByEpisodeAndTypes(uuid, listOf(OutboxActionType.EPISODE_PROGRESS))
+            outboxDao.insert(
+                SyncOutboxEntity(
+                    type = OutboxActionType.EPISODE_PROGRESS,
+                    episodeUuid = uuid,
+                    podcastUuid = existing.podcastUuid,
+                    title = existing.title,
+                    enclosureUrl = existing.enclosureUrl,
+                    publishedIso = existing.publishedIso,
+                    positionSec = clampedPosMs / 1000L,
+                    durationSec = durationSec,
+                    playingStatus = status,
+                    clientModifiedMs = modifiedAtMs,
+                ),
+            )
+        }
+    }
+
     override suspend fun updateDownloadState(
         uuid: String,
         status: DownloadStatus,
@@ -95,11 +146,21 @@ class RoomPodcastLocalStore(
         )
     }
 
-    override suspend fun updateShowNotes(uuid: String, html: String?) {
-        queueDao.updateShowNotes(uuid, html)
+    override suspend fun getShowNotes(episodeUuid: String): String? {
+        return showNotesDao.getByEpisodeUuid(episodeUuid)?.html
     }
 
-    override fun observeOutboxCount(): Flow<Int> = outboxDao.observeCount()
+    override suspend fun saveShowNotes(notesByEpisodeUuid: Map<String, String>, fetchedAtMs: Long) {
+        if (notesByEpisodeUuid.isEmpty()) return
+        val entities = notesByEpisodeUuid.map { (uuid, html) ->
+            EpisodeShowNotesEntity(
+                episodeUuid = uuid,
+                html = html,
+                fetchedAtMs = fetchedAtMs,
+            )
+        }
+        showNotesDao.upsertAll(entities)
+    }
 
     override suspend fun getOutboxEntries(): List<SyncOutboxEntity> = outboxDao.getAllOrdered()
 
@@ -127,10 +188,30 @@ class RoomPodcastLocalStore(
         chapterDao.replaceChapters(episodeUuid, chapters)
     }
 
+    override suspend fun pruneOrphanedMetadata(activeEpisodeUuids: Set<String>) {
+        database.withTransaction {
+            if (activeEpisodeUuids.isEmpty()) {
+                chapterDao.clearAll()
+                showNotesDao.clearAll()
+            } else if (activeEpisodeUuids.size <= MAX_SQL_BIND_VARS) {
+                val keepList = activeEpisodeUuids.toList()
+                chapterDao.deleteNotIn(keepList)
+                showNotesDao.deleteNotIn(keepList)
+            }
+        }
+    }
+
     override suspend fun clearAllUserData() {
-        queueDao.clearAll()
-        outboxDao.clearAll()
-        chapterDao.clearAll()
+        database.withTransaction {
+            queueDao.clearAll()
+            outboxDao.clearAll()
+            chapterDao.clearAll()
+            showNotesDao.clearAll()
+        }
+    }
+
+    companion object {
+        private const val MAX_SQL_BIND_VARS = 900
     }
 }
 
@@ -139,6 +220,7 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
     private val queueState = MutableStateFlow<List<QueuedEpisodeEntity>>(emptyList())
     private val outboxState = MutableStateFlow<List<SyncOutboxEntity>>(emptyList())
     private val chaptersState = MutableStateFlow<Map<String, List<ChapterEntity>>>(emptyMap())
+    private val showNotesMap = LinkedHashMap<String, EpisodeShowNotesEntity>()
     private var nextOutboxId = 1L
 
     override fun observeQueue(): Flow<List<QueuedEpisodeEntity>> = queueState
@@ -152,7 +234,10 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
     }
 
     override suspend fun replaceQueue(episodes: List<QueuedEpisodeEntity>) = mutex.withLock {
-        queueState.value = episodes.mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
+        val normalized = episodes.mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
+        if (queueState.value != normalized) {
+            queueState.value = normalized
+        }
     }
 
     override suspend fun upsertEpisode(episode: QueuedEpisodeEntity) = mutex.withLock {
@@ -187,6 +272,52 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         }
     }
 
+    override suspend fun recordPlaybackProgressTransaction(
+        uuid: String,
+        positionMs: Long,
+        durationMs: Long,
+        modifiedAtMs: Long,
+    ) = mutex.withLock {
+        val existing = queueState.value.firstOrNull { it.uuid == uuid } ?: return@withLock
+        val clampedPosMs = positionMs.coerceAtLeast(0L)
+        val durationSec = if (durationMs > 0L) durationMs / 1000L else existing.durationSec
+        val status = if (clampedPosMs > 0L) {
+            EpisodePlayingStatus.IN_PROGRESS.code
+        } else {
+            existing.playingStatus
+        }
+        queueState.value = queueState.value.map { ep ->
+            if (ep.uuid == uuid) {
+                ep.copy(
+                    playedUpToMs = clampedPosMs,
+                    durationSec = durationSec,
+                    playingStatus = status,
+                    localModifiedAtMs = modifiedAtMs,
+                )
+            } else {
+                ep
+            }
+        }
+        val assigned = SyncOutboxEntity(
+            id = nextOutboxId++,
+            type = OutboxActionType.EPISODE_PROGRESS,
+            episodeUuid = uuid,
+            podcastUuid = existing.podcastUuid,
+            title = existing.title,
+            enclosureUrl = existing.enclosureUrl,
+            publishedIso = existing.publishedIso,
+            positionSec = clampedPosMs / 1000L,
+            durationSec = durationSec,
+            playingStatus = status,
+            clientModifiedMs = modifiedAtMs,
+        )
+        outboxState.value = (
+            outboxState.value.filterNot {
+                it.episodeUuid == uuid && it.type == OutboxActionType.EPISODE_PROGRESS
+            } + assigned
+            ).sortedWith(compareBy<SyncOutboxEntity> { it.clientModifiedMs }.thenBy { it.id })
+    }
+
     override suspend fun updateDownloadState(
         uuid: String,
         status: DownloadStatus,
@@ -206,13 +337,19 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         }
     }
 
-    override suspend fun updateShowNotes(uuid: String, html: String?) = mutex.withLock {
-        queueState.value = queueState.value.map { ep ->
-            if (ep.uuid == uuid) ep.copy(showNotesHtml = html) else ep
-        }
+    override suspend fun getShowNotes(episodeUuid: String): String? = mutex.withLock {
+        showNotesMap[episodeUuid]?.html
     }
 
-    override fun observeOutboxCount(): Flow<Int> = outboxState.map { it.size }
+    override suspend fun saveShowNotes(notesByEpisodeUuid: Map<String, String>, fetchedAtMs: Long) = mutex.withLock {
+        for ((uuid, html) in notesByEpisodeUuid) {
+            showNotesMap[uuid] = EpisodeShowNotesEntity(
+                episodeUuid = uuid,
+                html = html,
+                fetchedAtMs = fetchedAtMs,
+            )
+        }
+    }
 
     override suspend fun getOutboxEntries(): List<SyncOutboxEntity> = mutex.withLock {
         outboxState.value.sortedWith(compareBy<SyncOutboxEntity> { it.clientModifiedMs }.thenBy { it.id })
@@ -252,9 +389,20 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         chaptersState.value = updated
     }
 
+    override suspend fun pruneOrphanedMetadata(activeEpisodeUuids: Set<String>) = mutex.withLock {
+        chaptersState.value = chaptersState.value.filterKeys { it in activeEpisodeUuids }
+        val iter = showNotesMap.keys.iterator()
+        while (iter.hasNext()) {
+            if (iter.next() !in activeEpisodeUuids) {
+                iter.remove()
+            }
+        }
+    }
+
     override suspend fun clearAllUserData() = mutex.withLock {
         queueState.value = emptyList()
         outboxState.value = emptyList()
         chaptersState.value = emptyMap()
+        showNotesMap.clear()
     }
 }

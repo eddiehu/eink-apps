@@ -2,7 +2,6 @@ package com.epod.podcasts.data
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.LruCache
 import com.epod.podcasts.api.PocketCastsApi
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -57,14 +56,41 @@ class MonochromeArtworkRepository(
     private val artworkDir: File,
     private val api: PocketCastsApi,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val imageTranscoder: (ByteArray) -> ByteArray? = ::decodeAndConvertToMonochromePng,
+    private val bitmapDecoder: (ByteArray) -> Bitmap? = { bytes ->
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    },
 ) {
     private val fetchMutex = Mutex()
-    private val memoryPngCache = object : LruCache<String, ByteArray>(4 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ByteArray): Int = value.size.coerceAtLeast(1)
+    private val memoryPngCache = BoundedMemoryCache<String, ByteArray>(maxBytes = 2 * 1024 * 1024) { bytes ->
+        bytes.size.coerceAtLeast(1)
+    }
+    private val memoryBitmapCache = BoundedMemoryCache<String, Bitmap>(maxBytes = 4 * 1024 * 1024) { bmp ->
+        runCatching { bmp.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
     }
 
     init {
         artworkDir.mkdirs()
+    }
+
+    /**
+     * Non-blocking synchronous RAM cache lookup for immediate playback/UI switching without IO dispatch.
+     */
+    fun getCachedPngBytesOrNull(podcastUuid: String): ByteArray? {
+        if (podcastUuid.isBlank()) return null
+        return memoryPngCache.get(podcastUuid)
+    }
+
+    /**
+     * Non-blocking synchronous RAM bitmap lookup so switching episodes of cached podcasts never flashes null.
+     */
+    fun getCachedBitmapOrNull(podcastUuid: String): Bitmap? {
+        if (podcastUuid.isBlank()) return null
+        memoryBitmapCache.get(podcastUuid)?.let { return it }
+        val pngBytes = memoryPngCache.get(podcastUuid) ?: return null
+        val decoded = bitmapDecoder(pngBytes) ?: return null
+        memoryBitmapCache.put(podcastUuid, decoded)
+        return decoded
     }
 
     suspend fun getArtworkPngBytes(
@@ -103,7 +129,7 @@ class MonochromeArtworkRepository(
             for (url in urls) {
                 val rawBytes = runCatching { api.fetchRawBytes(url) }.getOrNull()
                 if (rawBytes != null && rawBytes.isNotEmpty()) {
-                    val grayscalePng = decodeAndConvertToMonochromePng(rawBytes)
+                    val grayscalePng = imageTranscoder(rawBytes)
                     if (grayscalePng != null && grayscalePng.isNotEmpty()) {
                         writeAtomically(cachedFile, grayscalePng)
                         memoryPngCache.put(podcastUuid, grayscalePng)
@@ -119,53 +145,41 @@ class MonochromeArtworkRepository(
         podcastUuid: String,
         fallbackUrl: String? = null,
     ): Bitmap? = withContext(ioDispatcher) {
+        if (podcastUuid.isBlank()) return@withContext null
+        memoryBitmapCache.get(podcastUuid)?.let { return@withContext it }
         val pngBytes = getArtworkPngBytes(podcastUuid, fallbackUrl) ?: return@withContext null
-        BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
+        val decoded = bitmapDecoder(pngBytes) ?: return@withContext null
+        memoryBitmapCache.put(podcastUuid, decoded)
+        decoded
+    }
+
+    suspend fun pruneOrphanedArtwork(activePodcastUuids: Set<String>) = withContext(ioDispatcher) {
+        fetchMutex.withLock {
+            memoryPngCache.retainKeys(activePodcastUuids)
+            memoryBitmapCache.retainKeys(activePodcastUuids)
+            val allowedStems = activePodcastUuids.mapTo(mutableSetOf()) { SafeKey.toSafeFileStem(it) }
+            val files = artworkDir.listFiles() ?: return@withLock
+            for (file in files) {
+                val name = file.name
+                val stem = if (name.endsWith(PNG_SUFFIX)) name.removeSuffix(PNG_SUFFIX) else null
+                if (stem == null || stem !in allowedStems) {
+                    file.delete()
+                }
+            }
+        }
     }
 
     suspend fun clearCache() = withContext(ioDispatcher) {
-        memoryPngCache.evictAll()
-        artworkDir.listFiles()?.forEach { it.delete() }
+        fetchMutex.withLock {
+            memoryPngCache.clear()
+            memoryBitmapCache.clear()
+            artworkDir.listFiles()?.forEach { it.delete() }
+        }
         Unit
     }
 
-    fun cachedFileFor(podcastUuid: String): File = File(artworkDir, "$podcastUuid.png")
-
-    private fun decodeAndConvertToMonochromePng(encodedImage: ByteArray): ByteArray? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
-
-        var sampleSize = 1
-        while ((boundsOpts.outWidth / sampleSize) > MAX_ARTWORK_DIMENSION_PX ||
-            (boundsOpts.outHeight / sampleSize) > MAX_ARTWORK_DIMENSION_PX
-        ) {
-            sampleSize *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val sourceBitmap = BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, decodeOpts)
-            ?: return null
-
-        val width = sourceBitmap.width
-        val height = sourceBitmap.height
-        val pixels = IntArray(width * height)
-        sourceBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        sourceBitmap.recycle()
-
-        MonochromeLuminanceConverter.convertPixelsInPlace(pixels)
-
-        val grayBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        grayBitmap.setPixels(pixels, 0, width, 0, 0, width, height)
-
-        val out = ByteArrayOutputStream()
-        grayBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-        grayBitmap.recycle()
-        return out.toByteArray()
-    }
+    fun cachedFileFor(podcastUuid: String): File =
+        SafeKey.resolveChildFile(artworkDir, podcastUuid, PNG_SUFFIX)
 
     private fun writeAtomically(dest: File, bytes: ByteArray) {
         artworkDir.mkdirs()
@@ -184,5 +198,88 @@ class MonochromeArtworkRepository(
 
     companion object {
         const val MAX_ARTWORK_DIMENSION_PX = 512
+        private const val PNG_SUFFIX = ".png"
+
+        private fun decodeAndConvertToMonochromePng(encodedImage: ByteArray): ByteArray? {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+            var sampleSize = 1
+            while ((boundsOpts.outWidth / sampleSize) > MAX_ARTWORK_DIMENSION_PX ||
+                (boundsOpts.outHeight / sampleSize) > MAX_ARTWORK_DIMENSION_PX
+            ) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val sourceBitmap = BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, decodeOpts)
+                ?: return null
+
+            val width = sourceBitmap.width
+            val height = sourceBitmap.height
+            val pixels = IntArray(width * height)
+            sourceBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            sourceBitmap.recycle()
+
+            MonochromeLuminanceConverter.convertPixelsInPlace(pixels)
+
+            val grayBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            grayBitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+
+            val out = ByteArrayOutputStream()
+            grayBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            grayBitmap.recycle()
+            return out.toByteArray()
+        }
+    }
+}
+
+private class BoundedMemoryCache<K, V>(
+    private val maxBytes: Int,
+    private val sizeOf: (V) -> Int,
+) {
+    private val map = LinkedHashMap<K, V>(16, 0.75f, true)
+    private var currentBytes = 0
+
+    @Synchronized
+    fun get(key: K): V? = map[key]
+
+    @Synchronized
+    fun put(key: K, value: V) {
+        val addedSize = sizeOf(value).coerceAtLeast(1)
+        if (addedSize > maxBytes) return
+        map.remove(key)?.let { prev ->
+            currentBytes -= sizeOf(prev).coerceAtLeast(1)
+        }
+        map[key] = value
+        currentBytes += addedSize
+        val iter = map.entries.iterator()
+        while (currentBytes > maxBytes && iter.hasNext()) {
+            val evicted = iter.next()
+            currentBytes -= sizeOf(evicted.value).coerceAtLeast(1)
+            iter.remove()
+        }
+    }
+
+    @Synchronized
+    fun retainKeys(allowed: Set<K>) {
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.key !in allowed) {
+                currentBytes -= sizeOf(entry.value).coerceAtLeast(1)
+                iter.remove()
+            }
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+        currentBytes = 0
     }
 }

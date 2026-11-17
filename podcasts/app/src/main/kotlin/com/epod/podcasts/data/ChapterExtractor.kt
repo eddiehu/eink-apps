@@ -35,40 +35,59 @@ class ChapterExtractor(
         forceRefreshRemote: Boolean = false,
     ): EpisodeNotesAndChapters = withContext(ioDispatcher) {
         var cachedChapters = localStore.getChapters(episode.uuid)
-        var cachedHtml = localStore.getEpisode(episode.uuid)?.showNotesHtml ?: episode.showNotesHtml
+        var cachedHtml = localStore.getShowNotes(episode.uuid)
 
-        val needsRemoteFetch = forceRefreshRemote ||
-            cachedHtml == null ||
-            (cachedChapters.isEmpty() && cachedHtml.isBlank())
+        // `getShowNotes` returns `null` only when never fetched; `""` sentinel means fetched & empty.
+        val needsRemoteFetch = forceRefreshRemote || cachedHtml == null
 
         if (needsRemoteFetch && episode.podcastUuid.isNotBlank()) {
             val showNotesResponse = runCatching {
                 api.fetchPodcastShowNotes(episode.podcastUuid)
             }.getOrNull()
 
-            val episodeNotes = showNotesResponse?.findEpisode(episode.uuid)
-            if (episodeNotes != null) {
-                if (!episodeNotes.showNotes.isNullOrBlank()) {
-                    cachedHtml = episodeNotes.showNotes
-                    localStore.updateShowNotes(episode.uuid, cachedHtml)
+            if (showNotesResponse != null) {
+                val siblingUuids = buildSet {
+                    add(episode.uuid)
+                    for (queued in localStore.getQueue()) {
+                        if (queued.podcastUuid == episode.podcastUuid) {
+                            add(queued.uuid)
+                        }
+                    }
                 }
-
-                val linkedChapters = episodeNotes.chaptersUrl
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { url -> runCatching { api.fetchChaptersJson(url) }.getOrNull() }
-                    .orEmpty()
-                val inlineChapters = episodeNotes.chapters.orEmpty()
-
-                val bestRemoteDtos = if (linkedChapters.size >= inlineChapters.size && linkedChapters.isNotEmpty()) {
-                    linkedChapters
-                } else {
-                    inlineChapters
+                val remoteByUuid = showNotesResponse.podcast?.episodes.orEmpty().associateBy { it.uuid }
+                val notesBatch = LinkedHashMap<String, String>(siblingUuids.size)
+                for (uuid in siblingUuids) {
+                    val dto = remoteByUuid[uuid]
+                    notesBatch[uuid] = dto?.showNotes?.takeIf { it.isNotBlank() }.orEmpty()
+                    if (uuid != episode.uuid && dto != null && !dto.chapters.isNullOrEmpty() && dto.chaptersUrl.isNullOrBlank()) {
+                        val siblingChapters = mapPodcastIndexChapters(uuid, dto.chapters)
+                        if (siblingChapters.isNotEmpty()) {
+                            localStore.replaceChapters(uuid, siblingChapters)
+                        }
+                    }
                 }
+                localStore.saveShowNotes(notesBatch)
+                cachedHtml = notesBatch[episode.uuid].orEmpty()
 
-                val mappedTier1 = mapPodcastIndexChapters(episode.uuid, bestRemoteDtos)
-                if (mappedTier1.isNotEmpty()) {
-                    localStore.replaceChapters(episode.uuid, mappedTier1)
-                    cachedChapters = mappedTier1
+                val episodeNotes = remoteByUuid[episode.uuid]
+                if (episodeNotes != null) {
+                    val linkedChapters = episodeNotes.chaptersUrl
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { url -> runCatching { api.fetchChaptersJson(url) }.getOrNull() }
+                        .orEmpty()
+                    val inlineChapters = episodeNotes.chapters.orEmpty()
+
+                    val bestRemoteDtos = if (linkedChapters.size >= inlineChapters.size && linkedChapters.isNotEmpty()) {
+                        linkedChapters
+                    } else {
+                        inlineChapters
+                    }
+
+                    val mappedTier1 = mapPodcastIndexChapters(episode.uuid, bestRemoteDtos)
+                    if (mappedTier1.isNotEmpty()) {
+                        localStore.replaceChapters(episode.uuid, mappedTier1)
+                        cachedChapters = mappedTier1
+                    }
                 }
             }
         }

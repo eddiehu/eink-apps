@@ -1,10 +1,18 @@
 package com.epod.podcasts.api
 
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -65,6 +73,7 @@ class PocketCastsApiClientTest {
         val recorded = server.takeRequest()
         assertEquals("/user/login_pocket_casts", recorded.path)
         assertEquals("POST", recorded.method)
+        assertEquals(PocketCastsApiClient.USER_AGENT, recorded.getHeader("User-Agent"))
         assertNull(recorded.getHeader("Authorization"))
         val body = recorded.body.readUtf8()
         assertTrue(body.contains("\"email\":\"listener@epod.dev\""))
@@ -90,9 +99,7 @@ class PocketCastsApiClientTest {
             staticBaseUrl = baseUrl,
         )
 
-        // 1. Initial /up_next/sync returns 401
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"token_expired"}"""))
-        // 2. Authenticator calls /user/token and gets fresh tokens
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -107,7 +114,6 @@ class PocketCastsApiClientTest {
                     """.trimIndent(),
                 ),
         )
-        // 3. Retried /up_next/sync succeeds with 200
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -152,11 +158,9 @@ class PocketCastsApiClientTest {
         assertEquals(1, syncResponse.episodes?.size)
         assertEquals("ep-1", syncResponse.episodes?.first()?.uuid)
 
-        // Verify AuthStore holds rotated tokens
         assertEquals("fresh-access-token", authStore.currentSession?.accessToken)
         assertEquals("fresh-refresh-token", authStore.currentSession?.refreshToken)
 
-        // Verify exact request sequence on wire
         val req1 = server.takeRequest()
         assertEquals("/up_next/sync", req1.path)
         assertEquals("Bearer expired-access", req1.getHeader("Authorization"))
@@ -174,15 +178,14 @@ class PocketCastsApiClientTest {
     }
 
     @Test
-    fun `401 on refresh token endpoint clears AuthStore session`() = runTest {
-        val authStore = InMemoryAuthStore(
-            AuthSession(
-                accessToken = "expired-access",
-                refreshToken = "revoked-refresh",
-                email = "listener@epod.dev",
-                uuid = "user-1",
-            ),
+    fun `401 on refresh token endpoint clears AuthStore session while 500 preserves session`() = runTest {
+        val initialSession = AuthSession(
+            accessToken = "expired-access",
+            refreshToken = "valid-refresh",
+            email = "listener@epod.dev",
+            uuid = "user-1",
         )
+        val authStore = InMemoryAuthStore(initialSession)
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
@@ -191,24 +194,123 @@ class PocketCastsApiClientTest {
             staticBaseUrl = baseUrl,
         )
 
+        // Part 1: 500 transient error on /user/token preserves stored refresh token!
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"upstream_down"}"""))
+
+        val transientErr = runCatching {
+            client.updateEpisodeProgress(
+                EpisodeSyncRequest("ep-1", "pod-1", 120L, 1800L, EpisodePlayingStatus.IN_PROGRESS.code),
+            )
+        }.exceptionOrNull()
+        assertNotNull(transientErr)
+        assertEquals(initialSession, authStore.currentSession)
+
+        // Part 2: 401 on /user/token clears session cleanly
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"invalid_grant"}"""))
 
-        val thrown = runCatching {
+        val revokedErr = runCatching {
             client.updateEpisodeProgress(
-                EpisodeSyncRequest(
-                    uuid = "ep-1",
-                    podcast = "pod-1",
-                    position = 120L,
-                    duration = 1800L,
-                    status = EpisodePlayingStatus.IN_PROGRESS.code,
-                ),
+                EpisodeSyncRequest("ep-1", "pod-1", 120L, 1800L, EpisodePlayingStatus.IN_PROGRESS.code),
             )
         }.exceptionOrNull()
 
-        assertNotNull(thrown)
+        assertNotNull(revokedErr)
         assertNull(authStore.currentSession)
     }
+
+    @Test
+    fun `concurrent 401 requests deduplicate to a single token refresh call`() = runTest {
+        val authStore = InMemoryAuthStore(
+            AuthSession("expired-tok", "refresh-tok", "u@epod.dev", "u-1"),
+        )
+        var refreshCallCount = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/user/token" -> {
+                        synchronized(this) { refreshCallCount++ }
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"accessToken":"new-tok","refreshToken":"new-ref","email":"u@epod.dev","uuid":"u-1"}""",
+                        )
+                    }
+                    else -> {
+                        if (request.getHeader("Authorization") == "Bearer new-tok") {
+                            MockResponse().setResponseCode(200).setBody("""{"episodes":[]}""")
+                        } else {
+                            MockResponse().setResponseCode(401)
+                        }
+                    }
+                }
+            }
+        }
+
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val client = PocketCastsApiClient(
+            authStore = authStore,
+            apiBaseUrl = baseUrl,
+            cacheBaseUrl = baseUrl,
+            staticBaseUrl = baseUrl,
+        )
+
+        val jobs = (1..4).map { idx ->
+            async(Dispatchers.IO) {
+                client.fetchUserPodcastEpisodes("pod-$idx")
+            }
+        }
+        jobs.awaitAll()
+
+        assertEquals(1, refreshCallCount)
+        assertEquals("new-tok", authStore.currentSession?.accessToken)
+    }
+
+    @Test
+    fun `syncUpNext 304 returns NotModified and fetchPodcastMetadata falls back from findbyepisode to full`() =
+        runTest {
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u-1"))
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = PocketCastsApiClient(
+                authStore = authStore,
+                apiBaseUrl = baseUrl,
+                cacheBaseUrl = baseUrl,
+                staticBaseUrl = baseUrl,
+            )
+
+            // 1. 304 NotModified
+            server.enqueue(MockResponse().setResponseCode(304))
+            val syncRes = client.syncUpNext(
+                UpNextSyncRequest(deviceTime = 1000L, upNext = UpNextPayload(serverModified = 55L, changes = emptyList())),
+            )
+            assertEquals(UpNextSyncResult.NotModified, syncRes)
+            server.takeRequest()
+
+            // 2. /findbyepisode returns 404 -> falls back to /full and parses podcast metadata
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "podcast": {
+                        "uuid": "pod-7",
+                        "title": "In Our Time",
+                        "episodes": [{"uuid": "ep-7", "duration": 2580.0}]
+                      }
+                    }
+                    """.trimIndent(),
+                ),
+            )
+
+            val meta = client.fetchPodcastMetadata("pod-7", "ep-7")
+            assertNotNull(meta)
+            assertEquals("In Our Time", meta?.title)
+            assertEquals(2580.0, meta?.episodes?.single()?.duration ?: 0.0, 0.01)
+
+            val findReq = server.takeRequest()
+            assertEquals("/mobile/podcast/findbyepisode/pod-7/ep-7", findReq.path)
+            val fullReq = server.takeRequest()
+            assertEquals("/mobile/podcast/full/pod-7", fullReq.path)
+        }
 
     @Test
     fun `fetchPodcastShowNotes follows two-step cache location url`() = runTest {
@@ -259,4 +361,43 @@ class PocketCastsApiClientTest {
         val secondReq = server.takeRequest()
         assertEquals("/static-notes/pod-99.json", secondReq.path)
     }
+
+    @Test
+    fun `bounded response reader rejects oversized artwork and chapters payloads and encodes URL segments safely`() =
+        runTest {
+            val authStore = InMemoryAuthStore()
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = PocketCastsApiClient(
+                authStore = authStore,
+                apiBaseUrl = baseUrl,
+                cacheBaseUrl = baseUrl,
+                staticBaseUrl = baseUrl,
+            )
+
+            // 1. Oversized artwork (> 10 MB) rejected via IOException
+            val oversizedArt = Buffer().write(ByteArray((PocketCastsApiClient.MAX_ARTWORK_BYTES + 1024L).toInt()))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(oversizedArt))
+            val artError = runCatching {
+                client.fetchRawBytes(server.url("/huge.png").toString())
+            }.exceptionOrNull()
+            assertTrue(artError is IOException)
+
+            // 2. Oversized chapters JSON (> 8 MB) rejected via IOException
+            val oversizedChapters = Buffer().write(ByteArray((PocketCastsApiClient.MAX_API_JSON_BYTES + 1024L).toInt()) { ' '.code.toByte() })
+            server.enqueue(MockResponse().setResponseCode(200).setBody(oversizedChapters))
+            val chapError = runCatching {
+                client.fetchChaptersJson(server.url("/huge-chapters.json").toString())
+            }.exceptionOrNull()
+            assertTrue(chapError is IOException)
+
+            // 3. URL segment encoding escapes /, ?, #, and rejects literal .. traversal
+            val encodedArtUrl = client.podcastArtworkUrl("pod/evil?admin=1#frag", size = 480)
+            assertFalse(encodedArtUrl.contains("?admin=1"))
+            assertFalse(encodedArtUrl.contains("#frag"))
+            assertTrue(encodedArtUrl.contains("pod%2Fevil%3Fadmin=1%23frag.webp"))
+
+            assertNull(client.fetchPodcastMetadata("..", "ep-1"))
+            val dotDotArtUrl = client.podcastArtworkUrl("..", size = 480)
+            assertTrue(dotDotArtUrl.endsWith("/discover/images/webp/480/invalid.webp"))
+        }
 }

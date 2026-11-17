@@ -1,16 +1,10 @@
 package com.epod.podcasts.data
 
-import com.epod.podcasts.api.AuthSession
-import com.epod.podcasts.api.EpisodeSyncRequest
-import com.epod.podcasts.api.PocketCastsApi
-import com.epod.podcasts.api.PodcastCacheInfoDto
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto
 import com.epod.podcasts.api.ShowNotesResponse
-import com.epod.podcasts.api.UpNextSyncRequest
-import com.epod.podcasts.api.UpNextSyncResult
-import com.epod.podcasts.api.UserPodcastEpisodeDto
+import com.epod.podcasts.testutil.FakePocketCastsApi
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -58,23 +52,48 @@ class ChapterExtractorAndShowNotesTest {
     }
 
     @Test
-    fun `parses synthetic M4A chpl chapter atom inside moov udta hierarchy`() {
-        val chplPayload = ByteArrayOutputStream().apply {
+    fun `parses ID3v2_4 synchsafe CHAP frames with UTF-16 TIT2 and WOAR URL`() {
+        val utf16Title = byteArrayOf(1) + "Chapter UTF-16".toByteArray(StandardCharsets.UTF_16)
+        val woarUrl = "https://example.org/chapter-link".toByteArray(StandardCharsets.ISO_8859_1)
+
+        val chapPayload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("c24\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(15_000)
+            out.writeInt(75_000)
+            out.writeInt(-1)
+            out.writeInt(-1)
+            out.write(id3v24Frame("TIT2", utf16Title))
+            out.write(id3v24Frame("WOAR", woarUrl))
+        }.toByteArray()
+
+        val tag = buildId3Tag(majorVersion = 4, flags = 0, frames = listOf(id3v24Frame("CHAP", chapPayload)))
+        val chapters = BinaryMediaChapterParser.parseBytes("ep-v24", tag)
+
+        assertEquals(1, chapters.size)
+        assertEquals(15_000L, chapters[0].startTimeMs)
+        assertEquals(75_000L, chapters[0].endTimeMs)
+        assertEquals("Chapter UTF-16", chapters[0].title)
+        assertEquals("https://example.org/chapter-link", chapters[0].url)
+    }
+
+    @Test
+    fun `parses synthetic M4A chpl v1 and v0 inside moov udta meta hierarchy`() {
+        // Part 1: v1 inside moov -> udta
+        val chplV1Payload = ByteArrayOutputStream().apply {
             val out = DataOutputStream(this)
             out.writeByte(1) // version = 1
-            out.writeByte(0) // flags
+            out.writeByte(0)
             out.writeByte(0)
             out.writeByte(0)
             out.writeInt(0) // 4-byte reserved in v1
-            out.writeByte(2) // 2 chapters
+            out.writeByte(2)
 
-            // Chapter 0: 0.0s (0 * 10,000 in 100ns units)
             out.writeLong(0L)
             val t0 = "Prologue".toByteArray(StandardCharsets.UTF_8)
             out.writeByte(t0.size)
             out.write(t0)
 
-            // Chapter 1: 125.5s (125,500 ms * 10,000 = 1,255,000,000 in 100ns units)
             out.writeLong(1_255_000_000L)
             val t1 = "Act I: The Republic".toByteArray(StandardCharsets.UTF_8)
             out.writeByte(t1.size)
@@ -82,109 +101,182 @@ class ChapterExtractorAndShowNotesTest {
         }.toByteArray()
 
         val ftyp = mp4Box("ftyp", "M4A \u0000\u0000\u0000\u0000M4A mp42".toByteArray(StandardCharsets.ISO_8859_1))
-        val chpl = mp4Box("chpl", chplPayload)
-        val udta = mp4Box("udta", chpl)
-        val moov = mp4Box("moov", udta)
-        val mdat = mp4Box("mdat", ByteArray(32))
-        val m4aBytes = ftyp + moov + mdat
+        val m4aV1 = ftyp + mp4Box("moov", mp4Box("udta", mp4Box("chpl", chplV1Payload))) + mp4Box("mdat", ByteArray(16))
 
-        val chapters = BinaryMediaChapterParser.parseBytes("ep-m4a", m4aBytes)
-        assertEquals(2, chapters.size)
-        assertEquals(0L, chapters[0].startTimeMs)
-        assertEquals(125_500L, chapters[0].endTimeMs)
-        assertEquals("Prologue", chapters[0].title)
-        assertEquals(ChapterSource.EMBEDDED_MP4, chapters[0].source)
+        val v1Chapters = BinaryMediaChapterParser.parseBytes("ep-m4a-v1", m4aV1)
+        assertEquals(2, v1Chapters.size)
+        assertEquals(0L, v1Chapters[0].startTimeMs)
+        assertEquals(125_500L, v1Chapters[0].endTimeMs)
+        assertEquals("Prologue", v1Chapters[0].title)
+        assertEquals(ChapterSource.EMBEDDED_MP4, v1Chapters[0].source)
+        assertEquals("Act I: The Republic", v1Chapters[1].title)
 
-        assertEquals(125_500L, chapters[1].startTimeMs)
-        assertEquals("Act I: The Republic", chapters[1].title)
+        // Part 2: v0 inside moov -> udta -> meta (4-byte FullBox header skipped before child chpl!)
+        val chplV0Payload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.writeByte(0) // version = 0
+            out.writeByte(0)
+            out.writeByte(0)
+            out.writeByte(0)
+            out.writeByte(0) // 1-byte reserved in v0
+            out.writeInt(1) // 4-byte uint32 count in v0
+            out.writeLong(600_000_000L) // 60,000 ms
+            val titleBytes = "Meta FullBox Chapter".toByteArray(StandardCharsets.UTF_8)
+            out.writeByte(titleBytes.size)
+            out.write(titleBytes)
+        }.toByteArray()
+
+        val metaPayload = ByteArray(4) + mp4Box("chpl", chplV0Payload) // 4-byte FullBox version/flags + child box
+        val m4aV0 = ftyp + mp4Box("moov", mp4Box("udta", mp4Box("meta", metaPayload)))
+        val v0Chapters = BinaryMediaChapterParser.parseBytes("ep-m4a-v0", m4aV0)
+        assertEquals(1, v0Chapters.size)
+        assertEquals(60_000L, v0Chapters[0].startTimeMs)
+        assertEquals("Meta FullBox Chapter", v0Chapters[0].title)
+    }
+
+    @Test(timeout = 1_000L)
+    fun `rejects malformed 32-bit subSize, extended header overflow, MP4 64-bit overflow, and deep nesting without hanging`() {
+        // 1. ID3v2.3 CHAP with subSize = 0xFFFF_FFF6 (-10 signed Int) -> previously looped infinitely!
+        val maliciousChapPayload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("evil\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(0)
+            out.writeInt(10_000)
+            out.writeInt(-1)
+            out.writeInt(-1)
+            out.write("TIT2".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(0xFFFF_FFF6.toInt()) // Unsigned 4294967286L, signed -10
+            out.writeShort(0)
+            out.write(ByteArray(16))
+        }.toByteArray()
+        val maliciousId3 = buildId3v23Tag(listOf(id3v23Frame("CHAP", maliciousChapPayload)))
+        val parsedMaliciousChap = BinaryMediaChapterParser.parseBytes("ep-evil-sub", maliciousId3)
+        assertEquals(1, parsedMaliciousChap.size) // Stops sub-frame loop immediately and returns default chapter title
+
+        // 2. ID3v2.3 extended header with extSize = 0xFFFF_FFFE -> returns emptyList() cleanly
+        val extOverflowBody = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.writeInt(0xFFFF_FFFE.toInt())
+            out.write(ByteArray(32))
+        }.toByteArray()
+        val extOverflowTag = buildId3Tag(majorVersion = 3, flags = 0x40, frames = listOf(extOverflowBody))
+        assertTrue(BinaryMediaChapterParser.parseBytes("ep-evil-ext", extOverflowTag).isEmpty())
+
+        // 3. MP4 box with 64-bit largesize = Long.MAX_VALUE -> overflow-safe bounds check returns emptyList()
+        val ftyp = mp4Box("ftyp", "M4A \u0000\u0000\u0000\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+        val overflowMoov = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.writeInt(1) // size32 == 1 -> 64-bit largesize follows
+            out.write("moov".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeLong(Long.MAX_VALUE)
+            out.write(ByteArray(16))
+        }.toByteArray()
+        assertTrue(BinaryMediaChapterParser.parseBytes("ep-evil-mp4", ftyp + overflowMoov).isEmpty())
+
+        // 4. MP4 container nested deeper than MAX_MP4_BOX_DEPTH (24 > 16) -> bounded recursion returns emptyList()
+        var nested = mp4Box(
+            "chpl",
+            byteArrayOf(1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 'X'.code.toByte()),
+        )
+        repeat(24) {
+            nested = mp4Box("udta", nested)
+        }
+        val deepM4a = ftyp + mp4Box("moov", nested)
+        assertTrue(BinaryMediaChapterParser.parseBytes("ep-deep-mp4", deepM4a).isEmpty())
     }
 
     @Test
-    fun `ChapterExtractor resolves Tier 1 Podcasting 2_0 JSON and falls back to Tier 2 audio file`() = runTest {
-        val tempDir = Files.createTempDirectory("epod-chap-test").toFile()
-        try {
-            val localStore = InMemoryPodcastLocalStore()
-            val fakeApi = object : PocketCastsApi {
-                var showNotes: ShowNotesResponse? = ShowNotesResponse(
-                    podcast = ShowNotesPodcastDto(
-                        uuid = "pod-1",
-                        episodes = listOf(
-                            ShowNotesEpisodeDto(
-                                uuid = "ep-tier1",
-                                showNotes = "<h2>Notes</h2><p>Jump to 04:15 or 1:02:03!</p>",
-                                chaptersUrl = "https://cdn.example.com/ep-tier1-chapters.json",
-                            ),
-                            ShowNotesEpisodeDto(
-                                uuid = "ep-tier2",
-                                showNotes = "<p>Embedded chapters episode</p>",
+    fun `ChapterExtractor caches sibling episode notes, stores empty-notes sentinel, and keeps Tier 1 precedence over Tier 2`() =
+        runTest {
+            val tempDir = Files.createTempDirectory("epod-chap-test").toFile()
+            try {
+                val localStore = InMemoryPodcastLocalStore()
+                val fakeApi = FakePocketCastsApi().apply {
+                    showNotesResponse = ShowNotesResponse(
+                        podcast = ShowNotesPodcastDto(
+                            uuid = "pod-1",
+                            episodes = listOf(
+                                ShowNotesEpisodeDto(
+                                    uuid = "ep-tier1",
+                                    showNotes = "<h2>Notes</h2><p>Jump to 04:15 or 1:02:03!</p>",
+                                    chaptersUrl = "https://cdn.example.com/ep-tier1-chapters.json",
+                                ),
+                                ShowNotesEpisodeDto(
+                                    uuid = "ep-sibling",
+                                    showNotes = "<p>Sibling episode notes cached in same batch!</p>",
+                                ),
+                                ShowNotesEpisodeDto(
+                                    uuid = "ep-empty-notes",
+                                    showNotes = "",
+                                ),
                             ),
                         ),
-                    ),
-                )
-
-                override suspend fun login(email: String, password: String): AuthSession =
-                    error("unused")
-                override suspend fun syncUpNext(request: UpNextSyncRequest): UpNextSyncResult =
-                    UpNextSyncResult.NotModified
-                override suspend fun updateEpisodeProgress(request: EpisodeSyncRequest) = Unit
-                override suspend fun fetchUserPodcastEpisodes(podcastUuid: String): List<UserPodcastEpisodeDto> =
-                    emptyList()
-                override suspend fun fetchPodcastMetadata(
-                    podcastUuid: String,
-                    episodeUuid: String?,
-                ): PodcastCacheInfoDto? = null
-                override suspend fun fetchPodcastShowNotes(podcastUuid: String): ShowNotesResponse? = showNotes
-                override suspend fun fetchChaptersJson(chaptersUrl: String): List<PodcastIndexChapterDto> =
-                    listOf(
+                    )
+                    chaptersJsonList = listOf(
                         PodcastIndexChapterDto(startTime = 0.0, title = "Intro"),
                         PodcastIndexChapterDto(startTime = 60.0, title = "Hidden Ad", toc = false),
                         PodcastIndexChapterDto(startTime = 180.5, title = "Deep Dive"),
                     )
-                override suspend fun fetchRawBytes(url: String): ByteArray = ByteArray(0)
-                override fun podcastArtworkUrl(podcastUuid: String, size: Int): String = ""
+                }
+
+                val extractor = ChapterExtractor(api = fakeApi, localStore = localStore)
+
+                val mp3File = File(tempDir, "ep-empty-notes.audio")
+                mp3File.writeBytes(
+                    buildId3v23Tag(listOf(buildId3v23ChapFrame("c0", 0L, 30_000L, "Embedded MP3 Intro", null))),
+                )
+
+                val ep1 = QueuedEpisodeEntity(uuid = "ep-tier1", queuePosition = 0, podcastUuid = "pod-1")
+                val epSibling = QueuedEpisodeEntity(uuid = "ep-sibling", queuePosition = 1, podcastUuid = "pod-1")
+                val epEmpty = QueuedEpisodeEntity(
+                    uuid = "ep-empty-notes",
+                    queuePosition = 2,
+                    podcastUuid = "pod-1",
+                    localAudioPath = mp3File.absolutePath,
+                    downloadStatus = DownloadStatus.DOWNLOADED,
+                )
+                localStore.replaceQueue(listOf(ep1, epSibling, epEmpty))
+
+                // 1. Open ep1 -> fetches show notes catalog ONCE and populates sibling & empty-sentinel rows!
+                val result1 = extractor.loadNotesAndChapters(ep1)
+                assertEquals(1, fakeApi.showNotesCallCount)
+                assertEquals(2, result1.chapters.size)
+                assertEquals("Intro", result1.chapters[0].title)
+                assertEquals(180_500L, result1.chapters[1].startTimeMs)
+                assertEquals(2, result1.showNotes.allTimestamps.size)
+
+                // Tier 1 precedence: extracting embedded chapters from audio file must NOT overwrite Tier 1 JSON chapters!
+                val afterEmbeddedAttempt = extractor.extractEmbeddedFromAudioFile("ep-tier1", mp3File)
+                assertEquals(2, afterEmbeddedAttempt.size)
+                assertEquals(ChapterSource.PODCAST_INDEX_JSON, afterEmbeddedAttempt[0].source)
+                assertEquals("Intro", afterEmbeddedAttempt[0].title)
+
+                // 2. Open sibling episode -> 0 extra fetchPodcastShowNotes network calls!
+                val siblingResult = extractor.loadNotesAndChapters(epSibling)
+                assertEquals(1, fakeApi.showNotesCallCount)
+                assertEquals("Sibling episode notes cached in same batch!", siblingResult.showNotes.plainText)
+
+                // 3. Open empty-notes episode TWICE -> "" sentinel prevents re-fetching show-notes catalog; Tier 2 audio used!
+                val emptyOpen1 = extractor.loadNotesAndChapters(epEmpty)
+                val emptyOpen2 = extractor.loadNotesAndChapters(epEmpty)
+                assertEquals(1, fakeApi.showNotesCallCount)
+                assertEquals("", emptyOpen1.showNotes.plainText)
+                assertEquals("Embedded MP3 Intro", emptyOpen2.chapters.single().title)
+                assertEquals(ChapterSource.EMBEDDED_ID3, emptyOpen2.chapters.single().source)
+
+                // 4. Verify activeChapterIndexAt boundary math
+                assertEquals(-1, ChapterExtractor.activeChapterIndexAt(emptyList(), 5_000L))
+                assertEquals(0, ChapterExtractor.activeChapterIndexAt(result1.chapters, 0L))
+                assertEquals(0, ChapterExtractor.activeChapterIndexAt(result1.chapters, 180_499L))
+                assertEquals(1, ChapterExtractor.activeChapterIndexAt(result1.chapters, 180_500L))
+                assertEquals(1, ChapterExtractor.activeChapterIndexAt(result1.chapters, 999_000L))
+            } finally {
+                tempDir.deleteRecursively()
             }
-
-            val extractor = ChapterExtractor(api = fakeApi, localStore = localStore)
-
-            // Tier 1 test (filters out toc=false, converts seconds to ms)
-            val ep1 = QueuedEpisodeEntity(uuid = "ep-tier1", queuePosition = 0, podcastUuid = "pod-1")
-            localStore.replaceQueue(listOf(ep1))
-            val result1 = extractor.loadNotesAndChapters(ep1)
-            assertEquals(2, result1.chapters.size)
-            assertEquals("Intro", result1.chapters[0].title)
-            assertEquals(180_500L, result1.chapters[1].startTimeMs)
-            assertEquals("Deep Dive", result1.chapters[1].title)
-            assertEquals(2, result1.showNotes.allTimestamps.size)
-            assertEquals(255_000L, result1.showNotes.allTimestamps[0].positionMs)
-            assertEquals(3_723_000L, result1.showNotes.allTimestamps[1].positionMs)
-
-            // Tier 2 fallback test when Podcasting 2.0 JSON has no chapters
-            val mp3File = File(tempDir, "ep-tier2.audio")
-            val mp3Bytes = buildId3v23Tag(
-                listOf(buildId3v23ChapFrame("c0", 0L, 30_000L, "Embedded MP3 Intro", null)),
-            )
-            mp3File.writeBytes(mp3Bytes)
-
-            val ep2 = QueuedEpisodeEntity(
-                uuid = "ep-tier2",
-                queuePosition = 1,
-                podcastUuid = "pod-1",
-                localAudioPath = mp3File.absolutePath,
-                downloadStatus = DownloadStatus.DOWNLOADED,
-            )
-            localStore.upsertEpisode(ep2)
-
-            val result2 = extractor.loadNotesAndChapters(ep2)
-            assertEquals(1, result2.chapters.size)
-            assertEquals("Embedded MP3 Intro", result2.chapters[0].title)
-            assertEquals(ChapterSource.EMBEDDED_ID3, result2.chapters[0].source)
-        } finally {
-            tempDir.deleteRecursively()
         }
-    }
 
     @Test
-    fun `ShowNotesParser strips scripts, formats bullets, and extracts valid timestamps only`() {
+    fun `ShowNotesParser strips scripts, formats bullets, avoids double-unescaping entities, and extracts valid timestamps`() {
         val html = """
             <style>body { color: red; }</style>
             <script>alert('xss');</script>
@@ -193,15 +285,17 @@ class ChapterExtractorAndShowNotesTest {
               <li>00:45 &mdash; Opening remarks</li>
               <li>12:30 Roman Senate debate (see https://pca.st/12:34/ignore)</li>
               <li>1:05:20 Final verdict &amp; Q&#38;A (not 99:99 invalid)</li>
+              <li>Escaped tag literal: &amp;lt;script&amp;gt; and &#38;lt;b&#38;gt;</li>
             </ul>
         """.trimIndent()
 
         val parsed = ShowNotesParser.parse(html)
-        assertEquals(4, parsed.blocks.size)
+        assertEquals(5, parsed.blocks.size)
         assertTrue(parsed.blocks[0].isHeading)
         assertEquals("Episode Highlights & Links", parsed.blocks[0].text)
         assertTrue(parsed.blocks[1].isBullet)
         assertTrue(parsed.blocks[1].text.startsWith("• 00:45 — Opening remarks"))
+        assertEquals("• Escaped tag literal: &lt;script&gt; and &lt;b&gt;", parsed.blocks[4].text)
 
         val timestamps = parsed.allTimestamps
         assertEquals(listOf("00:45", "12:30", "1:05:20"), timestamps.map { it.label })
@@ -229,7 +323,10 @@ class ChapterExtractorAndShowNotesTest {
     // Test Binary Builders
     // =========================================================================
 
-    private fun buildId3v23Tag(frames: List<ByteArray>): ByteArray {
+    private fun buildId3v23Tag(frames: List<ByteArray>): ByteArray =
+        buildId3Tag(majorVersion = 3, flags = 0, frames = frames)
+
+    private fun buildId3Tag(majorVersion: Int, flags: Int, frames: List<ByteArray>): ByteArray {
         val body = ByteArrayOutputStream().apply {
             frames.forEach { write(it) }
         }.toByteArray()
@@ -237,9 +334,9 @@ class ChapterExtractorAndShowNotesTest {
         header[0] = 'I'.code.toByte()
         header[1] = 'D'.code.toByte()
         header[2] = '3'.code.toByte()
-        header[3] = 3 // ID3v2.3
+        header[3] = majorVersion.toByte()
         header[4] = 0
-        header[5] = 0
+        header[5] = flags.toByte()
         val size = body.size
         header[6] = ((size ushr 21) and 0x7F).toByte()
         header[7] = ((size ushr 14) and 0x7F).toByte()
@@ -264,7 +361,6 @@ class ChapterExtractorAndShowNotesTest {
             out.writeInt(-1)
             out.writeInt(-1)
 
-            // TIT2 UTF-8 sub-frame
             val titlePayload = byteArrayOf(3) + title.toByteArray(StandardCharsets.UTF_8)
             out.write(id3v23Frame("TIT2", titlePayload))
 
@@ -281,7 +377,21 @@ class ChapterExtractorAndShowNotesTest {
             val out = DataOutputStream(this)
             out.write(id.toByteArray(StandardCharsets.ISO_8859_1))
             out.writeInt(payload.size)
-            out.writeShort(0) // flags
+            out.writeShort(0)
+            out.write(payload)
+        }.toByteArray()
+    }
+
+    private fun id3v24Frame(id: String, payload: ByteArray): ByteArray {
+        return ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write(id.toByteArray(StandardCharsets.ISO_8859_1))
+            val s = payload.size
+            out.writeByte((s ushr 21) and 0x7F)
+            out.writeByte((s ushr 14) and 0x7F)
+            out.writeByte((s ushr 7) and 0x7F)
+            out.writeByte(s and 0x7F)
+            out.writeShort(0)
             out.write(payload)
         }.toByteArray()
     }

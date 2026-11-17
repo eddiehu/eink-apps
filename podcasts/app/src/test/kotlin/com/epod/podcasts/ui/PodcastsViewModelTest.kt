@@ -1,22 +1,18 @@
 package com.epod.podcasts.ui
 
+import android.graphics.Bitmap
 import com.epod.podcasts.api.AuthSession
-import com.epod.podcasts.api.EpisodeSyncRequest
 import com.epod.podcasts.api.InMemoryAuthStore
-import com.epod.podcasts.api.PocketCastsApi
-import com.epod.podcasts.api.PodcastCacheInfoDto
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto
 import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.api.UpNextEpisodeDto
-import com.epod.podcasts.api.UpNextSyncRequest
 import com.epod.podcasts.api.UpNextSyncResponse
 import com.epod.podcasts.api.UpNextSyncResult
-import com.epod.podcasts.api.UserPodcastEpisodeDto
+import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.FakeNetworkMonitor
 import com.epod.podcasts.data.InMemoryAppPreferences
 import com.epod.podcasts.data.InMemoryPodcastLocalStore
@@ -26,13 +22,15 @@ import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
-import java.io.File
+import com.epod.podcasts.testutil.FakeEpisodeDownloadController
+import com.epod.podcasts.testutil.FakePocketCastsApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -62,67 +60,9 @@ class PodcastsViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private class FakeApi(
-        private val authStore: InMemoryAuthStore,
-    ) : PocketCastsApi {
-        var failLogin = false
-        var upNextEpisodes: List<UpNextEpisodeDto> = emptyList()
-        var showNotesResponse: ShowNotesResponse? = null
-
-        override suspend fun login(email: String, password: String): AuthSession {
-            if (failLogin) throw IllegalStateException("Invalid credentials")
-            val session = AuthSession("acc", "ref", email, "user-1")
-            authStore.saveSession(session)
-            return session
-        }
-
-        override suspend fun syncUpNext(request: UpNextSyncRequest): UpNextSyncResult {
-            return UpNextSyncResult.Success(
-                UpNextSyncResponse(
-                    serverModified = 1000L,
-                    episodes = upNextEpisodes,
-                ),
-            )
-        }
-
-        override suspend fun updateEpisodeProgress(request: EpisodeSyncRequest) = Unit
-
-        override suspend fun fetchUserPodcastEpisodes(podcastUuid: String): List<UserPodcastEpisodeDto> = emptyList()
-
-        override suspend fun fetchPodcastMetadata(podcastUuid: String, episodeUuid: String?): PodcastCacheInfoDto? = null
-
-        override suspend fun fetchPodcastShowNotes(podcastUuid: String): ShowNotesResponse? = showNotesResponse
-
-        override suspend fun fetchChaptersJson(chaptersUrl: String): List<PodcastIndexChapterDto> = emptyList()
-
-        override suspend fun fetchRawBytes(url: String): ByteArray = ByteArray(0)
-
-        override fun podcastArtworkUrl(podcastUuid: String, size: Int): String =
-            "https://static.pocketcasts.com/discover/images/webp/$size/$podcastUuid.webp"
-    }
-
-    private class FakeDownloads : EpisodeDownloadController {
-        private val _stats = MutableStateFlow(StorageStats(2, 4 * 1024 * 1024L))
-        override val storageStatsFlow: StateFlow<StorageStats> = _stats.asStateFlow()
-        val deletedUuids = mutableListOf<String>()
-
-        override suspend fun reconcileWithQueue(queue: List<QueuedEpisodeEntity>) = Unit
-
-        override suspend fun deleteEpisodeFiles(episodeUuid: String) {
-            deletedUuids.add(episodeUuid)
-        }
-
-        override suspend fun deleteAllDownloads() {
-            _stats.value = StorageStats(0, 0L)
-        }
-
-        override fun getLocalAudioFileIfReady(episodeUuid: String): File? = null
-
-        override fun refreshStorageStats(): StorageStats = _stats.value
-    }
-
     private class FakePlayerController(
         private val syncCoordinator: SyncCoordinator,
+        private val appPreferences: AppPreferences,
         initialState: PlaybackState = PlaybackState(),
     ) : PlayerController, PlaybackSyncBridge {
         private val _state = MutableStateFlow(initialState)
@@ -153,7 +93,9 @@ class PodcastsViewModelTest {
         }
 
         override fun setPlaybackSpeed(speed: Float) {
-            _state.update { it.copy(playbackSpeed = speed) }
+            val clamped = speed.coerceIn(0.5f, 3.0f)
+            appPreferences.setPlaybackSpeed(clamped)
+            _state.update { it.copy(playbackSpeed = clamped) }
         }
 
         override suspend fun readCurrentPositionMs(): Long = _state.value.positionMs
@@ -163,7 +105,9 @@ class PodcastsViewModelTest {
         }
 
         override suspend fun markCurrentPlayed(autoPlayNext: Boolean) {
-            val uuid = _state.value.episodeUuid ?: return
+            val uuid = _state.value.episodeUuid
+                ?: syncCoordinator.queueFlow.value.firstOrNull()?.uuid
+                ?: return
             syncCoordinator.markPlayedAndAdvance(uuid, autoPlayNext)
         }
 
@@ -191,10 +135,15 @@ class PodcastsViewModelTest {
         override suspend fun onRemotePositionUpdated(episodeUuid: String, positionMs: Long) = Unit
     }
 
-    private fun sampleEpisode(uuid: String, pos: Int, title: String = "Episode $pos") = QueuedEpisodeEntity(
+    private fun sampleEpisode(
+        uuid: String,
+        pos: Int,
+        title: String = "Episode $pos",
+        podcastUuid: String = "pod-1",
+    ) = QueuedEpisodeEntity(
         uuid = uuid,
         queuePosition = pos,
-        podcastUuid = "pod-1",
+        podcastUuid = podcastUuid,
         podcastTitle = "The Rest Is History",
         title = title,
         enclosureUrl = "https://cdn.example.com/$uuid.mp3",
@@ -202,23 +151,23 @@ class PodcastsViewModelTest {
         downloadStatus = DownloadStatus.DOWNLOADED,
     )
 
-    private fun createHarness(
+    private suspend fun createHarness(
         scope: TestScope,
         loggedIn: Boolean = true,
         initialQueue: List<QueuedEpisodeEntity> = emptyList(),
-    ): Triple<PodcastsViewModel, FakeApi, FakePlayerController> {
+        cachedArtworkLookup: (String) -> Bitmap? = { null },
+        artworkLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
+    ): Triple<PodcastsViewModel, FakePocketCastsApi, FakePlayerController> {
         val authStore = InMemoryAuthStore(
             if (loggedIn) AuthSession("acc", "ref", "reader@example.com", "user-1") else null,
         )
         val prefs = InMemoryAppPreferences()
         val localStore = InMemoryPodcastLocalStore()
-        kotlinx.coroutines.runBlocking {
-            if (initialQueue.isNotEmpty()) {
-                localStore.replaceQueue(initialQueue)
-            }
+        if (initialQueue.isNotEmpty()) {
+            localStore.replaceQueue(initialQueue)
         }
-        val api = FakeApi(authStore)
-        val downloads = FakeDownloads()
+        val api = FakePocketCastsApi(authStore)
+        val downloads = FakeEpisodeDownloadController(StorageStats(2, 4 * 1024 * 1024L))
         val network = FakeNetworkMonitor()
         val syncCoordinator = SyncCoordinator(
             api = api,
@@ -233,6 +182,7 @@ class PodcastsViewModelTest {
         val head = initialQueue.firstOrNull()
         val player = FakePlayerController(
             syncCoordinator = syncCoordinator,
+            appPreferences = prefs,
             initialState = if (head != null) {
                 PlaybackState(
                     episodeUuid = head.uuid,
@@ -254,6 +204,8 @@ class PodcastsViewModelTest {
             downloadController = downloads,
             chapterExtractor = chapters,
             playerController = player,
+            cachedArtworkLookup = cachedArtworkLookup,
+            artworkLoader = artworkLoader,
         )
         return Triple(vm, api, player)
     }
@@ -336,9 +288,12 @@ class PodcastsViewModelTest {
         assertFalse(vm.uiState.value.loginState.errorMessage.isNullOrBlank())
 
         // Sign in with non-empty Up Next routes directly to NowPlaying
-        api.upNextEpisodes = listOf(
+        val syncedEpisodes = listOf(
             UpNextEpisodeDto(uuid = "ep-99", title = "Synced Ep", url = "https://cdn/ep99.mp3", podcast = "pod-1"),
         )
+        api.onSyncUpNext = {
+            UpNextSyncResult.Success(UpNextSyncResponse(serverModified = 1000L, episodes = syncedEpisodes))
+        }
         vm.signIn("user@example.com", "secret")
         advanceUntilIdle()
         assertTrue(vm.uiState.value.isLoggedIn)
@@ -356,7 +311,9 @@ class PodcastsViewModelTest {
     fun `login with empty queue routes to QueueScreen`() = runTest(testDispatcher) {
         val (vm, api, _) = createHarness(this, loggedIn = false)
         advanceUntilIdle()
-        api.upNextEpisodes = emptyList()
+        api.onSyncUpNext = {
+            UpNextSyncResult.Success(UpNextSyncResponse(serverModified = 1000L, episodes = emptyList()))
+        }
 
         vm.signIn("user@example.com", "secret")
         advanceUntilIdle()
@@ -422,4 +379,18 @@ class PodcastsViewModelTest {
         assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
         assertEquals(720_000L, player.playbackStateFlow.value.positionMs)
     }
+
+    @Test
+    fun `nowPlayingEpisode strips transient downloadProgressPct while queue keeps live download progress`() =
+        runTest(testDispatcher) {
+            val downloadingHead = sampleEpisode("ep-1", 0).copy(
+                downloadStatus = DownloadStatus.DOWNLOADING,
+                downloadProgressPct = 50,
+            )
+            val (vm, _, _) = createHarness(this, initialQueue = listOf(downloadingHead))
+            advanceUntilIdle()
+
+            assertEquals(50, vm.uiState.value.queue.single().downloadProgressPct)
+            assertEquals(0, vm.uiState.value.nowPlayingEpisode?.downloadProgressPct)
+        }
 }

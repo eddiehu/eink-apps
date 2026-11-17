@@ -66,6 +66,7 @@ object BinaryMediaChapterParser {
         source: SeekableByteSource,
     ): List<ChapterEntity> {
         val header = source.readBytesAt(0L, 10)
+        if (header.size < 10) return emptyList()
         val majorVersion = header[3].toInt() and 0xFF
         if (majorVersion != 3 && majorVersion != 4) return emptyList()
 
@@ -77,16 +78,18 @@ object BinaryMediaChapterParser {
         var cursor = 10L
 
         // Skip optional ID3v2 extended header if flag bit 6 (0x40) is set
-        if ((flags and 0x40) != 0 && cursor + 4L <= tagEnd) {
+        if ((flags and 0x40) != 0 && tagEnd - cursor >= 4L) {
             val extSizeBytes = source.readBytesAt(cursor, 4)
-            val extSize = if (majorVersion == 4) {
-                decodeSynchsafeInt(extSizeBytes, 0)
+            if (extSizeBytes.size < 4) return emptyList()
+            val extTotal: Long = if (majorVersion == 4) {
+                decodeSynchsafeInt(extSizeBytes, 0).toLong()
             } else {
-                4 + readUint32Be(extSizeBytes, 0).toInt()
+                4L + readUint32Be(extSizeBytes, 0)
             }
-            if (extSize > 0) {
-                cursor += extSize.toLong()
+            if (extTotal < 4L || extTotal > (tagEnd - cursor)) {
+                return emptyList()
             }
+            cursor += extTotal
         }
 
         data class RawChap(
@@ -98,9 +101,9 @@ object BinaryMediaChapterParser {
 
         val rawChapters = mutableListOf<RawChap>()
 
-        while (cursor + 10L <= tagEnd) {
+        while (tagEnd - cursor >= 10L) {
             val frameHeader = source.readBytesAt(cursor, 10)
-            if (frameHeader[0] == 0.toByte()) {
+            if (frameHeader.size < 10 || frameHeader[0] == 0.toByte()) {
                 // Reached ID3 padding
                 break
             }
@@ -110,7 +113,8 @@ object BinaryMediaChapterParser {
             } else {
                 readUint32Be(frameHeader, 4)
             }
-            if (frameSize <= 0L || cursor + 10L + frameSize > tagEnd) {
+            val remainingTagBytes = tagEnd - cursor - 10L
+            if (frameSize <= 0L || frameSize > remainingTagBytes) {
                 break
             }
 
@@ -157,7 +161,7 @@ object BinaryMediaChapterParser {
                 break
             }
         }
-        if (nullPos < 0 || nullPos + 1 + 16 > payload.size) return null
+        if (nullPos < 0 || payload.size - nullPos < 17) return null
 
         val timesOffset = nullPos + 1
         val startTimeRaw = readUint32Be(payload, timesOffset)
@@ -169,7 +173,7 @@ object BinaryMediaChapterParser {
         var title = ""
         var url: String? = null
 
-        while (subCursor + 10 <= payload.size) {
+        while (payload.size - subCursor >= 10) {
             if (payload[subCursor] == 0.toByte()) break
             val subId = String(payload, subCursor, 4, StandardCharsets.ISO_8859_1)
             val subSize = if (majorVersion == 4) {
@@ -177,7 +181,8 @@ object BinaryMediaChapterParser {
             } else {
                 readUint32Be(payload, subCursor + 4)
             }
-            if (subSize <= 0L || subCursor + 10 + subSize.toInt() > payload.size) break
+            val remaining = payload.size - subCursor - 10
+            if (subSize <= 0L || subSize > remaining.toLong()) break
 
             val subStart = subCursor + 10
             val subLen = subSize.toInt()
@@ -258,7 +263,7 @@ object BinaryMediaChapterParser {
         episodeUuid: String,
         source: SeekableByteSource,
     ): List<ChapterEntity> {
-        val chplPayload = findMp4BoxPayload(source, 0L, source.length, targetType = "chpl")
+        val chplPayload = findMp4BoxPayload(source, 0L, source.length, targetType = "chpl", depth = 0)
             ?: return emptyList()
         return decodeChplBox(episodeUuid, chplPayload)
     }
@@ -268,26 +273,33 @@ object BinaryMediaChapterParser {
         rangeStart: Long,
         rangeEnd: Long,
         targetType: String,
+        depth: Int,
     ): ByteArray? {
+        if (depth >= MAX_MP4_BOX_DEPTH || rangeStart < 0L || rangeEnd <= rangeStart) {
+            return null
+        }
         var pos = rangeStart
-        while (pos + 8L <= rangeEnd) {
+        while (rangeEnd - pos >= 8L) {
             val header = source.readBytesAt(pos, 8)
+            if (header.size < 8) return null
             val size32 = readUint32Be(header, 0)
             val type = String(header, 4, 4, StandardCharsets.ISO_8859_1)
 
             var headerSize = 8L
+            val remainingRange = rangeEnd - pos
             val boxSize: Long = when (size32) {
-                0L -> rangeEnd - pos
+                0L -> remainingRange
                 1L -> {
-                    if (pos + 16L > rangeEnd) return null
+                    if (remainingRange < 16L) return null
                     headerSize = 16L
                     val ext = source.readBytesAt(pos + 8L, 8)
+                    if (ext.size < 8) return null
                     readInt64Be(ext, 0)
                 }
                 else -> size32
             }
 
-            if (boxSize < headerSize || pos + boxSize > rangeEnd) {
+            if (boxSize < headerSize || boxSize > remainingRange) {
                 return null
             }
 
@@ -303,7 +315,13 @@ object BinaryMediaChapterParser {
                 // `meta` is a FullBox (4-byte version/flags header before child boxes)
                 val childStart = if (type == "meta") payloadStart + 4L else payloadStart
                 if (childStart < payloadEnd) {
-                    val found = findMp4BoxPayload(source, childStart, payloadEnd, targetType)
+                    val found = findMp4BoxPayload(
+                        source = source,
+                        rangeStart = childStart,
+                        rangeEnd = payloadEnd,
+                        targetType = targetType,
+                        depth = depth + 1,
+                    )
                     if (found != null) return found
                 }
             }
@@ -314,22 +332,20 @@ object BinaryMediaChapterParser {
     }
 
     private fun decodeChplBox(episodeUuid: String, payload: ByteArray): List<ChapterEntity> {
-        // FullBox: version (1B) + flags (3B)
-        // In Nero/FFmpeg v1: reserved (4B) + chapterCount (1B, or 4B if byte 8 == 0 and payload has 4B count)
-        // In v0: reserved (1B) + chapterCount (4B big-endian, or 1B)
         if (payload.size < 9) return emptyList()
         val version = payload[0].toInt() and 0xFF
 
         var cursor: Int
         val count: Int
         if (version >= 1) {
-            if (payload.size < 9) return emptyList()
             // 1 (version) + 3 (flags) + 4 (reserved) + 1 (count) = 9 bytes
             count = payload[8].toInt() and 0xFF
             cursor = 9
         } else {
             // Version 0: 1 (version) + 3 (flags) + 1 (reserved) + 4 (uint32 count) = 9 bytes
-            count = readUint32Be(payload, 5).toInt()
+            val rawCount = readUint32Be(payload, 5)
+            if (rawCount <= 0L) return emptyList()
+            count = minOf(rawCount, MAX_CHAPTER_COUNT).toInt()
             cursor = 9
         }
 
@@ -339,12 +355,12 @@ object BinaryMediaChapterParser {
         val parsed = mutableListOf<RawMp4Chap>()
 
         for (i in 0 until count) {
-            if (cursor + 9 > payload.size) break
+            if (payload.size - cursor < 9) break
             val rawTimestamp = readInt64Be(payload, cursor)
             cursor += 8
             val titleLen = payload[cursor].toInt() and 0xFF
             cursor += 1
-            if (cursor + titleLen > payload.size) break
+            if (payload.size - cursor < titleLen) break
 
             val title = String(payload, cursor, titleLen, StandardCharsets.UTF_8).trim()
             cursor += titleLen
@@ -411,6 +427,7 @@ object BinaryMediaChapterParser {
         override val length: Long = raf.length()
 
         override fun readBytesAt(position: Long, count: Int): ByteArray {
+            if (position < 0L || count <= 0) return ByteArray(0)
             val safeCount = minOf(count.toLong(), (length - position).coerceAtLeast(0L)).toInt()
             val out = ByteArray(safeCount)
             if (safeCount > 0) {
@@ -427,8 +444,9 @@ object BinaryMediaChapterParser {
         override val length: Long = data.size.toLong()
 
         override fun readBytesAt(position: Long, count: Int): ByteArray {
-            val start = position.toInt().coerceIn(0, data.size)
-            val end = (start + count).coerceIn(start, data.size)
+            if (position < 0L || position >= data.size.toLong() || count <= 0) return ByteArray(0)
+            val start = position.toInt()
+            val end = minOf(start.toLong() + count.toLong(), data.size.toLong()).toInt()
             return data.copyOfRange(start, end)
         }
     }
@@ -436,4 +454,6 @@ object BinaryMediaChapterParser {
     private val MP4_TOP_LEVEL_TYPES = setOf("ftyp", "moov", "styp", "free", "skip", "mdat", "wide")
     private val MP4_CONTAINER_TYPES = setOf("moov", "udta", "meta", "trak", "mdia", "minf", "stbl")
     private const val MAX_SINGLE_FRAME_BYTES = 2L * 1024L * 1024L
+    internal const val MAX_MP4_BOX_DEPTH = 16
+    private const val MAX_CHAPTER_COUNT = 4096L
 }
