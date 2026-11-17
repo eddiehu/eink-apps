@@ -10,21 +10,31 @@ import org.junit.Test
 class EInkFormattersTest {
 
     @Test
-    fun `pagination math scales from 480x800 Mudita Kompakt to large tablets`() {
-        // 480x800 px at 240 dpi -> ~533 dp total height, ~377 dp queue body height
-        val kompaktRows = EInkFormatters.calculateQueueRowsPerPage(377f)
-        assertEquals(4, kompaktRows)
+    fun `pagination math scales from 480x800 Mudita Kompakt to large tablets and fontScale`() {
+        // 480x800 px at 240 dpi -> ~533 dp total height, ~377 dp queue body height (101 dp worst-case row)
+        val kompaktRows = EInkFormatters.calculateQueueRowsPerPage(377f, fontScale = 1f)
+        assertEquals(3, kompaktRows)
 
         // 480x800 px at 160 dpi -> ~800 dp total height, ~644 dp queue body height
-        val mdpiRows = EInkFormatters.calculateQueueRowsPerPage(644f)
-        assertEquals(7, mdpiRows)
+        val mdpiRows = EInkFormatters.calculateQueueRowsPerPage(644f, fontScale = 1f)
+        assertEquals(6, mdpiRows)
 
         // Larger 10-inch e-reader / tablet viewport (~950 dp body height)
-        val tabletRows = EInkFormatters.calculateQueueRowsPerPage(950f)
-        assertEquals(10, tabletRows)
+        val tabletRows = EInkFormatters.calculateQueueRowsPerPage(950f, fontScale = 1f)
+        assertEquals(9, tabletRows)
 
-        // Minimum floor of 3 rows even on constrained windows
-        assertEquals(3, EInkFormatters.calculateQueueRowsPerPage(120f))
+        // Large system fontScale (1.3x -> 27 + 74 * 1.3 = 123.2 dp/row) shrinks rows per page to prevent clipping
+        assertEquals(3, EInkFormatters.calculateQueueRowsPerPage(377f, fontScale = 1.3f))
+        assertEquals(5, EInkFormatters.calculateQueueRowsPerPage(644f, fontScale = 1.3f))
+
+        // Minimum floor of 1 row even on constrained windows
+        assertEquals(1, EInkFormatters.calculateQueueRowsPerPage(120f, fontScale = 1f))
+        assertEquals(1, EInkFormatters.calculateQueueRowsPerPage(120f, fontScale = 1.3f))
+
+        // Chapters per page at 1.0x (61 dp/row) vs 1.3x (73 dp/row)
+        assertEquals(6, EInkFormatters.calculateChaptersPerPage(377f, fontScale = 1f))
+        assertEquals(5, EInkFormatters.calculateChaptersPerPage(377f, fontScale = 1.3f))
+        assertEquals(1, EInkFormatters.calculateChaptersPerPage(70f, fontScale = 1.3f))
 
         // Page slicing and total page counts
         val items = (1..10).toList()
@@ -34,6 +44,36 @@ class EInkFormattersTest {
         assertEquals(listOf(9, 10), EInkFormatters.slicePage(items, pageIndex = 2, perPage = 4))
         // Out-of-bounds page clamps safely
         assertEquals(listOf(9, 10), EInkFormatters.slicePage(items, pageIndex = 99, perPage = 4))
+    }
+
+    @Test
+    fun `pager height reservation prevents bottom clipping when items exceed single page`() {
+        // 410 dp fits 4 worst-case queue rows (4 * 101 = 404 dp) without a pager bar
+        val singlePage = EInkFormatters.computePagedCounts(
+            totalItems = 4,
+            availableHeightDp = 410f,
+        ) { h -> EInkFormatters.calculateQueueRowsPerPage(h, fontScale = 1f) }
+        assertEquals(4 to 1, singlePage)
+
+        // Adding a 5th item activates the 57 dp pager bar (410 - 57 = 353 dp -> 3 rows/page, 2 pages)
+        val multiPage = EInkFormatters.computePagedCounts(
+            totalItems = 5,
+            availableHeightDp = 410f,
+        ) { h -> EInkFormatters.calculateQueueRowsPerPage(h, fontScale = 1f) }
+        assertEquals(3 to 2, multiPage)
+
+        // Chapters: 377 dp fits 6 chapters (6 * 61 = 366 dp); adding 7th reserves 57 dp -> 320 dp -> 5 chapters/page
+        val singleChapterPage = EInkFormatters.computePagedCounts(
+            totalItems = 6,
+            availableHeightDp = 377f,
+        ) { h -> EInkFormatters.calculateChaptersPerPage(h, fontScale = 1f) }
+        assertEquals(6 to 1, singleChapterPage)
+
+        val multiChapterPage = EInkFormatters.computePagedCounts(
+            totalItems = 7,
+            availableHeightDp = 377f,
+        ) { h -> EInkFormatters.calculateChaptersPerPage(h, fontScale = 1f) }
+        assertEquals(5 to 2, multiChapterPage)
     }
 
     @Test

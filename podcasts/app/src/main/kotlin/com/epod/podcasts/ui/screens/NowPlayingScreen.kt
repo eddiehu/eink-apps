@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -148,6 +149,7 @@ fun NowPlayingScreen(
         ?: ((nowPlayingEpisode?.durationSec ?: 0L) * 1000L)
     val positionMs = playbackState.positionMs.coerceAtLeast(0L)
     val hasEpisode = (playbackState.episodeUuid ?: nowPlayingEpisode?.uuid) != null
+    val imageBitmap = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
 
     Column(
         modifier = modifier
@@ -158,7 +160,7 @@ fun NowPlayingScreen(
             leftContent = {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 40.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .eInkClickable(onClick = onOpenQueue)
                         .padding(end = 12.dp),
                     contentAlignment = Alignment.CenterStart,
@@ -173,7 +175,7 @@ fun NowPlayingScreen(
             rightContent = {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 40.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .eInkClickable(onClick = onSyncNow)
                         .padding(start = 12.dp),
                     contentAlignment = Alignment.CenterEnd,
@@ -192,7 +194,7 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Flexible 1:1 artwork slot that expands cleanly on large screens and never overflows 480×800
@@ -215,10 +217,10 @@ fun NowPlayingScreen(
                         .border(width = 2.dp, color = colors.ink),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (artworkBitmap != null) {
+                    if (imageBitmap != null) {
                         // Monochrome Carta 1300 bitmap is NEVER color-inverted in Night Mode
                         Image(
-                            bitmap = artworkBitmap.asImageBitmap(),
+                            bitmap = imageBitmap,
                             contentDescription = podcastTitle,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
@@ -278,7 +280,7 @@ fun NowPlayingScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             EInkSeekBar(
                 positionMs = positionMs,
@@ -310,7 +312,7 @@ fun NowPlayingScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -363,15 +365,20 @@ private fun PlayPauseTransportButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    val fill = if (enabled) colors.ink else colors.ink.copy(alpha = 0.45f)
-    val glyphColor = colors.background
+    val fill = if (enabled) colors.ink else colors.background
+    val glyphColor = if (enabled) colors.background else colors.ink
+    val borderWidth = if (enabled) 2.dp else 1.dp
 
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 54.dp)
             .background(fill)
-            .border(width = 2.dp, color = fill)
-            .eInkClickable(enabled = enabled, onClick = onClick),
+            .border(width = borderWidth, color = colors.ink)
+            .eInkClickable(
+                enabled = enabled,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         PlayPauseGlyph(
@@ -431,14 +438,15 @@ private fun NowPlayingBottomBar(
     onCancelMarkPlayed: () -> Unit,
 ) {
     val colors = EInkTheme.colors
+    val spacing = if (mode == NowPlayingBottomBarMode.SpeedStrip) 6.dp else 8.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 60.dp)
             .background(colors.background)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
     ) {
         when (mode) {
             NowPlayingBottomBarMode.Default -> {
@@ -446,7 +454,7 @@ private fun NowPlayingBottomBar(
                     text = EInkFormatters.formatPlaybackSpeed(playbackSpeed),
                     onClick = onSpeedButtonClicked,
                     enabled = hasEpisode,
-                    minHeight = 46.dp,
+                    minHeight = 48.dp,
                     borderWidth = 1.5.dp,
                     modifier = Modifier.weight(1f),
                 )
@@ -454,7 +462,7 @@ private fun NowPlayingBottomBar(
                     text = "Notes",
                     onClick = onNotesClicked,
                     enabled = hasEpisode,
-                    minHeight = 46.dp,
+                    minHeight = 48.dp,
                     borderWidth = 1.5.dp,
                     modifier = Modifier.weight(1f),
                 )
@@ -462,7 +470,7 @@ private fun NowPlayingBottomBar(
                     text = "✓ Played",
                     onClick = onMarkPlayedClicked,
                     enabled = hasEpisode,
-                    minHeight = 46.dp,
+                    minHeight = 48.dp,
                     borderWidth = 1.5.dp,
                     modifier = Modifier.weight(1f),
                 )
@@ -475,8 +483,9 @@ private fun NowPlayingBottomBar(
                         text = EInkFormatters.formatPlaybackSpeed(preset),
                         onClick = { onSpeedSelected(preset) },
                         filled = isSelected,
-                        minHeight = 46.dp,
+                        minHeight = 48.dp,
                         borderWidth = 1.5.dp,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -487,20 +496,21 @@ private fun NowPlayingBottomBar(
                     text = "Mark Played?",
                     style = EInkTypography.button.copy(color = colors.ink),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 EInkButton(
                     text = "Yes",
                     onClick = onConfirmMarkPlayed,
                     filled = true,
-                    minHeight = 46.dp,
+                    minHeight = 48.dp,
                     modifier = Modifier.defaultMinSize(minWidth = 68.dp),
                 )
                 EInkButton(
                     text = "No",
                     onClick = onCancelMarkPlayed,
                     filled = false,
-                    minHeight = 46.dp,
+                    minHeight = 48.dp,
                     modifier = Modifier.defaultMinSize(minWidth = 68.dp),
                 )
             }

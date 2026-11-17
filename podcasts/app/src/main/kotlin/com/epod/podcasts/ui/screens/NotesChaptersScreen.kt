@@ -4,18 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,10 +42,9 @@ import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.NotesTab
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
-import com.epod.podcasts.ui.components.EInkPagerBar
+import com.epod.podcasts.ui.components.EInkPagedContainer
 import com.epod.podcasts.ui.components.EInkSegmentedToggle
 import com.epod.podcasts.ui.components.EInkTopBar
-import com.epod.podcasts.ui.components.InstantPageFlipContainer
 import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
@@ -77,7 +72,7 @@ fun NotesChaptersScreen(
             leftContent = {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 40.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .eInkClickable(onClick = onBackToPlayer)
                         .padding(end = 8.dp),
                     contentAlignment = Alignment.CenterStart,
@@ -96,7 +91,7 @@ fun NotesChaptersScreen(
                     onSelect = { idx ->
                         selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
                     },
-                    minHeight = 36.dp,
+                    minHeight = 48.dp,
                     modifier = Modifier.defaultMinSize(minWidth = 210.dp),
                 )
             },
@@ -164,23 +159,17 @@ private fun NotesTabContent(
 
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val headingStyle = EInkTypography.heading.copy(color = colors.ink)
+    val bodyStyle = EInkTypography.body.copy(color = colors.ink)
 
-    Column(modifier = modifier) {
-        var totalPagesCount = 1
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        ) {
-            val widthPx = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
-            val heightPx = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
+    EInkPagedContainer(
+        currentPage = currentPage,
+        onPageChange = onPageChange,
+        paginate = { availableWidth, availableHeight ->
+            val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
+            val heightPx = with(density) { (availableHeight - 20.dp).coerceAtLeast(1.dp).roundToPx() }
             val blockSpacingPx = with(density) { 10.dp.roundToPx() }
-
-            val headingStyle = EInkTypography.heading.copy(color = colors.ink)
-            val bodyStyle = EInkTypography.body.copy(color = colors.ink)
-
-            val pages = remember(blocks, widthPx, heightPx, colors.ink) {
+            remember(blocks, widthPx, heightPx, colors.ink) {
                 paginateShowNotesBlocks(
                     blocks = blocks,
                     textMeasurer = textMeasurer,
@@ -191,45 +180,22 @@ private fun NotesTabContent(
                     bodyStyle = bodyStyle,
                 )
             }
-            totalPagesCount = pages.size.coerceAtLeast(1)
-
-            LaunchedEffect(totalPagesCount) {
-                if (currentPage >= totalPagesCount) {
-                    onPageChange((totalPagesCount - 1).coerceAtLeast(0))
-                }
+        },
+        modifier = modifier,
+    ) { pageBlocks, _, _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            pageBlocks.forEach { block ->
+                ShowNotesBlockText(
+                    block = block,
+                    style = if (block.isHeading) headingStyle else bodyStyle,
+                    onTimestampClick = onTimestampClick,
+                )
             }
-
-            val safePage = currentPage.coerceIn(0, (totalPagesCount - 1).coerceAtLeast(0))
-            val pageBlocks = pages.getOrElse(safePage) { emptyList() }
-
-            InstantPageFlipContainer(
-                onNextPage = { if (safePage < totalPagesCount - 1) onPageChange(safePage + 1) },
-                onPrevPage = { if (safePage > 0) onPageChange(safePage - 1) },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    pageBlocks.forEach { block ->
-                        ShowNotesBlockText(
-                            block = block,
-                            style = if (block.isHeading) headingStyle else bodyStyle,
-                            onTimestampClick = onTimestampClick,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (totalPagesCount > 1) {
-            EInkDivider(thickness = 1.dp)
-            EInkPagerBar(
-                currentPage = currentPage,
-                totalPages = totalPagesCount,
-                onPrev = { if (currentPage > 0) onPageChange(currentPage - 1) },
-                onNext = { if (currentPage < totalPagesCount - 1) onPageChange(currentPage + 1) },
-            )
         }
     }
 }
@@ -307,55 +273,31 @@ private fun ChaptersTabContent(
     }
 
     val activeIdx = ChapterExtractor.activeChapterIndexAt(chapters, positionMs)
+    val fontScale = LocalDensity.current.fontScale
 
-    Column(modifier = modifier) {
-        var totalPagesCount = 1
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            val perPage = EInkFormatters.calculateChaptersPerPage(maxHeight.value)
-            val totalPages = EInkFormatters.pageCount<ChapterEntity>(chapters.size, perPage)
-            totalPagesCount = totalPages
-
-            LaunchedEffect(totalPages) {
-                if (currentPage >= totalPages) {
-                    onPageChange((totalPages - 1).coerceAtLeast(0))
-                }
-            }
-
-            val safePage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-            val pageItems = EInkFormatters.slicePage(chapters, safePage, perPage)
-
-            InstantPageFlipContainer(
-                onNextPage = { if (safePage < totalPages - 1) onPageChange(safePage + 1) },
-                onPrevPage = { if (safePage > 0) onPageChange(safePage - 1) },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    pageItems.forEachIndexed { localIdx, chapter ->
-                        val globalIdx = safePage * perPage + localIdx
-                        val isActive = globalIdx == activeIdx
-                        ChapterRow(
-                            chapter = chapter,
-                            isActive = isActive,
-                            onClick = { onChapterClick(chapter.startTimeMs) },
-                        )
-                        EInkDivider(thickness = 1.dp)
-                    }
-                }
-            }
-        }
-
-        if (totalPagesCount > 1) {
-            EInkDivider(thickness = 1.dp)
-            EInkPagerBar(
-                currentPage = currentPage,
-                totalPages = totalPagesCount,
-                onPrev = { if (currentPage > 0) onPageChange(currentPage - 1) },
-                onNext = { if (currentPage < totalPagesCount - 1) onPageChange(currentPage + 1) },
+    EInkPagedContainer(
+        currentPage = currentPage,
+        onPageChange = onPageChange,
+        paginate = { _, availableHeight ->
+            val perPage = EInkFormatters.calculateChaptersPerPage(
+                availableHeightDp = availableHeight.value,
+                fontScale = fontScale,
             )
+            chapters.withIndex().toList().chunked(perPage)
+        },
+        modifier = modifier,
+    ) { pageItems, _, _ ->
+        Column(modifier = Modifier.fillMaxSize()) {
+            pageItems.forEach { indexedChapter ->
+                val isActive = indexedChapter.index == activeIdx
+                val chapter = indexedChapter.value
+                ChapterRow(
+                    chapter = chapter,
+                    isActive = isActive,
+                    onClick = { onChapterClick(chapter.startTimeMs) },
+                )
+                EInkDivider(thickness = 1.dp)
+            }
         }
     }
 }

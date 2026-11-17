@@ -10,14 +10,19 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +33,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -41,13 +53,21 @@ import com.epod.podcasts.ui.theme.EInkTypography
 @Composable
 fun Modifier.eInkClickable(
     enabled: Boolean = true,
+    role: Role? = Role.Button,
+    contentDescription: String? = null,
     onClick: () -> Unit,
 ): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
-    return this.clickable(
+    val semanticModifier = if (contentDescription != null) {
+        this.semantics { this.contentDescription = contentDescription }
+    } else {
+        this
+    }
+    return semanticModifier.clickable(
         interactionSource = interactionSource,
         indication = null,
         enabled = enabled,
+        role = role,
         onClick = onClick,
     )
 }
@@ -75,6 +95,8 @@ fun EInkButton(
     enabled: Boolean = true,
     minHeight: Dp = 48.dp,
     borderWidth: Dp = 2.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+    contentDescription: String? = null,
     textStyle: TextStyle = EInkTypography.button,
 ) {
     val colors = EInkTheme.colors
@@ -84,19 +106,23 @@ fun EInkButton(
         else -> colors.background
     }
     val fgColor = when {
-        !enabled -> colors.ink.copy(alpha = 0.45f)
+        !enabled -> colors.ink
         filled -> colors.background
         else -> colors.ink
     }
-    val borderColor = if (enabled) colors.ink else colors.ink.copy(alpha = 0.45f)
+    val effectiveBorderWidth = if (enabled) borderWidth else 1.dp
 
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
             .background(bgColor)
-            .border(width = borderWidth, color = borderColor)
-            .eInkClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .border(width = effectiveBorderWidth, color = colors.ink)
+            .eInkClickable(
+                enabled = enabled,
+                contentDescription = contentDescription,
+                onClick = onClick,
+            )
+            .padding(contentPadding),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(
@@ -120,7 +146,7 @@ fun EInkTopBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .background(colors.background)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -143,27 +169,28 @@ fun EInkSegmentedToggle(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    minHeight: Dp = 44.dp,
+    minHeight: Dp = 48.dp,
 ) {
     val colors = EInkTheme.colors
     Row(
         modifier = modifier.border(width = 2.dp, color = colors.ink),
     ) {
         options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
+            val isSelected = index == selectedIndex
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = minHeight)
-                    .background(if (selected) colors.ink else colors.background)
-                    .eInkClickable { onSelect(index) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .background(if (isSelected) colors.ink else colors.background)
+                    .semantics { selected = isSelected }
+                    .eInkClickable(role = Role.Tab) { onSelect(index) }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 BasicText(
                     text = label,
                     style = EInkTypography.button.copy(
-                        color = if (selected) colors.background else colors.ink,
+                        color = if (isSelected) colors.background else colors.ink,
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -187,8 +214,9 @@ fun EInkPagerBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
             .background(colors.background)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -196,7 +224,7 @@ fun EInkPagerBar(
             text = "◀ Prev",
             onClick = onPrev,
             enabled = safePage > 0,
-            minHeight = 44.dp,
+            minHeight = 48.dp,
             borderWidth = 1.5.dp,
         )
         BasicText(
@@ -208,7 +236,7 @@ fun EInkPagerBar(
             text = "Next ▶",
             onClick = onNext,
             enabled = safePage < safeTotal - 1,
-            minHeight = 44.dp,
+            minHeight = 48.dp,
             borderWidth = 1.5.dp,
         )
     }
@@ -216,7 +244,7 @@ fun EInkPagerBar(
 
 /**
  * High-contrast E-Ink seek bar supporting both tap-to-seek and horizontal drag-to-seek.
- * Draws a 6dp outlined/filled bar and a 16dp solid thumb with zero animation.
+ * Draws a 6dp outlined/filled bar and a 16dp solid thumb inside a 48dp touch target.
  */
 @Composable
 fun EInkSeekBar(
@@ -239,7 +267,20 @@ fun EInkSeekBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Playback position"
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = if (durationMs > 0L) positionMs.coerceIn(0L, durationMs).toFloat() else 0f,
+                    range = 0f..(durationMs.coerceAtLeast(1L).toFloat()),
+                )
+                if (enabled && durationMs > 0L) {
+                    setProgress { targetValue ->
+                        onSeekTo(targetValue.toLong().coerceIn(0L, durationMs))
+                        true
+                    }
+                }
+            }
             .pointerInput(durationMs, enabled) {
                 if (!enabled || durationMs <= 0L) return@pointerInput
                 detectTapGestures { offset ->
@@ -329,13 +370,14 @@ fun EInkSeekBar(
  */
 @Composable
 fun InstantPageFlipContainer(
-    onNextPage: () -> Unit,
-    onPrevPage: () -> Unit,
+    currentPage: Int,
+    totalPages: Int,
+    onPageChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
-        modifier = modifier.pointerInput(onNextPage, onPrevPage) {
+        modifier = modifier.pointerInput(currentPage, totalPages, onPageChange) {
             var totalDragX = 0f
             val thresholdPx = 64.dp.toPx()
             detectHorizontalDragGestures(
@@ -344,10 +386,10 @@ fun InstantPageFlipContainer(
                     totalDragX += dragAmount
                 },
                 onDragEnd = {
-                    if (totalDragX <= -thresholdPx) {
-                        onNextPage()
-                    } else if (totalDragX >= thresholdPx) {
-                        onPrevPage()
+                    if (totalDragX <= -thresholdPx && currentPage < totalPages - 1) {
+                        onPageChange(currentPage + 1)
+                    } else if (totalDragX >= thresholdPx && currentPage > 0) {
+                        onPageChange(currentPage - 1)
                     }
                     totalDragX = 0f
                 },
@@ -356,4 +398,66 @@ fun InstantPageFlipContainer(
         },
         content = content,
     )
+}
+
+/**
+ * Shared two-pass E-Ink pagination container with `BoxWithConstraints` as its outer root.
+ * Checks whether content fits on 1 page in full `maxHeight`; if multiple pages are needed,
+ * recomputes page slicing with `57.dp` reserved for `1.dp` `EInkDivider` + `56.dp` `EInkPagerBar`
+ * so page items never clip at the bottom.
+ */
+@Composable
+fun <P> EInkPagedContainer(
+    currentPage: Int,
+    onPageChange: (Int) -> Unit,
+    paginate: @Composable (availableWidth: Dp, availableHeight: Dp) -> List<P>,
+    modifier: Modifier = Modifier,
+    pagerReserveHeight: Dp = EInkFormatters.PAGER_BAR_RESERVE_DP.dp,
+    pageContent: @Composable (page: P, pageIndex: Int, totalPages: Int) -> Unit,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val fullPages = paginate(maxWidth, maxHeight)
+        val pages = if (fullPages.size > 1) {
+            val availableContentHeight = (maxHeight - pagerReserveHeight).coerceAtLeast(80.dp)
+            paginate(maxWidth, availableContentHeight)
+        } else {
+            fullPages
+        }
+        val totalPages = pages.size.coerceAtLeast(1)
+
+        LaunchedEffect(currentPage, totalPages) {
+            val clamped = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+            if (clamped != currentPage) {
+                onPageChange(clamped)
+            }
+        }
+
+        val clampedPage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            InstantPageFlipContainer(
+                currentPage = clampedPage,
+                totalPages = totalPages,
+                onPageChange = onPageChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                val pageData = pages.getOrNull(clampedPage)
+                if (pageData != null) {
+                    pageContent(pageData, clampedPage, totalPages)
+                }
+            }
+
+            if (totalPages > 1) {
+                EInkDivider(thickness = 1.dp)
+                EInkPagerBar(
+                    currentPage = clampedPage,
+                    totalPages = totalPages,
+                    onPrev = { if (clampedPage > 0) onPageChange(clampedPage - 1) },
+                    onNext = { if (clampedPage < totalPages - 1) onPageChange(clampedPage + 1) },
+                )
+            }
+        }
+    }
 }

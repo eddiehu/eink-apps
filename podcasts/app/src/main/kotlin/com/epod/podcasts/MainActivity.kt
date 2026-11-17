@@ -11,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -20,6 +19,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.podcasts.ui.AppRoute
@@ -74,8 +74,8 @@ private fun PodcastsAppShell(
     viewModel: PodcastsViewModel,
     onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int) -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
-    val artworkBitmap by viewModel.artworkBitmapFlow.collectAsState()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val artworkBitmap by viewModel.artworkBitmapFlow.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     // Trigger immediate sync on foreground start
@@ -95,7 +95,7 @@ private fun PodcastsAppShell(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 delay(FOREGROUND_SYNC_POLL_MS)
-                viewModel.syncNow()
+                viewModel.onBackgroundPollSync()
             }
         }
     }
@@ -153,7 +153,8 @@ private fun PodcastsAppShell(
                 AppRoute.Queue -> {
                     QueueScreen(
                         queue = state.queue,
-                        playbackState = state.playbackState,
+                        nowPlayingTitle = state.playbackState.episodeTitle,
+                        isPlaying = state.playbackState.isPlaying,
                         syncStatus = state.syncStatus,
                         onSyncNow = viewModel::syncNow,
                         onOpenSettings = viewModel::openSettings,

@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -19,25 +18,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncStatus
-import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
-import com.epod.podcasts.ui.components.EInkPagerBar
+import com.epod.podcasts.ui.components.EInkPagedContainer
 import com.epod.podcasts.ui.components.EInkTopBar
-import com.epod.podcasts.ui.components.InstantPageFlipContainer
 import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
@@ -45,7 +42,8 @@ import com.epod.podcasts.ui.theme.EInkTypography
 @Composable
 fun QueueScreen(
     queue: List<QueuedEpisodeEntity>,
-    playbackState: PlaybackState,
+    nowPlayingTitle: String,
+    isPlaying: Boolean,
     syncStatus: SyncStatus,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -55,6 +53,7 @@ fun QueueScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val fontScale = LocalDensity.current.fontScale
     var currentPage by remember { mutableIntStateOf(0) }
 
     Column(
@@ -75,16 +74,18 @@ fun QueueScreen(
                 EInkButton(
                     text = syncIcon,
                     onClick = onSyncNow,
-                    minHeight = 40.dp,
+                    minHeight = 48.dp,
                     borderWidth = 1.5.dp,
-                    modifier = Modifier.defaultMinSize(minWidth = 44.dp),
+                    contentDescription = "Sync queue",
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp),
                 )
                 EInkButton(
                     text = "⚙",
                     onClick = onOpenSettings,
-                    minHeight = 40.dp,
+                    minHeight = 48.dp,
                     borderWidth = 1.5.dp,
-                    modifier = Modifier.defaultMinSize(minWidth = 44.dp),
+                    contentDescription = "Settings",
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp),
                 )
             },
         )
@@ -116,61 +117,36 @@ fun QueueScreen(
                 }
             }
         } else {
-            var computedTotalPages = 1
-            BoxWithConstraints(
+            EInkPagedContainer(
+                currentPage = currentPage,
+                onPageChange = { currentPage = it },
+                paginate = { _, availableHeight ->
+                    val rowsPerPage = EInkFormatters.calculateQueueRowsPerPage(
+                        availableHeightDp = availableHeight.value,
+                        fontScale = fontScale,
+                    )
+                    queue.chunked(rowsPerPage)
+                },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-            ) {
-                val rowsPerPage = EInkFormatters.calculateQueueRowsPerPage(maxHeight.value)
-                val totalPages = EInkFormatters.pageCount<QueuedEpisodeEntity>(queue.size, rowsPerPage)
-                computedTotalPages = totalPages
-
-                LaunchedEffect(totalPages) {
-                    if (currentPage >= totalPages) {
-                        currentPage = (totalPages - 1).coerceAtLeast(0)
+            ) { pageItems, _, _ ->
+                Column(modifier = Modifier.fillMaxSize()) {
+                    pageItems.forEach { episode ->
+                        QueueEpisodeRow(
+                            episode = episode,
+                            onClick = { onEpisodeClicked(episode) },
+                        )
+                        EInkDivider(thickness = 1.dp)
                     }
                 }
-
-                val safePage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-                val pageItems = EInkFormatters.slicePage(queue, safePage, rowsPerPage)
-
-                InstantPageFlipContainer(
-                    onNextPage = {
-                        if (safePage < totalPages - 1) currentPage = safePage + 1
-                    },
-                    onPrevPage = {
-                        if (safePage > 0) currentPage = safePage - 1
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        pageItems.forEach { episode ->
-                            QueueEpisodeRow(
-                                episode = episode,
-                                onClick = { onEpisodeClicked(episode) },
-                            )
-                            EInkDivider(thickness = 1.dp)
-                        }
-                    }
-                }
-            }
-
-            if (computedTotalPages > 1) {
-                EInkDivider(thickness = 1.dp)
-                EInkPagerBar(
-                    currentPage = currentPage,
-                    totalPages = computedTotalPages,
-                    onPrev = { if (currentPage > 0) currentPage-- },
-                    onNext = { if (currentPage < computedTotalPages - 1) currentPage++ },
-                )
             }
 
             val nowPlaying = queue.first()
             EInkDivider(thickness = 2.dp)
             PinnedNowPlayingBar(
-                episodeTitle = playbackState.episodeTitle.ifBlank { nowPlaying.title },
-                isPlaying = playbackState.isPlaying,
+                episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
+                isPlaying = isPlaying,
                 onOpenNowPlaying = onOpenNowPlaying,
                 onTogglePlayPause = onTogglePlayPause,
             )
@@ -247,7 +223,7 @@ private fun PinnedNowPlayingBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
+            .defaultMinSize(minHeight = 60.dp)
             .background(colors.background)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -256,7 +232,7 @@ private fun PinnedNowPlayingBar(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .defaultMinSize(minHeight = 44.dp)
+                .defaultMinSize(minHeight = 48.dp)
                 .eInkClickable(onClick = onOpenNowPlaying),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -270,10 +246,13 @@ private fun PinnedNowPlayingBar(
 
         Box(
             modifier = Modifier
-                .size(width = 52.dp, height = 42.dp)
+                .size(width = 52.dp, height = 48.dp)
                 .background(colors.ink)
                 .border(width = 2.dp, color = colors.ink)
-                .eInkClickable(onClick = onTogglePlayPause),
+                .eInkClickable(
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    onClick = onTogglePlayPause,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             PlayPauseGlyph(

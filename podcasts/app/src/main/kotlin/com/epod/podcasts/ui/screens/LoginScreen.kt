@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,10 +25,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.epod.podcasts.ui.LoginUiState
@@ -51,6 +61,7 @@ fun LoginScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -77,7 +88,6 @@ fun LoginScreen(
                 email = it
                 onInputChanged()
             },
-            placeholder = "name@example.com",
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Email,
                 imeAction = ImeAction.Next,
@@ -102,7 +112,6 @@ fun LoginScreen(
                     password = it
                     onInputChanged()
                 },
-                placeholder = "Password",
                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -162,13 +171,24 @@ fun LoginScreen(
 private fun EInkTextField(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
     modifier: Modifier = Modifier,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val colors = EInkTheme.colors
+    var textFieldValue by remember {
+        mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
+    }
+    if (textFieldValue.text != value) {
+        textFieldValue = textFieldValue.copy(
+            text = value,
+            selection = TextRange(value.length),
+        )
+    }
+    var isFocused by remember { mutableStateOf(false) }
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -178,23 +198,49 @@ private fun EInkTextField(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (value.isEmpty()) {
-            BasicText(
-                text = placeholder,
-                style = EInkTypography.body.copy(color = colors.ink.copy(alpha = 0.45f)),
-                maxLines = 1,
-            )
-        }
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            value = textFieldValue,
+            onValueChange = { updated ->
+                textFieldValue = updated
+                if (updated.text != value) {
+                    onValueChange(updated.text)
+                }
+            },
             singleLine = true,
             textStyle = EInkTypography.body.copy(color = colors.ink),
-            cursorBrush = SolidColor(colors.ink),
+            // Color.Unspecified suppresses Compose Foundation's 2 Hz cursor blink coroutine on E-Ink
+            cursorBrush = SolidColor(Color.Unspecified),
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
-            modifier = Modifier.fillMaxWidth(),
+            onTextLayout = { textLayoutResult = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { isFocused = it.isFocused }
+                .drawWithContent {
+                    drawContent()
+                    if (isFocused) {
+                        val layout = textLayoutResult
+                        val cursorWidthPx = 2.dp.toPx()
+                        if (layout != null) {
+                            val transformedLen = layout.layoutInput.text.length
+                            val offset = textFieldValue.selection.start.coerceIn(0, transformedLen)
+                            val rect = layout.getCursorRect(offset)
+                            val x = rect.left.coerceIn(0f, (size.width - cursorWidthPx).coerceAtLeast(0f))
+                            drawRect(
+                                color = colors.ink,
+                                topLeft = Offset(x, rect.top),
+                                size = Size(cursorWidthPx, (rect.bottom - rect.top).coerceAtLeast(1f)),
+                            )
+                        } else {
+                            drawRect(
+                                color = colors.ink,
+                                topLeft = Offset(0f, 0f),
+                                size = Size(cursorWidthPx, size.height),
+                            )
+                        }
+                    }
+                },
         )
     }
 }

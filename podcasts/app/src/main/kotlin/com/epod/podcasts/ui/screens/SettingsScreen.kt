@@ -84,7 +84,7 @@ fun SettingsScreen(
             leftContent = {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 40.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .eInkClickable(onClick = onBack)
                         .padding(end = 12.dp),
                     contentAlignment = Alignment.CenterStart,

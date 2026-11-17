@@ -78,19 +78,48 @@ object EInkFormatters {
         return String.format(Locale.US, "%d %s downloaded · %.1f MB", episodeCount, noun, totalMegabytes)
     }
 
+    const val PAGER_BAR_RESERVE_DP = 57f
+
     /**
-     * Computes dynamic queue rows per page from measured viewport height in dp.
-     * Baseline 480×800 px (~533 dp at 240 dpi -> ~377 dp list height) fits 4 roomy rows;
-     * larger screens scale smoothly up to 10+ rows.
+     * Computes dynamic queue rows per page from measured viewport height in dp and system fontScale.
+     * Worst-case 2-line QueueEpisodeRow + 1.dp divider is 27.dp fixed + 74.sp text.
      */
-    fun calculateQueueRowsPerPage(availableHeightDp: Float): Int {
-        if (availableHeightDp <= 0f) return 4
-        return maxOf(3, (availableHeightDp / 88f).toInt())
+    fun calculateQueueRowsPerPage(availableHeightDp: Float, fontScale: Float = 1f): Int {
+        if (availableHeightDp <= 0f) return 3
+        val scale = fontScale.coerceAtLeast(1f)
+        val rowHeightDp = 27f + 74f * scale
+        return (availableHeightDp / rowHeightDp).toInt().coerceAtLeast(1)
     }
 
-    fun calculateChaptersPerPage(availableHeightDp: Float): Int {
-        if (availableHeightDp <= 0f) return 5
-        return maxOf(4, (availableHeightDp / 60f).toInt())
+    /**
+     * Computes dynamic chapters per page from measured viewport height in dp and system fontScale.
+     * Worst-case 2-line ChapterRow + 1.dp divider is max(57.dp, 21.dp + 40.sp).
+     */
+    fun calculateChaptersPerPage(availableHeightDp: Float, fontScale: Float = 1f): Int {
+        if (availableHeightDp <= 0f) return 4
+        val scale = fontScale.coerceAtLeast(1f)
+        val rowHeightDp = maxOf(57f, 21f + 40f * scale)
+        return (availableHeightDp / rowHeightDp).toInt().coerceAtLeast(1)
+    }
+
+    /**
+     * Two-pass pager sizing for fixed-row lists: checks if items fit in full height without a pager bar,
+     * and subtracts [pagerReserveDp] (`1.dp` divider + `56.dp` pager bar) if multiple pages are needed.
+     */
+    fun computePagedCounts(
+        totalItems: Int,
+        availableHeightDp: Float,
+        pagerReserveDp: Float = PAGER_BAR_RESERVE_DP,
+        perPageForHeight: (Float) -> Int,
+    ): Pair<Int, Int> {
+        val fullPerPage = perPageForHeight(availableHeightDp).coerceAtLeast(1)
+        val initialPages = pageCount<Any>(totalItems, fullPerPage)
+        if (initialPages <= 1) {
+            return fullPerPage to initialPages
+        }
+        val reducedHeightDp = (availableHeightDp - pagerReserveDp).coerceAtLeast(80f)
+        val pagedPerPage = perPageForHeight(reducedHeightDp).coerceAtLeast(1)
+        return pagedPerPage to pageCount<Any>(totalItems, pagedPerPage)
     }
 
     fun <T> pageCount(totalItems: Int, perPage: Int): Int {
