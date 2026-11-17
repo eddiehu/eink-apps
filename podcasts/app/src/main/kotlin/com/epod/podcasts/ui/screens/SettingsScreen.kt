@@ -1,0 +1,245 @@
+package com.epod.podcasts.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.epod.podcasts.data.StorageStats
+import com.epod.podcasts.playback.BatteryOptimizationHelper
+import com.epod.podcasts.ui.components.EInkButton
+import com.epod.podcasts.ui.components.EInkDivider
+import com.epod.podcasts.ui.components.EInkFormatters
+import com.epod.podcasts.ui.components.EInkSegmentedToggle
+import com.epod.podcasts.ui.components.EInkTopBar
+import com.epod.podcasts.ui.components.eInkClickable
+import com.epod.podcasts.ui.theme.EInkTheme
+import com.epod.podcasts.ui.theme.EInkTypography
+
+@Composable
+fun SettingsScreen(
+    nightMode: Boolean,
+    wifiOnlyDownloads: Boolean,
+    storageStats: StorageStats,
+    accountEmail: String,
+    onBack: () -> Unit,
+    onSetNightMode: (Boolean) -> Unit,
+    onSetWifiOnlyDownloads: (Boolean) -> Unit,
+    onRefreshStorageStats: () -> Unit,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var isUnrestrictedBattery by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    var confirmSignOut by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        onRefreshStorageStats()
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isUnrestrictedBattery = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        EInkTopBar(
+            leftContent = {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .eInkClickable(onClick = onBack)
+                        .padding(end = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    BasicText(
+                        text = "← Back",
+                        style = EInkTypography.headerTitle.copy(color = colors.ink),
+                        maxLines = 1,
+                    )
+                }
+            },
+            rightContent = {
+                BasicText(
+                    text = "SETTINGS",
+                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                    maxLines = 1,
+                )
+            },
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Night Mode
+            SettingSection(title = "NIGHT MODE") {
+                EInkSegmentedToggle(
+                    options = listOf("Off", "On"),
+                    selectedIndex = if (nightMode) 1 else 0,
+                    onSelect = { idx -> onSetNightMode(idx == 1) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // Auto-Download Network
+            SettingSection(title = "AUTO-DOWNLOAD") {
+                EInkSegmentedToggle(
+                    options = listOf("Wi-Fi Only", "Any Network"),
+                    selectedIndex = if (wifiOnlyDownloads) 0 else 1,
+                    onSelect = { idx -> onSetWifiOnlyDownloads(idx == 0) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // Background Audio (MuditaOS)
+            SettingSection(title = "BACKGROUND AUDIO (MUDITAOS)") {
+                BasicText(
+                    text = if (isUnrestrictedBattery) "Status: Unrestricted ✓" else "Status: Restricted",
+                    style = EInkTypography.body.copy(color = colors.ink),
+                )
+                if (!isUnrestrictedBattery) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    EInkButton(
+                        text = "Allow Background Audio",
+                        onClick = {
+                            val launched = runCatching {
+                                context.startActivity(
+                                    BatteryOptimizationHelper.createRequestIgnoreBatteryOptimizationsIntent(context),
+                                )
+                            }.isSuccess
+                            if (!launched) {
+                                runCatching {
+                                    context.startActivity(
+                                        BatteryOptimizationHelper.createBatteryOptimizationSettingsFallbackIntent(),
+                                    )
+                                }
+                            }
+                        },
+                        filled = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // Storage
+            SettingSection(title = "STORAGE") {
+                BasicText(
+                    text = EInkFormatters.formatStorageSummary(
+                        episodeCount = storageStats.downloadedEpisodeCount,
+                        totalMegabytes = storageStats.totalMegabytes,
+                    ),
+                    style = EInkTypography.body.copy(color = colors.ink),
+                )
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // Account
+            SettingSection(title = "ACCOUNT") {
+                BasicText(
+                    text = accountEmail.ifBlank { "Signed in" },
+                    style = EInkTypography.body.copy(color = colors.ink),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                if (!confirmSignOut) {
+                    EInkButton(
+                        text = "Sign Out",
+                        onClick = { confirmSignOut = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BasicText(
+                            text = "Sign Out?",
+                            style = EInkTypography.button.copy(color = colors.ink),
+                            modifier = Modifier.weight(1f),
+                        )
+                        EInkButton(
+                            text = "Yes",
+                            onClick = {
+                                confirmSignOut = false
+                                onSignOut()
+                            },
+                            filled = true,
+                            modifier = Modifier.defaultMinSize(minWidth = 68.dp),
+                        )
+                        EInkButton(
+                            text = "No",
+                            onClick = { confirmSignOut = false },
+                            filled = false,
+                            modifier = Modifier.defaultMinSize(minWidth = 68.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSection(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    val colors = EInkTheme.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        BasicText(
+            text = title,
+            style = EInkTypography.podcastLabel.copy(color = colors.ink),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        content()
+    }
+}

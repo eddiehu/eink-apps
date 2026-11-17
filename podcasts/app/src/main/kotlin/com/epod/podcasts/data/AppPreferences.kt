@@ -1,0 +1,128 @@
+package com.epod.podcasts.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+interface AppPreferences {
+    val nightModeFlow: StateFlow<Boolean>
+    val wifiOnlyDownloadsFlow: StateFlow<Boolean>
+    val playbackSpeedFlow: StateFlow<Float>
+    val lastSyncEpochMsFlow: StateFlow<Long?>
+
+    var upNextServerModified: Long
+
+    fun setNightMode(enabled: Boolean)
+    fun setWifiOnlyDownloads(wifiOnly: Boolean)
+    fun setPlaybackSpeed(speed: Float)
+    fun setLastSyncEpochMs(epochMs: Long?)
+    fun resetSyncState()
+
+    companion object {
+        val SPEED_PRESETS: List<Float> = listOf(0.8f, 1.0f, 1.2f, 1.5f, 2.0f)
+    }
+}
+
+class InMemoryAppPreferences(
+    nightMode: Boolean = false,
+    wifiOnlyDownloads: Boolean = true,
+    playbackSpeed: Float = 1.0f,
+    override var upNextServerModified: Long = 0L,
+    lastSyncEpochMs: Long? = null,
+) : AppPreferences {
+    private val _nightModeFlow = MutableStateFlow(nightMode)
+    private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
+    private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
+    private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
+
+    override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
+    override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
+    override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
+
+    override fun setNightMode(enabled: Boolean) {
+        _nightModeFlow.value = enabled
+    }
+
+    override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
+        _wifiOnlyDownloadsFlow.value = wifiOnly
+    }
+
+    override fun setPlaybackSpeed(speed: Float) {
+        _playbackSpeedFlow.value = speed.coerceIn(0.5f, 3.0f)
+    }
+
+    override fun setLastSyncEpochMs(epochMs: Long?) {
+        _lastSyncEpochMsFlow.value = epochMs
+    }
+
+    override fun resetSyncState() {
+        upNextServerModified = 0L
+        _lastSyncEpochMsFlow.value = null
+    }
+}
+
+class SharedPrefsAppPreferences(context: Context) : AppPreferences {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _nightModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_MODE, false))
+    private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
+    private val _playbackSpeedFlow = MutableStateFlow(
+        prefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 3.0f),
+    )
+    private val _lastSyncEpochMsFlow = MutableStateFlow(
+        prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
+    )
+
+    override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
+    override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
+    override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
+
+    override var upNextServerModified: Long
+        get() = prefs.getLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_UP_NEXT_SERVER_MODIFIED, value).apply()
+        }
+
+    override fun setNightMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
+        _nightModeFlow.value = enabled
+    }
+
+    override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
+        prefs.edit().putBoolean(KEY_WIFI_ONLY, wifiOnly).apply()
+        _wifiOnlyDownloadsFlow.value = wifiOnly
+    }
+
+    override fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 3.0f)
+        prefs.edit().putFloat(KEY_PLAYBACK_SPEED, clamped).apply()
+        _playbackSpeedFlow.value = clamped
+    }
+
+    override fun setLastSyncEpochMs(epochMs: Long?) {
+        prefs.edit().putLong(KEY_LAST_SYNC_MS, epochMs ?: -1L).apply()
+        _lastSyncEpochMsFlow.value = epochMs
+    }
+
+    override fun resetSyncState() {
+        prefs.edit()
+            .putLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
+            .remove(KEY_LAST_SYNC_MS)
+            .apply()
+        _lastSyncEpochMsFlow.value = null
+    }
+
+    companion object {
+        private const val PREFS_NAME = "epod_podcasts_preferences"
+        private const val KEY_NIGHT_MODE = "night_mode"
+        private const val KEY_WIFI_ONLY = "wifi_only_downloads"
+        private const val KEY_PLAYBACK_SPEED = "playback_speed"
+        private const val KEY_UP_NEXT_SERVER_MODIFIED = "up_next_server_modified"
+        private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
+    }
+}

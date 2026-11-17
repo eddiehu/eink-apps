@@ -1,0 +1,169 @@
+package com.epod.podcasts.data
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.TypeConverters
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface QueuedEpisodeDao {
+    @Query("SELECT * FROM queued_episodes ORDER BY queuePosition ASC")
+    fun observeQueue(): Flow<List<QueuedEpisodeEntity>>
+
+    @Query("SELECT * FROM queued_episodes ORDER BY queuePosition ASC")
+    suspend fun getQueue(): List<QueuedEpisodeEntity>
+
+    @Query("SELECT * FROM queued_episodes WHERE uuid = :uuid LIMIT 1")
+    suspend fun getByUuid(uuid: String): QueuedEpisodeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(episodes: List<QueuedEpisodeEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(episode: QueuedEpisodeEntity)
+
+    @Query("DELETE FROM queued_episodes WHERE uuid = :uuid")
+    suspend fun deleteByUuid(uuid: String)
+
+    @Query("DELETE FROM queued_episodes WHERE uuid NOT IN (:keepUuids)")
+    suspend fun deleteNotIn(keepUuids: List<String>)
+
+    @Query("DELETE FROM queued_episodes")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceQueueAtomically(episodes: List<QueuedEpisodeEntity>) {
+        if (episodes.isEmpty()) {
+            clearAll()
+        } else {
+            val normalized = episodes.mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
+            deleteNotIn(normalized.map { it.uuid })
+            upsertAll(normalized)
+        }
+    }
+
+    @Query(
+        """
+        UPDATE queued_episodes
+        SET playedUpToMs = :playedUpToMs,
+            durationSec = CASE WHEN :durationSec > 0 THEN :durationSec ELSE durationSec END,
+            playingStatus = :playingStatus,
+            localModifiedAtMs = :modifiedAtMs
+        WHERE uuid = :uuid
+        """,
+    )
+    suspend fun updatePlaybackProgress(
+        uuid: String,
+        playedUpToMs: Long,
+        durationSec: Long,
+        playingStatus: Int,
+        modifiedAtMs: Long,
+    )
+
+    @Query(
+        """
+        UPDATE queued_episodes
+        SET downloadStatus = :status,
+            downloadProgressPct = :progressPct,
+            localAudioPath = :localAudioPath
+        WHERE uuid = :uuid
+        """,
+    )
+    suspend fun updateDownloadState(
+        uuid: String,
+        status: DownloadStatus,
+        progressPct: Int,
+        localAudioPath: String?,
+    )
+
+    @Query("UPDATE queued_episodes SET showNotesHtml = :html WHERE uuid = :uuid")
+    suspend fun updateShowNotes(uuid: String, html: String?)
+}
+
+@Dao
+interface SyncOutboxDao {
+    @Query("SELECT * FROM sync_outbox ORDER BY clientModifiedMs ASC, id ASC")
+    suspend fun getAllOrdered(): List<SyncOutboxEntity>
+
+    @Query("SELECT COUNT(*) FROM sync_outbox")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM sync_outbox")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: SyncOutboxEntity): Long
+
+    @Query("DELETE FROM sync_outbox WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM sync_outbox WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("DELETE FROM sync_outbox WHERE episodeUuid = :episodeUuid AND type IN (:types)")
+    suspend fun deleteByEpisodeAndTypes(episodeUuid: String, types: List<OutboxActionType>)
+
+    @Query("DELETE FROM sync_outbox")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ChapterDao {
+    @Query("SELECT * FROM episode_chapters WHERE episodeUuid = :episodeUuid ORDER BY chapterIndex ASC")
+    fun observeChapters(episodeUuid: String): Flow<List<ChapterEntity>>
+
+    @Query("SELECT * FROM episode_chapters WHERE episodeUuid = :episodeUuid ORDER BY chapterIndex ASC")
+    suspend fun getChapters(episodeUuid: String): List<ChapterEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(chapters: List<ChapterEntity>)
+
+    @Query("DELETE FROM episode_chapters WHERE episodeUuid = :episodeUuid")
+    suspend fun deleteForEpisode(episodeUuid: String)
+
+    @Query("DELETE FROM episode_chapters")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceChapters(episodeUuid: String, chapters: List<ChapterEntity>) {
+        deleteForEpisode(episodeUuid)
+        if (chapters.isNotEmpty()) {
+            insertAll(chapters)
+        }
+    }
+}
+
+@Database(
+    entities = [
+        QueuedEpisodeEntity::class,
+        SyncOutboxEntity::class,
+        ChapterEntity::class,
+    ],
+    version = 1,
+    exportSchema = false,
+)
+@TypeConverters(PodcastsTypeConverters::class)
+abstract class PodcastsDatabase : RoomDatabase() {
+    abstract fun queuedEpisodeDao(): QueuedEpisodeDao
+    abstract fun syncOutboxDao(): SyncOutboxDao
+    abstract fun chapterDao(): ChapterDao
+
+    companion object {
+        fun build(context: Context): PodcastsDatabase {
+            return Room.databaseBuilder(
+                context.applicationContext,
+                PodcastsDatabase::class.java,
+                "epod_podcasts.db",
+            )
+                .fallbackToDestructiveMigration()
+                .build()
+        }
+    }
+}

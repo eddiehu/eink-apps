@@ -1,0 +1,569 @@
+package com.epod.podcasts.ui
+
+import android.graphics.Bitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.epod.podcasts.api.AuthSession
+import com.epod.podcasts.api.AuthStore
+import com.epod.podcasts.data.AppPreferences
+import com.epod.podcasts.data.ChapterEntity
+import com.epod.podcasts.data.ChapterExtractor
+import com.epod.podcasts.data.EpisodeDownloadController
+import com.epod.podcasts.data.MonochromeArtworkRepository
+import com.epod.podcasts.data.ParsedShowNotes
+import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.data.StorageStats
+import com.epod.podcasts.data.SyncCoordinator
+import com.epod.podcasts.data.SyncStatus
+import com.epod.podcasts.playback.PlaybackState
+import com.epod.podcasts.playback.PlayerController
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class NotesTab {
+    NOTES,
+    CHAPTERS,
+}
+
+enum class NowPlayingBottomBarMode {
+    Default,
+    SpeedStrip,
+    ConfirmMarkPlayed,
+}
+
+sealed interface AppRoute {
+    data object Login : AppRoute
+    data object NowPlaying : AppRoute
+    data object Queue : AppRoute
+    data class NotesChapters(
+        val episodeUuid: String,
+        val initialTab: NotesTab = NotesTab.NOTES,
+    ) : AppRoute
+
+    data class Settings(
+        val returnTo: AppRoute = AppRoute.Queue,
+    ) : AppRoute
+}
+
+data class LoginUiState(
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+data class NotesChaptersUiState(
+    val episodeUuid: String? = null,
+    val episodeTitle: String = "",
+    val isLoading: Boolean = false,
+    val showNotes: ParsedShowNotes = ParsedShowNotes("", emptyList()),
+    val chapters: List<ChapterEntity> = emptyList(),
+)
+
+data class PodcastsUiState(
+    val isLoggedIn: Boolean = false,
+    val session: AuthSession? = null,
+    val route: AppRoute = AppRoute.Login,
+    val nightMode: Boolean = false,
+    val wifiOnlyDownloads: Boolean = true,
+    val playbackSpeed: Float = 1.0f,
+    val syncStatus: SyncStatus = SyncStatus.Idle,
+    val queue: List<QueuedEpisodeEntity> = emptyList(),
+    val nowPlayingEpisode: QueuedEpisodeEntity? = null,
+    val playbackState: PlaybackState = PlaybackState(),
+    val bottomBarMode: NowPlayingBottomBarMode = NowPlayingBottomBarMode.Default,
+    val storageStats: StorageStats = StorageStats(0, 0L),
+    val loginState: LoginUiState = LoginUiState(),
+    val notesState: NotesChaptersUiState = NotesChaptersUiState(),
+)
+
+class PodcastsViewModel(
+    private val authStore: AuthStore,
+    private val appPreferences: AppPreferences,
+    private val syncCoordinator: SyncCoordinator,
+    private val downloadController: EpisodeDownloadController,
+    private val chapterExtractor: ChapterExtractor,
+    private val playerController: PlayerController,
+    private val artworkLoader: suspend (podcastUuid: String, fallbackUrl: String?) -> Bitmap? = { _, _ -> null },
+) : ViewModel() {
+
+    private val _route = MutableStateFlow(
+        if (!authStore.isLoggedIn) {
+            AppRoute.Login
+        } else if (syncCoordinator.queueFlow.value.isNotEmpty()) {
+            AppRoute.NowPlaying
+        } else {
+            AppRoute.Queue
+        },
+    )
+    private var hasUserNavigated = false
+
+    private val _bottomBarMode = MutableStateFlow(NowPlayingBottomBarMode.Default)
+    private var lastObservedEpisodeUuid: String? = playerController.playbackStateFlow.value.episodeUuid
+
+    private val _loginState = MutableStateFlow(LoginUiState())
+    private val _notesState = MutableStateFlow(NotesChaptersUiState())
+    private var chaptersObserverJob: Job? = null
+    private var notesLoadJob: Job? = null
+
+    private val _artworkBitmap = MutableStateFlow<Pair<String, Bitmap?>>(Pair("", null))
+    val artworkBitmapFlow: StateFlow<Bitmap?> = _artworkBitmap
+        .combine(_route) { pair, _ -> pair.second }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private var loadedArtworkPodcastUuid: String? = null
+
+    private data class CoreSnapshot(
+        val session: AuthSession?,
+        val nightMode: Boolean,
+        val wifiOnly: Boolean,
+        val playbackSpeed: Float,
+        val syncStatus: SyncStatus,
+    )
+
+    private data class MediaSnapshot(
+        val queue: List<QueuedEpisodeEntity>,
+        val nowPlaying: QueuedEpisodeEntity?,
+        val playbackState: PlaybackState,
+        val storageStats: StorageStats,
+    )
+
+    private data class LocalUiSnapshot(
+        val route: AppRoute,
+        val bottomBarMode: NowPlayingBottomBarMode,
+        val loginState: LoginUiState,
+        val notesState: NotesChaptersUiState,
+    )
+
+    private val coreFlow = combine(
+        authStore.sessionFlow,
+        appPreferences.nightModeFlow,
+        appPreferences.wifiOnlyDownloadsFlow,
+        appPreferences.playbackSpeedFlow,
+        syncCoordinator.syncStatusFlow,
+    ) { session, nightMode, wifiOnly, speed, syncStatus ->
+        CoreSnapshot(session, nightMode, wifiOnly, speed, syncStatus)
+    }
+
+    private val mediaFlow = combine(
+        syncCoordinator.queueFlow,
+        syncCoordinator.nowPlayingFlow,
+        playerController.playbackStateFlow,
+        downloadController.storageStatsFlow,
+    ) { queue, nowPlaying, playbackState, storageStats ->
+        MediaSnapshot(queue, nowPlaying, playbackState, storageStats)
+    }
+
+    private val localUiFlow = combine(
+        _route,
+        _bottomBarMode,
+        _loginState,
+        _notesState,
+    ) { route, bottomBarMode, loginState, notesState ->
+        LocalUiSnapshot(route, bottomBarMode, loginState, notesState)
+    }
+
+    val uiState: StateFlow<PodcastsUiState> = combine(
+        coreFlow,
+        mediaFlow,
+        localUiFlow,
+    ) { core, media, local ->
+        val isLoggedIn = core.session != null
+        val effectiveRoute = if (!isLoggedIn) AppRoute.Login else local.route
+        PodcastsUiState(
+            isLoggedIn = isLoggedIn,
+            session = core.session,
+            route = effectiveRoute,
+            nightMode = core.nightMode,
+            wifiOnlyDownloads = core.wifiOnly,
+            playbackSpeed = core.playbackSpeed,
+            syncStatus = core.syncStatus,
+            queue = media.queue,
+            nowPlayingEpisode = media.nowPlaying,
+            playbackState = media.playbackState,
+            bottomBarMode = local.bottomBarMode,
+            storageStats = media.storageStats,
+            loginState = local.loginState,
+            notesState = local.notesState,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = PodcastsUiState(
+            isLoggedIn = authStore.isLoggedIn,
+            session = authStore.currentSession,
+            route = _route.value,
+            nightMode = appPreferences.nightModeFlow.value,
+            wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
+            playbackSpeed = appPreferences.playbackSpeedFlow.value,
+            syncStatus = syncCoordinator.syncStatusFlow.value,
+            queue = syncCoordinator.queueFlow.value,
+            nowPlayingEpisode = syncCoordinator.nowPlayingFlow.value,
+            playbackState = playerController.playbackStateFlow.value,
+            storageStats = downloadController.storageStatsFlow.value,
+        ),
+    )
+
+    init {
+        // Resolve initial route once DB emits queue if logged in on cold launch
+        viewModelScope.launch {
+            syncCoordinator.queueFlow.collect { queue ->
+                if (authStore.isLoggedIn && !hasUserNavigated && _route.value == AppRoute.Queue && queue.isNotEmpty()) {
+                    _route.value = AppRoute.NowPlaying
+                }
+            }
+        }
+
+        // Reset Now Playing bottom bar mode whenever active episode changes; also refresh monochrome artwork.
+        viewModelScope.launch {
+            combine(
+                playerController.playbackStateFlow,
+                syncCoordinator.nowPlayingFlow,
+            ) { playback, queueHead ->
+                val activeUuid = playback.episodeUuid ?: queueHead?.uuid
+                val podcastUuid = playback.podcastUuid.ifBlank { queueHead?.podcastUuid.orEmpty() }
+                val fallbackArtUrl = queueHead?.artworkUrl
+                Triple(activeUuid, podcastUuid, fallbackArtUrl)
+            }.collect { (activeUuid, podcastUuid, fallbackArtUrl) ->
+                if (activeUuid != lastObservedEpisodeUuid) {
+                    lastObservedEpisodeUuid = activeUuid
+                    _bottomBarMode.value = NowPlayingBottomBarMode.Default
+                }
+                if (podcastUuid.isNotBlank() && podcastUuid != loadedArtworkPodcastUuid) {
+                    loadedArtworkPodcastUuid = podcastUuid
+                    _artworkBitmap.value = podcastUuid to null
+                    val bmp = runCatching { artworkLoader(podcastUuid, fallbackArtUrl) }.getOrNull()
+                    if (loadedArtworkPodcastUuid == podcastUuid) {
+                        _artworkBitmap.value = podcastUuid to bmp
+                    }
+                } else if (podcastUuid.isBlank()) {
+                    loadedArtworkPodcastUuid = null
+                    _artworkBitmap.value = "" to null
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Navigation & Lifecycle
+    // =========================================================================
+
+    fun onForegroundStart() {
+        if (authStore.isLoggedIn) {
+            syncCoordinator.triggerSyncAsync()
+        }
+    }
+
+    fun syncNow() {
+        if (authStore.isLoggedIn) {
+            syncCoordinator.triggerSyncAsync()
+        }
+    }
+
+    fun openQueue() {
+        hasUserNavigated = true
+        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+        _route.value = AppRoute.Queue
+    }
+
+    fun openNowPlaying() {
+        hasUserNavigated = true
+        _route.value = AppRoute.NowPlaying
+    }
+
+    fun openSettings() {
+        hasUserNavigated = true
+        val current = _route.value
+        val returnTarget = if (current is AppRoute.Settings) current.returnTo else current
+        downloadController.refreshStorageStats()
+        _route.value = AppRoute.Settings(returnTo = returnTarget)
+    }
+
+    fun openNotesChapters(initialTab: NotesTab = NotesTab.NOTES) {
+        val targetEpisode = currentActiveEpisode() ?: return
+        hasUserNavigated = true
+        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+        _route.value = AppRoute.NotesChapters(
+            episodeUuid = targetEpisode.uuid,
+            initialTab = initialTab,
+        )
+        loadNotesAndChapters(targetEpisode)
+    }
+
+    /**
+     * Handles Android system Back press. Returns `true` if handled internally, `false` to let system exit.
+     */
+    fun navigateBack(): Boolean {
+        val current = _route.value
+        return when (current) {
+            AppRoute.Login -> false
+            is AppRoute.NotesChapters -> {
+                _route.value = AppRoute.NowPlaying
+                true
+            }
+            is AppRoute.Settings -> {
+                _route.value = if (current.returnTo is AppRoute.Settings || current.returnTo == AppRoute.Login) {
+                    AppRoute.Queue
+                } else {
+                    current.returnTo
+                }
+                true
+            }
+            AppRoute.NowPlaying -> {
+                if (_bottomBarMode.value != NowPlayingBottomBarMode.Default) {
+                    _bottomBarMode.value = NowPlayingBottomBarMode.Default
+                    true
+                } else {
+                    _route.value = AppRoute.Queue
+                    true
+                }
+            }
+            AppRoute.Queue -> false
+        }
+    }
+
+    // =========================================================================
+    // Auth
+    // =========================================================================
+
+    fun signIn(email: String, password: String) {
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isBlank() || password.isEmpty()) {
+            _loginState.value = LoginUiState(
+                isSubmitting = false,
+                errorMessage = "Enter both email and password.",
+            )
+            return
+        }
+        if (_loginState.value.isSubmitting) return
+
+        viewModelScope.launch {
+            _loginState.value = LoginUiState(isSubmitting = true, errorMessage = null)
+            val result = syncCoordinator.signIn(trimmedEmail, password)
+            result.fold(
+                onSuccess = {
+                    _loginState.value = LoginUiState(isSubmitting = false, errorMessage = null)
+                    hasUserNavigated = true
+                    val hasQueue = syncCoordinator.queueFlow.value.isNotEmpty() ||
+                        withTimeoutOrNull(400L) {
+                            syncCoordinator.queueFlow.first { it.isNotEmpty() }
+                        } != null
+                    _route.value = if (hasQueue) AppRoute.NowPlaying else AppRoute.Queue
+                },
+                onFailure = { error ->
+                    _loginState.value = LoginUiState(
+                        isSubmitting = false,
+                        errorMessage = error.message?.takeIf { it.isNotBlank() } ?: "Sign in failed. Check your credentials.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun clearLoginError() {
+        if (_loginState.value.errorMessage != null) {
+            _loginState.update { it.copy(errorMessage = null) }
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            hasUserNavigated = false
+            _bottomBarMode.value = NowPlayingBottomBarMode.Default
+            _notesState.value = NotesChaptersUiState()
+            syncCoordinator.signOut()
+            _route.value = AppRoute.Login
+        }
+    }
+
+    // =========================================================================
+    // Playback & Queue Actions
+    // =========================================================================
+
+    fun togglePlayPause() {
+        playerController.togglePlayPause()
+    }
+
+    fun skipBack15s() {
+        playerController.skipBack15s()
+    }
+
+    fun skipForward30s() {
+        playerController.skipForward30s()
+    }
+
+    fun seekTo(positionMs: Long) {
+        playerController.seekTo(positionMs)
+    }
+
+    fun refreshPlaybackPosition() {
+        viewModelScope.launch {
+            playerController.readCurrentPositionMs()
+        }
+    }
+
+    fun onQueueEpisodeClicked(episode: QueuedEpisodeEntity) {
+        hasUserNavigated = true
+        val currentIndexZeroUuid = syncCoordinator.queueFlow.value.firstOrNull()?.uuid
+        if (episode.uuid == currentIndexZeroUuid) {
+            if (!playerController.playbackStateFlow.value.isPlaying) {
+                playerController.play()
+            }
+            _route.value = AppRoute.NowPlaying
+        } else {
+            viewModelScope.launch {
+                playerController.playEpisode(episode.uuid)
+            }
+            _route.value = AppRoute.NowPlaying
+        }
+    }
+
+    // =========================================================================
+    // Now Playing 3-State In-Place Bottom Bar
+    // =========================================================================
+
+    fun onSpeedButtonClicked() {
+        _bottomBarMode.value = NowPlayingBottomBarMode.SpeedStrip
+    }
+
+    fun onSpeedSelected(speed: Float) {
+        playerController.setPlaybackSpeed(speed)
+        appPreferences.setPlaybackSpeed(speed)
+        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+    }
+
+    fun onMarkPlayedClicked() {
+        _bottomBarMode.value = NowPlayingBottomBarMode.ConfirmMarkPlayed
+    }
+
+    fun onCancelMarkPlayed() {
+        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+    }
+
+    fun onConfirmMarkPlayed() {
+        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+        val targetUuid = playerController.playbackStateFlow.value.episodeUuid
+            ?: syncCoordinator.queueFlow.value.firstOrNull()?.uuid
+            ?: return
+        val autoPlayNext = playerController.playbackStateFlow.value.isPlaying
+        viewModelScope.launch {
+            syncCoordinator.markPlayedAndAdvance(targetUuid, autoPlayNext = autoPlayNext)
+        }
+    }
+
+    // =========================================================================
+    // Notes & Chapters
+    // =========================================================================
+
+    fun loadNotesAndChapters(episode: QueuedEpisodeEntity, forceRefreshRemote: Boolean = false) {
+        notesLoadJob?.cancel()
+        chaptersObserverJob?.cancel()
+
+        _notesState.value = NotesChaptersUiState(
+            episodeUuid = episode.uuid,
+            episodeTitle = episode.title,
+            isLoading = true,
+            showNotes = _notesState.value.takeIf { it.episodeUuid == episode.uuid }?.showNotes
+                ?: ParsedShowNotes("", emptyList()),
+            chapters = _notesState.value.takeIf { it.episodeUuid == episode.uuid }?.chapters
+                ?: emptyList(),
+        )
+
+        chaptersObserverJob = viewModelScope.launch {
+            chapterExtractor.observeChapters(episode.uuid).collect { liveChapters ->
+                _notesState.update { state ->
+                    if (state.episodeUuid == episode.uuid) {
+                        state.copy(chapters = liveChapters)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+
+        notesLoadJob = viewModelScope.launch {
+            val loaded = runCatching {
+                chapterExtractor.loadNotesAndChapters(episode, forceRefreshRemote = forceRefreshRemote)
+            }.getOrNull()
+            _notesState.update { state ->
+                if (state.episodeUuid == episode.uuid) {
+                    if (loaded != null) {
+                        state.copy(
+                            isLoading = false,
+                            showNotes = loaded.showNotes,
+                            chapters = loaded.chapters.ifEmpty { state.chapters },
+                        )
+                    } else {
+                        state.copy(isLoading = false)
+                    }
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    fun seekToTimestampAndReturnToPlayer(positionMs: Long) {
+        playerController.seekTo(positionMs)
+        if (!playerController.playbackStateFlow.value.isPlaying) {
+            playerController.play()
+        }
+        hasUserNavigated = true
+        _route.value = AppRoute.NowPlaying
+    }
+
+    // =========================================================================
+    // Settings
+    // =========================================================================
+
+    fun setNightMode(enabled: Boolean) {
+        appPreferences.setNightMode(enabled)
+    }
+
+    fun setWifiOnlyDownloads(wifiOnly: Boolean) {
+        appPreferences.setWifiOnlyDownloads(wifiOnly)
+    }
+
+    fun refreshStorageStats() {
+        downloadController.refreshStorageStats()
+    }
+
+    private fun currentActiveEpisode(): QueuedEpisodeEntity? {
+        val activeUuid = playerController.playbackStateFlow.value.episodeUuid
+        val queue = syncCoordinator.queueFlow.value
+        return queue.firstOrNull { it.uuid == activeUuid } ?: queue.firstOrNull()
+    }
+
+    class Factory(
+        private val authStore: AuthStore,
+        private val appPreferences: AppPreferences,
+        private val syncCoordinator: SyncCoordinator,
+        private val downloadController: EpisodeDownloadController,
+        private val chapterExtractor: ChapterExtractor,
+        private val playerController: PlayerController,
+        private val artworkRepository: MonochromeArtworkRepository,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = appPreferences,
+                syncCoordinator = syncCoordinator,
+                downloadController = downloadController,
+                chapterExtractor = chapterExtractor,
+                playerController = playerController,
+                artworkLoader = { podcastUuid, fallbackUrl ->
+                    artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
+                },
+            ) as T
+        }
+    }
+}

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Podcasts</string>
+    <string name="playback_channel_name">Podcast Playback</string>
+    <string name="playback_channel_description">Silent background playback status</string>
+</resources>

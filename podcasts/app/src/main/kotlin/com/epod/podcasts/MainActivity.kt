@@ -1,0 +1,194 @@
+package com.epod.podcasts
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.epod.podcasts.ui.AppRoute
+import com.epod.podcasts.ui.PodcastsViewModel
+import com.epod.podcasts.ui.screens.LoginScreen
+import com.epod.podcasts.ui.screens.NotesChaptersScreen
+import com.epod.podcasts.ui.screens.NowPlayingScreen
+import com.epod.podcasts.ui.screens.QueueScreen
+import com.epod.podcasts.ui.screens.SettingsScreen
+import com.epod.podcasts.ui.theme.EInkTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+
+        val container = (application as PodcastsApplication).container
+
+        setContent {
+            val viewModel: PodcastsViewModel = viewModel(
+                factory = PodcastsViewModel.Factory(
+                    authStore = container.authStore,
+                    appPreferences = container.appPreferences,
+                    syncCoordinator = container.syncCoordinator,
+                    downloadController = container.downloadController,
+                    chapterExtractor = container.chapterExtractor,
+                    playerController = container.playerController,
+                    artworkRepository = container.artworkRepository,
+                ),
+            )
+            PodcastsAppShell(
+                viewModel = viewModel,
+                onApplySystemBars = { nightMode, backgroundArgb ->
+                    @Suppress("DEPRECATION")
+                    run {
+                        window.statusBarColor = backgroundArgb
+                        window.navigationBarColor = backgroundArgb
+                    }
+                    val controller = WindowInsetsControllerCompat(window, window.decorView)
+                    controller.isAppearanceLightStatusBars = !nightMode
+                    controller.isAppearanceLightNavigationBars = !nightMode
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PodcastsAppShell(
+    viewModel: PodcastsViewModel,
+    onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int) -> Unit,
+) {
+    val state by viewModel.uiState.collectAsState()
+    val artworkBitmap by viewModel.artworkBitmapFlow.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Trigger immediate sync on foreground start
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                viewModel.onForegroundStart()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Lightweight 60-second queue reconciliation loop ONLY while app UI is open in STARTED state
+    LaunchedEffect(lifecycleOwner, state.isLoggedIn) {
+        if (!state.isLoggedIn) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                delay(FOREGROUND_SYNC_POLL_MS)
+                viewModel.syncNow()
+            }
+        }
+    }
+
+    EInkTheme(nightMode = state.nightMode) {
+        val colors = EInkTheme.colors
+        val bgArgb = colors.background.toArgb()
+
+        SideEffect {
+            onApplySystemBars(state.nightMode, bgArgb)
+        }
+
+        BackHandler(enabled = state.route != AppRoute.Login && state.route != AppRoute.Queue) {
+            viewModel.navigateBack()
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background),
+        ) {
+            when (val route = state.route) {
+                AppRoute.Login -> {
+                    LoginScreen(
+                        loginState = state.loginState,
+                        onSignIn = viewModel::signIn,
+                        onInputChanged = viewModel::clearLoginError,
+                    )
+                }
+
+                AppRoute.NowPlaying -> {
+                    NowPlayingScreen(
+                        playbackState = state.playbackState,
+                        nowPlayingEpisode = state.nowPlayingEpisode,
+                        playbackSpeed = state.playbackSpeed,
+                        syncStatus = state.syncStatus,
+                        bottomBarMode = state.bottomBarMode,
+                        artworkBitmap = artworkBitmap,
+                        onOpenQueue = viewModel::openQueue,
+                        onSyncNow = viewModel::syncNow,
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onSkipBack15s = viewModel::skipBack15s,
+                        onSkipForward30s = viewModel::skipForward30s,
+                        onSeekTo = viewModel::seekTo,
+                        onRefreshPosition = viewModel::refreshPlaybackPosition,
+                        onSpeedButtonClicked = viewModel::onSpeedButtonClicked,
+                        onSpeedSelected = viewModel::onSpeedSelected,
+                        onNotesClicked = { viewModel.openNotesChapters() },
+                        onMarkPlayedClicked = viewModel::onMarkPlayedClicked,
+                        onConfirmMarkPlayed = viewModel::onConfirmMarkPlayed,
+                        onCancelMarkPlayed = viewModel::onCancelMarkPlayed,
+                    )
+                }
+
+                AppRoute.Queue -> {
+                    QueueScreen(
+                        queue = state.queue,
+                        playbackState = state.playbackState,
+                        syncStatus = state.syncStatus,
+                        onSyncNow = viewModel::syncNow,
+                        onOpenSettings = viewModel::openSettings,
+                        onEpisodeClicked = viewModel::onQueueEpisodeClicked,
+                        onOpenNowPlaying = viewModel::openNowPlaying,
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                    )
+                }
+
+                is AppRoute.NotesChapters -> {
+                    NotesChaptersScreen(
+                        notesState = state.notesState,
+                        playbackState = state.playbackState,
+                        initialTab = route.initialTab,
+                        onBackToPlayer = viewModel::openNowPlaying,
+                        onSeekAndReturnToPlayer = viewModel::seekToTimestampAndReturnToPlayer,
+                    )
+                }
+
+                is AppRoute.Settings -> {
+                    SettingsScreen(
+                        nightMode = state.nightMode,
+                        wifiOnlyDownloads = state.wifiOnlyDownloads,
+                        storageStats = state.storageStats,
+                        accountEmail = state.session?.email.orEmpty(),
+                        onBack = { viewModel.navigateBack() },
+                        onSetNightMode = viewModel::setNightMode,
+                        onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
+                        onRefreshStorageStats = viewModel::refreshStorageStats,
+                        onSignOut = viewModel::signOut,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val FOREGROUND_SYNC_POLL_MS = 60_000L
