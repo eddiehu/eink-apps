@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,11 +46,9 @@ import com.epod.podcasts.data.ShowNotesBlock
 import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.NotesChaptersUiState
-import com.epod.podcasts.ui.NotesTab
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkPagedContainer
-import com.epod.podcasts.ui.components.EInkSegmentedToggle
 import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.components.eInkHorizontalSwipe
@@ -59,118 +56,161 @@ import com.epod.podcasts.ui.components.eInkVerticalSwipe
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 
+/**
+ * Left sibling pane of `NowPlayingScreen` (`Chapters <-> Now Playing <-> Description`).
+ * Swiping left returns to `Now Playing`; tapping `∨ Chapters` or swiping down collapses straight to `Up Next`.
+ */
 @Composable
-fun NotesChaptersScreen(
-    notesState: NotesChaptersUiState,
-    playbackState: PlaybackState,
-    initialTab: NotesTab,
-    onBackToPlayer: () -> Unit,
-    onSeekAndReturnToPlayer: (Long) -> Unit,
+fun ChaptersScreen(
+    chapters: List<ChapterEntity>,
+    episodeUuid: String?,
+    isLoading: Boolean,
+    positionMs: Long,
+    onCollapseToQueue: () -> Unit,
+    onSwipeToNowPlaying: () -> Unit,
+    onChapterClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    var selectedTab by remember(notesState.episodeUuid, initialTab) { mutableStateOf(initialTab) }
-    var notesPage by remember(notesState.episodeUuid) { mutableIntStateOf(0) }
-    var chaptersPage by remember(notesState.episodeUuid) { mutableIntStateOf(0) }
+    var chaptersPage by remember(episodeUuid) { mutableIntStateOf(0) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 46.dp)
-                .background(colors.background)
-                .eInkVerticalSwipe(onSwipeDown = onBackToPlayer)
-                .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 32.dp)
-                    .eInkClickable(
-                        contentDescription = "Collapse details to Now Playing",
-                        onClick = onBackToPlayer,
-                    )
-                    .padding(start = 2.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                VerticalChevronGlyph(
-                    color = colors.ink,
-                    directionDown = true,
-                    modifier = Modifier.size(16.dp),
-                )
-                BasicText(
-                    text = "Details",
-                    style = EInkTypography.headerTitle.copy(color = colors.ink),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            EInkSegmentedToggle(
-                options = listOf("Description", "Chapters (${notesState.chapters.size})"),
-                selectedIndex = if (selectedTab == NotesTab.NOTES) 0 else 1,
-                onSelect = { idx ->
-                    selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
-                },
-                minHeight = 32.dp,
-                horizontalPadding = 4.dp,
-                useEqualWeights = true,
-                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.width(200.dp),
-            )
-        }
-        EInkDivider(thickness = 2.dp)
+        PaneCollapseTopBar(
+            title = "Chapters",
+            collapseContentDescription = "Collapse Chapters to Up Next",
+            onCollapseToQueue = onCollapseToQueue,
+            onSwipeLeft = onSwipeToNowPlaying,
+        )
 
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .eInkVerticalSwipe(onSwipeDown = onBackToPlayer),
+                .eInkVerticalSwipe(onSwipeDown = onCollapseToQueue),
         ) {
-            when (selectedTab) {
-                NotesTab.NOTES -> {
-                    val resolvedPodcastTitle = notesState.podcastTitle
-                        .ifBlank { playbackState.podcastTitle }
-                        .trim()
-                    val resolvedEpisodeTitle = notesState.episodeTitle
-                        .ifBlank { playbackState.episodeTitle }
-                        .trim()
-                    NotesTabContent(
-                        notesState = notesState,
-                        podcastTitle = resolvedPodcastTitle,
-                        episodeTitle = resolvedEpisodeTitle,
-                        currentPage = notesPage,
-                        onPageChange = { notesPage = it },
-                        onSwipeToChapters = {
-                            chaptersPage = 0
-                            selectedTab = NotesTab.CHAPTERS
-                        },
-                        onTimestampClick = onSeekAndReturnToPlayer,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-
-                NotesTab.CHAPTERS -> {
-                    ChaptersTabContent(
-                        chapters = notesState.chapters,
-                        positionMs = playbackState.positionMs,
-                        currentPage = chaptersPage,
-                        onPageChange = { chaptersPage = it },
-                        onSwipeToDescription = { selectedTab = NotesTab.NOTES },
-                        onChapterClick = onSeekAndReturnToPlayer,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
+            ChaptersTabContent(
+                chapters = chapters,
+                isLoading = isLoading,
+                positionMs = positionMs,
+                currentPage = chaptersPage,
+                onPageChange = { chaptersPage = it },
+                onSwipeToNowPlaying = onSwipeToNowPlaying,
+                onChapterClick = onChapterClick,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
+}
+
+/**
+ * Right sibling pane of `NowPlayingScreen` (`Chapters <-> Now Playing <-> Description`).
+ * Swiping right returns to `Now Playing`; tapping `∨ Description` or swiping down collapses straight to `Up Next`.
+ */
+@Composable
+fun DescriptionScreen(
+    notesState: NotesChaptersUiState,
+    playbackState: PlaybackState,
+    onCollapseToQueue: () -> Unit,
+    onSwipeToNowPlaying: () -> Unit,
+    onTimestampClick: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    var notesPage by remember(notesState.episodeUuid) { mutableIntStateOf(0) }
+    val resolvedPodcastTitle = notesState.podcastTitle
+        .ifBlank { playbackState.podcastTitle }
+        .trim()
+    val resolvedEpisodeTitle = notesState.episodeTitle
+        .ifBlank { playbackState.episodeTitle }
+        .trim()
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        PaneCollapseTopBar(
+            title = "Description",
+            collapseContentDescription = "Collapse Description to Up Next",
+            onCollapseToQueue = onCollapseToQueue,
+            onSwipeRight = onSwipeToNowPlaying,
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .eInkVerticalSwipe(onSwipeDown = onCollapseToQueue),
+        ) {
+            NotesTabContent(
+                notesState = notesState,
+                podcastTitle = resolvedPodcastTitle,
+                episodeTitle = resolvedEpisodeTitle,
+                currentPage = notesPage,
+                onPageChange = { notesPage = it },
+                onSwipeToNowPlaying = onSwipeToNowPlaying,
+                onTimestampClick = onTimestampClick,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PaneCollapseTopBar(
+    title: String,
+    collapseContentDescription: String,
+    onCollapseToQueue: () -> Unit,
+    onSwipeLeft: (() -> Unit)? = null,
+    onSwipeRight: (() -> Unit)? = null,
+) {
+    val colors = EInkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 46.dp)
+            .background(colors.background)
+            .eInkVerticalSwipe(
+                threshold = 36.dp,
+                onSwipeDown = onCollapseToQueue,
+            )
+            .eInkHorizontalSwipe(
+                onSwipeLeft = onSwipeLeft,
+                onSwipeRight = onSwipeRight,
+            )
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 32.dp)
+                .eInkClickable(
+                    contentDescription = collapseContentDescription,
+                    onClick = onCollapseToQueue,
+                )
+                .padding(start = 2.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            VerticalChevronGlyph(
+                color = colors.ink,
+                directionDown = true,
+                modifier = Modifier.size(16.dp),
+            )
+            BasicText(
+                text = title,
+                style = EInkTypography.headerTitle.copy(color = colors.ink),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+    EInkDivider(thickness = 2.dp)
 }
 
 @Composable
@@ -180,7 +220,7 @@ private fun NotesTabContent(
     episodeTitle: String,
     currentPage: Int,
     onPageChange: (Int) -> Unit,
-    onSwipeToChapters: () -> Unit,
+    onSwipeToNowPlaying: () -> Unit,
     onTimestampClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -191,7 +231,7 @@ private fun NotesTabContent(
     if (notesState.isLoading && blocks.isEmpty()) {
         Column(
             modifier = modifier
-                .eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
+                .eInkHorizontalSwipe(onSwipeRight = onSwipeToNowPlaying)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             if (hasEpisodeHeader) {
@@ -218,7 +258,7 @@ private fun NotesTabContent(
     if (blocks.isEmpty()) {
         Column(
             modifier = modifier
-                .eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
+                .eInkHorizontalSwipe(onSwipeRight = onSwipeToNowPlaying)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             if (hasEpisodeHeader) {
@@ -252,7 +292,7 @@ private fun NotesTabContent(
         currentPage = currentPage,
         onPageChange = onPageChange,
         swipeFlipsPages = false,
-        onSwipePastEnd = onSwipeToChapters,
+        onSwipePastStart = onSwipeToNowPlaying,
         paginate = { availableWidth, availableHeight ->
             val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
             val heightPx = with(density) { (availableHeight - 20.dp).coerceAtLeast(1.dp).roundToPx() }
@@ -434,10 +474,11 @@ private fun ShowNotesBlockText(
 @Composable
 private fun ChaptersTabContent(
     chapters: List<ChapterEntity>,
+    isLoading: Boolean,
     positionMs: Long,
     currentPage: Int,
     onPageChange: (Int) -> Unit,
-    onSwipeToDescription: () -> Unit,
+    onSwipeToNowPlaying: () -> Unit,
     onChapterClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -446,12 +487,16 @@ private fun ChaptersTabContent(
     if (chapters.isEmpty()) {
         Box(
             modifier = modifier
-                .eInkHorizontalSwipe(onSwipeRight = onSwipeToDescription)
+                .eInkHorizontalSwipe(onSwipeLeft = onSwipeToNowPlaying)
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
             BasicText(
-                text = "No chapters found for this episode.",
+                text = if (isLoading) {
+                    "Loading chapters…"
+                } else {
+                    "No chapters found for this episode."
+                },
                 style = EInkTypography.body.copy(color = colors.ink),
             )
         }
@@ -467,7 +512,7 @@ private fun ChaptersTabContent(
         currentPage = currentPage,
         onPageChange = onPageChange,
         swipeFlipsPages = false,
-        onSwipePastStart = onSwipeToDescription,
+        onSwipePastEnd = onSwipeToNowPlaying,
         paginate = { availableWidth, availableHeight ->
             val widthPx = with(density) { availableWidth.roundToPx() }
             val heightPx = with(density) { availableHeight.roundToPx() }

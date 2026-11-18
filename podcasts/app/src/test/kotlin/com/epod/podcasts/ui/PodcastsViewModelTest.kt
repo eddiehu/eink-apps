@@ -351,7 +351,7 @@ class PodcastsViewModelTest {
     }
 
     @Test
-    fun `notes and chapters loading plus timestamp seek returns to NowPlaying`() = runTest(testDispatcher) {
+    fun `auto-loads chapters and show notes on startup and timestamp seek returns to NowPlaying`() = runTest(testDispatcher) {
         val ep1 = sampleEpisode("ep-1", 0)
         val (vm, api, player) = createHarness(this, initialQueue = listOf(ep1))
         api.showNotesResponse = ShowNotesResponse(
@@ -370,16 +370,29 @@ class PodcastsViewModelTest {
         )
         advanceUntilIdle()
 
-        vm.openNotesChapters(NotesTab.NOTES)
-        advanceUntilIdle()
-        assertTrue(vm.uiState.value.route is AppRoute.NotesChapters)
+        // Chapters and show notes auto-load immediately on NowPlaying without opening sibling panes
+        assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+        assertEquals("ep-1", vm.uiState.value.notesState.episodeUuid)
         assertEquals(2, vm.uiState.value.notesState.chapters.size)
         assertEquals(2, vm.uiState.value.notesState.showNotes.allTimestamps.size)
+
+        vm.openDescription()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Description("ep-1"), vm.uiState.value.route)
 
         vm.seekToTimestampAndReturnToPlayer(720_000L)
         advanceUntilIdle()
         assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
         assertEquals(720_000L, player.playbackStateFlow.value.positionMs)
+
+        vm.openChapters()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Chapters("ep-1"), vm.uiState.value.route)
+
+        vm.seekToTimestampAndReturnToPlayer(0L)
+        advanceUntilIdle()
+        assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+        assertEquals(0L, player.playbackStateFlow.value.positionMs)
     }
 
     @Test
@@ -518,7 +531,7 @@ class PodcastsViewModelTest {
         }
 
     @Test
-    fun `active episode change while NotesChapters is open reloads details or exits to Queue when empty`() =
+    fun `active episode change updates Chapters, Description, and NowPlaying notesState or exits to Queue`() =
         runTest(testDispatcher) {
             val ep1 = sampleEpisode("ep-1", 0, title = "Episode One")
             val ep2 = sampleEpisode("ep-2", 1, title = "Episode Two")
@@ -526,26 +539,51 @@ class PodcastsViewModelTest {
             api.showNotesResponse = ShowNotesResponse(
                 podcast = ShowNotesPodcastDto(
                     episodes = listOf(
-                        ShowNotesEpisodeDto(uuid = "ep-1", showNotes = "<p>Notes One</p>"),
-                        ShowNotesEpisodeDto(uuid = "ep-2", showNotes = "<p>Notes Two</p>"),
+                        ShowNotesEpisodeDto(
+                            uuid = "ep-1",
+                            showNotes = "<p>Notes One</p>",
+                            chapters = listOf(PodcastIndexChapterDto(startTime = 0.0, title = "Ep1 Ch1")),
+                        ),
+                        ShowNotesEpisodeDto(
+                            uuid = "ep-2",
+                            showNotes = "<p>Notes Two</p>",
+                            chapters = listOf(PodcastIndexChapterDto(startTime = 0.0, title = "Ep2 Ch1")),
+                        ),
                     ),
                 ),
             )
             advanceUntilIdle()
 
-            vm.openNotesChapters(NotesTab.NOTES)
-            advanceUntilIdle()
-            assertEquals(AppRoute.NotesChapters("ep-1", NotesTab.NOTES), vm.uiState.value.route)
-            assertEquals("Notes One", vm.uiState.value.notesState.showNotes.plainText)
-
-            // Active episode advances to ep-2 while Details sheet is open
+            // Staying on NowPlaying still updates notesState when episode switches
+            assertEquals("Ep1 Ch1", vm.uiState.value.notesState.chapters.single().title)
             player.onActiveEpisodeChanged(ep2, autoPlay = true)
             advanceUntilIdle()
-            assertEquals(AppRoute.NotesChapters("ep-2", NotesTab.NOTES), vm.uiState.value.route)
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
             assertEquals("ep-2", vm.uiState.value.notesState.episodeUuid)
+            assertEquals("Ep2 Ch1", vm.uiState.value.notesState.chapters.single().title)
+
+            // Active episode switch while Description is open updates route & notes
+            vm.openDescription()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Description("ep-2"), vm.uiState.value.route)
             assertEquals("Notes Two", vm.uiState.value.notesState.showNotes.plainText)
 
-            // Queue clears -> Details exits cleanly back to Queue
+            player.onActiveEpisodeChanged(ep1, autoPlay = true)
+            advanceUntilIdle()
+            assertEquals(AppRoute.Description("ep-1"), vm.uiState.value.route)
+            assertEquals("ep-1", vm.uiState.value.notesState.episodeUuid)
+            assertEquals("Notes One", vm.uiState.value.notesState.showNotes.plainText)
+
+            // Active episode switch while Chapters is open updates route & chapters
+            vm.openChapters()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Chapters("ep-1"), vm.uiState.value.route)
+            player.onActiveEpisodeChanged(ep2, autoPlay = true)
+            advanceUntilIdle()
+            assertEquals(AppRoute.Chapters("ep-2"), vm.uiState.value.route)
+            assertEquals("Ep2 Ch1", vm.uiState.value.notesState.chapters.single().title)
+
+            // Sign out clears back to Login
             player.onActiveEpisodeChanged(null, autoPlay = false)
             vm.signOut()
             advanceUntilIdle()
@@ -553,7 +591,7 @@ class PodcastsViewModelTest {
         }
 
     @Test
-    fun `active episode cleared to null while NotesChapters open exits to Queue when still logged in`() =
+    fun `active episode cleared to null while Chapters or Description open exits to Queue when still logged in`() =
         runTest(testDispatcher) {
             val ep1 = sampleEpisode("ep-1", 0, title = "Episode One")
             val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
@@ -586,15 +624,107 @@ class PodcastsViewModelTest {
             )
             advanceUntilIdle()
 
-            vm.openNotesChapters()
+            vm.openChapters()
             advanceUntilIdle()
-            assertTrue(vm.uiState.value.route is AppRoute.NotesChapters)
+            assertEquals(AppRoute.Chapters("ep-1"), vm.uiState.value.route)
 
             localStore.replaceQueue(emptyList())
             player.onActiveEpisodeChanged(null, autoPlay = false)
             advanceUntilIdle()
             assertEquals(AppRoute.Queue, vm.uiState.value.route)
             assertNull(vm.uiState.value.notesState.episodeUuid)
+        }
+
+    @Test
+    fun `collapsing Chapters or Description to Queue then reopening bottom bar always enters NowPlaying`() =
+        runTest(testDispatcher) {
+            val ep1 = sampleEpisode("ep-1", 0)
+            val (vm, _, _) = createHarness(this, initialQueue = listOf(ep1))
+            advanceUntilIdle()
+
+            // Chapters -> collapse to Queue -> reopen bottom bar -> NowPlaying
+            vm.openChapters()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Chapters("ep-1"), vm.uiState.value.route)
+
+            vm.openQueue()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Queue, vm.uiState.value.route)
+
+            vm.openNowPlaying()
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+            // Description -> collapse to Queue -> reopen bottom bar -> NowPlaying
+            vm.openDescription()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Description("ep-1"), vm.uiState.value.route)
+
+            vm.openQueue()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Queue, vm.uiState.value.route)
+
+            vm.openNowPlaying()
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+        }
+
+    @Test
+    fun `skipToNextChapter and skipToPreviousChapter handle 3s restart threshold and pre-roll boundaries`() =
+        runTest(testDispatcher) {
+            val ep1 = sampleEpisode("ep-1", 0)
+            val (vm, api, player) = createHarness(this, initialQueue = listOf(ep1))
+            api.showNotesResponse = ShowNotesResponse(
+                podcast = ShowNotesPodcastDto(
+                    episodes = listOf(
+                        ShowNotesEpisodeDto(
+                            uuid = "ep-1",
+                            chapters = listOf(
+                                PodcastIndexChapterDto(startTime = 30.0, title = "Chapter 1"),
+                                PodcastIndexChapterDto(startTime = 120.0, title = "Chapter 2"),
+                                PodcastIndexChapterDto(startTime = 300.0, title = "Chapter 3"),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(3, vm.uiState.value.notesState.chapters.size)
+
+            // Pre-roll at 10s (>3s before Chapter 1): previous restarts at 0s, next jumps to Chapter 1 (30s)
+            player.seekTo(10_000L)
+            vm.skipToPreviousChapter()
+            assertEquals(0L, player.playbackStateFlow.value.positionMs)
+
+            vm.skipToNextChapter()
+            assertEquals(30_000L, player.playbackStateFlow.value.positionMs)
+
+            // 1.5s into Chapter 1 (31.5s, <= 3s threshold): previous jumps back to 0s pre-roll
+            player.seekTo(31_500L)
+            vm.skipToPreviousChapter()
+            assertEquals(0L, player.playbackStateFlow.value.positionMs)
+
+            // Advance through Chapter 1 -> Chapter 2 -> Chapter 3
+            vm.skipToNextChapter()
+            assertEquals(30_000L, player.playbackStateFlow.value.positionMs)
+            vm.skipToNextChapter()
+            assertEquals(120_000L, player.playbackStateFlow.value.positionMs)
+            vm.skipToNextChapter()
+            assertEquals(300_000L, player.playbackStateFlow.value.positionMs)
+
+            // On last chapter, skipToNextChapter is a no-op
+            player.seekTo(315_000L)
+            vm.skipToNextChapter()
+            assertEquals(315_000L, player.playbackStateFlow.value.positionMs)
+
+            // > 3s into Chapter 3 (315s): skipToPreviousChapter restarts Chapter 3 (300s)
+            vm.skipToPreviousChapter()
+            assertEquals(300_000L, player.playbackStateFlow.value.positionMs)
+
+            // <= 3s into Chapter 3 (302s): skipToPreviousChapter jumps to Chapter 2 (120s)
+            player.seekTo(302_000L)
+            vm.skipToPreviousChapter()
+            assertEquals(120_000L, player.playbackStateFlow.value.positionMs)
         }
 
     @Test
@@ -621,10 +751,17 @@ class PodcastsViewModelTest {
             assertEquals(NowPlayingTopBarMode.Default, vm.uiState.value.topBarMode)
             assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
 
-            // NotesChapters -> navigateBack returns to NowPlaying
-            vm.openNotesChapters()
+            // Chapters & Description -> navigateBack returns to NowPlaying
+            vm.openChapters()
             advanceUntilIdle()
-            assertTrue(vm.uiState.value.route is AppRoute.NotesChapters)
+            assertEquals(AppRoute.Chapters("ep-1"), vm.uiState.value.route)
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+            vm.openDescription()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Description("ep-1"), vm.uiState.value.route)
             assertTrue(vm.navigateBack())
             advanceUntilIdle()
             assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)

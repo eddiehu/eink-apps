@@ -54,10 +54,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.epod.podcasts.data.AppPreferences
+import com.epod.podcasts.data.ChapterEntity
+import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.NowPlayingTopBarMode
 import com.epod.podcasts.ui.components.CheckmarkGlyph
+import com.epod.podcasts.ui.components.ChevronGlyph
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkButtonShape
 import com.epod.podcasts.ui.components.EInkDivider
@@ -67,6 +70,7 @@ import com.epod.podcasts.ui.components.EInkSeekBar
 import com.epod.podcasts.ui.components.PlayPauseGlyph
 import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
+import com.epod.podcasts.ui.components.eInkHorizontalSwipe
 import com.epod.podcasts.ui.components.eInkVerticalSwipe
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
@@ -78,18 +82,22 @@ import kotlinx.coroutines.isActive
 fun NowPlayingScreen(
     playbackState: PlaybackState,
     nowPlayingEpisode: QueuedEpisodeEntity?,
+    chapters: List<ChapterEntity>,
     playbackSpeed: Float,
     topBarMode: NowPlayingTopBarMode,
     artworkBitmap: Bitmap?,
     onOpenQueue: () -> Unit,
+    onOpenChapters: () -> Unit,
+    onOpenDescription: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipBack15s: () -> Unit,
     onSkipForward30s: () -> Unit,
+    onPreviousChapter: () -> Unit,
+    onNextChapter: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onRefreshPosition: () -> Unit,
     onSpeedButtonClicked: () -> Unit,
     onSpeedSelected: (Float) -> Unit,
-    onNotesClicked: () -> Unit,
     onMarkPlayedClicked: () -> Unit,
     onConfirmMarkPlayed: () -> Unit,
     onCancelMarkPlayed: () -> Unit,
@@ -174,6 +182,8 @@ fun NowPlayingScreen(
             playbackSpeed = playbackSpeed,
             hasEpisode = hasEpisode,
             onOpenQueue = onOpenQueue,
+            onOpenChapters = onOpenChapters,
+            onOpenDescription = onOpenDescription,
             onSpeedButtonClicked = onSpeedButtonClicked,
             onSpeedSelected = onSpeedSelected,
             onMarkPlayedClicked = onMarkPlayedClicked,
@@ -221,7 +231,7 @@ fun NowPlayingScreen(
             with(density) { (leftMaxPx.toDp() + 1.dp) to (rightMaxPx.toDp() + 1.dp) }
         }
 
-        // Main non-scrolling artwork + metadata + playback controls + bottom Details handle
+        // Main non-scrolling artwork + metadata + playback controls
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -232,10 +242,15 @@ fun NowPlayingScreen(
                 podcastTitle = podcastTitle,
                 episodeTitle = episodeTitle,
                 statusOverride = statusOverride,
+                chapters = chapters,
+                positionMs = positionMs,
                 imageBitmap = imageBitmap,
                 hasEpisode = hasEpisode,
-                onNotesClicked = onNotesClicked,
                 onOpenQueue = onOpenQueue,
+                onOpenChapters = onOpenChapters,
+                onOpenDescription = onOpenDescription,
+                onPreviousChapter = onPreviousChapter,
+                onNextChapter = onNextChapter,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -261,7 +276,7 @@ fun NowPlayingScreen(
                     durationMs = durationMs,
                     onSeekTo = onSeekTo,
                     enabled = hasEpisode && durationMs > 0L,
-                    touchHeight = 24.dp,
+                    touchHeight = 26.dp,
                     modifier = Modifier.weight(1f),
                 )
                 BasicText(
@@ -273,9 +288,9 @@ fun NowPlayingScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // 2. Primary Transport Row (-15s, Play/Pause, +30s) directly under playback bar
+            // 2. Primary Transport Row (-15s, Play/Pause, +30s) with bottom breathing room
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -287,7 +302,7 @@ fun NowPlayingScreen(
                     text = "-15s",
                     onClick = onSkipBack15s,
                     enabled = hasEpisode,
-                    minHeight = 40.dp,
+                    minHeight = 44.dp,
                     borderWidth = 2.dp,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f),
@@ -297,7 +312,7 @@ fun NowPlayingScreen(
                     isPlaying = playbackState.isPlaying || playbackState.isBuffering,
                     enabled = hasEpisode,
                     onClick = onTogglePlayPause,
-                    minHeight = 40.dp,
+                    minHeight = 44.dp,
                     modifier = Modifier.weight(1f),
                 )
 
@@ -305,54 +320,14 @@ fun NowPlayingScreen(
                     text = "+30s",
                     onClick = onSkipForward30s,
                     enabled = hasEpisode,
-                    minHeight = 40.dp,
+                    minHeight = 44.dp,
                     borderWidth = 2.dp,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f),
                 )
             }
 
-            // 3. Bottom Centered Details Handle (steady height whether or not an episode is loaded)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 28.dp)
-                    .padding(bottom = 2.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (hasEpisode) {
-                    Row(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 28.dp)
-                            .eInkClickable(
-                                contentDescription = "Open episode details",
-                                onClick = onNotesClicked,
-                            )
-                            .eInkVerticalSwipe(
-                                threshold = 24.dp,
-                                onSwipeUp = onNotesClicked,
-                            )
-                            .padding(horizontal = 24.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        VerticalChevronGlyph(
-                            color = colors.ink,
-                            directionDown = false,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        BasicText(
-                            text = "Details",
-                            style = EInkTypography.caption.copy(
-                                color = colors.ink,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                            ),
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }
@@ -363,6 +338,8 @@ private fun NowPlayingTopBar(
     playbackSpeed: Float,
     hasEpisode: Boolean,
     onOpenQueue: () -> Unit,
+    onOpenChapters: () -> Unit,
+    onOpenDescription: () -> Unit,
     onSpeedButtonClicked: () -> Unit,
     onSpeedSelected: (Float) -> Unit,
     onMarkPlayedClicked: () -> Unit,
@@ -371,6 +348,7 @@ private fun NowPlayingTopBar(
 ) {
     val colors = EInkTheme.colors
     val compactLabelStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
+    val isDefaultMode = mode == NowPlayingTopBarMode.Default
 
     Row(
         modifier = Modifier
@@ -379,7 +357,11 @@ private fun NowPlayingTopBar(
             .background(colors.background)
             .eInkVerticalSwipe(
                 threshold = 36.dp,
-                onSwipeDown = if (mode == NowPlayingTopBarMode.Default) onOpenQueue else null,
+                onSwipeDown = if (isDefaultMode) onOpenQueue else null,
+            )
+            .eInkHorizontalSwipe(
+                onSwipeLeft = if (isDefaultMode && hasEpisode) onOpenDescription else null,
+                onSwipeRight = if (isDefaultMode && hasEpisode) onOpenChapters else null,
             )
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -502,26 +484,33 @@ private fun ArtworkAndMetadataSection(
     podcastTitle: String,
     episodeTitle: String,
     statusOverride: String?,
+    chapters: List<ChapterEntity>,
+    positionMs: Long,
     imageBitmap: ImageBitmap?,
     hasEpisode: Boolean,
-    onNotesClicked: () -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenChapters: () -> Unit,
+    onOpenDescription: () -> Unit,
+    onPreviousChapter: () -> Unit,
+    onNextChapter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
 
-    // Instant E-Ink vertical swipe zone: down -> Queue, up -> Details (excludes seek bar)
+    // Instant E-Ink gesture zone: down -> Queue, right -> Chapters (left pane), left -> Description (right pane)
     Layout(
-        modifier = modifier.eInkVerticalSwipe(
-            onSwipeUp = if (hasEpisode) onNotesClicked else null,
-            onSwipeDown = onOpenQueue,
-        ),
+        modifier = modifier
+            .eInkVerticalSwipe(onSwipeDown = onOpenQueue)
+            .eInkHorizontalSwipe(
+                onSwipeLeft = if (hasEpisode) onOpenDescription else null,
+                onSwipeRight = if (hasEpisode) onOpenChapters else null,
+            ),
         content = {
-            // Child 0: Metadata block (eyebrow + 1-2 line episode title)
+            // Child 0: Metadata block (eyebrow + 1-2 line episode title or active chapter title with chevrons)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 BasicText(
@@ -533,19 +522,97 @@ private fun ArtworkAndMetadataSection(
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                BasicText(
-                    text = episodeTitle,
-                    style = EInkTypography.rowTitle.copy(
-                        color = colors.ink,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (chapters.isNotEmpty()) {
+                    val activeIdx = ChapterExtractor.activeChapterIndexAt(chapters, positionMs)
+                    val displayTitle = chapters.getOrNull(activeIdx)?.title ?: episodeTitle
+                    val currentOrPrevIdx = chapters.indexOfLast { it.startTimeMs <= positionMs }
+                    val canPrev = currentOrPrevIdx > 0 || positionMs > 3_000L
+                    val canNext = chapters.any { it.startTimeMs > positionMs + 500L }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .then(
+                                    if (canPrev) {
+                                        Modifier.eInkClickable(
+                                            contentDescription = "Previous chapter",
+                                            onClick = onPreviousChapter,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (canPrev) {
+                                ChevronGlyph(
+                                    color = colors.ink,
+                                    directionLeft = true,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+
+                        BasicText(
+                            text = displayTitle,
+                            style = EInkTypography.rowTitle.copy(
+                                color = colors.ink,
+                                textAlign = TextAlign.Center,
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .then(
+                                    if (canNext) {
+                                        Modifier.eInkClickable(
+                                            contentDescription = "Next chapter",
+                                            onClick = onNextChapter,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (canNext) {
+                                ChevronGlyph(
+                                    color = colors.ink,
+                                    directionLeft = false,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    BasicText(
+                        text = episodeTitle,
+                        style = EInkTypography.rowTitle.copy(
+                            color = colors.ink,
+                            textAlign = TextAlign.Center,
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                    )
+                }
             }
 
             // Child 1: 1:1 Artwork surface (never cropped, never inverted in Night Mode)

@@ -38,9 +38,10 @@ import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.PodcastsViewModel
 import com.epod.podcasts.ui.components.KompaktPreviewContainer
+import com.epod.podcasts.ui.screens.ChaptersScreen
+import com.epod.podcasts.ui.screens.DescriptionScreen
 import com.epod.podcasts.ui.screens.DevSettingsScreen
 import com.epod.podcasts.ui.screens.LoginScreen
-import com.epod.podcasts.ui.screens.NotesChaptersScreen
 import com.epod.podcasts.ui.screens.NowPlayingScreen
 import com.epod.podcasts.ui.screens.QueueScreen
 import com.epod.podcasts.ui.screens.SettingsScreen
@@ -182,25 +183,58 @@ private fun PodcastsAppShell(
                         )
                     }
 
+                    is AppRoute.Chapters -> {
+                        val activeEpisodeUuid = state.playbackState.episodeUuid ?: state.nowPlayingEpisode?.uuid
+                        val matchingNotes = state.notesState.takeIf { it.episodeUuid == (activeEpisodeUuid ?: route.episodeUuid) }
+                        ChaptersScreen(
+                            chapters = matchingNotes?.chapters.orEmpty(),
+                            episodeUuid = matchingNotes?.episodeUuid ?: route.episodeUuid,
+                            isLoading = matchingNotes?.isLoading ?: false,
+                            positionMs = state.playbackState.positionMs,
+                            onCollapseToQueue = viewModel::openQueue,
+                            onSwipeToNowPlaying = viewModel::openNowPlaying,
+                            onChapterClick = viewModel::seekToTimestampAndReturnToPlayer,
+                        )
+                    }
+
                     AppRoute.NowPlaying -> {
+                        val activeEpisodeUuid = state.playbackState.episodeUuid ?: state.nowPlayingEpisode?.uuid
+                        val activeChapters = state.notesState
+                            .takeIf { activeEpisodeUuid != null && it.episodeUuid == activeEpisodeUuid }
+                            ?.chapters
+                            .orEmpty()
                         NowPlayingScreen(
                             playbackState = state.playbackState,
                             nowPlayingEpisode = state.nowPlayingEpisode,
+                            chapters = activeChapters,
                             playbackSpeed = state.playbackSpeed,
                             topBarMode = state.topBarMode,
                             artworkBitmap = artworkBitmap,
                             onOpenQueue = viewModel::openQueue,
+                            onOpenChapters = viewModel::openChapters,
+                            onOpenDescription = viewModel::openDescription,
                             onTogglePlayPause = viewModel::togglePlayPause,
                             onSkipBack15s = viewModel::skipBack15s,
                             onSkipForward30s = viewModel::skipForward30s,
+                            onPreviousChapter = viewModel::skipToPreviousChapter,
+                            onNextChapter = viewModel::skipToNextChapter,
                             onSeekTo = viewModel::seekTo,
                             onRefreshPosition = viewModel::refreshPlaybackPosition,
                             onSpeedButtonClicked = viewModel::onSpeedButtonClicked,
                             onSpeedSelected = viewModel::onSpeedSelected,
-                            onNotesClicked = { viewModel.openNotesChapters() },
                             onMarkPlayedClicked = viewModel::onMarkPlayedClicked,
                             onConfirmMarkPlayed = viewModel::onConfirmMarkPlayed,
                             onCancelMarkPlayed = viewModel::onCancelMarkPlayed,
+                        )
+                    }
+
+                    is AppRoute.Description -> {
+                        DescriptionScreen(
+                            notesState = state.notesState,
+                            playbackState = state.playbackState,
+                            onCollapseToQueue = viewModel::openQueue,
+                            onSwipeToNowPlaying = viewModel::openNowPlaying,
+                            onTimestampClick = viewModel::seekToTimestampAndReturnToPlayer,
                         )
                     }
 
@@ -214,16 +248,6 @@ private fun PodcastsAppShell(
                             onEpisodeClicked = viewModel::onQueueEpisodeClicked,
                             onOpenNowPlaying = viewModel::openNowPlaying,
                             onTogglePlayPause = viewModel::togglePlayPause,
-                        )
-                    }
-
-                    is AppRoute.NotesChapters -> {
-                        NotesChaptersScreen(
-                            notesState = state.notesState,
-                            playbackState = state.playbackState,
-                            initialTab = route.initialTab,
-                            onBackToPlayer = viewModel::openNowPlaying,
-                            onSeekAndReturnToPlayer = viewModel::seekToTimestampAndReturnToPlayer,
                         )
                     }
 
