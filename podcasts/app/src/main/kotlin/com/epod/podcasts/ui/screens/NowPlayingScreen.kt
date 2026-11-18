@@ -45,6 +45,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -196,21 +197,31 @@ fun NowPlayingScreen(
                 fontFeatureSettings = "tnum",
             )
         }
-        val timestampSlotWidthDp = remember(textMeasurer, density.density, density.fontScale) {
+        val (leftTemplates, rightTemplates) = remember(durationMs, positionMs) {
+            EInkFormatters.timestampTemplatesForDuration(durationMs = durationMs, positionMs = positionMs)
+        }
+        val (leftSlotWidthDp, rightSlotWidthDp) = remember(
+            textMeasurer,
+            leftTemplates,
+            rightTemplates,
+            density.density,
+            density.fontScale,
+        ) {
             val referenceMeasureStyle = EInkTypography.caption.copy(
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 fontFeatureSettings = "tnum",
             )
-            val maxTemplatePx = maxOf(
-                textMeasurer.measure("-99:59:59", style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width,
-                textMeasurer.measure("-999h59m", style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width,
-                textMeasurer.measure("-99999h", style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width,
-            )
-            with(density) { maxTemplatePx.toDp() + 2.dp }
+            val leftMaxPx = leftTemplates.maxOf { template ->
+                textMeasurer.measure(template, style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width
+            }
+            val rightMaxPx = rightTemplates.maxOf { template ->
+                textMeasurer.measure(template, style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width
+            }
+            with(density) { (leftMaxPx.toDp() + 1.dp) to (rightMaxPx.toDp() + 1.dp) }
         }
 
-        // Main non-scrolling artwork + metadata + inline seek bar body
+        // Main non-scrolling artwork + metadata + playback controls + bottom Details handle
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -230,59 +241,98 @@ fun NowPlayingScreen(
                     .fillMaxWidth(),
             )
 
-            // Inline Seek Row: fixed-width tabular timestamps flanking a constant-width seek bar
+            // 1. Inline Playback Bar: edge-pinned per-tier tabular timestamps + constant-width seek bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 BasicText(
                     text = EInkFormatters.formatClockTime(positionMs),
-                    style = timestampBaseStyle.copy(textAlign = TextAlign.End),
+                    style = timestampBaseStyle.copy(textAlign = TextAlign.Start),
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.width(timestampSlotWidthDp),
+                    modifier = Modifier.width(leftSlotWidthDp),
                 )
                 EInkSeekBar(
                     positionMs = positionMs,
                     durationMs = durationMs,
                     onSeekTo = onSeekTo,
                     enabled = hasEpisode && durationMs > 0L,
-                    touchHeight = 22.dp,
+                    touchHeight = 24.dp,
                     modifier = Modifier.weight(1f),
                 )
                 BasicText(
                     text = EInkFormatters.formatRemainingClockTime(positionMs, durationMs),
-                    style = timestampBaseStyle.copy(textAlign = TextAlign.Start),
+                    style = timestampBaseStyle.copy(textAlign = TextAlign.End),
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.width(timestampSlotWidthDp),
+                    modifier = Modifier.width(rightSlotWidthDp),
                 )
             }
 
-            // Centered Details Row (steady height whether or not an episode is loaded)
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // 2. Primary Transport Row (-15s, Play/Pause, +30s) directly under playback bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EInkButton(
+                    text = "-15s",
+                    onClick = onSkipBack15s,
+                    enabled = hasEpisode,
+                    minHeight = 40.dp,
+                    borderWidth = 2.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f),
+                )
+
+                PlayPauseTransportButton(
+                    isPlaying = playbackState.isPlaying || playbackState.isBuffering,
+                    enabled = hasEpisode,
+                    onClick = onTogglePlayPause,
+                    minHeight = 40.dp,
+                    modifier = Modifier.weight(1f),
+                )
+
+                EInkButton(
+                    text = "+30s",
+                    onClick = onSkipForward30s,
+                    enabled = hasEpisode,
+                    minHeight = 40.dp,
+                    borderWidth = 2.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // 3. Bottom Centered Details Handle (steady height whether or not an episode is loaded)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 23.dp)
-                    .padding(bottom = 1.dp),
+                    .defaultMinSize(minHeight = 28.dp)
+                    .padding(bottom = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (hasEpisode) {
                     Row(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 23.dp)
+                            .defaultMinSize(minHeight = 28.dp)
                             .eInkClickable(
                                 contentDescription = "Open episode details",
                                 onClick = onNotesClicked,
                             )
                             .eInkVerticalSwipe(
-                                threshold = 28.dp,
+                                threshold = 24.dp,
                                 onSwipeUp = onNotesClicked,
                             )
-                            .padding(horizontal = 20.dp, vertical = 2.dp),
+                            .padding(horizontal = 24.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -303,44 +353,6 @@ fun NowPlayingScreen(
                     }
                 }
             }
-        }
-
-        EInkDivider(thickness = 1.dp)
-
-        // Single Bottom Primary Transport Row (-15s, Play/Pause, +30s)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            EInkButton(
-                text = "-15s",
-                onClick = onSkipBack15s,
-                enabled = hasEpisode,
-                minHeight = 38.dp,
-                borderWidth = 2.dp,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.weight(1f),
-            )
-
-            PlayPauseTransportButton(
-                isPlaying = playbackState.isPlaying || playbackState.isBuffering,
-                enabled = hasEpisode,
-                onClick = onTogglePlayPause,
-                modifier = Modifier.weight(1f),
-            )
-
-            EInkButton(
-                text = "+30s",
-                onClick = onSkipForward30s,
-                enabled = hasEpisode,
-                minHeight = 38.dp,
-                borderWidth = 2.dp,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.weight(1f),
-            )
         }
     }
 }
@@ -621,6 +633,7 @@ private fun PlayPauseTransportButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    minHeight: Dp = 40.dp,
 ) {
     val colors = EInkTheme.colors
     val fill = if (enabled) colors.ink else colors.background
@@ -629,7 +642,7 @@ private fun PlayPauseTransportButton(
 
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 38.dp)
+            .defaultMinSize(minHeight = minHeight)
             .clip(EInkButtonShape)
             .background(fill, EInkButtonShape)
             .border(width = borderWidth, color = colors.ink, shape = EInkButtonShape)

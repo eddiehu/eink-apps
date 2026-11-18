@@ -36,6 +36,33 @@ object EInkFormatters {
         return "-${formatClockTime(remainingMs)}"
     }
 
+    /**
+     * Returns worst-case (leftElapsedTemplates, rightRemainingTemplates) for a given episode's
+     * duration tier so inline timestamp slots stay compact on normal episodes, never shift width
+     * mid-episode, and still accommodate 1h+, 10h+, 100h+, and 1000h+ feeds without clipping.
+     */
+    fun timestampTemplatesForDuration(
+        durationMs: Long,
+        positionMs: Long = 0L,
+    ): Pair<List<String>, List<String>> {
+        val maxSec = (maxOf(durationMs, positionMs).coerceAtLeast(0L)) / 1000L
+        val hours = maxSec / 3600L
+        return when {
+            hours >= 1000L ->
+                listOf("99:59:59", "999h59m", "99999h") to listOf("-99:59:59", "-999h59m", "-99999h")
+            hours >= 100L ->
+                listOf("99:59:59", "999h59m") to listOf("-99:59:59", "-999h59m")
+            hours >= 10L ->
+                listOf("99:59:59") to listOf("-99:59:59")
+            hours >= 1L ->
+                listOf("9:59:59") to listOf("-9:59:59")
+            durationMs > 0L && maxSec < 600L ->
+                listOf("9:59") to listOf("-9:59")
+            else ->
+                listOf("59:59") to listOf("-59:59")
+        }
+    }
+
     fun formatShortDuration(seconds: Long): String {
         val clamped = seconds.coerceAtLeast(0L)
         if (clamped in 1L..59L) return "< 1m"

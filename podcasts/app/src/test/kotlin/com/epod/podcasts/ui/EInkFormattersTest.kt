@@ -32,6 +32,43 @@ class EInkFormattersTest {
     }
 
     @Test
+    fun `timestampTemplatesForDuration selects compact constant-width tiers and guards long episodes`() {
+        assertEquals(
+            listOf("9:59") to listOf("-9:59"),
+            EInkFormatters.timestampTemplatesForDuration(durationMs = 5 * 60_000L, positionMs = 30_000L),
+        )
+        assertEquals(
+            listOf("59:59") to listOf("-59:59"),
+            EInkFormatters.timestampTemplatesForDuration(durationMs = 36 * 60_000L, positionMs = 0L),
+        )
+        assertEquals(
+            listOf("59:59") to listOf("-59:59"),
+            EInkFormatters.timestampTemplatesForDuration(durationMs = 0L, positionMs = 0L),
+        )
+        assertEquals(
+            listOf("9:59:59") to listOf("-9:59:59"),
+            EInkFormatters.timestampTemplatesForDuration(durationMs = 2 * 3600_000L, positionMs = 45_000L),
+        )
+        // Dynamic-ad overrun past 1h on an episode originally listed as 59m
+        assertEquals(
+            listOf("9:59:59") to listOf("-9:59:59"),
+            EInkFormatters.timestampTemplatesForDuration(durationMs = 59 * 60_000L, positionMs = 3605_000L),
+        )
+        assertEquals(
+            listOf("99:59:59") to listOf("-99:59:59"),
+            EInkFormatters.timestampTemplatesForDuration(durationMs = 24 * 3600_000L),
+        )
+        assertEquals(
+            listOf("99:59:59", "999h59m") to listOf("-99:59:59", "-999h59m"),
+            EInkFormatters.timestampTemplatesForDuration(durationMs = 150L * 3600_000L),
+        )
+        assertEquals(
+            listOf("99:59:59", "999h59m", "99999h") to listOf("-99:59:59", "-999h59m", "-99999h"),
+            EInkFormatters.timestampTemplatesForDuration(durationMs = 1200L * 3600_000L),
+        )
+    }
+
+    @Test
     fun `queue episode metadata formats download state and remaining time`() {
         val nowPlaying = QueuedEpisodeEntity(
             uuid = "ep-1",

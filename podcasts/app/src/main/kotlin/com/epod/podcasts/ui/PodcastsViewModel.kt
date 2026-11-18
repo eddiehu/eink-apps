@@ -70,6 +70,7 @@ data class LoginUiState(
 
 data class NotesChaptersUiState(
     val episodeUuid: String? = null,
+    val podcastTitle: String = "",
     val episodeTitle: String = "",
     val isLoading: Boolean = false,
     val showNotes: ParsedShowNotes = ParsedShowNotes("", emptyList()),
@@ -574,6 +575,7 @@ class PodcastsViewModel(
 
         _notesState.value = NotesChaptersUiState(
             episodeUuid = episode.uuid,
+            podcastTitle = episode.podcastTitle,
             episodeTitle = episode.title,
             isLoading = true,
             showNotes = _notesState.value.takeIf { it.episodeUuid == episode.uuid }?.showNotes

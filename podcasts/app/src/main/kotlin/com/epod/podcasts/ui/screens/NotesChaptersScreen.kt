@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -134,8 +136,16 @@ fun NotesChaptersScreen(
         ) {
             when (selectedTab) {
                 NotesTab.NOTES -> {
+                    val resolvedPodcastTitle = notesState.podcastTitle
+                        .ifBlank { playbackState.podcastTitle }
+                        .trim()
+                    val resolvedEpisodeTitle = notesState.episodeTitle
+                        .ifBlank { playbackState.episodeTitle }
+                        .trim()
                     NotesTabContent(
                         notesState = notesState,
+                        podcastTitle = resolvedPodcastTitle,
+                        episodeTitle = resolvedEpisodeTitle,
                         currentPage = notesPage,
                         onPageChange = { notesPage = it },
                         onSwipeToChapters = {
@@ -166,6 +176,8 @@ fun NotesChaptersScreen(
 @Composable
 private fun NotesTabContent(
     notesState: NotesChaptersUiState,
+    podcastTitle: String,
+    episodeTitle: String,
     currentPage: Int,
     onPageChange: (Int) -> Unit,
     onSwipeToChapters: () -> Unit,
@@ -174,31 +186,59 @@ private fun NotesTabContent(
 ) {
     val colors = EInkTheme.colors
     val blocks = notesState.showNotes.blocks
+    val hasEpisodeHeader = podcastTitle.isNotEmpty() || episodeTitle.isNotEmpty()
 
     if (notesState.isLoading && blocks.isEmpty()) {
-        Box(
-            modifier = modifier.eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters),
-            contentAlignment = Alignment.Center,
+        Column(
+            modifier = modifier
+                .eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
-            BasicText(
-                text = "Loading description…",
-                style = EInkTypography.body.copy(color = colors.ink),
-            )
+            if (hasEpisodeHeader) {
+                DescriptionEpisodeHeader(
+                    podcastTitle = podcastTitle,
+                    episodeTitle = episodeTitle,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(
+                    text = "Loading description…",
+                    style = EInkTypography.body.copy(color = colors.ink),
+                )
+            }
         }
         return
     }
 
     if (blocks.isEmpty()) {
-        Box(
+        Column(
             modifier = modifier
                 .eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
-                .padding(24.dp),
-            contentAlignment = Alignment.Center,
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
-            BasicText(
-                text = "No description available for this episode.",
-                style = EInkTypography.body.copy(color = colors.ink),
-            )
+            if (hasEpisodeHeader) {
+                DescriptionEpisodeHeader(
+                    podcastTitle = podcastTitle,
+                    episodeTitle = episodeTitle,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(
+                    text = "No description available for this episode.",
+                    style = EInkTypography.body.copy(color = colors.ink),
+                )
+            }
         }
         return
     }
@@ -216,7 +256,50 @@ private fun NotesTabContent(
             val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
             val heightPx = with(density) { (availableHeight - 20.dp).coerceAtLeast(1.dp).roundToPx() }
             val blockSpacingPx = with(density) { 10.dp.roundToPx() }
-            remember(blocks, widthPx, heightPx, density.fontScale, colors.ink) {
+            remember(
+                blocks,
+                podcastTitle,
+                episodeTitle,
+                widthPx,
+                heightPx,
+                density.fontScale,
+                colors.ink,
+            ) {
+                val measureConstraints = Constraints(maxWidth = widthPx)
+                val firstPageHeaderHeightPx = if (hasEpisodeHeader) {
+                    val podcastH = if (podcastTitle.isNotEmpty()) {
+                        textMeasurer.measure(
+                            text = AnnotatedString(podcastTitle.uppercase()),
+                            style = EInkTypography.podcastLabel,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            constraints = measureConstraints,
+                        ).size.height
+                    } else {
+                        0
+                    }
+                    val titleGapPx = if (podcastTitle.isNotEmpty() && episodeTitle.isNotEmpty()) {
+                        with(density) { 4.dp.roundToPx() }
+                    } else {
+                        0
+                    }
+                    val episodeH = if (episodeTitle.isNotEmpty()) {
+                        textMeasurer.measure(
+                            text = AnnotatedString(episodeTitle),
+                            style = EInkTypography.episodeTitle,
+                            constraints = measureConstraints,
+                        ).size.height
+                    } else {
+                        0
+                    }
+                    val dividerAndGapPx = with(density) {
+                        10.dp.roundToPx() + 1.dp.roundToPx().coerceAtLeast(1)
+                    }
+                    (podcastH + titleGapPx + episodeH + dividerAndGapPx)
+                        .coerceAtMost((heightPx * 2) / 3)
+                } else {
+                    0
+                }
                 paginateShowNotesBlocks(
                     blocks = blocks,
                     textMeasurer = textMeasurer,
@@ -225,17 +308,24 @@ private fun NotesTabContent(
                     blockSpacingPx = blockSpacingPx,
                     headingStyle = headingStyle,
                     bodyStyle = bodyStyle,
+                    firstPageHeaderHeightPx = firstPageHeaderHeightPx,
                 )
             }
         },
         modifier = modifier,
-    ) { pageBlocks, _, _ ->
+    ) { pageBlocks, pageIndex, _ ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (hasEpisodeHeader && pageIndex == 0) {
+                DescriptionEpisodeHeader(
+                    podcastTitle = podcastTitle,
+                    episodeTitle = episodeTitle,
+                )
+            }
             pageBlocks.forEach { block ->
                 ShowNotesBlockText(
                     block = block,
@@ -244,6 +334,38 @@ private fun NotesTabContent(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun DescriptionEpisodeHeader(
+    podcastTitle: String,
+    episodeTitle: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (podcastTitle.isNotEmpty()) {
+            BasicText(
+                text = podcastTitle.uppercase(),
+                style = EInkTypography.podcastLabel.copy(color = colors.ink),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (podcastTitle.isNotEmpty() && episodeTitle.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+        if (episodeTitle.isNotEmpty()) {
+            BasicText(
+                text = episodeTitle,
+                style = EInkTypography.episodeTitle.copy(color = colors.ink),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        EInkDivider(thickness = 1.dp)
     }
 }
 
@@ -442,11 +564,6 @@ private fun ChapterRow(
     }
 }
 
-private data class MeasuredNotesBlock(
-    val block: ShowNotesBlock,
-    val heightPx: Int,
-)
-
 internal fun sliceBlockRangeWithTimestamps(
     block: ShowNotesBlock,
     charStart: Int,
@@ -477,7 +594,7 @@ internal fun sliceBlockRangeWithTimestamps(
     )
 }
 
-private fun paginateShowNotesBlocks(
+internal fun paginateShowNotesBlocks(
     blocks: List<ShowNotesBlock>,
     textMeasurer: TextMeasurer,
     maxWidthPx: Int,
@@ -485,66 +602,106 @@ private fun paginateShowNotesBlocks(
     blockSpacingPx: Int,
     headingStyle: TextStyle,
     bodyStyle: TextStyle,
+    firstPageHeaderHeightPx: Int = 0,
 ): List<List<ShowNotesBlock>> {
-    val measuredBlocks = mutableListOf<MeasuredNotesBlock>()
     val constraints = Constraints(maxWidth = maxWidthPx)
+    val pages = mutableListOf<List<ShowNotesBlock>>()
+    var currentPage = mutableListOf<ShowNotesBlock>()
+    var hasHeaderOnCurrentPage = firstPageHeaderHeightPx > 0
+    var usedHeight = firstPageHeaderHeightPx.coerceAtLeast(0)
 
-    // Split oversized paragraphs across lines so zero text ever clips off the bottom
-    for (block in blocks) {
-        val style = if (block.isHeading) headingStyle else bodyStyle
-        val annotated = buildShowNotesAnnotatedString(block)
-        val measured = textMeasurer.measure(annotated, style = style, constraints = constraints)
-        if (measured.size.height <= maxHeightPx || measured.lineCount <= 1) {
-            measuredBlocks.add(MeasuredNotesBlock(block, measured.size.height))
-        } else {
-            var lineStartIdx = 0
-            while (lineStartIdx < measured.lineCount) {
-                var lineEndIdx = lineStartIdx
-                val baseTop = measured.getLineTop(lineStartIdx)
-                while (lineEndIdx + 1 < measured.lineCount &&
-                    (measured.getLineBottom(lineEndIdx + 1) - baseTop) <= maxHeightPx
+    for (rawBlock in blocks) {
+        var remainingBlock: ShowNotesBlock? = rawBlock
+        var isFirstSlice = true
+
+        while (remainingBlock != null) {
+            val activeBlock = remainingBlock
+            val style = if (activeBlock.isHeading) headingStyle else bodyStyle
+            val measured = textMeasurer.measure(
+                buildShowNotesAnnotatedString(activeBlock),
+                style = style,
+                constraints = constraints,
+            )
+            val spacingBefore = if (currentPage.isNotEmpty() || hasHeaderOnCurrentPage) blockSpacingPx else 0
+            val availableForBlock = maxHeightPx - usedHeight - spacingBefore
+            val pageIsCompletelyEmpty = currentPage.isEmpty() && !hasHeaderOnCurrentPage
+
+            if (measured.size.height <= availableForBlock || (pageIsCompletelyEmpty && measured.lineCount <= 1)) {
+                currentPage.add(activeBlock)
+                usedHeight += spacingBefore + measured.size.height
+                remainingBlock = null
+            } else {
+                val baseTop = if (measured.lineCount > 0) measured.getLineTop(0) else 0f
+                var fitEndIdx = -1
+                while (fitEndIdx + 1 < measured.lineCount &&
+                    (measured.getLineBottom(fitEndIdx + 1) - baseTop) <= availableForBlock
                 ) {
-                    lineEndIdx++
+                    fitEndIdx++
                 }
-                val charStart = measured.getLineStart(lineStartIdx)
-                val charEnd = measured.getLineEnd(lineEndIdx, visibleEnd = true).coerceAtLeast(charStart)
-                val sliced = sliceBlockRangeWithTimestamps(
-                    block = block,
-                    charStart = charStart,
-                    charEnd = charEnd,
-                    isFirstLineOfBlock = lineStartIdx == 0,
-                )
-                if (sliced != null) {
-                    val sliceHeight = textMeasurer.measure(
-                        buildShowNotesAnnotatedString(sliced),
-                        style = style,
-                        constraints = constraints,
-                    ).size.height
-                    measuredBlocks.add(MeasuredNotesBlock(sliced, sliceHeight))
+                val minLinesToSplit = if (currentPage.isEmpty()) 1 else 2
+
+                if (fitEndIdx + 1 >= minLinesToSplit && fitEndIdx + 1 < measured.lineCount) {
+                    val splitCharEnd = measured.getLineEnd(fitEndIdx, visibleEnd = true).coerceAtLeast(0)
+                    val nextCharStart = measured.getLineStart(fitEndIdx + 1)
+                    val headSlice = sliceBlockRangeWithTimestamps(
+                        block = activeBlock,
+                        charStart = 0,
+                        charEnd = splitCharEnd,
+                        isFirstLineOfBlock = isFirstSlice,
+                    )
+                    val tailSlice = sliceBlockRangeWithTimestamps(
+                        block = activeBlock,
+                        charStart = nextCharStart,
+                        charEnd = activeBlock.text.length,
+                        isFirstLineOfBlock = false,
+                    )
+                    if (headSlice != null) {
+                        currentPage.add(headSlice)
+                    }
+                    if (currentPage.isNotEmpty() || hasHeaderOnCurrentPage) {
+                        pages.add(currentPage)
+                    }
+                    currentPage = mutableListOf()
+                    hasHeaderOnCurrentPage = false
+                    usedHeight = 0
+                    remainingBlock = tailSlice
+                    isFirstSlice = false
+                } else if (!pageIsCompletelyEmpty) {
+                    pages.add(currentPage)
+                    currentPage = mutableListOf()
+                    hasHeaderOnCurrentPage = false
+                    usedHeight = 0
+                } else {
+                    // Fresh empty page where even 1 line exceeds maxHeightPx: take 1 line to guarantee forward progress
+                    val firstLineEnd = measured.getLineEnd(0, visibleEnd = true).coerceAtLeast(0)
+                    val nextCharStart = if (measured.lineCount > 1) measured.getLineStart(1) else activeBlock.text.length
+                    val headSlice = sliceBlockRangeWithTimestamps(
+                        block = activeBlock,
+                        charStart = 0,
+                        charEnd = firstLineEnd,
+                        isFirstLineOfBlock = isFirstSlice,
+                    )
+                    val tailSlice = if (nextCharStart < activeBlock.text.length) {
+                        sliceBlockRangeWithTimestamps(
+                            block = activeBlock,
+                            charStart = nextCharStart,
+                            charEnd = activeBlock.text.length,
+                            isFirstLineOfBlock = false,
+                        )
+                    } else {
+                        null
+                    }
+                    if (headSlice != null) {
+                        pages.add(listOf(headSlice))
+                    }
+                    remainingBlock = tailSlice
+                    isFirstSlice = false
                 }
-                lineStartIdx = lineEndIdx + 1
             }
         }
     }
 
-    val pages = mutableListOf<List<ShowNotesBlock>>()
-    var currentPage = mutableListOf<ShowNotesBlock>()
-    var usedHeight = 0
-
-    for (measuredBlock in measuredBlocks) {
-        val blockHeight = measuredBlock.heightPx
-        val addition = if (currentPage.isEmpty()) blockHeight else blockSpacingPx + blockHeight
-
-        if (currentPage.isNotEmpty() && usedHeight + addition > maxHeightPx) {
-            pages.add(currentPage)
-            currentPage = mutableListOf(measuredBlock.block)
-            usedHeight = blockHeight
-        } else {
-            currentPage.add(measuredBlock.block)
-            usedHeight += addition
-        }
-    }
-    if (currentPage.isNotEmpty()) {
+    if (currentPage.isNotEmpty() || (pages.isEmpty() && hasHeaderOnCurrentPage)) {
         pages.add(currentPage)
     }
     return pages.ifEmpty { listOf(emptyList()) }
