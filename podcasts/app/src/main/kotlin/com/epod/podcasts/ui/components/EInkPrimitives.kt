@@ -561,20 +561,26 @@ fun <P> EInkPagedContainer(
     onPageChange: (Int) -> Unit,
     paginate: @Composable (availableWidth: Dp, availableHeight: Dp) -> List<P>,
     modifier: Modifier = Modifier,
+    showPagerBar: Boolean = true,
     pagerReserveHeight: Dp = EInkFormatters.PAGER_BAR_RESERVE_DP.dp,
+    onTotalPagesChanged: ((Int) -> Unit)? = null,
     onSwipePastStart: (() -> Unit)? = null,
     onSwipePastEnd: (() -> Unit)? = null,
     pageContent: @Composable (page: P, pageIndex: Int, totalPages: Int) -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier) {
         val fullPages = paginate(maxWidth, maxHeight)
-        val pages = if (fullPages.size > 1) {
+        val pages = if (showPagerBar && fullPages.size > 1) {
             val availableContentHeight = (maxHeight - pagerReserveHeight).coerceAtLeast(80.dp)
             paginate(maxWidth, availableContentHeight)
         } else {
             fullPages
         }
         val totalPages = pages.size.coerceAtLeast(1)
+
+        LaunchedEffect(totalPages) {
+            onTotalPagesChanged?.invoke(totalPages)
+        }
 
         LaunchedEffect(currentPage, totalPages) {
             val clamped = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
@@ -602,7 +608,7 @@ fun <P> EInkPagedContainer(
                 }
             }
 
-            if (totalPages > 1) {
+            if (showPagerBar && totalPages > 1) {
                 EInkDivider(thickness = 1.dp)
                 EInkPagerBar(
                     currentPage = clampedPage,

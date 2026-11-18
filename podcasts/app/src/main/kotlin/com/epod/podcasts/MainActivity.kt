@@ -167,7 +167,6 @@ private fun PodcastsAppShell(
                             queue = state.queue,
                             nowPlayingTitle = state.playbackState.episodeTitle,
                             isPlaying = state.playbackState.isPlaying,
-                            syncStatus = state.syncStatus,
                             onSyncNow = viewModel::syncNow,
                             onOpenSettings = viewModel::openSettings,
                             onEpisodeClicked = viewModel::onQueueEpisodeClicked,
