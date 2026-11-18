@@ -30,6 +30,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.playback.BatteryOptimizationHelper
+import com.epod.podcasts.ui.components.EInkBackButton
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
@@ -82,19 +83,11 @@ fun SettingsScreen(
     ) {
         EInkTopBar(
             leftContent = {
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .eInkClickable(onClick = onBack)
-                        .padding(end = 12.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    BasicText(
-                        text = "← Back",
-                        style = EInkTypography.headerTitle.copy(color = colors.ink),
-                        maxLines = 1,
-                    )
-                }
+                EInkBackButton(
+                    label = "Back",
+                    onClick = onBack,
+                    textStyle = EInkTypography.headerTitle,
+                )
             },
             rightContent = {
                 BasicText(

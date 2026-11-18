@@ -40,6 +40,7 @@ import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.NotesTab
+import com.epod.podcasts.ui.components.EInkBackButton
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkPagedContainer
@@ -70,19 +71,11 @@ fun NotesChaptersScreen(
     ) {
         EInkTopBar(
             leftContent = {
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .eInkClickable(onClick = onBackToPlayer)
-                        .padding(end = 8.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    BasicText(
-                        text = "← Player",
-                        style = EInkTypography.button.copy(color = colors.ink),
-                        maxLines = 1,
-                    )
-                }
+                EInkBackButton(
+                    label = "Player",
+                    onClick = onBackToPlayer,
+                    textStyle = EInkTypography.button,
+                )
             },
             rightContent = {
                 EInkSegmentedToggle(
@@ -92,7 +85,7 @@ fun NotesChaptersScreen(
                         selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
                     },
                     minHeight = 48.dp,
-                    modifier = Modifier.defaultMinSize(minWidth = 210.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = 196.dp),
                 )
             },
         )

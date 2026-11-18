@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -135,6 +138,74 @@ fun EInkButton(
 }
 
 @Composable
+fun EInkBackButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    textStyle: TextStyle = EInkTypography.headerTitle,
+) {
+    val colors = EInkTheme.colors
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .eInkClickable(
+                contentDescription = "Back to $label",
+                onClick = onClick,
+            )
+            .padding(end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BackArrowGlyph(
+            color = colors.ink,
+            modifier = Modifier.size(16.dp),
+        )
+        BasicText(
+            text = label,
+            style = textStyle.copy(color = colors.ink),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun BackArrowGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 2.dp.toPx()
+        val cy = size.height / 2f
+        val leftX = stroke * 0.75f
+        val rightX = size.width - stroke * 0.5f
+        val headArm = size.height * 0.34f
+
+        drawLine(
+            color = color,
+            start = Offset(leftX, cy),
+            end = Offset(rightX, cy),
+            strokeWidth = stroke,
+            cap = StrokeCap.Square,
+        )
+        drawLine(
+            color = color,
+            start = Offset(leftX, cy),
+            end = Offset(leftX + headArm, cy - headArm),
+            strokeWidth = stroke,
+            cap = StrokeCap.Square,
+        )
+        drawLine(
+            color = color,
+            start = Offset(leftX, cy),
+            end = Offset(leftX + headArm, cy + headArm),
+            strokeWidth = stroke,
+            cap = StrokeCap.Square,
+        )
+    }
+}
+
+@Composable
 fun EInkTopBar(
     modifier: Modifier = Modifier,
     leftContent: @Composable RowScope.() -> Unit,
@@ -144,9 +215,9 @@ fun EInkTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 52.dp)
             .background(colors.background)
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .padding(horizontal = 16.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -225,7 +296,7 @@ fun EInkPagerBar(
             onClick = onPrev,
             enabled = safePage > 0,
             minHeight = 48.dp,
-            borderWidth = 1.5.dp,
+            borderWidth = 2.dp,
         )
         BasicText(
             text = "${safePage + 1} / $safeTotal",
@@ -237,7 +308,7 @@ fun EInkPagerBar(
             onClick = onNext,
             enabled = safePage < safeTotal - 1,
             minHeight = 48.dp,
-            borderWidth = 1.5.dp,
+            borderWidth = 2.dp,
         )
     }
 }

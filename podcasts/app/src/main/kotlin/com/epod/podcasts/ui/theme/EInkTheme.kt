@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -38,12 +39,15 @@ val LocalEInkColors = staticCompositionLocalOf { DayEInkColors }
  * Uses Medium / SemiBold / Bold weights so thin strokes never drop out.
  */
 object EInkTypography {
+    private val noFontPadding = PlatformTextStyle(includeFontPadding = false)
+
     val headerTitle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
         fontSize = 16.sp,
         lineHeight = 20.sp,
-        letterSpacing = 0.8.sp,
+        letterSpacing = 0.3.sp,
+        platformStyle = noFontPadding,
     )
 
     val podcastLabel = TextStyle(
@@ -52,6 +56,7 @@ object EInkTypography {
         fontSize = 12.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.8.sp,
+        platformStyle = noFontPadding,
     )
 
     val episodeTitle = TextStyle(
@@ -59,6 +64,7 @@ object EInkTypography {
         fontWeight = FontWeight.Bold,
         fontSize = 18.sp,
         lineHeight = 23.sp,
+        platformStyle = noFontPadding,
     )
 
     val rowTitle = TextStyle(
@@ -66,6 +72,7 @@ object EInkTypography {
         fontWeight = FontWeight.Bold,
         fontSize = 16.sp,
         lineHeight = 20.sp,
+        platformStyle = noFontPadding,
     )
 
     val body = TextStyle(
@@ -73,6 +80,7 @@ object EInkTypography {
         fontWeight = FontWeight.Medium,
         fontSize = 15.sp,
         lineHeight = 21.sp,
+        platformStyle = noFontPadding,
     )
 
     val heading = TextStyle(
@@ -80,13 +88,15 @@ object EInkTypography {
         fontWeight = FontWeight.Bold,
         fontSize = 17.sp,
         lineHeight = 22.sp,
+        platformStyle = noFontPadding,
     )
 
     val button = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
+        fontSize = 15.sp,
+        lineHeight = 19.sp,
+        platformStyle = noFontPadding,
     )
 
     val caption = TextStyle(
@@ -94,6 +104,7 @@ object EInkTypography {
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 17.sp,
+        platformStyle = noFontPadding,
     )
 
     val heroTitle = TextStyle(
@@ -102,6 +113,7 @@ object EInkTypography {
         fontSize = 26.sp,
         lineHeight = 32.sp,
         letterSpacing = 2.sp,
+        platformStyle = noFontPadding,
     )
 }
 

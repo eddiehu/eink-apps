@@ -75,7 +75,7 @@ fun QueueScreen(
                     text = syncIcon,
                     onClick = onSyncNow,
                     minHeight = 48.dp,
-                    borderWidth = 1.5.dp,
+                    borderWidth = 2.dp,
                     contentDescription = "Sync queue",
                     modifier = Modifier.defaultMinSize(minWidth = 48.dp),
                 )
@@ -83,7 +83,7 @@ fun QueueScreen(
                     text = "⚙",
                     onClick = onOpenSettings,
                     minHeight = 48.dp,
-                    borderWidth = 1.5.dp,
+                    borderWidth = 2.dp,
                     contentDescription = "Settings",
                     modifier = Modifier.defaultMinSize(minWidth = 48.dp),
                 )

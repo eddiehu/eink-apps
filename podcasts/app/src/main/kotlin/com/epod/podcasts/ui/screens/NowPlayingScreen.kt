@@ -52,6 +52,7 @@ import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncStatus
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.NowPlayingBottomBarMode
+import com.epod.podcasts.ui.components.EInkBackButton
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
@@ -158,19 +159,11 @@ fun NowPlayingScreen(
     ) {
         EInkTopBar(
             leftContent = {
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .eInkClickable(onClick = onOpenQueue)
-                        .padding(end = 12.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    BasicText(
-                        text = "← Queue",
-                        style = EInkTypography.headerTitle.copy(color = colors.ink),
-                        maxLines = 1,
-                    )
-                }
+                EInkBackButton(
+                    label = "Queue",
+                    onClick = onOpenQueue,
+                    textStyle = EInkTypography.headerTitle,
+                )
             },
             rightContent = {
                 Box(
@@ -182,7 +175,7 @@ fun NowPlayingScreen(
                 ) {
                     BasicText(
                         text = EInkFormatters.formatSyncLabel(syncStatus),
-                        style = EInkTypography.caption.copy(color = colors.ink),
+                        style = EInkTypography.headerTitle.copy(color = colors.ink),
                         maxLines = 1,
                     )
                 }
@@ -308,11 +301,11 @@ fun NowPlayingScreen(
 
         EInkDivider(thickness = 1.dp)
 
-        // Primary Transport Row
+        // Primary Transport Row (matches NowPlayingBottomBar height, border, padding & 3-column grid)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -321,6 +314,7 @@ fun NowPlayingScreen(
                 onClick = onSkipBack15s,
                 enabled = hasEpisode,
                 minHeight = 52.dp,
+                borderWidth = 2.dp,
                 modifier = Modifier.weight(1f),
             )
 
@@ -328,7 +322,7 @@ fun NowPlayingScreen(
                 isPlaying = playbackState.isPlaying,
                 enabled = hasEpisode,
                 onClick = onTogglePlayPause,
-                modifier = Modifier.weight(1.3f),
+                modifier = Modifier.weight(1f),
             )
 
             EInkButton(
@@ -336,6 +330,7 @@ fun NowPlayingScreen(
                 onClick = onSkipForward30s,
                 enabled = hasEpisode,
                 minHeight = 52.dp,
+                borderWidth = 2.dp,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -371,20 +366,21 @@ private fun PlayPauseTransportButton(
 
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 54.dp)
+            .defaultMinSize(minHeight = 52.dp)
             .background(fill)
             .border(width = borderWidth, color = colors.ink)
             .eInkClickable(
                 enabled = enabled,
                 contentDescription = if (isPlaying) "Pause" else "Play",
                 onClick = onClick,
-            ),
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         PlayPauseGlyph(
             isPlaying = isPlaying,
             color = glyphColor,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -438,13 +434,12 @@ private fun NowPlayingBottomBar(
     onCancelMarkPlayed: () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    val spacing = if (mode == NowPlayingBottomBarMode.SpeedStrip) 6.dp else 8.dp
+    val spacing = if (mode == NowPlayingBottomBarMode.SpeedStrip) 6.dp else 10.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
             .background(colors.background)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing),
     ) {
@@ -454,24 +449,24 @@ private fun NowPlayingBottomBar(
                     text = EInkFormatters.formatPlaybackSpeed(playbackSpeed),
                     onClick = onSpeedButtonClicked,
                     enabled = hasEpisode,
-                    minHeight = 48.dp,
-                    borderWidth = 1.5.dp,
+                    minHeight = 52.dp,
+                    borderWidth = 2.dp,
                     modifier = Modifier.weight(1f),
                 )
                 EInkButton(
                     text = "Notes",
                     onClick = onNotesClicked,
                     enabled = hasEpisode,
-                    minHeight = 48.dp,
-                    borderWidth = 1.5.dp,
+                    minHeight = 52.dp,
+                    borderWidth = 2.dp,
                     modifier = Modifier.weight(1f),
                 )
                 EInkButton(
                     text = "✓ Played",
                     onClick = onMarkPlayedClicked,
                     enabled = hasEpisode,
-                    minHeight = 48.dp,
-                    borderWidth = 1.5.dp,
+                    minHeight = 52.dp,
+                    borderWidth = 2.dp,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -483,8 +478,8 @@ private fun NowPlayingBottomBar(
                         text = EInkFormatters.formatPlaybackSpeed(preset),
                         onClick = { onSpeedSelected(preset) },
                         filled = isSelected,
-                        minHeight = 48.dp,
-                        borderWidth = 1.5.dp,
+                        minHeight = 52.dp,
+                        borderWidth = 2.dp,
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f),
                     )
@@ -503,15 +498,17 @@ private fun NowPlayingBottomBar(
                     text = "Yes",
                     onClick = onConfirmMarkPlayed,
                     filled = true,
-                    minHeight = 48.dp,
-                    modifier = Modifier.defaultMinSize(minWidth = 68.dp),
+                    minHeight = 52.dp,
+                    borderWidth = 2.dp,
+                    modifier = Modifier.defaultMinSize(minWidth = 72.dp),
                 )
                 EInkButton(
                     text = "No",
                     onClick = onCancelMarkPlayed,
                     filled = false,
-                    minHeight = 48.dp,
-                    modifier = Modifier.defaultMinSize(minWidth = 68.dp),
+                    minHeight = 52.dp,
+                    borderWidth = 2.dp,
+                    modifier = Modifier.defaultMinSize(minWidth = 72.dp),
                 )
             }
         }
