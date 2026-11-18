@@ -22,10 +22,11 @@ object EInkFormatters {
         val hours = totalSec / 3600L
         val minutes = (totalSec % 3600L) / 60L
         val seconds = totalSec % 60L
-        return if (hours > 0L) {
-            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            String.format(Locale.US, "%d:%02d", minutes, seconds)
+        return when {
+            hours >= 1000L -> "${hours.coerceAtMost(99_999L)}h"
+            hours >= 100L -> String.format(Locale.US, "%dh%02dm", hours, minutes)
+            hours > 0L -> String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+            else -> String.format(Locale.US, "%d:%02d", minutes, seconds)
         }
     }
 

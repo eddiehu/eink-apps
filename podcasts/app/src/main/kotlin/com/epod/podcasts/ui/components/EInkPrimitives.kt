@@ -452,7 +452,7 @@ fun EInkPagerBar(
 
 /**
  * High-contrast E-Ink seek bar supporting both tap-to-seek and horizontal drag-to-seek.
- * Draws a 6dp outlined/filled bar and a 16dp solid thumb inside a 38dp touch target.
+ * Draws a 6dp outlined/filled bar and a 16dp solid thumb inside a configurable touch target.
  */
 @Composable
 fun EInkSeekBar(
@@ -461,6 +461,7 @@ fun EInkSeekBar(
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = durationMs > 0L,
+    touchHeight: Dp = 28.dp,
 ) {
     val colors = EInkTheme.colors
     var dragFraction by remember(durationMs) { mutableStateOf<Float?>(null) }
@@ -475,7 +476,7 @@ fun EInkSeekBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(38.dp)
+            .height(touchHeight)
             .semantics(mergeDescendants = true) {
                 contentDescription = "Playback position"
                 progressBarRangeInfo = ProgressBarRangeInfo(

@@ -11,18 +11,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,13 +34,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -175,142 +180,100 @@ fun NowPlayingScreen(
             onCancelMarkPlayed = onCancelMarkPlayed,
         )
 
-        // Main non-scrolling artwork + metadata + seek bar body
+        val statusOverride = when {
+            !playbackState.errorMessage.isNullOrBlank() -> playbackState.errorMessage
+            playbackState.isBuffering -> "BUFFERING…"
+            else -> null
+        }
+
+        val density = LocalDensity.current
+        val textMeasurer = rememberTextMeasurer(cacheSize = 8)
+        val timestampBaseStyle = remember(colors.ink) {
+            EInkTypography.caption.copy(
+                color = colors.ink,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontFeatureSettings = "tnum",
+            )
+        }
+        val timestampSlotWidthDp = remember(textMeasurer, density.density, density.fontScale) {
+            val referenceMeasureStyle = EInkTypography.caption.copy(
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontFeatureSettings = "tnum",
+            )
+            val maxTemplatePx = maxOf(
+                textMeasurer.measure("-99:59:59", style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width,
+                textMeasurer.measure("-999h59m", style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width,
+                textMeasurer.measure("-99999h", style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width,
+            )
+            with(density) { maxTemplatePx.toDp() + 2.dp }
+        }
+
+        // Main non-scrolling artwork + metadata + inline seek bar body
         Column(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Instant E-Ink vertical swipe zone: down -> Queue, up -> Show Notes (excludes seek bar)
-            Column(
+            ArtworkAndMetadataSection(
+                podcastTitle = podcastTitle,
+                episodeTitle = episodeTitle,
+                statusOverride = statusOverride,
+                imageBitmap = imageBitmap,
+                hasEpisode = hasEpisode,
+                onNotesClicked = onNotesClicked,
+                onOpenQueue = onOpenQueue,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .eInkVerticalSwipe(
-                        onSwipeUp = if (hasEpisode) onNotesClicked else null,
-                        onSwipeDown = onOpenQueue,
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Flexible 1:1 artwork slot that expands cleanly on 480×800 and larger screens
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val maxSquare = minOf(maxWidth, maxHeight)
-                    val targetSide = maxSquare.coerceAtMost(420.dp)
-                        .coerceAtLeast(minOf(140.dp, maxSquare))
-
-                    Box(
-                        modifier = Modifier
-                            .size(targetSide)
-                            .aspectRatio(1f)
-                            .background(colors.background)
-                            .border(width = 2.dp, color = colors.ink),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (imageBitmap != null) {
-                            // Monochrome Carta 1300 bitmap is NEVER color-inverted in Night Mode
-                            Image(
-                                bitmap = imageBitmap,
-                                contentDescription = podcastTitle,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            BasicText(
-                                text = EInkFormatters.podcastMonogram(podcastTitle),
-                                style = EInkTypography.heroTitle.copy(color = colors.ink),
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                BasicText(
-                    text = podcastTitle.uppercase(),
-                    style = EInkTypography.podcastLabel.copy(
-                        color = colors.ink,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                BasicText(
-                    text = episodeTitle,
-                    style = EInkTypography.episodeTitle.copy(
-                        color = colors.ink,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                val statusNote = when {
-                    !playbackState.errorMessage.isNullOrBlank() -> playbackState.errorMessage
-                    playbackState.isBuffering -> "Buffering…"
-                    else -> null
-                }
-                // Always reserve a fixed 19.dp slot so transient "Buffering…" or error messages
-                // never shift title coordinates or resize the weighted 1:1 album art container.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(19.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (statusNote != null) {
-                        BasicText(
-                            text = statusNote,
-                            style = EInkTypography.caption.copy(
-                                color = colors.ink,
-                                textAlign = TextAlign.Center,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            EInkSeekBar(
-                positionMs = positionMs,
-                durationMs = durationMs,
-                onSeekTo = onSeekTo,
-                enabled = hasEpisode && durationMs > 0L,
+                    .fillMaxWidth(),
             )
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Box(
-                modifier = Modifier.fillMaxWidth(),
+            // Inline Seek Row: fixed-width tabular timestamps flanking a constant-width seek bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 BasicText(
                     text = EInkFormatters.formatClockTime(positionMs),
-                    style = EInkTypography.caption.copy(color = colors.ink),
+                    style = timestampBaseStyle.copy(textAlign = TextAlign.End),
                     maxLines = 1,
-                    modifier = Modifier.align(Alignment.CenterStart),
+                    softWrap = false,
+                    modifier = Modifier.width(timestampSlotWidthDp),
                 )
+                EInkSeekBar(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    onSeekTo = onSeekTo,
+                    enabled = hasEpisode && durationMs > 0L,
+                    touchHeight = 22.dp,
+                    modifier = Modifier.weight(1f),
+                )
+                BasicText(
+                    text = EInkFormatters.formatRemainingClockTime(positionMs, durationMs),
+                    style = timestampBaseStyle.copy(textAlign = TextAlign.Start),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.width(timestampSlotWidthDp),
+                )
+            }
+
+            // Centered Details Row (steady height whether or not an episode is loaded)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 23.dp)
+                    .padding(bottom = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 if (hasEpisode) {
                     Row(
                         modifier = Modifier
-                            .align(Alignment.Center)
-                            .defaultMinSize(minHeight = 32.dp)
+                            .defaultMinSize(minHeight = 23.dp)
                             .eInkClickable(
                                 contentDescription = "Open episode details",
                                 onClick = onNotesClicked,
@@ -319,7 +282,7 @@ fun NowPlayingScreen(
                                 threshold = 28.dp,
                                 onSwipeUp = onNotesClicked,
                             )
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(horizontal = 20.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -330,17 +293,15 @@ fun NowPlayingScreen(
                         )
                         BasicText(
                             text = "Details",
-                            style = EInkTypography.caption.copy(color = colors.ink),
+                            style = EInkTypography.caption.copy(
+                                color = colors.ink,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            ),
                             maxLines = 1,
                         )
                     }
                 }
-                BasicText(
-                    text = EInkFormatters.formatRemainingClockTime(positionMs, durationMs),
-                    style = EInkTypography.caption.copy(color = colors.ink),
-                    maxLines = 1,
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                )
             }
         }
 
@@ -350,7 +311,7 @@ fun NowPlayingScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -358,8 +319,9 @@ fun NowPlayingScreen(
                 text = "-15s",
                 onClick = onSkipBack15s,
                 enabled = hasEpisode,
-                minHeight = 46.dp,
+                minHeight = 38.dp,
                 borderWidth = 2.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.weight(1f),
             )
 
@@ -374,8 +336,9 @@ fun NowPlayingScreen(
                 text = "+30s",
                 onClick = onSkipForward30s,
                 enabled = hasEpisode,
-                minHeight = 46.dp,
+                minHeight = 38.dp,
                 borderWidth = 2.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.weight(1f),
             )
         }
@@ -523,6 +486,136 @@ private fun NowPlayingTopBar(
 }
 
 @Composable
+private fun ArtworkAndMetadataSection(
+    podcastTitle: String,
+    episodeTitle: String,
+    statusOverride: String?,
+    imageBitmap: ImageBitmap?,
+    hasEpisode: Boolean,
+    onNotesClicked: () -> Unit,
+    onOpenQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+
+    // Instant E-Ink vertical swipe zone: down -> Queue, up -> Details (excludes seek bar)
+    Layout(
+        modifier = modifier.eInkVerticalSwipe(
+            onSwipeUp = if (hasEpisode) onNotesClicked else null,
+            onSwipeDown = onOpenQueue,
+        ),
+        content = {
+            // Child 0: Metadata block (eyebrow + 1-2 line episode title)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                BasicText(
+                    text = statusOverride ?: podcastTitle.uppercase(),
+                    style = EInkTypography.podcastLabel.copy(
+                        color = colors.ink,
+                        lineHeight = 15.sp,
+                        textAlign = TextAlign.Center,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                BasicText(
+                    text = episodeTitle,
+                    style = EInkTypography.rowTitle.copy(
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // Child 1: 1:1 Artwork surface (never cropped, never inverted in Night Mode)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.background),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (imageBitmap != null) {
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = podcastTitle,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    BasicText(
+                        text = EInkFormatters.podcastMonogram(podcastTitle),
+                        style = EInkTypography.heroTitle.copy(color = colors.ink),
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Child 2: Crisp 2.dp ink bottom divider (edge-to-edge) or 4-sided frame (inset)
+            Box(modifier = Modifier.background(colors.ink))
+        },
+    ) { measurables, constraints ->
+        val totalW = constraints.maxWidth
+        val totalH = constraints.maxHeight
+
+        val metaPlaceable = measurables[0].measure(
+            constraints.copy(minWidth = totalW, maxWidth = totalW, minHeight = 0),
+        )
+        val remainingForArt = (totalH - metaPlaceable.height).coerceAtLeast(0)
+
+        val maxArtSidePx = minOf(totalW, 480.dp.roundToPx())
+        val strokePx = 2.dp.roundToPx()
+        val isEdgeToEdge = totalW <= maxArtSidePx && remainingForArt >= totalW + strokePx
+
+        if (isEdgeToEdge) {
+            val artPlaceable = measurables[1].measure(Constraints.fixed(totalW, totalW))
+            val dividerPlaceable = measurables[2].measure(Constraints.fixed(totalW, strokePx))
+            val usedArtH = totalW + strokePx
+            val extraMetaSpace = (remainingForArt - usedArtH).coerceAtLeast(0)
+            val metaY = usedArtH + extraMetaSpace / 2
+
+            layout(totalW, totalH) {
+                artPlaceable.placeRelative(0, 0)
+                dividerPlaceable.placeRelative(0, totalW)
+                metaPlaceable.placeRelative(0, metaY)
+            }
+        } else {
+            val insetPadPx = 4.dp.roundToPx()
+            val outerSide = minOf(
+                maxArtSidePx,
+                (remainingForArt - insetPadPx * 2).coerceAtLeast(0),
+            )
+            val innerSide = (outerSide - strokePx * 2).coerceAtLeast(0)
+            val framePlaceable = measurables[2].measure(Constraints.fixed(outerSide, outerSide))
+            val artPlaceable = measurables[1].measure(Constraints.fixed(innerSide, innerSide))
+
+            val spareH = (totalH - outerSide - metaPlaceable.height).coerceAtLeast(0)
+            val artX = (totalW - outerSide) / 2
+            val artY = (spareH * 0.4f).toInt()
+            val metaY = artY + outerSide + ((spareH - artY) / 2)
+
+            layout(totalW, totalH) {
+                if (outerSide > 0) {
+                    framePlaceable.placeRelative(artX, artY)
+                }
+                if (innerSide > 0) {
+                    artPlaceable.placeRelative(artX + strokePx, artY + strokePx)
+                }
+                metaPlaceable.placeRelative(0, metaY)
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayPauseTransportButton(
     isPlaying: Boolean,
     enabled: Boolean,
@@ -536,7 +629,7 @@ private fun PlayPauseTransportButton(
 
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 46.dp)
+            .defaultMinSize(minHeight = 38.dp)
             .clip(EInkButtonShape)
             .background(fill, EInkButtonShape)
             .border(width = borderWidth, color = colors.ink, shape = EInkButtonShape)
@@ -545,13 +638,13 @@ private fun PlayPauseTransportButton(
                 contentDescription = if (isPlaying) "Pause" else "Play",
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         PlayPauseGlyph(
             isPlaying = isPlaying,
             color = glyphColor,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(18.dp),
         )
     }
 }

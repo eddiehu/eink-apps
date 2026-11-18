@@ -19,6 +19,11 @@ class EInkFormattersTest {
         assertEquals("0:00", EInkFormatters.formatClockTime(0L))
         assertEquals("18:20", EInkFormatters.formatClockTime((18 * 60 + 20) * 1000L))
         assertEquals("1:04:12", EInkFormatters.formatClockTime((3600 + 4 * 60 + 12) * 1000L))
+        assertEquals("99:59:59", EInkFormatters.formatClockTime((99L * 3600L + 59L * 60L + 59L) * 1000L))
+        assertEquals("-99:59:59", EInkFormatters.formatRemainingClockTime(0L, (99L * 3600L + 59L * 60L + 59L) * 1000L))
+        assertEquals("120h05m", EInkFormatters.formatClockTime((120L * 3600L + 5L * 60L + 42L) * 1000L))
+        assertEquals("-120h05m", EInkFormatters.formatRemainingClockTime(0L, (120L * 3600L + 5L * 60L) * 1000L))
+        assertEquals("1500h", EInkFormatters.formatClockTime(1500L * 3600L * 1000L))
         assertEquals("-21:55", EInkFormatters.formatRemainingClockTime(18 * 60_000L, (39 * 60 + 55) * 1000L))
 
         assertEquals("44m", EInkFormatters.formatShortDuration(44 * 60L))
