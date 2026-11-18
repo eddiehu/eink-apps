@@ -620,6 +620,7 @@ fun <P> EInkPagedContainer(
     paginate: @Composable (availableWidth: Dp, availableHeight: Dp) -> List<P>,
     modifier: Modifier = Modifier,
     showPagerBar: Boolean = true,
+    swipeFlipsPages: Boolean = true,
     pagerReserveHeight: Dp = EInkFormatters.PAGER_BAR_RESERVE_DP.dp,
     onTotalPagesChanged: ((Int) -> Unit)? = null,
     onSwipePastStart: (() -> Unit)? = null,
@@ -650,19 +651,37 @@ fun <P> EInkPagedContainer(
         val clampedPage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
 
         Column(modifier = Modifier.fillMaxSize()) {
-            InstantPageFlipContainer(
-                currentPage = clampedPage,
-                totalPages = totalPages,
-                onPageChange = onPageChange,
-                onSwipePastStart = onSwipePastStart,
-                onSwipePastEnd = onSwipePastEnd,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
-                val pageData = pages.getOrNull(clampedPage)
-                if (pageData != null) {
-                    pageContent(pageData, clampedPage, totalPages)
+            if (swipeFlipsPages) {
+                InstantPageFlipContainer(
+                    currentPage = clampedPage,
+                    totalPages = totalPages,
+                    onPageChange = onPageChange,
+                    onSwipePastStart = onSwipePastStart,
+                    onSwipePastEnd = onSwipePastEnd,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    val pageData = pages.getOrNull(clampedPage)
+                    if (pageData != null) {
+                        pageContent(pageData, clampedPage, totalPages)
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .eInkHorizontalSwipe(
+                            threshold = 64.dp,
+                            onSwipeLeft = onSwipePastEnd,
+                            onSwipeRight = onSwipePastStart,
+                        ),
+                ) {
+                    val pageData = pages.getOrNull(clampedPage)
+                    if (pageData != null) {
+                        pageContent(pageData, clampedPage, totalPages)
+                    }
                 }
             }
 

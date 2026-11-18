@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,14 +71,7 @@ fun NotesChaptersScreen(
     val colors = EInkTheme.colors
     var selectedTab by remember(notesState.episodeUuid, initialTab) { mutableStateOf(initialTab) }
     var notesPage by remember(notesState.episodeUuid) { mutableIntStateOf(0) }
-    var notesTotalPages by remember(notesState.episodeUuid) { mutableIntStateOf(1) }
     var chaptersPage by remember(notesState.episodeUuid) { mutableIntStateOf(0) }
-    val safeNotesPage = notesPage.coerceIn(0, (notesTotalPages - 1).coerceAtLeast(0))
-    val infoTabLabel = if (notesTotalPages > 1) {
-        "Info (${safeNotesPage + 1} / $notesTotalPages)"
-    } else {
-        "Info"
-    }
 
     Column(
         modifier = modifier
@@ -122,29 +114,16 @@ fun NotesChaptersScreen(
             }
 
             EInkSegmentedToggle(
-                options = listOf(infoTabLabel, "Chapters (${notesState.chapters.size})"),
+                options = listOf("Description", "Chapters (${notesState.chapters.size})"),
                 selectedIndex = if (selectedTab == NotesTab.NOTES) 0 else 1,
                 onSelect = { idx ->
-                    if (idx == 0) {
-                        if (selectedTab == NotesTab.NOTES && notesPage > 0) {
-                            notesPage = 0
-                        }
-                        selectedTab = NotesTab.NOTES
-                    } else {
-                        if (selectedTab == NotesTab.CHAPTERS && chaptersPage > 0) {
-                            chaptersPage = 0
-                        }
-                        selectedTab = NotesTab.CHAPTERS
-                    }
+                    selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
                 },
                 minHeight = 32.dp,
                 horizontalPadding = 4.dp,
                 useEqualWeights = true,
-                textStyle = EInkTypography.caption.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum",
-                ),
-                modifier = Modifier.width(204.dp),
+                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                modifier = Modifier.width(200.dp),
             )
         }
         EInkDivider(thickness = 2.dp)
@@ -169,7 +148,6 @@ fun NotesChaptersScreen(
                         episodeTitle = resolvedEpisodeTitle,
                         currentPage = notesPage,
                         onPageChange = { notesPage = it },
-                        onTotalPagesChanged = { notesTotalPages = it },
                         onSwipeToChapters = {
                             chaptersPage = 0
                             selectedTab = NotesTab.CHAPTERS
@@ -202,7 +180,6 @@ private fun NotesTabContent(
     episodeTitle: String,
     currentPage: Int,
     onPageChange: (Int) -> Unit,
-    onTotalPagesChanged: (Int) -> Unit,
     onSwipeToChapters: () -> Unit,
     onTimestampClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
@@ -212,7 +189,6 @@ private fun NotesTabContent(
     val hasEpisodeHeader = podcastTitle.isNotEmpty() || episodeTitle.isNotEmpty()
 
     if (notesState.isLoading && blocks.isEmpty()) {
-        LaunchedEffect(Unit) { onTotalPagesChanged(1) }
         Column(
             modifier = modifier
                 .eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
@@ -240,7 +216,6 @@ private fun NotesTabContent(
     }
 
     if (blocks.isEmpty()) {
-        LaunchedEffect(Unit) { onTotalPagesChanged(1) }
         Column(
             modifier = modifier
                 .eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
@@ -276,8 +251,7 @@ private fun NotesTabContent(
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
-        showPagerBar = false,
-        onTotalPagesChanged = onTotalPagesChanged,
+        swipeFlipsPages = false,
         onSwipePastEnd = onSwipeToChapters,
         paginate = { availableWidth, availableHeight ->
             val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
@@ -492,6 +466,7 @@ private fun ChaptersTabContent(
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
+        swipeFlipsPages = false,
         onSwipePastStart = onSwipeToDescription,
         paginate = { availableWidth, availableHeight ->
             val widthPx = with(density) { availableWidth.roundToPx() }
