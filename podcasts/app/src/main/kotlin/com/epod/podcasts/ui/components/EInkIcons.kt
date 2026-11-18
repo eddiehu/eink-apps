@@ -37,9 +37,9 @@ fun SyncGlyph(
             drawCircle(color = color, radius = dotRadius, center = Offset(cx + spacing, cy))
         } else {
             val strokeWidth = 2.dp.toPx()
-            val radius = size.minDimension * 0.36f
-            val startAngle = -55f
-            val sweepAngle = 285f
+            val radius = size.minDimension * 0.34f
+            val startAngle = 35f
+            val sweepAngle = 280f
 
             drawArc(
                 color = color,
@@ -51,35 +51,16 @@ fun SyncGlyph(
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
             )
 
-            // Directional arrowhead at the clockwise end of the 285° arc
-            val endRad = (startAngle + sweepAngle) * (PI / 180.0)
-            val rx = cos(endRad).toFloat()
-            val ry = sin(endRad).toFloat()
-            val tx = -sin(endRad).toFloat()
-            val ty = cos(endRad).toFloat()
-            val tip = Offset(cx + radius * rx, cy + radius * ry)
-            val wingLen = size.minDimension * 0.19f
-            val wingCos = 0.72f
-            val wingSin = 0.69f
-
-            val wingOuter = Offset(
-                x = tip.x + (-tx * wingCos + rx * wingSin) * wingLen,
-                y = tip.y + (-ty * wingCos + ry * wingSin) * wingLen,
-            )
-            val wingInner = Offset(
-                x = tip.x + (-tx * wingCos - rx * wingSin) * wingLen,
-                y = tip.y + (-ty * wingCos - ry * wingSin) * wingLen,
-            )
-
+            // Crisp axis-aligned right-triangle arrowhead centered over the -45° (315°) arc end
             val arrowPath = Path().apply {
-                moveTo(wingOuter.x, wingOuter.y)
-                lineTo(tip.x, tip.y)
-                lineTo(wingInner.x, wingInner.y)
+                moveTo(cx + radius * 0.12f, cy - radius * 0.14f)
+                lineTo(cx + radius * 0.98f, cy - radius * 0.14f)
+                lineTo(cx + radius * 0.98f, cy - radius * 1.00f)
+                close()
             }
             drawPath(
                 path = arrowPath,
                 color = color,
-                style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
         }
     }
