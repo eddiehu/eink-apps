@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -41,7 +42,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.epod.podcasts.ui.LoginUiState
 import com.epod.podcasts.ui.components.EInkButton
-import com.epod.podcasts.ui.components.eInkClickable
+import com.epod.podcasts.ui.components.EInkButtonShape
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 
@@ -122,21 +123,13 @@ fun LoginScreen(
                 ),
                 modifier = Modifier.weight(1f),
             )
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
-                    .border(width = 2.dp, color = colors.ink)
-                    .background(colors.background)
-                    .eInkClickable { passwordVisible = !passwordVisible }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                BasicText(
-                    text = if (passwordVisible) "Hide" else "Show",
-                    style = EInkTypography.button.copy(color = colors.ink),
-                    maxLines = 1,
-                )
-            }
+            EInkButton(
+                text = if (passwordVisible) "Hide" else "Show",
+                onClick = { passwordVisible = !passwordVisible },
+                minHeight = 48.dp,
+                borderWidth = 2.dp,
+                modifier = Modifier.defaultMinSize(minWidth = 64.dp),
+            )
         }
 
         if (!loginState.errorMessage.isNullOrBlank()) {
@@ -193,8 +186,9 @@ private fun EInkTextField(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .background(colors.background)
-            .border(width = 2.dp, color = colors.ink)
+            .clip(EInkButtonShape)
+            .background(colors.background, EInkButtonShape)
+            .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {

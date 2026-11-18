@@ -130,5 +130,53 @@ class EInkFormattersTest {
 
         assertEquals("1 episode downloaded · 12.5 MB", EInkFormatters.formatStorageSummary(1, 12.5f))
         assertEquals("4 episodes downloaded · 98.0 MB", EInkFormatters.formatStorageSummary(4, 98.04f))
+        assertEquals(
+            "Startup: 142 ms · RAM: 38.4 MB PSS · CPU: 0.84s",
+            EInkFormatters.formatPerformanceSummary(coldStartMs = 142L, totalPssMb = 38.42f, cpuTimeMs = 840L),
+        )
+        assertEquals(
+            "Startup: — · RAM: 24.0 MB PSS · CPU: 0.12s",
+            EInkFormatters.formatPerformanceSummary(coldStartMs = null, totalPssMb = 24.0f, cpuTimeMs = 120L),
+        )
+    }
+
+    @Test
+    fun `paginateItemsByHeight packs mixed 1-line and 2-line items tighter than worst-case fixed chunking`() {
+        data class FakeRow(val id: Int, val heightPx: Int)
+
+        // Viewport = 415px. Worst-case 95px fixed row math only fits floor(415 / 95) = 4 items!
+        // With actual heights (four 1-line 75px items + one 2-line 95px item = 395px <= 415px),
+        // dynamic height packing cleanly fits 5 items on page 1 and places the remaining 2 on page 2.
+        val rows = listOf(
+            FakeRow(1, 75),
+            FakeRow(2, 95),
+            FakeRow(3, 75),
+            FakeRow(4, 75),
+            FakeRow(5, 75),
+            FakeRow(6, 95),
+            FakeRow(7, 75),
+        )
+
+        val pages = EInkFormatters.paginateItemsByHeight(
+            items = rows,
+            availableHeightPx = 415,
+        ) { it.heightPx }
+
+        assertEquals(2, pages.size)
+        assertEquals(listOf(1, 2, 3, 4, 5), pages[0].map { it.id })
+        assertEquals(listOf(6, 7), pages[1].map { it.id })
+
+        // Empty list returns single empty page sentinel
+        assertEquals(
+            listOf(emptyList<FakeRow>()),
+            EInkFormatters.paginateItemsByHeight<FakeRow>(emptyList(), 415) { it.heightPx },
+        )
+
+        // Oversized item exceeding availableHeightPx still lands 1-per-page without clipping or infinite loops
+        val tinyViewportPages = EInkFormatters.paginateItemsByHeight(
+            items = listOf(FakeRow(1, 120), FakeRow(2, 120)),
+            availableHeightPx = 60,
+        ) { it.heightPx }
+        assertEquals(listOf(listOf(1), listOf(2)), tinyViewportPages.map { p -> p.map { it.id } })
     }
 }

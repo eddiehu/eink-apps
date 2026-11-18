@@ -136,6 +136,7 @@ dependencies {
     implementation(libs.androidx.media3.common)
 
     implementation(libs.androidx.security.crypto)
+    implementation(libs.androidx.profileinstaller)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

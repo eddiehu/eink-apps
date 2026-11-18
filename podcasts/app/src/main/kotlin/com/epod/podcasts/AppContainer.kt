@@ -23,63 +23,96 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val authStore: AuthStore = EncryptedPrefsAuthStore(appContext)
-    val appPreferences: AppPreferences = SharedPrefsAppPreferences(appContext)
-    val networkMonitor: NetworkMonitor = AndroidNetworkMonitor(appContext)
+    val authStore: AuthStore by lazy { EncryptedPrefsAuthStore(appContext) }
+    val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
+    val networkMonitor: NetworkMonitor by lazy { AndroidNetworkMonitor(appContext) }
 
-    val database: PodcastsDatabase = PodcastsDatabase.build(appContext)
-    val localStore: PodcastLocalStore = RoomPodcastLocalStore(database)
+    val database: PodcastsDatabase by lazy { PodcastsDatabase.build(appContext) }
+    val localStore: PodcastLocalStore by lazy { RoomPodcastLocalStore(database) }
 
-    private val apiClient = PocketCastsApiClient(authStore = authStore)
-    val api: PocketCastsApi = apiClient
+    private val apiClient: PocketCastsApiClient by lazy { PocketCastsApiClient(authStore = authStore) }
+    val api: PocketCastsApi
+        get() = apiClient
 
-    val chapterExtractor = ChapterExtractor(
-        api = api,
-        localStore = localStore,
-    )
+    val chapterExtractor: ChapterExtractor by lazy {
+        ChapterExtractor(
+            api = api,
+            localStore = localStore,
+        )
+    }
 
-    val downloadManager = EpisodeDownloadManager(
-        episodesDir = File(appContext.filesDir, "episodes"),
-        localStore = localStore,
-        appPreferences = appPreferences,
-        networkMonitor = networkMonitor,
-        httpClient = PocketCastsApiClient.defaultBaseHttpClient(),
-        scope = appScope,
-        onEpisodeDownloaded = { episodeUuid, audioFile ->
-            chapterExtractor.extractEmbeddedFromAudioFile(episodeUuid, audioFile)
-        },
-    )
-    val downloadController: EpisodeDownloadController = downloadManager
+    val downloadManager: EpisodeDownloadManager by lazy {
+        EpisodeDownloadManager(
+            episodesDir = File(appContext.filesDir, "episodes"),
+            localStore = localStore,
+            appPreferences = appPreferences,
+            networkMonitor = networkMonitor,
+            httpClient = PocketCastsApiClient.defaultBaseHttpClient(),
+            scope = appScope,
+            onEpisodeDownloaded = { episodeUuid, audioFile ->
+                chapterExtractor.extractEmbeddedFromAudioFile(episodeUuid, audioFile)
+            },
+        )
+    }
+    val downloadController: EpisodeDownloadController
+        get() = downloadManager
 
-    val artworkRepository = MonochromeArtworkRepository(
-        artworkDir = File(appContext.filesDir, "artwork"),
-        api = api,
-    )
+    val artworkRepository: MonochromeArtworkRepository by lazy {
+        MonochromeArtworkRepository(
+            artworkDir = File(appContext.filesDir, "artwork"),
+            api = api,
+        )
+    }
 
-    val syncCoordinator = SyncCoordinator(
-        api = api,
-        authStore = authStore,
-        localStore = localStore,
-        appPreferences = appPreferences,
-        downloadController = downloadController,
-        networkMonitor = networkMonitor,
-        scope = appScope,
-        artworkRepository = artworkRepository,
-    )
+    val syncCoordinator: SyncCoordinator by lazy {
+        SyncCoordinator(
+            api = api,
+            authStore = authStore,
+            localStore = localStore,
+            appPreferences = appPreferences,
+            downloadController = downloadController,
+            networkMonitor = networkMonitor,
+            scope = appScope,
+            artworkRepository = artworkRepository,
+        )
+    }
 
-    val audioPlayerController = AudioPlayerController(
-        appContext = appContext,
-        localStore = localStore,
-        appPreferences = appPreferences,
-        downloadController = downloadController,
-        artworkRepository = artworkRepository,
-        syncCoordinator = syncCoordinator,
-        appScope = appScope,
-    )
-    val playerController: PlayerController = audioPlayerController
+    val audioPlayerController: AudioPlayerController by lazy {
+        AudioPlayerController(
+            appContext = appContext,
+            localStore = localStore,
+            appPreferences = appPreferences,
+            downloadController = downloadController,
+            artworkRepository = artworkRepository,
+            syncCoordinator = syncCoordinator,
+            appScope = appScope,
+        )
+    }
+    val playerController: PlayerController
+        get() = audioPlayerController
+
+    /**
+     * Pre-warms Keystore/Tink, Room DB, disk cache directories, and OkHttp TLS on a background IO
+     * thread so Application.onCreate() returns immediately on low-end Cortex-A53 E-Ink devices.
+     */
+    fun prewarmAsync() {
+        appScope.launch(Dispatchers.IO) {
+            authStore
+            appPreferences
+            networkMonitor
+            localStore
+            api
+            chapterExtractor
+            downloadManager
+            artworkRepository
+            syncCoordinator
+            audioPlayerController
+        }
+    }
 }

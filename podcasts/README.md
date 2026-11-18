@@ -15,10 +15,11 @@ A minimal, high-contrast E-Ink Android podcast player engineered for **Mudita Ko
   - Resolves Podcasting 2.0 JSON chapters (`chapters_url` / inline `chapters`), embedded MP3 ID3v2 `CHAP` / MP4 `chpl` chapters, and sanitized HTML show notes with tappable `mm:ss` / `hh:mm:ss` seek timestamps.
 - **E-Ink & Mudita Kompakt Optimizations**:
   - **Strict 2-Token Palette**: Day (`#FFFFFF` / `#000000`) and Night Mode (`#000000` / `#FFFFFF`) via `EInkTheme`, with **zero animations, zero ripples, and zero overscroll glow**.
-  - **Carta 1300 Monochrome Artwork**: `MonochromeArtworkRepository` converts cover art using Rec. 601 luminance + a 16-gray-level S-curve and keeps artwork non-inverted in Night Mode.
-  - **Zero-Scroll Now Playing (`480 × 800 px`)**: Flexible `weight(1f)` square cover art, tap/drag seek bar, `-15s` / `Play-Pause` / `+30s` transport, and a 3-state in-place bottom bar (Speed selector strip & `Mark Played? [Yes] [No]`).
+  - **Carta 1300 Monochrome Artwork (`RGB_565`)**: `MonochromeArtworkRepository` composites alpha over white, applies Rec. 601 luminance + a 16-gray-level S-curve (`400 × 400` max, `RGB_565` half-RAM decode), and keeps artwork non-inverted in Night Mode.
+  - **Zero-Scroll Now Playing (`480 × 800 px`)**: Flexible `weight(1f)` sharp square cover art, tap/drag seek bar, rounded `8.dp` `-15s` / `Play-Pause` / `+30s` transport, and a 3-state in-place bottom bar (Speed selector strip & `Mark Played? [Yes] [No]`).
   - **15-Second Awake-Only Progress Ticker**: Polls player position every 15s only while playing, resumed, and `PowerManager.isInteractive == true` (`0 Hz` when screen is off).
-  - **Dynamic Paged Lists**: Queue, Show Notes, and Chapters compute page sizes from measured viewport bounds and flip pages instantly without scroll blur.
+  - **Dynamic Height-Packed Paged Lists**: Queue, Show Notes, and Chapters measure exact line wraps via `TextMeasurer` to pack 1-line and 2-line items tightly without scroll blur or bottom clipping.
+  - **Low-End Cortex-A53 Startup & AOT Optimization**: Bundled ART Baseline Profile (`assets/dexopt/baseline.prof` + `profileinstaller`), `<profileable android:shell="true" />`, non-blocking `Dispatchers.IO` container warmup, `reportFullyDrawn()` TTFD reporting, and an on-device **Performance** readout in Settings.
 
 ## Module Layout
 
@@ -45,6 +46,9 @@ Requires `podcasts/keystore.properties` (or `EPOD_KEYSTORE_*` environment variab
 
 # Fast unminified debug build (still signed with the shared epod key when present)
 ./podcasts/scripts/adb-deploy.sh --debug [ip:port]
+
+# Benchmark cold start (min/median/max ms), PSS/Heap RAM, gfxinfo jank, and 10s CPU %
+./podcasts/scripts/perf-check.sh [iterations] [ip:port]
 ```
 
 ### Option 2: 1-Tap Phone Updates via GitHub Releases + Obtainium

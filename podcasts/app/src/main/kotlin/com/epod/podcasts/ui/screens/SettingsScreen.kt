@@ -2,7 +2,6 @@ package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.epod.podcasts.PerformanceDiagnostics
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.playback.BatteryOptimizationHelper
 import com.epod.podcasts.ui.components.EInkBackButton
@@ -36,9 +36,9 @@ import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkSegmentedToggle
 import com.epod.podcasts.ui.components.EInkTopBar
-import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -61,6 +61,7 @@ fun SettingsScreen(
         mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
     }
     var confirmSignOut by remember { mutableStateOf(false) }
+    var perfSnapshot by remember { mutableStateOf(PerformanceDiagnostics.sampleSnapshot()) }
 
     LaunchedEffect(Unit) {
         onRefreshStorageStats()
@@ -216,6 +217,31 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // On-Device Runtime Performance Diagnostics (zero background polling)
+            SettingSection(title = "PERFORMANCE") {
+                BasicText(
+                    text = EInkFormatters.formatPerformanceSummary(
+                        coldStartMs = perfSnapshot.coldStartMs,
+                        totalPssMb = perfSnapshot.totalPssMb,
+                        cpuTimeMs = perfSnapshot.cpuTimeMs,
+                    ),
+                    style = EInkTypography.body.copy(color = colors.ink),
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                BasicText(
+                    text = String.format(Locale.US, "Java heap: %.1f MB", perfSnapshot.javaHeapUsedMb),
+                    style = EInkTypography.caption.copy(color = colors.ink),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                EInkButton(
+                    text = "Refresh",
+                    onClick = { perfSnapshot = PerformanceDiagnostics.sampleSnapshot() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

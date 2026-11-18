@@ -1,7 +1,6 @@
 package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,16 +24,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncStatus
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
+import com.epod.podcasts.ui.components.EInkIconButton
 import com.epod.podcasts.ui.components.EInkPagedContainer
 import com.epod.podcasts.ui.components.EInkTopBar
+import com.epod.podcasts.ui.components.PlayPauseGlyph
+import com.epod.podcasts.ui.components.SettingsGearGlyph
+import com.epod.podcasts.ui.components.SyncGlyph
 import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
@@ -53,7 +59,9 @@ fun QueueScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val textMeasurer = rememberTextMeasurer()
     var currentPage by remember { mutableIntStateOf(0) }
 
     Column(
@@ -70,23 +78,23 @@ fun QueueScreen(
                 )
             },
             rightContent = {
-                val syncIcon = if (syncStatus is SyncStatus.Syncing) "…" else "↻"
-                EInkButton(
-                    text = syncIcon,
-                    onClick = onSyncNow,
-                    minHeight = 48.dp,
-                    borderWidth = 2.dp,
+                EInkIconButton(
                     contentDescription = "Sync queue",
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp),
-                )
-                EInkButton(
-                    text = "⚙",
-                    onClick = onOpenSettings,
-                    minHeight = 48.dp,
-                    borderWidth = 2.dp,
+                    onClick = onSyncNow,
+                    modifier = Modifier.size(48.dp),
+                ) { fgColor ->
+                    SyncGlyph(
+                        color = fgColor,
+                        isSyncing = syncStatus is SyncStatus.Syncing,
+                    )
+                }
+                EInkIconButton(
                     contentDescription = "Settings",
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp),
-                )
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(48.dp),
+                ) { fgColor ->
+                    SettingsGearGlyph(color = fgColor)
+                }
             },
         )
 
@@ -120,12 +128,64 @@ fun QueueScreen(
             EInkPagedContainer(
                 currentPage = currentPage,
                 onPageChange = { currentPage = it },
-                paginate = { _, availableHeight ->
-                    val rowsPerPage = EInkFormatters.calculateQueueRowsPerPage(
-                        availableHeightDp = availableHeight.value,
-                        fontScale = fontScale,
-                    )
-                    queue.chunked(rowsPerPage)
+                paginate = { availableWidth, availableHeight ->
+                    val widthPx = with(density) { availableWidth.roundToPx() }
+                    val heightPx = with(density) { availableHeight.roundToPx() }
+                    val horizPaddingPx = with(density) { 2 * 16.dp.roundToPx() }
+                    val activeIndicatorPx = with(density) { 4.dp.roundToPx() + 10.dp.roundToPx() }
+                    val minTextWidthPx = with(density) { 80.dp.roundToPx() }
+                    val verticalPaddingPx = with(density) { 2 * 8.dp.roundToPx() }
+                    val gapsPx = with(density) { 2 * 2.dp.roundToPx() }
+                    val minRowHeightPx = with(density) { 52.dp.roundToPx() }
+                    val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
+
+                    remember(queue, widthPx, heightPx, fontScale) {
+                        EInkFormatters.paginateItemsByHeight(
+                            items = queue,
+                            availableHeightPx = heightPx,
+                        ) { episode ->
+                            val isNowPlayingRow = episode.queuePosition == 0
+                            val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
+                            val headerLine = if (isNowPlayingRow) {
+                                "▶ Now · $podcastLabel"
+                            } else {
+                                "${episode.queuePosition}. $podcastLabel"
+                            }
+                            val titleText = episode.title.ifBlank { "Untitled Episode" }
+                            val metaLine = EInkFormatters.formatQueueEpisodeMeta(episode)
+                            val textWidthPx = (widthPx - horizPaddingPx - if (isNowPlayingRow) activeIndicatorPx else 0)
+                                .coerceAtLeast(minTextWidthPx)
+                            val constraints = Constraints(maxWidth = textWidthPx)
+
+                            val headerH = textMeasurer.measure(
+                                text = AnnotatedString(headerLine),
+                                style = EInkTypography.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = constraints,
+                            ).size.height
+                            val titleH = textMeasurer.measure(
+                                text = AnnotatedString(titleText),
+                                style = EInkTypography.rowTitle,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = constraints,
+                            ).size.height
+                            val metaH = textMeasurer.measure(
+                                text = AnnotatedString(metaLine),
+                                style = EInkTypography.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = constraints,
+                            ).size.height
+
+                            val rowBoxPx = maxOf(
+                                minRowHeightPx,
+                                verticalPaddingPx + gapsPx + headerH + titleH + metaH,
+                            )
+                            rowBoxPx + dividerPx
+                        }
+                    }
                 },
                 modifier = Modifier
                     .weight(1f)
@@ -171,12 +231,14 @@ private fun QueueEpisodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
             .height(IntrinsicSize.Min)
             .eInkClickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (isNowPlayingRow) {
+            // Structural active-row left bar intentionally stays sharp (0.dp)
             Box(
                 modifier = Modifier
                     .width(4.dp)
@@ -188,7 +250,7 @@ private fun QueueEpisodeRow(
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             BasicText(
                 text = headerLine,
@@ -225,7 +287,7 @@ private fun PinnedNowPlayingBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 60.dp)
             .background(colors.background)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -244,20 +306,15 @@ private fun PinnedNowPlayingBar(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .size(width = 52.dp, height = 48.dp)
-                .background(colors.ink)
-                .border(width = 2.dp, color = colors.ink)
-                .eInkClickable(
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    onClick = onTogglePlayPause,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
+        EInkIconButton(
+            contentDescription = if (isPlaying) "Pause" else "Play",
+            onClick = onTogglePlayPause,
+            filled = true,
+            modifier = Modifier.size(width = 52.dp, height = 48.dp),
+        ) { fgColor ->
             PlayPauseGlyph(
                 isPlaying = isPlaying,
-                color = colors.background,
+                color = fgColor,
                 modifier = Modifier.size(18.dp),
             )
         }

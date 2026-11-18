@@ -1,6 +1,7 @@
 package com.epod.podcasts
 
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -13,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
@@ -36,25 +38,21 @@ import kotlinx.coroutines.isActive
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        val activityCreateRealtimeMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, true)
 
         val container = (application as PodcastsApplication).container
+        val viewModelFactory = PodcastsViewModel.Factory.fromContainer(container)
 
         setContent {
-            val viewModel: PodcastsViewModel = viewModel(
-                factory = PodcastsViewModel.Factory(
-                    authStore = container.authStore,
-                    appPreferences = container.appPreferences,
-                    syncCoordinator = container.syncCoordinator,
-                    downloadController = container.downloadController,
-                    chapterExtractor = container.chapterExtractor,
-                    playerController = container.playerController,
-                    artworkRepository = container.artworkRepository,
-                ),
-            )
+            val viewModel: PodcastsViewModel = viewModel(factory = viewModelFactory)
             PodcastsAppShell(
                 viewModel = viewModel,
+                onFirstFrameDrawn = {
+                    PodcastsApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
+                    runCatching { reportFullyDrawn() }
+                },
                 onApplySystemBars = { nightMode, backgroundArgb ->
                     @Suppress("DEPRECATION")
                     run {
@@ -73,11 +71,18 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PodcastsAppShell(
     viewModel: PodcastsViewModel,
+    onFirstFrameDrawn: () -> Unit,
     onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val artworkBitmap by viewModel.artworkBitmapFlow.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Report exact Time-To-Full-Display once the first UI frame completes layout & composition
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        onFirstFrameDrawn()
+    }
 
     // Trigger immediate sync on foreground start
     DisposableEffect(lifecycleOwner) {

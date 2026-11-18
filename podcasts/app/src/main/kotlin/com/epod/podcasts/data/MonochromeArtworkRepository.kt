@@ -37,12 +37,18 @@ object MonochromeLuminanceConverter {
     }
 
     fun argbToMonochromeArgb(argb: Int): Int {
-        val alpha = argb ushr 24
-        val r = (argb shr 16) and 0xFF
-        val g = (argb shr 8) and 0xFF
-        val b = argb and 0xFF
+        // Composite semi-transparent/transparent pixels over white (255) before luma conversion
+        // so transparent podcast logos render cleanly over white and output opaque pixels for RGB_565 decoding.
+        val a = argb ushr 24
+        val rawR = (argb shr 16) and 0xFF
+        val rawG = (argb shr 8) and 0xFF
+        val rawB = argb and 0xFF
+        val invA = 255 - a
+        val r = ((rawR * a) + 255 * invA + 127) / 255
+        val g = ((rawG * a) + 255 * invA + 127) / 255
+        val b = ((rawB * a) + 255 * invA + 127) / 255
         val gray = rgbToCarta1300Gray(r, g, b)
-        return (alpha shl 24) or (gray shl 16) or (gray shl 8) or gray
+        return (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
     }
 
     fun convertPixelsInPlace(pixels: IntArray) {
@@ -58,14 +64,17 @@ class MonochromeArtworkRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val imageTranscoder: (ByteArray) -> ByteArray? = ::decodeAndConvertToMonochromePng,
     private val bitmapDecoder: (ByteArray) -> Bitmap? = { bytes ->
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     },
 ) {
     private val fetchMutex = Mutex()
-    private val memoryPngCache = BoundedMemoryCache<String, ByteArray>(maxBytes = 2 * 1024 * 1024) { bytes ->
+    private val memoryPngCache = BoundedMemoryCache<String, ByteArray>(maxBytes = 1 * 1024 * 1024) { bytes ->
         bytes.size.coerceAtLeast(1)
     }
-    private val memoryBitmapCache = BoundedMemoryCache<String, Bitmap>(maxBytes = 4 * 1024 * 1024) { bmp ->
+    private val memoryBitmapCache = BoundedMemoryCache<String, Bitmap>(maxBytes = 2 * 1024 * 1024) { bmp ->
         runCatching { bmp.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
     }
 
@@ -197,7 +206,7 @@ class MonochromeArtworkRepository(
     }
 
     companion object {
-        const val MAX_ARTWORK_DIMENSION_PX = 512
+        const val MAX_ARTWORK_DIMENSION_PX = 400
         private const val PNG_SUFFIX = ".png"
 
         private fun decodeAndConvertToMonochromePng(encodedImage: ByteArray): ByteArray? {

@@ -78,7 +78,55 @@ object EInkFormatters {
         return String.format(Locale.US, "%d %s downloaded · %.1f MB", episodeCount, noun, totalMegabytes)
     }
 
+    fun formatPerformanceSummary(
+        coldStartMs: Long?,
+        totalPssMb: Float,
+        cpuTimeMs: Long,
+    ): String {
+        val startupPart = if (coldStartMs != null && coldStartMs > 0L) {
+            "Startup: ${coldStartMs} ms"
+        } else {
+            "Startup: —"
+        }
+        val ramPart = String.format(Locale.US, "RAM: %.1f MB PSS", totalPssMb.coerceAtLeast(0f))
+        val cpuPart = String.format(Locale.US, "CPU: %.2fs", cpuTimeMs.coerceAtLeast(0L) / 1000f)
+        return "$startupPart · $ramPart · $cpuPart"
+    }
+
     const val PAGER_BAR_RESERVE_DP = 57f
+
+    /**
+     * Greedily packs variable-height items in order into pages without exceeding [availableHeightPx].
+     * Always places at least 1 item per page even on tiny viewports, and returns `listOf(emptyList())`
+     * only when [items] is empty.
+     */
+    fun <T> paginateItemsByHeight(
+        items: List<T>,
+        availableHeightPx: Int,
+        measureItemHeightPx: (T) -> Int,
+    ): List<List<T>> {
+        if (items.isEmpty()) return listOf(emptyList())
+        val maxPx = availableHeightPx.coerceAtLeast(1)
+        val pages = mutableListOf<List<T>>()
+        var currentPage = mutableListOf<T>()
+        var usedPx = 0
+
+        for (item in items) {
+            val itemHeightPx = measureItemHeightPx(item).coerceAtLeast(1)
+            if (currentPage.isNotEmpty() && usedPx + itemHeightPx > maxPx) {
+                pages.add(currentPage)
+                currentPage = mutableListOf(item)
+                usedPx = itemHeightPx
+            } else {
+                currentPage.add(item)
+                usedPx += itemHeightPx
+            }
+        }
+        if (currentPage.isNotEmpty()) {
+            pages.add(currentPage)
+        }
+        return pages
+    }
 
     /**
      * Computes dynamic queue rows per page from measured viewport height in dp and system fontScale.

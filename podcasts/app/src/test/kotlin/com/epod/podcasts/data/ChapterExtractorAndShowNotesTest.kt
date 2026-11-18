@@ -303,20 +303,29 @@ class ChapterExtractorAndShowNotesTest {
     }
 
     @Test
-    fun `MonochromeLuminanceConverter preserves black-white endpoints and grayscale RGB equality`() {
+    fun `MonochromeLuminanceConverter composites transparent pixels over white matte and outputs opaque grayscale`() {
+        assertEquals(400, MonochromeArtworkRepository.MAX_ARTWORK_DIMENSION_PX)
         assertEquals(0, MonochromeLuminanceConverter.rgbToCarta1300Gray(0, 0, 0))
         assertEquals(255, MonochromeLuminanceConverter.rgbToCarta1300Gray(255, 255, 255))
 
-        val argb = (0xE0 shl 24) or (200 shl 16) or (100 shl 8) or 50
-        val mono = MonochromeLuminanceConverter.argbToMonochromeArgb(argb)
+        // Fully transparent black (0x00000000) composites over white -> opaque white (0xFFFFFFFF) for RGB_565!
+        assertEquals(0xFFFFFFFF.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(0x00000000))
+        // Opaque black (0xFF000000) stays opaque black (0xFF000000)
+        assertEquals(0xFF000000.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(0xFF000000.toInt()))
+        // Opaque white (0xFFFFFFFF) stays opaque white (0xFFFFFFFF)
+        assertEquals(0xFFFFFFFF.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(0xFFFFFFFF.toInt()))
+
+        // Semi-transparent color composites over white and always emits opaque 0xFF alpha
+        val semiTransparent = (0x80 shl 24) or (40 shl 16) or (20 shl 8) or 0
+        val mono = MonochromeLuminanceConverter.argbToMonochromeArgb(semiTransparent)
         val a = mono ushr 24
         val r = (mono shr 16) and 0xFF
         val g = (mono shr 8) and 0xFF
         val b = mono and 0xFF
-        assertEquals(0xE0, a)
+        assertEquals(0xFF, a)
         assertEquals(r, g)
         assertEquals(g, b)
-        assertTrue(r in 1..254)
+        assertTrue("Expected composited mid-light gray, got $r", r in 120..180)
     }
 
     // =========================================================================

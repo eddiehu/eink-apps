@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.epod.podcasts.AppContainer
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.data.AppPreferences
@@ -582,6 +583,29 @@ class PodcastsViewModel(
                     artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
                 },
             ) as T
+        }
+
+        companion object {
+            fun fromContainer(container: AppContainer): ViewModelProvider.Factory =
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        return PodcastsViewModel(
+                            authStore = container.authStore,
+                            appPreferences = container.appPreferences,
+                            syncCoordinator = container.syncCoordinator,
+                            downloadController = container.downloadController,
+                            chapterExtractor = container.chapterExtractor,
+                            playerController = container.playerController,
+                            cachedArtworkLookup = { podcastUuid ->
+                                container.artworkRepository.getCachedBitmapOrNull(podcastUuid)
+                            },
+                            artworkLoader = { podcastUuid, fallbackUrl ->
+                                container.artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
+                            },
+                        ) as T
+                    }
+                }
         }
     }
 }

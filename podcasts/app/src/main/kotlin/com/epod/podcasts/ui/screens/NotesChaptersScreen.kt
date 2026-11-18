@@ -266,17 +266,57 @@ private fun ChaptersTabContent(
     }
 
     val activeIdx = ChapterExtractor.activeChapterIndexAt(chapters, positionMs)
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val textMeasurer = rememberTextMeasurer()
 
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
-        paginate = { _, availableHeight ->
-            val perPage = EInkFormatters.calculateChaptersPerPage(
-                availableHeightDp = availableHeight.value,
-                fontScale = fontScale,
-            )
-            chapters.withIndex().toList().chunked(perPage)
+        paginate = { availableWidth, availableHeight ->
+            val widthPx = with(density) { availableWidth.roundToPx() }
+            val heightPx = with(density) { availableHeight.roundToPx() }
+            val horizPaddingPx = with(density) { 2 * 16.dp.roundToPx() }
+            val gapPx = with(density) { 10.dp.roundToPx() }
+            val minTitleWidthPx = with(density) { 60.dp.roundToPx() }
+            val verticalPaddingPx = with(density) { 2 * 10.dp.roundToPx() }
+            val minRowHeightPx = with(density) { 48.dp.roundToPx() }
+            val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
+
+            remember(chapters, activeIdx, widthPx, heightPx, fontScale) {
+                EInkFormatters.paginateItemsByHeight(
+                    items = chapters.withIndex().toList(),
+                    availableHeightPx = heightPx,
+                ) { indexedChapter ->
+                    val isActive = indexedChapter.index == activeIdx
+                    val chapter = indexedChapter.value
+                    val timeLabel = if (isActive) {
+                        "▶ ${EInkFormatters.formatClockTime(chapter.startTimeMs)}"
+                    } else {
+                        EInkFormatters.formatClockTime(chapter.startTimeMs)
+                    }
+                    val timeSize = textMeasurer.measure(
+                        text = AnnotatedString(timeLabel),
+                        style = EInkTypography.caption,
+                        maxLines = 1,
+                    ).size
+                    val titleWidthPx = (widthPx - horizPaddingPx - gapPx - timeSize.width)
+                        .coerceAtLeast(minTitleWidthPx)
+                    val titleHeight = textMeasurer.measure(
+                        text = AnnotatedString(chapter.title),
+                        style = EInkTypography.rowTitle,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        constraints = Constraints(maxWidth = titleWidthPx),
+                    ).size.height
+
+                    val rowBoxPx = maxOf(
+                        minRowHeightPx,
+                        verticalPaddingPx + maxOf(timeSize.height, titleHeight),
+                    )
+                    rowBoxPx + dividerPx
+                }
+            }
         },
         modifier = modifier,
     ) { pageItems, _, _ ->
@@ -308,10 +348,10 @@ private fun ChapterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .background(rowBg)
             .eInkClickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

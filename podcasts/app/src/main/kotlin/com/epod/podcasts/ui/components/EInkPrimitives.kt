@@ -12,15 +12,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,10 +34,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -49,6 +54,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
+
+/**
+ * Shared 8.dp rounded corner shape for interactive buttons, toggles, and input boxes,
+ * contrasting against sharp 0.dp structural dividers and 1:1 podcast artwork frames.
+ */
+val EInkButtonShape = RoundedCornerShape(8.dp)
 
 /**
  * Zero-ripple, zero-animation clickable modifier for E-Ink screens.
@@ -98,9 +109,12 @@ fun EInkButton(
     enabled: Boolean = true,
     minHeight: Dp = 48.dp,
     borderWidth: Dp = 2.dp,
+    shape: Shape = EInkButtonShape,
     contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
     contentDescription: String? = null,
     textStyle: TextStyle = EInkTypography.button,
+    leadingIcon: (@Composable (Color) -> Unit)? = null,
+    trailingIcon: (@Composable (Color) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val bgColor = when {
@@ -118,8 +132,9 @@ fun EInkButton(
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
-            .background(bgColor)
-            .border(width = effectiveBorderWidth, color = colors.ink)
+            .clip(shape)
+            .background(bgColor, shape)
+            .border(width = effectiveBorderWidth, color = colors.ink, shape = shape)
             .eInkClickable(
                 enabled = enabled,
                 contentDescription = contentDescription,
@@ -128,12 +143,70 @@ fun EInkButton(
             .padding(contentPadding),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(
-            text = text,
-            style = textStyle.copy(color = fgColor),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (leadingIcon == null && trailingIcon == null) {
+            BasicText(
+                text = text,
+                style = textStyle.copy(color = fgColor),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                leadingIcon?.invoke(fgColor)
+                BasicText(
+                    text = text,
+                    style = textStyle.copy(color = fgColor),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                trailingIcon?.invoke(fgColor)
+            }
+        }
+    }
+}
+
+@Composable
+fun EInkIconButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    filled: Boolean = false,
+    enabled: Boolean = true,
+    buttonSize: Dp = 48.dp,
+    borderWidth: Dp = 2.dp,
+    shape: Shape = EInkButtonShape,
+    icon: @Composable (Color) -> Unit,
+) {
+    val colors = EInkTheme.colors
+    val bgColor = when {
+        !enabled -> colors.background
+        filled -> colors.ink
+        else -> colors.background
+    }
+    val fgColor = when {
+        !enabled -> colors.ink
+        filled -> colors.background
+        else -> colors.ink
+    }
+    val effectiveBorderWidth = if (enabled) borderWidth else 1.dp
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = buttonSize, minHeight = buttonSize)
+            .clip(shape)
+            .background(bgColor, shape)
+            .border(width = effectiveBorderWidth, color = colors.ink, shape = shape)
+            .eInkClickable(
+                enabled = enabled,
+                contentDescription = contentDescription,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        icon(fgColor)
     }
 }
 
@@ -165,42 +238,6 @@ fun EInkBackButton(
             style = textStyle.copy(color = colors.ink),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun BackArrowGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val stroke = 2.dp.toPx()
-        val cy = size.height / 2f
-        val leftX = stroke * 0.75f
-        val rightX = size.width - stroke * 0.5f
-        val headArm = size.height * 0.34f
-
-        drawLine(
-            color = color,
-            start = Offset(leftX, cy),
-            end = Offset(rightX, cy),
-            strokeWidth = stroke,
-            cap = StrokeCap.Square,
-        )
-        drawLine(
-            color = color,
-            start = Offset(leftX, cy),
-            end = Offset(leftX + headArm, cy - headArm),
-            strokeWidth = stroke,
-            cap = StrokeCap.Square,
-        )
-        drawLine(
-            color = color,
-            start = Offset(leftX, cy),
-            end = Offset(leftX + headArm, cy + headArm),
-            strokeWidth = stroke,
-            cap = StrokeCap.Square,
         )
     }
 }
@@ -241,12 +278,24 @@ fun EInkSegmentedToggle(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     minHeight: Dp = 48.dp,
+    shape: Shape = EInkButtonShape,
 ) {
     val colors = EInkTheme.colors
     Row(
-        modifier = modifier.border(width = 2.dp, color = colors.ink),
+        modifier = modifier
+            .height(IntrinsicSize.Min)
+            .clip(shape)
+            .border(width = 2.dp, color = colors.ink, shape = shape),
     ) {
         options.forEachIndexed { index, label ->
+            if (index > 0) {
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .fillMaxHeight()
+                        .background(colors.ink),
+                )
+            }
             val isSelected = index == selectedIndex
             Box(
                 modifier = Modifier
@@ -287,16 +336,17 @@ fun EInkPagerBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .background(colors.background)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         EInkButton(
-            text = "◀ Prev",
+            text = "Prev",
             onClick = onPrev,
             enabled = safePage > 0,
             minHeight = 48.dp,
             borderWidth = 2.dp,
+            leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true) },
         )
         BasicText(
             text = "${safePage + 1} / $safeTotal",
@@ -304,11 +354,12 @@ fun EInkPagerBar(
             maxLines = 1,
         )
         EInkButton(
-            text = "Next ▶",
+            text = "Next",
             onClick = onNext,
             enabled = safePage < safeTotal - 1,
             minHeight = 48.dp,
             borderWidth = 2.dp,
+            trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false) },
         )
     }
 }

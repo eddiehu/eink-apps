@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.os.PowerManager
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,10 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -52,12 +48,15 @@ import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncStatus
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.NowPlayingBottomBarMode
+import com.epod.podcasts.ui.components.CheckmarkGlyph
 import com.epod.podcasts.ui.components.EInkBackButton
 import com.epod.podcasts.ui.components.EInkButton
+import com.epod.podcasts.ui.components.EInkButtonShape
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkSeekBar
 import com.epod.podcasts.ui.components.EInkTopBar
+import com.epod.podcasts.ui.components.PlayPauseGlyph
 import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
@@ -367,8 +366,9 @@ private fun PlayPauseTransportButton(
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 52.dp)
-            .background(fill)
-            .border(width = borderWidth, color = colors.ink)
+            .clip(EInkButtonShape)
+            .background(fill, EInkButtonShape)
+            .border(width = borderWidth, color = colors.ink, shape = EInkButtonShape)
             .eInkClickable(
                 enabled = enabled,
                 contentDescription = if (isPlaying) "Pause" else "Play",
@@ -382,42 +382,6 @@ private fun PlayPauseTransportButton(
             color = glyphColor,
             modifier = Modifier.size(20.dp),
         )
-    }
-}
-
-@Composable
-fun PlayPauseGlyph(
-    isPlaying: Boolean,
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        if (isPlaying) {
-            val barWidth = size.width * 0.26f
-            val gap = size.width * 0.22f
-            val totalWidth = barWidth * 2f + gap
-            val startX = (size.width - totalWidth) / 2f
-            val topY = size.height * 0.1f
-            val barHeight = size.height * 0.8f
-            drawRect(
-                color = color,
-                topLeft = Offset(startX, topY),
-                size = Size(barWidth, barHeight),
-            )
-            drawRect(
-                color = color,
-                topLeft = Offset(startX + barWidth + gap, topY),
-                size = Size(barWidth, barHeight),
-            )
-        } else {
-            val path = Path().apply {
-                moveTo(size.width * 0.2f, size.height * 0.1f)
-                lineTo(size.width * 0.88f, size.height * 0.5f)
-                lineTo(size.width * 0.2f, size.height * 0.9f)
-                close()
-            }
-            drawPath(path = path, color = color)
-        }
     }
 }
 
@@ -462,11 +426,12 @@ private fun NowPlayingBottomBar(
                     modifier = Modifier.weight(1f),
                 )
                 EInkButton(
-                    text = "✓ Played",
+                    text = "Played",
                     onClick = onMarkPlayedClicked,
                     enabled = hasEpisode,
                     minHeight = 52.dp,
                     borderWidth = 2.dp,
+                    leadingIcon = { fg -> CheckmarkGlyph(color = fg) },
                     modifier = Modifier.weight(1f),
                 )
             }
