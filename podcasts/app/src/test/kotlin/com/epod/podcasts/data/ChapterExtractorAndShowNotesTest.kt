@@ -304,7 +304,14 @@ class ChapterExtractorAndShowNotesTest {
 
     @Test
     fun `MonochromeLuminanceConverter composites transparent pixels over white matte and outputs opaque grayscale`() {
-        assertEquals(400, MonochromeArtworkRepository.MAX_ARTWORK_DIMENSION_PX)
+        assertEquals(960, MonochromeArtworkRepository.MAX_ARTWORK_DIMENSION_PX)
+        val tmpDir = Files.createTempDirectory("art_suffix_test").toFile()
+        try {
+            val repo = MonochromeArtworkRepository(tmpDir, FakePocketCastsApi())
+            assertTrue(repo.cachedFileFor("pod-1").name.endsWith(".v2.png"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
         assertEquals(0, MonochromeLuminanceConverter.rgbToCarta1300Gray(0, 0, 0))
         assertEquals(255, MonochromeLuminanceConverter.rgbToCarta1300Gray(255, 255, 255))
 
@@ -326,6 +333,47 @@ class ChapterExtractorAndShowNotesTest {
         assertEquals(r, g)
         assertEquals(g, b)
         assertTrue("Expected composited mid-light gray, got $r", r in 120..180)
+    }
+
+    @Test
+    fun `MonochromeArtworkRepository requests 960px first and prunes legacy v1 png cache files`() = runTest {
+        val tmpDir = Files.createTempDirectory("art_v2_cache_test").toFile()
+        try {
+            val requestedUrls = mutableListOf<String>()
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytes = { url ->
+                    requestedUrls.add(url)
+                    byteArrayOf(1, 2, 3, 4)
+                }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tmpDir,
+                api = api,
+                imageTranscoder = { raw -> raw },
+            )
+            // Pre-populate legacy .png file on disk (same safe stem as pod-1)
+            val v2File = repo.cachedFileFor("pod-1")
+            assertTrue(v2File.name.endsWith(".v2.png"))
+            val legacyV1File = File(tmpDir, v2File.name.removeSuffix(".v2.png") + ".png").apply {
+                writeBytes(byteArrayOf(9, 9))
+            }
+
+            // Legacy .png file must NOT satisfy v2 lookup; 960px URL is fetched first
+            val fetched = repo.getArtworkPngBytes("pod-1")
+            assertEquals(listOf(1.toByte(), 2, 3, 4), fetched?.toList())
+            assertEquals(
+                listOf("https://static.pocketcasts.com/discover/images/webp/960/pod-1.webp"),
+                requestedUrls,
+            )
+            assertTrue(v2File.exists())
+
+            // Pruning cleans up legacy .png files while keeping active .v2.png files
+            repo.pruneOrphanedArtwork(setOf("pod-1"))
+            assertTrue(v2File.exists())
+            assertTrue(!legacyV1File.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 
     // =========================================================================

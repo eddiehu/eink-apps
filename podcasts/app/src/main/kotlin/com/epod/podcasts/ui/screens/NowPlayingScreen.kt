@@ -9,6 +9,7 @@ import android.os.PowerManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +63,7 @@ import com.epod.podcasts.ui.components.EInkIconButton
 import com.epod.podcasts.ui.components.EInkSeekBar
 import com.epod.podcasts.ui.components.NotesGlyph
 import com.epod.podcasts.ui.components.PlayPauseGlyph
+import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
@@ -184,94 +187,120 @@ fun NowPlayingScreen(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Flexible 1:1 artwork slot that expands cleanly on 480×800 and larger screens
-            BoxWithConstraints(
+            // Instant E-Ink vertical swipe-down zone (excludes seek bar so horizontal scrubbing never competes)
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                contentAlignment = Alignment.Center,
+                    .pointerInput(onOpenQueue) {
+                        var totalDragY = 0f
+                        val swipeThresholdPx = 56.dp.toPx()
+                        detectVerticalDragGestures(
+                            onDragStart = { totalDragY = 0f },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                totalDragY += dragAmount
+                            },
+                            onDragCancel = { totalDragY = 0f },
+                            onDragEnd = {
+                                if (totalDragY >= swipeThresholdPx) {
+                                    onOpenQueue()
+                                }
+                                totalDragY = 0f
+                            },
+                        )
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val maxSquare = minOf(maxWidth, maxHeight)
-                val targetSide = maxSquare.coerceAtMost(420.dp)
-                    .coerceAtLeast(minOf(140.dp, maxSquare))
-
-                Box(
+                // Flexible 1:1 artwork slot that expands cleanly on 480×800 and larger screens
+                BoxWithConstraints(
                     modifier = Modifier
-                        .size(targetSide)
-                        .aspectRatio(1f)
-                        .background(colors.background)
-                        .border(width = 2.dp, color = colors.ink),
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (imageBitmap != null) {
-                        // Monochrome Carta 1300 bitmap is NEVER color-inverted in Night Mode
-                        Image(
-                            bitmap = imageBitmap,
-                            contentDescription = podcastTitle,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        BasicText(
-                            text = EInkFormatters.podcastMonogram(podcastTitle),
-                            style = EInkTypography.heroTitle.copy(color = colors.ink),
-                            maxLines = 1,
-                        )
+                    val maxSquare = minOf(maxWidth, maxHeight)
+                    val targetSide = maxSquare.coerceAtMost(420.dp)
+                        .coerceAtLeast(minOf(140.dp, maxSquare))
+
+                    Box(
+                        modifier = Modifier
+                            .size(targetSide)
+                            .aspectRatio(1f)
+                            .background(colors.background)
+                            .border(width = 2.dp, color = colors.ink),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (imageBitmap != null) {
+                            // Monochrome Carta 1300 bitmap is NEVER color-inverted in Night Mode
+                            Image(
+                                bitmap = imageBitmap,
+                                contentDescription = podcastTitle,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            BasicText(
+                                text = EInkFormatters.podcastMonogram(podcastTitle),
+                                style = EInkTypography.heroTitle.copy(color = colors.ink),
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-            BasicText(
-                text = podcastTitle.uppercase(),
-                style = EInkTypography.podcastLabel.copy(
-                    color = colors.ink,
-                    textAlign = TextAlign.Center,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                BasicText(
+                    text = podcastTitle.uppercase(),
+                    style = EInkTypography.podcastLabel.copy(
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-            Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-            BasicText(
-                text = episodeTitle,
-                style = EInkTypography.episodeTitle.copy(
-                    color = colors.ink,
-                    textAlign = TextAlign.Center,
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                BasicText(
+                    text = episodeTitle,
+                    style = EInkTypography.episodeTitle.copy(
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-            val statusNote = when {
-                !playbackState.errorMessage.isNullOrBlank() -> playbackState.errorMessage
-                playbackState.isBuffering -> "Buffering…"
-                else -> null
-            }
-            // Always reserve a fixed 19.dp slot so transient "Buffering…" or error messages
-            // never shift title coordinates or resize the weighted 1:1 album art container.
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(19.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (statusNote != null) {
-                    BasicText(
-                        text = statusNote,
-                        style = EInkTypography.caption.copy(
-                            color = colors.ink,
-                            textAlign = TextAlign.Center,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                val statusNote = when {
+                    !playbackState.errorMessage.isNullOrBlank() -> playbackState.errorMessage
+                    playbackState.isBuffering -> "Buffering…"
+                    else -> null
+                }
+                // Always reserve a fixed 19.dp slot so transient "Buffering…" or error messages
+                // never shift title coordinates or resize the weighted 1:1 album art container.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(19.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (statusNote != null) {
+                        BasicText(
+                            text = statusNote,
+                            style = EInkTypography.caption.copy(
+                                color = colors.ink,
+                                textAlign = TextAlign.Center,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
@@ -374,6 +403,14 @@ private fun NowPlayingTopBar(
                     label = "Queue",
                     onClick = onOpenQueue,
                     textStyle = EInkTypography.headerTitle,
+                    contentDescription = "Collapse player to queue",
+                    leadingIcon = { fg ->
+                        VerticalChevronGlyph(
+                            color = fg,
+                            directionDown = true,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
                 )
 
                 Row(

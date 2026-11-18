@@ -216,23 +216,27 @@ fun EInkBackButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     textStyle: TextStyle = EInkTypography.headerTitle,
+    contentDescription: String = "Back to $label",
+    leadingIcon: @Composable (Color) -> Unit = { fg ->
+        BackArrowGlyph(
+            color = fg,
+            modifier = Modifier.size(16.dp),
+        )
+    },
 ) {
     val colors = EInkTheme.colors
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = 32.dp)
             .eInkClickable(
-                contentDescription = "Back to $label",
+                contentDescription = contentDescription,
                 onClick = onClick,
             )
             .padding(start = 2.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        BackArrowGlyph(
-            color = colors.ink,
-            modifier = Modifier.size(16.dp),
-        )
+        leadingIcon(colors.ink)
         BasicText(
             text = label,
             style = textStyle.copy(color = colors.ink),
@@ -304,7 +308,7 @@ fun EInkSegmentedToggle(
                     .background(if (isSelected) colors.ink else colors.background)
                     .semantics { selected = isSelected }
                     .eInkClickable(role = Role.Tab) { onSelect(index) }
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 BasicText(

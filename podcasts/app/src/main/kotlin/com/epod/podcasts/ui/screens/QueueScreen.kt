@@ -1,6 +1,7 @@
 package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -41,6 +43,7 @@ import com.epod.podcasts.ui.components.EInkTopBar
 import com.epod.podcasts.ui.components.PlayPauseGlyph
 import com.epod.podcasts.ui.components.SettingsGearGlyph
 import com.epod.podcasts.ui.components.SyncGlyph
+import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
@@ -295,18 +298,45 @@ private fun PinnedNowPlayingBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
+            .pointerInput(onOpenNowPlaying) {
+                var totalDragY = 0f
+                val swipeThresholdPx = 36.dp.toPx()
+                detectVerticalDragGestures(
+                    onDragStart = { totalDragY = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        totalDragY += dragAmount
+                    },
+                    onDragCancel = { totalDragY = 0f },
+                    onDragEnd = {
+                        if (totalDragY <= -swipeThresholdPx) {
+                            onOpenNowPlaying()
+                        }
+                        totalDragY = 0f
+                    },
+                )
+            }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .weight(1f)
                 .defaultMinSize(minHeight = 32.dp)
-                .eInkClickable(onClick = onOpenNowPlaying)
+                .eInkClickable(
+                    contentDescription = "Expand Now Playing",
+                    onClick = onOpenNowPlaying,
+                )
                 .padding(start = 2.dp),
-            contentAlignment = Alignment.CenterStart,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            VerticalChevronGlyph(
+                color = colors.ink,
+                directionDown = false,
+                modifier = Modifier.size(16.dp),
+            )
             BasicText(
                 text = "Now: $episodeTitle",
                 style = EInkTypography.rowTitle.copy(color = colors.ink),

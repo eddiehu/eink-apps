@@ -71,10 +71,10 @@ class MonochromeArtworkRepository(
     },
 ) {
     private val fetchMutex = Mutex()
-    private val memoryPngCache = BoundedMemoryCache<String, ByteArray>(maxBytes = 1 * 1024 * 1024) { bytes ->
+    private val memoryPngCache = BoundedMemoryCache<String, ByteArray>(maxBytes = 2 * 1024 * 1024) { bytes ->
         bytes.size.coerceAtLeast(1)
     }
-    private val memoryBitmapCache = BoundedMemoryCache<String, Bitmap>(maxBytes = 2 * 1024 * 1024) { bmp ->
+    private val memoryBitmapCache = BoundedMemoryCache<String, Bitmap>(maxBytes = 4 * 1024 * 1024) { bmp ->
         runCatching { bmp.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
     }
 
@@ -147,6 +147,7 @@ class MonochromeArtworkRepository(
             }
 
             val urls = buildList {
+                add(api.podcastArtworkUrl(podcastUuid, size = 960))
                 add(api.podcastArtworkUrl(podcastUuid, size = 480))
                 if (!fallbackUrl.isNullOrBlank()) add(fallbackUrl)
                 add(api.podcastArtworkUrl(podcastUuid, size = 200))
@@ -223,8 +224,8 @@ class MonochromeArtworkRepository(
     }
 
     companion object {
-        const val MAX_ARTWORK_DIMENSION_PX = 400
-        private const val PNG_SUFFIX = ".png"
+        const val MAX_ARTWORK_DIMENSION_PX = 960
+        private const val PNG_SUFFIX = ".v2.png"
 
         private fun decodeAndConvertToMonochromePng(encodedImage: ByteArray): ByteArray? {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }

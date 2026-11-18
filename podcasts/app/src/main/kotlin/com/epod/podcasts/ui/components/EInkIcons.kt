@@ -262,3 +262,30 @@ fun NotesGlyph(
         )
     }
 }
+
+@Composable
+fun VerticalChevronGlyph(
+    color: Color,
+    directionDown: Boolean,
+    modifier: Modifier = Modifier.size(16.dp),
+) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = 2.dp.toPx()
+        val path = Path().apply {
+            if (directionDown) {
+                moveTo(size.width * 0.18f, size.height * 0.34f)
+                lineTo(size.width * 0.50f, size.height * 0.68f)
+                lineTo(size.width * 0.82f, size.height * 0.34f)
+            } else {
+                moveTo(size.width * 0.18f, size.height * 0.66f)
+                lineTo(size.width * 0.50f, size.height * 0.32f)
+                lineTo(size.width * 0.82f, size.height * 0.66f)
+            }
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
