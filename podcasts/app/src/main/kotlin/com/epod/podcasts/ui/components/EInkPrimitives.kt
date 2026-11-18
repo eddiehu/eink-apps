@@ -331,36 +331,42 @@ fun EInkPagerBar(
     val colors = EInkTheme.colors
     val safeTotal = totalPages.coerceAtLeast(1)
     val safePage = currentPage.coerceIn(0, safeTotal - 1)
-    Row(
+    val hasPrev = safePage > 0
+    val hasNext = safePage < safeTotal - 1
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .background(colors.background)
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        EInkButton(
-            text = "Prev",
-            onClick = onPrev,
-            enabled = safePage > 0,
-            minHeight = 48.dp,
-            borderWidth = 2.dp,
-            leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true) },
-        )
+        if (hasPrev) {
+            EInkButton(
+                text = "Prev",
+                onClick = onPrev,
+                minHeight = 48.dp,
+                borderWidth = 2.dp,
+                leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true) },
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+        }
         BasicText(
             text = "${safePage + 1} / $safeTotal",
             style = EInkTypography.button.copy(color = colors.ink),
             maxLines = 1,
+            modifier = Modifier.align(Alignment.Center),
         )
-        EInkButton(
-            text = "Next",
-            onClick = onNext,
-            enabled = safePage < safeTotal - 1,
-            minHeight = 48.dp,
-            borderWidth = 2.dp,
-            trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false) },
-        )
+        if (hasNext) {
+            EInkButton(
+                text = "Next",
+                onClick = onNext,
+                minHeight = 48.dp,
+                borderWidth = 2.dp,
+                trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false) },
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
+        }
     }
 }
 
