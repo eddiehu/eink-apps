@@ -12,6 +12,7 @@ import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
 import com.epod.podcasts.testutil.FakeMediaPlayerAdapter
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
 import java.io.File
 import java.nio.file.Files
@@ -20,7 +21,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -46,12 +46,6 @@ class AudioPlayerControllerTest {
     @After
     fun tearDown() {
         tempDir.deleteRecursively()
-    }
-
-    private fun TestScope.drainTasks() {
-        runCurrent()
-        advanceUntilIdle()
-        runCurrent()
     }
 
     private inner class PlayerHarness(
@@ -398,5 +392,74 @@ class AudioPlayerControllerTest {
         drainTasks()
         assertTrue(h.adapter.playWhenReady)
         assertTrue(h.controller.playbackStateFlow.value.isBuffering)
+    }
+
+    @Test
+    fun `pause while buffering cancels buffering and transient rebuffer does not flush remote progress`() = runTest {
+        val ep = makeQueuedEpisode("ep-buf-2", 0, durationSec = 600L)
+        val h = createPlayerHarness(initialQueue = listOf(ep))
+        h.adapter.autoReadyOnPrepare = false
+        drainTasks()
+
+        // Start playback while buffering
+        h.controller.play()
+        runCurrent()
+        assertTrue(h.controller.playbackStateFlow.value.isBuffering)
+        assertTrue(h.controller.isActivelyPlaying("ep-buf-2"))
+
+        // Tapping togglePlayPause while buffering cancels buffering instead of calling play() again
+        h.controller.togglePlayPause()
+        drainTasks()
+        assertFalse(h.adapter.playWhenReady)
+        assertFalse(h.controller.playbackStateFlow.value.isBuffering)
+        assertFalse(h.controller.isActivelyPlaying("ep-buf-2"))
+        assertEquals(0, h.api.episodeProgressRequests.size)
+
+        // Transition to READY and play, then experience transient mid-stream rebuffer
+        h.adapter.autoReadyOnPrepare = true
+        h.controller.play()
+        h.adapter.simulateReady()
+        runCurrent()
+        assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+
+        h.adapter.currentPositionMs = 42_000L
+        h.adapter.simulateBuffering()
+        drainTasks()
+        assertFalse(h.controller.playbackStateFlow.value.isPlaying)
+        assertTrue(h.controller.playbackStateFlow.value.isBuffering)
+        assertEquals(0, h.api.episodeProgressRequests.size) // No spurious remote flush on transient rebuffer!
+
+        h.adapter.simulateReady()
+        runCurrent()
+        assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+        assertFalse(h.controller.playbackStateFlow.value.isBuffering)
+
+        h.controller.pause()
+        runCurrent()
+    }
+
+    @Test
+    fun `seekTo, setPlaybackSpeed, and onActiveEpisodeChanged null teardown update state cleanly`() = runTest {
+        val ep = makeQueuedEpisode("ep-ctrl", 0, durationSec = 1200L)
+        val h = createPlayerHarness(initialQueue = listOf(ep))
+        drainTasks()
+
+        h.controller.seekTo(321_000L)
+        drainTasks()
+        assertEquals(321_000L, h.controller.playbackStateFlow.value.positionMs)
+        assertEquals(321_000L, h.adapter.currentPositionMs)
+        assertEquals(321_000L, h.localStore.getEpisode("ep-ctrl")?.playedUpToMs)
+
+        h.controller.setPlaybackSpeed(1.5f)
+        runCurrent()
+        assertEquals(1.5f, h.controller.playbackStateFlow.value.playbackSpeed, 0.001f)
+        assertEquals(1.5f, h.adapter.playbackSpeed, 0.001f)
+        assertEquals(1.5f, h.prefs.playbackSpeedFlow.value, 0.001f)
+
+        h.controller.onActiveEpisodeChanged(null, autoPlay = false)
+        drainTasks()
+        assertNull(h.controller.playbackStateFlow.value.episodeUuid)
+        assertFalse(h.controller.playbackStateFlow.value.isPlaying)
+        assertEquals(0, h.adapter.mediaItemCount)
     }
 }

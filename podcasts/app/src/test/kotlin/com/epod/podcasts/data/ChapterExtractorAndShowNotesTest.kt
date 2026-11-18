@@ -5,6 +5,7 @@ import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto
 import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import com.epod.podcasts.ui.screens.sliceBlockRangeWithTimestamps
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -371,6 +372,179 @@ class ChapterExtractorAndShowNotesTest {
             repo.pruneOrphanedArtwork(setOf("pod-1"))
             assertTrue(v2File.exists())
             assertTrue(!legacyV1File.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ShowNotesParser handles 100KB unclosed tags linearly and preserves multiline li and headings`() {
+        val maliciousUnclosed = "<".repeat(40_000) +
+            "<!-- unclosed comment " + "a".repeat(30_000) +
+            "<script>unclosed script " + "b".repeat(30_000)
+        val startNs = System.nanoTime()
+        val maliciousParsed = ShowNotesParser.parse(maliciousUnclosed)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("Expected linear <200ms parse for 100KB unclosed tags, took ${elapsedMs}ms", elapsedMs < 200L)
+        assertTrue(maliciousParsed.blocks.isNotEmpty())
+
+        val multilineHtml = """
+            <h3>
+              Episode
+              Highlights
+            </h3>
+            <ul>
+              <li>
+                <p>00:45 — Intro</p>
+              </li>
+              <li>
+                <p>12:30 — Deep Dive</p>
+              </li>
+            </ul>
+        """.trimIndent()
+        val parsed = ShowNotesParser.parse(multilineHtml)
+        assertEquals(3, parsed.blocks.size)
+        assertTrue(parsed.blocks[0].isHeading)
+        assertEquals("Episode Highlights", parsed.blocks[0].text)
+        assertTrue(parsed.blocks[1].isBullet)
+        assertEquals("• 00:45 — Intro", parsed.blocks[1].text)
+        assertTrue(parsed.blocks[2].isBullet)
+        assertEquals("• 12:30 — Deep Dive", parsed.blocks[2].text)
+        assertEquals(listOf(45_000L, 750_000L), parsed.allTimestamps.map { it.positionMs })
+    }
+
+    @Test
+    fun `sibling chapters_url is not suppressed by batch caching and transient fetch failure retries on reopen`() =
+        runTest {
+            val localStore = InMemoryPodcastLocalStore()
+            var failChaptersFetch = true
+            val fakeApi = FakePocketCastsApi().apply {
+                showNotesResponse = ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-1",
+                        episodes = listOf(
+                            ShowNotesEpisodeDto(uuid = "ep-1", showNotes = "<p>Ep 1 notes</p>"),
+                            ShowNotesEpisodeDto(
+                                uuid = "ep-2",
+                                showNotes = "<p>Ep 2 notes</p>",
+                                chaptersUrl = "https://cdn.example.com/ep2-chapters.json",
+                            ),
+                        ),
+                    ),
+                )
+                onFetchChaptersJson = {
+                    if (failChaptersFetch) throw java.io.IOException("Transient timeout")
+                    listOf(PodcastIndexChapterDto(startTime = 10.0, title = "Ep 2 Chapter 1"))
+                }
+            }
+
+            val extractor = ChapterExtractor(api = fakeApi, localStore = localStore)
+            val ep1 = QueuedEpisodeEntity(uuid = "ep-1", queuePosition = 0, podcastUuid = "pod-1")
+            val ep2 = QueuedEpisodeEntity(uuid = "ep-2", queuePosition = 1, podcastUuid = "pod-1")
+
+            // 1. Opening ep-1 must NOT pre-cache ep-2 in episode_show_notes because ep-2 has chaptersUrl
+            extractor.loadNotesAndChapters(ep1)
+            assertEquals("<p>Ep 1 notes</p>", localStore.getShowNotes("ep-1"))
+            assertEquals(null, localStore.getShowNotes("ep-2"))
+
+            // 2. First open of ep-2 fails chapters_url -> returns notes in memory WITHOUT caching ep-2 show notes
+            val firstEp2 = extractor.loadNotesAndChapters(ep2)
+            assertEquals("Ep 2 notes", firstEp2.showNotes.plainText)
+            assertTrue(firstEp2.chapters.isEmpty())
+            assertEquals(null, localStore.getShowNotes("ep-2"))
+
+            // 3. Reopening ep-2 retries chapters_url and succeeds + caches show notes!
+            failChaptersFetch = false
+            val secondEp2 = extractor.loadNotesAndChapters(ep2)
+            assertEquals(1, secondEp2.chapters.size)
+            assertEquals("Ep 2 Chapter 1", secondEp2.chapters.single().title)
+            assertEquals("<p>Ep 2 notes</p>", localStore.getShowNotes("ep-2"))
+        }
+
+    @Test
+    fun `sliceBlockRangeWithTimestamps remaps timestamp indices and preserves bullet only on first slice`() {
+        val block = ShowNotesBlock(
+            text = "• Intro 00:45 and Main Topic 12:30",
+            isHeading = false,
+            isBullet = true,
+            timestamps = listOf(
+                TimestampSpan(startIndex = 8, endIndex = 13, label = "00:45", positionMs = 45_000L),
+                TimestampSpan(startIndex = 29, endIndex = 34, label = "12:30", positionMs = 750_000L),
+            ),
+        )
+
+        val firstSlice = sliceBlockRangeWithTimestamps(
+            block = block,
+            charStart = 0,
+            charEnd = 18,
+            isFirstLineOfBlock = true,
+        )!!
+        assertTrue(firstSlice.isBullet)
+        assertEquals("• Intro 00:45 and", firstSlice.text)
+        assertEquals(1, firstSlice.timestamps.size)
+        assertEquals(8, firstSlice.timestamps[0].startIndex)
+        assertEquals(13, firstSlice.timestamps[0].endIndex)
+        assertEquals(45_000L, firstSlice.timestamps[0].positionMs)
+
+        val secondSlice = sliceBlockRangeWithTimestamps(
+            block = block,
+            charStart = 18,
+            charEnd = block.text.length,
+            isFirstLineOfBlock = false,
+        )!!
+        assertTrue(!secondSlice.isBullet)
+        assertEquals("Main Topic 12:30", secondSlice.text)
+        assertEquals(1, secondSlice.timestamps.size)
+        assertEquals(11, secondSlice.timestamps[0].startIndex)
+        assertEquals(16, secondSlice.timestamps[0].endIndex)
+        assertEquals(750_000L, secondSlice.timestamps[0].positionMs)
+
+        assertEquals(
+            null,
+            sliceBlockRangeWithTimestamps(block, charStart = 17, charEnd = 18, isFirstLineOfBlock = false),
+        )
+    }
+
+    @Test
+    fun `BinaryMediaChapterParser parseFile reads MP4 chpl and enforces MAX_CHAPTER_COUNT cap`() {
+        val tmpDir = Files.createTempDirectory("epod-mp4-file-test").toFile()
+        try {
+            val chplPayload = ByteArrayOutputStream().apply {
+                val out = DataOutputStream(this)
+                out.writeByte(1)
+                out.writeByte(0)
+                out.writeByte(0)
+                out.writeByte(0)
+                out.writeInt(0)
+                out.writeByte(1)
+                out.writeLong(300_000_000L) // 30,000 ms
+                val titleBytes = "File Chapter".toByteArray(StandardCharsets.UTF_8)
+                out.writeByte(titleBytes.size)
+                out.write(titleBytes)
+            }.toByteArray()
+            val ftyp = mp4Box("ftyp", "M4A \u0000\u0000\u0000\u0000M4A mp42".toByteArray(StandardCharsets.ISO_8859_1))
+            val m4aFile = File(tmpDir, "ep.m4a").apply {
+                writeBytes(ftyp + mp4Box("moov", mp4Box("udta", mp4Box("chpl", chplPayload))))
+            }
+
+            val fileChapters = BinaryMediaChapterParser.parseFile("ep-file", m4aFile)
+            assertEquals(1, fileChapters.size)
+            assertEquals("File Chapter", fileChapters.single().title)
+            assertEquals(30_000L, fileChapters.single().startTimeMs)
+
+            // Cap > MAX_CHAPTER_COUNT (4096) in ID3v2
+            val manyFrames = (0 until 4110).map { idx ->
+                buildId3v23ChapFrame(
+                    elementId = "c$idx",
+                    startMs = idx * 1_000L,
+                    endMs = (idx + 1) * 1_000L,
+                    title = "Ch $idx",
+                    url = null,
+                )
+            }
+            val hugeId3 = buildId3v23Tag(manyFrames)
+            val capped = BinaryMediaChapterParser.parseBytes("ep-cap", hugeId3)
+            assertEquals(BinaryMediaChapterParser.MAX_CHAPTER_COUNT, capped.size)
         } finally {
             tmpDir.deleteRecursively()
         }

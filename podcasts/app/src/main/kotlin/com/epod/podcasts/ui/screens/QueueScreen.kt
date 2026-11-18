@@ -1,7 +1,6 @@
 package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +22,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +42,7 @@ import com.epod.podcasts.ui.components.PlayPauseGlyph
 import com.epod.podcasts.ui.components.SettingsGearGlyph
 import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
+import com.epod.podcasts.ui.components.eInkVerticalSwipe
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 import kotlinx.coroutines.delay
@@ -63,7 +62,7 @@ fun QueueScreen(
     val colors = EInkTheme.colors
     val density = LocalDensity.current
     val fontScale = density.fontScale
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 256)
     var currentPage by remember { mutableIntStateOf(0) }
     var totalPages by remember { mutableIntStateOf(1) }
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
@@ -135,27 +134,13 @@ fun QueueScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .pointerInput(nowPlaying != null, onOpenNowPlaying, onSyncNow) {
-                    var totalDragY = 0f
-                    val swipeThresholdPx = 56.dp.toPx()
-                    detectVerticalDragGestures(
-                        onDragStart = { totalDragY = 0f },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            totalDragY += dragAmount
-                        },
-                        onDragCancel = { totalDragY = 0f },
-                        onDragEnd = {
-                            if (totalDragY >= swipeThresholdPx) {
-                                refreshToastTrigger++
-                                onSyncNow()
-                            } else if (nowPlaying != null && totalDragY <= -swipeThresholdPx) {
-                                onOpenNowPlaying()
-                            }
-                            totalDragY = 0f
-                        },
-                    )
-                },
+                .eInkVerticalSwipe(
+                    onSwipeUp = if (nowPlaying != null) onOpenNowPlaying else null,
+                    onSwipeDown = {
+                        refreshToastTrigger++
+                        onSyncNow()
+                    },
+                ),
         ) {
             if (nowPlaying == null) {
                 Box(
@@ -202,29 +187,22 @@ fun QueueScreen(
                         val gapsPx = with(density) { 2 * 2.dp.roundToPx() }
                         val minRowHeightPx = with(density) { 52.dp.roundToPx() }
                         val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
+                        val textWidthPx = (widthPx - horizPaddingPx).coerceAtLeast(minTextWidthPx)
 
-                        remember(upNextEpisodes, widthPx, heightPx, fontScale) {
-                            EInkFormatters.paginateItemsByHeight(
-                                items = upNextEpisodes.withIndex().toList(),
-                                availableHeightPx = heightPx,
-                            ) { indexedEpisode ->
-                                val episode = indexedEpisode.value
-                                val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (indexedEpisode.index + 1)
-                                val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
-                                val headerLine = "$displayPosition. $podcastLabel"
+                        val captionLineHeightPx = remember(textWidthPx, fontScale) {
+                            textMeasurer.measure(
+                                text = AnnotatedString("Ag"),
+                                style = EInkTypography.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = Constraints(maxWidth = textWidthPx),
+                            ).size.height
+                        }
+                        val rowShapeKeys = upNextEpisodes.map { it.uuid to it.title }
+                        val itemHeightsPx = remember(rowShapeKeys, widthPx, heightPx, fontScale, captionLineHeightPx) {
+                            val constraints = Constraints(maxWidth = textWidthPx)
+                            upNextEpisodes.map { episode ->
                                 val titleText = episode.title.ifBlank { "Untitled Episode" }
-                                val metaLine = EInkFormatters.formatQueueEpisodeMeta(episode)
-                                val textWidthPx = (widthPx - horizPaddingPx)
-                                    .coerceAtLeast(minTextWidthPx)
-                                val constraints = Constraints(maxWidth = textWidthPx)
-
-                                val headerH = textMeasurer.measure(
-                                    text = AnnotatedString(headerLine),
-                                    style = EInkTypography.caption,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    constraints = constraints,
-                                ).size.height
                                 val titleH = textMeasurer.measure(
                                     text = AnnotatedString(titleText),
                                     style = EInkTypography.rowTitle,
@@ -232,19 +210,20 @@ fun QueueScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     constraints = constraints,
                                 ).size.height
-                                val metaH = textMeasurer.measure(
-                                    text = AnnotatedString(metaLine),
-                                    style = EInkTypography.caption,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    constraints = constraints,
-                                ).size.height
-
                                 val rowBoxPx = maxOf(
                                     minRowHeightPx,
-                                    verticalPaddingPx + gapsPx + headerH + titleH + metaH,
+                                    verticalPaddingPx + gapsPx + captionLineHeightPx * 2 + titleH,
                                 )
                                 rowBoxPx + dividerPx
+                            }
+                        }
+
+                        remember(upNextEpisodes, itemHeightsPx, heightPx) {
+                            EInkFormatters.paginateItemsByHeight(
+                                items = upNextEpisodes.withIndex().toList(),
+                                availableHeightPx = heightPx,
+                            ) { indexedEpisode ->
+                                itemHeightsPx[indexedEpisode.index]
                             }
                         }
                     },
@@ -356,24 +335,10 @@ private fun PinnedNowPlayingBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
-            .pointerInput(onOpenNowPlaying) {
-                var totalDragY = 0f
-                val swipeThresholdPx = 36.dp.toPx()
-                detectVerticalDragGestures(
-                    onDragStart = { totalDragY = 0f },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        totalDragY += dragAmount
-                    },
-                    onDragCancel = { totalDragY = 0f },
-                    onDragEnd = {
-                        if (totalDragY <= -swipeThresholdPx) {
-                            onOpenNowPlaying()
-                        }
-                        totalDragY = 0f
-                    },
-                )
-            }
+            .eInkVerticalSwipe(
+                threshold = 36.dp,
+                onSwipeUp = onOpenNowPlaying,
+            )
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

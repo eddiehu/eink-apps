@@ -10,25 +10,34 @@ A minimal, high-contrast E-Ink Android podcast player engineered for **Mudita Ko
   - **100% Auto-Download & Immediate Prune** (`EpisodeDownloadManager`): sequentially caches queued episodes to `filesDir/episodes/{uuid}.audio` with HTTP `Range` resume, and immediately deletes audio files when completed, marked played, or removed from Up Next.
 - **Media3 Background Playback (`PlaybackService`)**:
   - `MediaSessionService` with `C.WAKE_MODE_NETWORK`, speech audio focus, silent `IMPORTANCE_LOW` notification channel (no ghost notification chimes), and automatic advance on episode completion.
-  - Includes a 1-tap Battery Optimization exemption check in Settings for MuditaOS K / MediaTek DuraSpeed background audio survival.
-- **3-Tier Chapters & Show Notes (`ChapterExtractor`)**:
-  - Resolves Podcasting 2.0 JSON chapters (`chapters_url` / inline `chapters`), embedded MP3 ID3v2 `CHAP` / MP4 `chpl` chapters, and sanitized HTML show notes with tappable `mm:ss` / `hh:mm:ss` seek timestamps.
+  - Includes a 1-tap **Background Activity** exemption check in Settings (`Settings → Background Activity → Allow Background Activity`) for MuditaOS K / MediaTek DuraSpeed background audio survival.
+- **3-Tier Chapters & Show Notes (`ChapterExtractor` & `ShowNotesParser`)**:
+  - Resolves Podcasting 2.0 JSON chapters (`chapters_url` / inline `chapters`), embedded MP3 ID3v2 `CHAP` / MP4 `chpl` chapters (`BinaryMediaChapterParser`), and sanitized HTML show notes with tappable `mm:ss` / `hh:mm:ss` seek timestamps.
 - **E-Ink & Mudita Kompakt Optimizations**:
   - **Strict 2-Token Palette**: Day (`#FFFFFF` / `#000000`) and Night Mode (`#000000` / `#FFFFFF`) via `EInkTheme`, with **zero animations, zero ripples, and zero overscroll glow**.
-  - **Carta 1300 Monochrome Artwork (`RGB_565`)**: `MonochromeArtworkRepository` composites alpha over white, applies Rec. 601 luminance + a 16-gray-level S-curve (`400 × 400` max, `RGB_565` half-RAM decode), and keeps artwork non-inverted in Night Mode.
-  - **Zero-Scroll Now Playing (`480 × 800 px`)**: Flexible `weight(1f)` sharp square cover art, tap/drag seek bar, rounded `8.dp` `-15s` / `Play-Pause` / `+30s` transport, and a 3-state in-place bottom bar (Speed selector strip & `Mark Played? [Yes] [No]`).
-  - **15-Second Awake-Only Progress Ticker**: Polls player position every 15s only while playing, resumed, and `PowerManager.isInteractive == true` (`0 Hz` when screen is off).
+  - **Carta 1300 Monochrome Artwork (`RGB_565`)**: `MonochromeArtworkRepository` composites alpha over white, applies Rec. 601 luminance + a 16-gray-level S-curve (`960 × 960` max, `.v2.png` disk cache, `RGB_565` half-RAM decode), and keeps artwork non-inverted in Night Mode.
+  - **3-Tier Sheet Navigation (`Up Next` ↕ `Now Playing` ↕ `Details`)**:
+    - `Up Next` (`QueueScreen`): excludes index `0` active episode from the list, supports pull-down-to-refresh (`Refreshing…` E-Ink toast), swipe-up or bottom `∧ Now:` bar to expand `Now Playing`, horizontal page flips, and top-bar `[x / y]` pill to jump back to page 1.
+    - `Now Playing` (`NowPlayingScreen`): flexible `weight(1f)` sharp square cover art, tap/drag seek bar, rounded `8.dp` `-15s` / `Play-Pause` / `+30s` transport, `∨ Now Playing` top bar with 3-state in-place speed selector strip and `Mark Played? [Yes] [No]` menus (`NowPlayingTopBar`), and swipe-up / `∧ Details` link between seek timestamps.
+    - `Details` (`NotesChaptersScreen`): `∨ Details` top bar with `Description | Chapters (N)` segmented toggle, horizontal swipes across pages and between tabs, and vertical swipe-down back to `Now Playing`.
+  - **5-Second Awake-Only Progress Ticker**: Polls player position every 5s only while playing, resumed, and `PowerManager.isInteractive == true` (`0 Hz` when screen is off).
   - **Dynamic Height-Packed Paged Lists**: Queue, Show Notes, and Chapters measure exact line wraps via `TextMeasurer` to pack 1-line and 2-line items tightly without scroll blur or bottom clipping.
-  - **Low-End Cortex-A53 Startup & AOT Optimization**: Bundled ART Baseline Profile (`assets/dexopt/baseline.prof` + `profileinstaller`), `<profileable android:shell="true" />`, non-blocking `Dispatchers.IO` container warmup, `reportFullyDrawn()` TTFD reporting, and an on-device **Performance** readout in Settings.
+  - **Dev Settings & Performance Diagnostics**: Includes an in-app `Small Screen Preview (480×800)` container (`KompaktPreview.kt`), `Storage` stats, and an on-device `Performance` readout (`Settings → Dev Settings`), alongside ART Baseline Profile (`assets/dexopt/baseline.prof` + `profileinstaller`), `<profileable android:shell="true" />`, non-blocking `Dispatchers.IO` container warmup, and `reportFullyDrawn()` TTFD reporting.
 
 ## Module Layout
 
 ```text
-podcasts/app/src/main/kotlin/com/epod/podcasts/
-├── api/        # PocketCastsApiClient, AuthStore, AuthInterceptorAndAuthenticator, DTOs
-├── data/       # Room DB, SyncCoordinator, EpisodeDownloadManager, ChapterExtractor, MonochromeArtworkRepository
-├── playback/   # PlaybackService (Media3), AudioPlayerController, BatteryOptimizationHelper
-└── ui/         # EInkTheme, EInkPrimitives, PodcastsViewModel, NowPlaying, Queue, NotesChapters, Settings, Login
+podcasts/
+├── app/src/main/kotlin/com/epod/podcasts/
+│   ├── api/        # PocketCastsApiClient, AuthStore, AuthInterceptorAndAuthenticator, PocketCastsModels
+│   ├── data/       # Room DB, SyncCoordinator, EpisodeDownloadManager, ChapterExtractor, BinaryMediaChapterParser, ShowNotesParser, MonochromeArtworkRepository, AppPreferences, NetworkMonitor, SafeKey
+│   ├── playback/   # PlaybackService (Media3), AudioPlayerController, BatteryOptimizationHelper
+│   └── ui/         # PodcastsViewModel, theme/EInkTheme, components/ (EInkPrimitives, EInkIcons, EInkFormatters, KompaktPreview), screens/ (NowPlaying, Queue, NotesChapters, Settings, Login)
+└── scripts/
+    ├── adb-common.sh      # Shared adb discovery and strict target connection/selection
+    ├── adb-deploy.sh      # Build signed APK, install via adb, and launch MainActivity
+    ├── perf-check.sh      # Cold start, dumpsys meminfo, gfxinfo jank, and 10s CPU benchmark
+    └── publish-release.sh # Trigger GitHub Actions Obtainium release workflow
 ```
 
 ## Build, Test & Sideload
@@ -41,7 +50,7 @@ Requires `podcasts/keystore.properties` (or `EPOD_KEYSTORE_*` environment variab
 # Build signed release APK (~5 MB R8-shrunk), install over adb, and launch
 ./podcasts/scripts/adb-deploy.sh
 
-# Connect to a remote device (Wi-Fi / Tailscale) first
+# Connect to a remote device (Wi-Fi / Tailscale) first (bare IPv4 defaults to :5555)
 ./podcasts/scripts/adb-deploy.sh 100.x.y.z:5555
 
 # Fast unminified debug build (still signed with the shared epod key when present)
@@ -58,7 +67,7 @@ Releases are triggered **explicitly** (never automatically on regular `main` pus
 - **CLI**:
   ```bash
   ./podcasts/scripts/publish-release.sh      # auto-increments +1 (v1 -> v2 -> v3 ...)
-  ./podcasts/scripts/publish-release.sh 5    # optional explicit integer version (v5)
+  ./podcasts/scripts/publish-release.sh 5    # optional explicit integer version (v5 -> podcasts-v5)
   ```
 - **GitHub UI**: **Actions → Release Podcasts APK → Run workflow** (or push a tag `podcasts-v2`).
 
@@ -81,4 +90,4 @@ The debug APK is generated at `podcasts/app/build/outputs/apk/debug/app-debug.ap
 
 1. **Via Mudita Center**: Open **Mudita Center → Sideload App** and select the signed APK (`app-release.apk` or `app-debug.apk`).
 2. **Recommended First-Launch Step**:
-   Open **Settings (`⚙`) → Background Audio (MuditaOS) → Allow Background Audio** to grant unrestricted battery optimization so playback continues uninterrupted with the screen locked.
+   Open **Settings (`⚙`) → Background Activity → Allow Background Activity** to grant unrestricted battery optimization so playback continues uninterrupted with the screen locked.

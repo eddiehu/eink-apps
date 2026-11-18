@@ -798,7 +798,7 @@ class AudioPlayerController internal constructor(
                 val now = clockMs()
                 val shouldFlushRemote = (now - lastRemoteFlushEpochMs) >= REMOTE_CHECKPOINT_INTERVAL_MS
                 // Persist quietly without mutating _playbackStateFlow so screen-off listening causes 0 UI emissions;
-                // NowPlayingScreen's 15s awake-only ticker calls readCurrentPositionMs() while visible & interactive.
+                // NowPlayingScreen's 5s awake-only ticker calls readCurrentPositionMs() while visible & interactive.
                 persistProgressForUuid(
                     uuid = uuid,
                     posMs = player.currentPositionMs.coerceAtLeast(0L),

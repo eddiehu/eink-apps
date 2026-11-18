@@ -51,6 +51,7 @@ class EpisodeDownloadManager(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onEpisodeDownloaded: (suspend (episodeUuid: String, audioFile: File) -> Unit)? = null,
+    internal val maxEpisodeAudioBytes: Long = MAX_EPISODE_AUDIO_BYTES,
 ) : EpisodeDownloadController {
 
     private val reconcileMutex = Mutex()
@@ -258,7 +259,7 @@ class EpisodeDownloadManager(
                 }
 
                 var existingBytes = if (partFile.exists()) partFile.length() else 0L
-                if (existingBytes > MAX_EPISODE_AUDIO_BYTES) {
+                if (existingBytes > maxEpisodeAudioBytes) {
                     partFile.delete()
                     existingBytes = 0L
                 }
@@ -284,7 +285,7 @@ class EpisodeDownloadManager(
                     val isPartial = response.code == 206 && existingBytes > 0L
                     val body = response.body ?: throw IOException("Empty enclosure body")
                     val contentLength = body.contentLength()
-                    if (contentLength > MAX_EPISODE_AUDIO_BYTES) {
+                    if (contentLength > maxEpisodeAudioBytes) {
                         return@use StreamAttemptOutcome.EXCEEDED_MAX_BYTES
                     }
                     val totalBytes = if (contentLength > 0L) {
@@ -292,7 +293,7 @@ class EpisodeDownloadManager(
                     } else {
                         -1L
                     }
-                    if (totalBytes > MAX_EPISODE_AUDIO_BYTES) {
+                    if (totalBytes > maxEpisodeAudioBytes) {
                         return@use StreamAttemptOutcome.EXCEEDED_MAX_BYTES
                     }
 
@@ -315,7 +316,7 @@ class EpisodeDownloadManager(
                                 }
                                 val read = input.read(buffer)
                                 if (read == -1) break
-                                if (bytesWritten + read > MAX_EPISODE_AUDIO_BYTES) {
+                                if (bytesWritten + read > maxEpisodeAudioBytes) {
                                     streamOutcome = StreamAttemptOutcome.EXCEEDED_MAX_BYTES
                                     break
                                 }

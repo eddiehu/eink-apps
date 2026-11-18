@@ -17,7 +17,6 @@ import com.epod.podcasts.data.ParsedShowNotes
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.data.SyncCoordinator
-import com.epod.podcasts.data.SyncStatus
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import kotlinx.coroutines.CoroutineDispatcher
@@ -40,7 +39,7 @@ enum class NotesTab {
     CHAPTERS,
 }
 
-enum class NowPlayingBottomBarMode {
+enum class NowPlayingTopBarMode {
     Default,
     SpeedStrip,
     ConfirmMarkPlayed,
@@ -85,11 +84,10 @@ data class PodcastsUiState(
     val wifiOnlyDownloads: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
-    val syncStatus: SyncStatus = SyncStatus.Idle,
     val queue: List<QueuedEpisodeEntity> = emptyList(),
     val nowPlayingEpisode: QueuedEpisodeEntity? = null,
     val playbackState: PlaybackState = PlaybackState(),
-    val bottomBarMode: NowPlayingBottomBarMode = NowPlayingBottomBarMode.Default,
+    val topBarMode: NowPlayingTopBarMode = NowPlayingTopBarMode.Default,
     val storageStats: StorageStats = StorageStats(0, 0L),
     val loginState: LoginUiState = LoginUiState(),
     val notesState: NotesChaptersUiState = NotesChaptersUiState(),
@@ -118,13 +116,14 @@ class PodcastsViewModel(
     )
     private var hasUserNavigated = false
 
-    private val _bottomBarMode = MutableStateFlow(NowPlayingBottomBarMode.Default)
+    private val _topBarMode = MutableStateFlow(NowPlayingTopBarMode.Default)
     private var lastObservedEpisodeUuid: String? = playerController.playbackStateFlow.value.episodeUuid
 
     private val _loginState = MutableStateFlow(LoginUiState())
     private val _notesState = MutableStateFlow(NotesChaptersUiState())
     private var chaptersObserverJob: Job? = null
     private var notesLoadJob: Job? = null
+    private var artworkLoadJob: Job? = null
 
     private val initialPodcastUuid: String =
         playerController.playbackStateFlow.value.podcastUuid
@@ -147,7 +146,6 @@ class PodcastsViewModel(
         val nightMode: Boolean,
         val wifiOnly: Boolean,
         val playbackSpeed: Float,
-        val syncStatus: SyncStatus,
     )
 
     private data class MediaSnapshot(
@@ -159,7 +157,7 @@ class PodcastsViewModel(
 
     private data class LocalUiSnapshot(
         val route: AppRoute,
-        val bottomBarMode: NowPlayingBottomBarMode,
+        val topBarMode: NowPlayingTopBarMode,
         val loginState: LoginUiState,
         val notesState: NotesChaptersUiState,
     )
@@ -169,9 +167,8 @@ class PodcastsViewModel(
         appPreferences.nightModeFlow,
         appPreferences.wifiOnlyDownloadsFlow,
         appPreferences.playbackSpeedFlow,
-        syncCoordinator.syncStatusFlow,
-    ) { session, nightMode, wifiOnly, speed, syncStatus ->
-        CoreSnapshot(session, nightMode, wifiOnly, speed, syncStatus)
+    ) { session, nightMode, wifiOnly, speed ->
+        CoreSnapshot(session, nightMode, wifiOnly, speed)
     }
 
     private val mediaFlow = combine(
@@ -196,11 +193,11 @@ class PodcastsViewModel(
 
     private val localUiFlow = combine(
         _route,
-        _bottomBarMode,
+        _topBarMode,
         _loginState,
         _notesState,
-    ) { route, bottomBarMode, loginState, notesState ->
-        LocalUiSnapshot(route, bottomBarMode, loginState, notesState)
+    ) { route, topBarMode, loginState, notesState ->
+        LocalUiSnapshot(route, topBarMode, loginState, notesState)
     }
 
     val uiState: StateFlow<PodcastsUiState> = combine(
@@ -219,11 +216,10 @@ class PodcastsViewModel(
             wifiOnlyDownloads = core.wifiOnly,
             playbackSpeed = core.playbackSpeed,
             kompaktPreviewMode = kompaktPreviewMode,
-            syncStatus = core.syncStatus,
             queue = media.queue,
             nowPlayingEpisode = media.nowPlaying,
             playbackState = media.playbackState,
-            bottomBarMode = local.bottomBarMode,
+            topBarMode = local.topBarMode,
             storageStats = media.storageStats,
             loginState = local.loginState,
             notesState = local.notesState,
@@ -239,7 +235,6 @@ class PodcastsViewModel(
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
-            syncStatus = syncCoordinator.syncStatusFlow.value,
             queue = syncCoordinator.queueFlow.value,
             nowPlayingEpisode = syncCoordinator.nowPlayingFlow.value?.copy(
                 downloadProgressPct = 0,
@@ -261,7 +256,7 @@ class PodcastsViewModel(
             }
         }
 
-        // Reset Now Playing bottom bar mode whenever active episode changes; also refresh monochrome artwork.
+        // Reset Now Playing top bar mode whenever active episode changes; also refresh monochrome artwork.
         viewModelScope.launch {
             combine(
                 playerController.playbackStateFlow,
@@ -274,7 +269,7 @@ class PodcastsViewModel(
             }.distinctUntilChanged().collect { (activeUuid, podcastUuid, fallbackArtUrl) ->
                 if (activeUuid != lastObservedEpisodeUuid) {
                     lastObservedEpisodeUuid = activeUuid
-                    _bottomBarMode.value = NowPlayingBottomBarMode.Default
+                    _topBarMode.value = NowPlayingTopBarMode.Default
                     val currentRoute = _route.value
                     if (currentRoute is AppRoute.NotesChapters) {
                         val nextEpisode = activeUuid?.let { targetUuid ->
@@ -305,18 +300,22 @@ class PodcastsViewModel(
                     }
                 }
                 if (podcastUuid.isNotBlank() && podcastUuid != loadedArtworkPodcastUuid) {
+                    artworkLoadJob?.cancel()
                     loadedArtworkPodcastUuid = podcastUuid
                     val cachedBmp = cachedArtworkLookup(podcastUuid)
                     if (cachedBmp != null) {
                         _artworkBitmap.value = podcastUuid to cachedBmp
                     } else {
                         _artworkBitmap.value = podcastUuid to null
-                        val bmp = runCatching { artworkLoader(podcastUuid, fallbackArtUrl) }.getOrNull()
-                        if (loadedArtworkPodcastUuid == podcastUuid) {
-                            _artworkBitmap.value = podcastUuid to bmp
+                        artworkLoadJob = viewModelScope.launch {
+                            val bmp = runCatching { artworkLoader(podcastUuid, fallbackArtUrl) }.getOrNull()
+                            if (loadedArtworkPodcastUuid == podcastUuid) {
+                                _artworkBitmap.value = podcastUuid to bmp
+                            }
                         }
                     }
                 } else if (podcastUuid.isBlank()) {
+                    artworkLoadJob?.cancel()
                     loadedArtworkPodcastUuid = null
                     _artworkBitmap.value = "" to null
                 }
@@ -348,7 +347,7 @@ class PodcastsViewModel(
 
     fun openQueue() {
         hasUserNavigated = true
-        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+        _topBarMode.value = NowPlayingTopBarMode.Default
         _route.value = AppRoute.Queue
     }
 
@@ -383,7 +382,7 @@ class PodcastsViewModel(
     fun openNotesChapters(initialTab: NotesTab = NotesTab.NOTES) {
         val targetEpisode = currentActiveEpisode() ?: return
         hasUserNavigated = true
-        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+        _topBarMode.value = NowPlayingTopBarMode.Default
         _route.value = AppRoute.NotesChapters(
             episodeUuid = targetEpisode.uuid,
             initialTab = initialTab,
@@ -426,8 +425,8 @@ class PodcastsViewModel(
                 true
             }
             AppRoute.NowPlaying -> {
-                if (_bottomBarMode.value != NowPlayingBottomBarMode.Default) {
-                    _bottomBarMode.value = NowPlayingBottomBarMode.Default
+                if (_topBarMode.value != NowPlayingTopBarMode.Default) {
+                    _topBarMode.value = NowPlayingTopBarMode.Default
                     true
                 } else {
                     _route.value = AppRoute.Queue
@@ -485,7 +484,7 @@ class PodcastsViewModel(
     fun signOut() {
         viewModelScope.launch {
             hasUserNavigated = false
-            _bottomBarMode.value = NowPlayingBottomBarMode.Default
+            _topBarMode.value = NowPlayingTopBarMode.Default
             _notesState.value = NotesChaptersUiState()
             syncCoordinator.signOut()
             _route.value = AppRoute.Login
@@ -536,28 +535,28 @@ class PodcastsViewModel(
     }
 
     // =========================================================================
-    // Now Playing 3-State In-Place Bottom Bar
+    // Now Playing 3-State In-Place Top Bar
     // =========================================================================
 
     fun onSpeedButtonClicked() {
-        _bottomBarMode.value = NowPlayingBottomBarMode.SpeedStrip
+        _topBarMode.value = NowPlayingTopBarMode.SpeedStrip
     }
 
     fun onSpeedSelected(speed: Float) {
         playerController.setPlaybackSpeed(speed)
-        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+        _topBarMode.value = NowPlayingTopBarMode.Default
     }
 
     fun onMarkPlayedClicked() {
-        _bottomBarMode.value = NowPlayingBottomBarMode.ConfirmMarkPlayed
+        _topBarMode.value = NowPlayingTopBarMode.ConfirmMarkPlayed
     }
 
     fun onCancelMarkPlayed() {
-        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+        _topBarMode.value = NowPlayingTopBarMode.Default
     }
 
     fun onConfirmMarkPlayed() {
-        _bottomBarMode.value = NowPlayingBottomBarMode.Default
+        _topBarMode.value = NowPlayingTopBarMode.Default
         val pb = playerController.playbackStateFlow.value
         val autoPlayNext = pb.isPlaying || pb.isBuffering
         viewModelScope.launch {
@@ -682,23 +681,15 @@ class PodcastsViewModel(
 
         companion object {
             fun fromContainer(container: AppContainer): ViewModelProvider.Factory =
-                object : ViewModelProvider.Factory {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        return PodcastsViewModel(
-                            authStore = container.authStore,
-                            appPreferences = container.appPreferences,
-                            syncCoordinator = container.syncCoordinator,
-                            downloadController = container.downloadController,
-                            chapterExtractor = container.chapterExtractor,
-                            playerController = container.playerController,
-                            cachedArtworkLookup = container.artworkRepository::peekCachedBitmapOrNull,
-                            artworkLoader = { podcastUuid, fallbackUrl ->
-                                container.artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
-                            },
-                        ) as T
-                    }
-                }
+                Factory(
+                    authStore = container.authStore,
+                    appPreferences = container.appPreferences,
+                    syncCoordinator = container.syncCoordinator,
+                    downloadController = container.downloadController,
+                    chapterExtractor = container.chapterExtractor,
+                    playerController = container.playerController,
+                    artworkRepository = container.artworkRepository,
+                )
         }
     }
 }

@@ -50,9 +50,6 @@ data class QueuedEpisodeEntity(
 ) {
     val remainingSec: Long
         get() = (durationSec - (playedUpToMs / 1000L)).coerceAtLeast(0L)
-
-    val isDownloaded: Boolean
-        get() = downloadStatus == DownloadStatus.DOWNLOADED && !localAudioPath.isNullOrBlank()
 }
 
 @Entity(tableName = "episode_show_notes")

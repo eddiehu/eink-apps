@@ -21,59 +21,6 @@ import kotlin.math.sin
  * on 20.dp viewports so E-Ink buttons never rely on misaligned font-fallback Unicode symbols.
  */
 @Composable
-fun SyncGlyph(
-    color: Color,
-    isSyncing: Boolean,
-    modifier: Modifier = Modifier.size(20.dp),
-) {
-    Canvas(modifier = modifier) {
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        if (isSyncing) {
-            val dotRadius = 2.dp.toPx()
-            val spacing = size.width * 0.28f
-            drawCircle(color = color, radius = dotRadius, center = Offset(cx - spacing, cy))
-            drawCircle(color = color, radius = dotRadius, center = Offset(cx, cy))
-            drawCircle(color = color, radius = dotRadius, center = Offset(cx + spacing, cy))
-        } else {
-            val strokeWidth = 1.9.dp.toPx()
-            val radius = size.minDimension * 0.33f
-            val startAngle = 45f
-            val sweepAngle = 262f
-
-            drawArc(
-                color = color,
-                startAngle = startAngle,
-                sweepAngle = sweepAngle,
-                useCenter = false,
-                topLeft = Offset(cx - radius, cy - radius),
-                size = Size(radius * 2f, radius * 2f),
-                style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-            )
-
-            // Symmetric isosceles arrowhead centered squarely on the circle ring at 305°
-            val baseRad = Math.toRadians(305.0)
-            val rx = cos(baseRad).toFloat()
-            val ry = sin(baseRad).toFloat()
-            val tx = -ry
-            val ty = rx
-            val baseX = cx + rx * radius
-            val baseY = cy + ry * radius
-            val wingHalf = strokeWidth * 1.45f
-            val headLength = strokeWidth * 2.35f
-
-            val arrowPath = Path().apply {
-                moveTo(baseX + rx * wingHalf, baseY + ry * wingHalf)
-                lineTo(baseX - rx * wingHalf, baseY - ry * wingHalf)
-                lineTo(baseX + tx * headLength, baseY + ty * headLength)
-                close()
-            }
-            drawPath(path = arrowPath, color = color)
-        }
-    }
-}
-
-@Composable
 fun SettingsGearGlyph(
     color: Color,
     modifier: Modifier = Modifier.size(20.dp),
@@ -224,41 +171,6 @@ fun BackArrowGlyph(
             end = Offset(leftX + headArm, cy + headArm),
             strokeWidth = stroke,
             cap = StrokeCap.Square,
-        )
-    }
-}
-
-@Composable
-fun NotesGlyph(
-    color: Color,
-    modifier: Modifier = Modifier.size(16.dp),
-) {
-    Canvas(modifier = modifier) {
-        val stroke = 2.dp.toPx()
-        val leftX = size.width * 0.14f
-        val fullRightX = size.width * 0.86f
-        val shortRightX = size.width * 0.60f
-
-        drawLine(
-            color = color,
-            start = Offset(leftX, size.height * 0.24f),
-            end = Offset(fullRightX, size.height * 0.24f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = color,
-            start = Offset(leftX, size.height * 0.50f),
-            end = Offset(fullRightX, size.height * 0.50f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = color,
-            start = Offset(leftX, size.height * 0.76f),
-            end = Offset(shortRightX, size.height * 0.76f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
         )
     }
 }

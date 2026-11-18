@@ -23,7 +23,6 @@ interface AuthStore {
         get() = currentSession != null
 
     fun saveSession(session: AuthSession)
-    fun updateTokens(accessToken: String, refreshToken: String)
     fun clear()
 }
 
@@ -37,17 +36,6 @@ class InMemoryAuthStore(initial: AuthSession? = null) : AuthStore {
     @Synchronized
     override fun saveSession(session: AuthSession) {
         _sessionFlow.value = session
-    }
-
-    @Synchronized
-    override fun updateTokens(accessToken: String, refreshToken: String) {
-        val existing = _sessionFlow.value
-        _sessionFlow.value = AuthSession(
-            accessToken = accessToken,
-            refreshToken = refreshToken,
-            email = existing?.email.orEmpty(),
-            uuid = existing?.uuid.orEmpty(),
-        )
     }
 
     @Synchronized
@@ -81,18 +69,6 @@ class EncryptedPrefsAuthStore(context: Context) : AuthStore {
             .putString(KEY_UUID, session.uuid)
             .apply()
         _sessionFlow.value = session
-    }
-
-    @Synchronized
-    override fun updateTokens(accessToken: String, refreshToken: String) {
-        val current = _sessionFlow.value
-        val updated = AuthSession(
-            accessToken = accessToken,
-            refreshToken = refreshToken,
-            email = current?.email.orEmpty(),
-            uuid = current?.uuid.orEmpty(),
-        )
-        saveSession(updated)
     }
 
     @Synchronized

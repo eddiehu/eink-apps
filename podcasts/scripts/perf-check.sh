@@ -51,62 +51,15 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PODCASTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=adb-common.sh
+source "$SCRIPT_DIR/adb-common.sh"
 
-resolve_adb() {
-  if command -v adb >/dev/null 2>&1; then
-    command -v adb
-    return 0
-  fi
-
-  local local_props="$PODCASTS_DIR/local.properties"
-  if [ -f "$local_props" ]; then
-    local sdk_dir
-    sdk_dir="$(grep -E '^sdk\.dir=' "$local_props" | head -n1 | cut -d'=' -f2- | tr -d '\r')"
-    if [ -n "$sdk_dir" ] && [ -x "$sdk_dir/platform-tools/adb" ]; then
-      echo "$sdk_dir/platform-tools/adb"
-      return 0
-    fi
-  fi
-
-  if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
-    echo "$ANDROID_HOME/platform-tools/adb"
-    return 0
-  fi
-
-  if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -x "$ANDROID_SDK_ROOT/platform-tools/adb" ]; then
-    echo "$ANDROID_SDK_ROOT/platform-tools/adb"
-    return 0
-  fi
-
-  if [ -x "/tmp/android-toolchain/android-sdk/platform-tools/adb" ]; then
-    echo "/tmp/android-toolchain/android-sdk/platform-tools/adb"
-    return 0
-  fi
-
-  return 1
-}
-
-ADB_BIN="$(resolve_adb)" || {
+ADB_BIN="$(resolve_adb "$PODCASTS_DIR")" || {
   echo "Error: Could not find adb on PATH, in local.properties sdk.dir, ANDROID_HOME, or /tmp/android-toolchain/android-sdk." >&2
   exit 1
 }
 
-if [ -n "$TARGET" ]; then
-  echo "Connecting to $TARGET..."
-  "$ADB_BIN" connect "$TARGET" >/dev/null
-fi
-
-CONNECTED_COUNT="$("$ADB_BIN" devices | awk 'NR > 1 && $2 == "device" { count++ } END { print count + 0 }')"
-if [ "$CONNECTED_COUNT" -eq 0 ]; then
-  echo "Error: No authorized adb device connected." >&2
-  "$ADB_BIN" devices >&2
-  exit 1
-fi
-
-ADB_ARGS=()
-if [ -n "$TARGET" ] && "$ADB_BIN" devices | awk -v target="$TARGET" 'NR > 1 && $1 == target && $2 == "device" { found=1 } END { exit !found }'; then
-  ADB_ARGS=(-s "$TARGET")
-fi
+connect_and_select_adb_target "$ADB_BIN" "$TARGET"
 
 adb_shell() {
   "$ADB_BIN" "${ADB_ARGS[@]}" shell "$@" | tr -d '\r'
@@ -190,6 +143,8 @@ echo "[4/4] 10-Second Process CPU Sample"
 PID="$(adb_shell pidof "$APP_PKG" | awk '{print $1}')"
 if [ -z "$PID" ]; then
   echo "  Process not running."
+elif ! [[ "$PID" =~ ^[0-9]+$ ]]; then
+  echo "  Unexpected pidof output: $PID" >&2
 else
   CLK_TCK="$(adb_shell getconf CLK_TCK 2>/dev/null || echo 100)"
   CLK_TCK="${CLK_TCK:-100}"
@@ -205,14 +160,14 @@ else
     SYS_TICKS_1="$(printf '%s\n' "$SYS_START" | awk '{sum=0; for (i=2; i<=NF; i++) sum+=$i; print sum}')"
     SYS_TICKS_2="$(printf '%s\n' "$SYS_END" | awk '{sum=0; for (i=2; i<=NF; i++) sum+=$i; print sum}')"
 
-    awk -v p1="$PROC_TICKS_1" -v p2="$PROC_TICKS_2" -v s1="$SYS_TICKS_1" -v s2="$SYS_TICKS_2" -v hz="$CLK_TCK" '
+    awk -v pid="$PID" -v p1="$PROC_TICKS_1" -v p2="$PROC_TICKS_2" -v s1="$SYS_TICKS_1" -v s2="$SYS_TICKS_2" -v hz="$CLK_TCK" '
       BEGIN {
         dp = (p2 - p1 > 0) ? (p2 - p1) : 0
         ds = (s2 - s1 > 0) ? (s2 - s1) : 1
         cpu_ms = (dp * 1000.0) / hz
         core_pct = (dp / (hz * 10.0)) * 100.0
         soc_pct = (dp / ds) * 100.0
-        printf "  PID %s over 10.0s: %.0f ms CPU time | %.2f%% of 1 core | %.2f%% total SoC\n", "'"$PID"'", cpu_ms, core_pct, soc_pct
+        printf "  PID %s over 10.0s: %.0f ms CPU time | %.2f%% of 1 core | %.2f%% total SoC\n", pid, cpu_ms, core_pct, soc_pct
       }
     '
   else

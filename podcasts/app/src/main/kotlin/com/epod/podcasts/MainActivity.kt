@@ -187,7 +187,7 @@ private fun PodcastsAppShell(
                             playbackState = state.playbackState,
                             nowPlayingEpisode = state.nowPlayingEpisode,
                             playbackSpeed = state.playbackSpeed,
-                            bottomBarMode = state.bottomBarMode,
+                            topBarMode = state.topBarMode,
                             artworkBitmap = artworkBitmap,
                             onOpenQueue = viewModel::openQueue,
                             onTogglePlayPause = viewModel::togglePlayPause,

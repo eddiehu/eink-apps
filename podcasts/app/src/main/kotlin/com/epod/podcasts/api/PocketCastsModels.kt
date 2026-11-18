@@ -185,11 +185,6 @@ data class PodcastCacheEpisodeDto(
 )
 
 @Serializable
-data class ShowNotesLocationResponse(
-    val url: String,
-)
-
-@Serializable
 data class ShowNotesResponse(
     val podcast: ShowNotesPodcastDto? = null,
 ) {

@@ -2,7 +2,6 @@ package com.epod.podcasts.ui.components
 
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.SyncStatus
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -65,14 +64,6 @@ object EInkFormatters {
         return "$timeText · $dlIcon"
     }
 
-    fun formatSyncLabel(status: SyncStatus): String = when (status) {
-        is SyncStatus.Idle -> "Sync"
-        is SyncStatus.Syncing -> "Syncing…"
-        is SyncStatus.Synced -> "Synced"
-        is SyncStatus.Offline -> "Offline"
-        is SyncStatus.Error -> "Error"
-    }
-
     fun formatStorageSummary(episodeCount: Int, totalMegabytes: Float): String {
         val noun = if (episodeCount == 1) "episode" else "episodes"
         return String.format(Locale.US, "%d %s downloaded · %.1f MB", episodeCount, noun, totalMegabytes)
@@ -126,62 +117,6 @@ object EInkFormatters {
             pages.add(currentPage)
         }
         return pages
-    }
-
-    /**
-     * Computes dynamic queue rows per page from measured viewport height in dp and system fontScale.
-     * Worst-case 2-line QueueEpisodeRow + 1.dp divider is 27.dp fixed + 74.sp text.
-     */
-    fun calculateQueueRowsPerPage(availableHeightDp: Float, fontScale: Float = 1f): Int {
-        if (availableHeightDp <= 0f) return 3
-        val scale = fontScale.coerceAtLeast(1f)
-        val rowHeightDp = 27f + 74f * scale
-        return (availableHeightDp / rowHeightDp).toInt().coerceAtLeast(1)
-    }
-
-    /**
-     * Computes dynamic chapters per page from measured viewport height in dp and system fontScale.
-     * Worst-case 2-line ChapterRow + 1.dp divider is max(57.dp, 21.dp + 40.sp).
-     */
-    fun calculateChaptersPerPage(availableHeightDp: Float, fontScale: Float = 1f): Int {
-        if (availableHeightDp <= 0f) return 4
-        val scale = fontScale.coerceAtLeast(1f)
-        val rowHeightDp = maxOf(57f, 21f + 40f * scale)
-        return (availableHeightDp / rowHeightDp).toInt().coerceAtLeast(1)
-    }
-
-    /**
-     * Two-pass pager sizing for fixed-row lists: checks if items fit in full height without a pager bar,
-     * and subtracts [pagerReserveDp] (`1.dp` divider + `46.dp` pager bar) if multiple pages are needed.
-     */
-    fun computePagedCounts(
-        totalItems: Int,
-        availableHeightDp: Float,
-        pagerReserveDp: Float = PAGER_BAR_RESERVE_DP,
-        perPageForHeight: (Float) -> Int,
-    ): Pair<Int, Int> {
-        val fullPerPage = perPageForHeight(availableHeightDp).coerceAtLeast(1)
-        val initialPages = pageCount<Any>(totalItems, fullPerPage)
-        if (initialPages <= 1) {
-            return fullPerPage to initialPages
-        }
-        val reducedHeightDp = (availableHeightDp - pagerReserveDp).coerceAtLeast(80f)
-        val pagedPerPage = perPageForHeight(reducedHeightDp).coerceAtLeast(1)
-        return pagedPerPage to pageCount<Any>(totalItems, pagedPerPage)
-    }
-
-    fun <T> pageCount(totalItems: Int, perPage: Int): Int {
-        if (totalItems <= 0 || perPage <= 0) return 1
-        return (totalItems + perPage - 1) / perPage
-    }
-
-    fun <T> slicePage(items: List<T>, pageIndex: Int, perPage: Int): List<T> {
-        if (items.isEmpty() || perPage <= 0) return emptyList()
-        val total = (items.size + perPage - 1) / perPage
-        val safePage = pageIndex.coerceIn(0, total - 1)
-        val from = safePage * perPage
-        val to = (from + perPage).coerceAtMost(items.size)
-        return items.subList(from, to)
     }
 
     fun podcastMonogram(podcastTitle: String): String {

@@ -20,9 +20,20 @@ import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.playback.MediaPlayerAdapter
 import com.epod.podcasts.playback.PlayerMediaRequest
 import java.io.File
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+
+@OptIn(ExperimentalCoroutinesApi::class)
+fun TestScope.drainTasks() {
+    runCurrent()
+    advanceUntilIdle()
+    runCurrent()
+}
 
 open class FakePocketCastsApi(
     private val authStore: AuthStore? = null,
@@ -270,6 +281,18 @@ internal class FakeMediaPlayerAdapter(
             listener?.onIsPlayingChanged(false)
         }
         listener?.onPlayerError(message)
+    }
+
+    fun simulateBuffering() {
+        playbackState = Player.STATE_BUFFERING
+        listener?.onPlaybackStateChanged(Player.STATE_BUFFERING)
+        updateIsPlaying()
+    }
+
+    fun simulateReady() {
+        playbackState = Player.STATE_READY
+        listener?.onPlaybackStateChanged(Player.STATE_READY)
+        updateIsPlaying()
     }
 
     fun simulatePlaybackEnded() {

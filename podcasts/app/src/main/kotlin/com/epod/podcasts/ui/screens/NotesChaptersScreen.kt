@@ -1,9 +1,7 @@
 package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +23,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -50,6 +52,8 @@ import com.epod.podcasts.ui.components.EInkPagedContainer
 import com.epod.podcasts.ui.components.EInkSegmentedToggle
 import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
+import com.epod.podcasts.ui.components.eInkHorizontalSwipe
+import com.epod.podcasts.ui.components.eInkVerticalSwipe
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 
@@ -77,25 +81,8 @@ fun NotesChaptersScreen(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 46.dp)
                 .background(colors.background)
-                .pointerInput(onBackToPlayer) {
-                    var totalDragY = 0f
-                    val swipeThresholdPx = 56.dp.toPx()
-                    detectVerticalDragGestures(
-                        onDragStart = { totalDragY = 0f },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            totalDragY += dragAmount
-                        },
-                        onDragCancel = { totalDragY = 0f },
-                        onDragEnd = {
-                            if (totalDragY >= swipeThresholdPx) {
-                                onBackToPlayer()
-                            }
-                            totalDragY = 0f
-                        },
-                    )
-                }
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .eInkVerticalSwipe(onSwipeDown = onBackToPlayer)
+                .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -131,10 +118,10 @@ fun NotesChaptersScreen(
                     selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
                 },
                 minHeight = 32.dp,
-                horizontalPadding = 6.dp,
+                horizontalPadding = 4.dp,
                 useEqualWeights = true,
                 textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.width(196.dp),
+                modifier = Modifier.width(200.dp),
             )
         }
         EInkDivider(thickness = 2.dp)
@@ -143,24 +130,7 @@ fun NotesChaptersScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .pointerInput(onBackToPlayer) {
-                    var totalDragY = 0f
-                    val swipeThresholdPx = 56.dp.toPx()
-                    detectVerticalDragGestures(
-                        onDragStart = { totalDragY = 0f },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            totalDragY += dragAmount
-                        },
-                        onDragCancel = { totalDragY = 0f },
-                        onDragEnd = {
-                            if (totalDragY >= swipeThresholdPx) {
-                                onBackToPlayer()
-                            }
-                            totalDragY = 0f
-                        },
-                    )
-                },
+                .eInkVerticalSwipe(onSwipeDown = onBackToPlayer),
         ) {
             when (selectedTab) {
                 NotesTab.NOTES -> {
@@ -193,29 +163,6 @@ fun NotesChaptersScreen(
     }
 }
 
-private fun Modifier.detailsTabHorizontalSwipe(
-    onSwipeLeft: (() -> Unit)? = null,
-    onSwipeRight: (() -> Unit)? = null,
-): Modifier = this.pointerInput(onSwipeLeft, onSwipeRight) {
-    var totalDragX = 0f
-    val thresholdPx = 64.dp.toPx()
-    detectHorizontalDragGestures(
-        onDragStart = { totalDragX = 0f },
-        onHorizontalDrag = { _, dragAmount ->
-            totalDragX += dragAmount
-        },
-        onDragEnd = {
-            if (totalDragX <= -thresholdPx) {
-                onSwipeLeft?.invoke()
-            } else if (totalDragX >= thresholdPx) {
-                onSwipeRight?.invoke()
-            }
-            totalDragX = 0f
-        },
-        onDragCancel = { totalDragX = 0f },
-    )
-}
-
 @Composable
 private fun NotesTabContent(
     notesState: NotesChaptersUiState,
@@ -230,7 +177,7 @@ private fun NotesTabContent(
 
     if (notesState.isLoading && blocks.isEmpty()) {
         Box(
-            modifier = modifier.detailsTabHorizontalSwipe(onSwipeLeft = onSwipeToChapters),
+            modifier = modifier.eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters),
             contentAlignment = Alignment.Center,
         ) {
             BasicText(
@@ -244,7 +191,7 @@ private fun NotesTabContent(
     if (blocks.isEmpty()) {
         Box(
             modifier = modifier
-                .detailsTabHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
+                .eInkHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -256,7 +203,7 @@ private fun NotesTabContent(
         return
     }
 
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 256)
     val density = LocalDensity.current
     val headingStyle = EInkTypography.heading.copy(color = colors.ink)
     val bodyStyle = EInkTypography.body.copy(color = colors.ink)
@@ -269,7 +216,7 @@ private fun NotesTabContent(
             val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
             val heightPx = with(density) { (availableHeight - 20.dp).coerceAtLeast(1.dp).roundToPx() }
             val blockSpacingPx = with(density) { 10.dp.roundToPx() }
-            remember(blocks, widthPx, heightPx, colors.ink) {
+            remember(blocks, widthPx, heightPx, density.fontScale, colors.ink) {
                 paginateShowNotesBlocks(
                     blocks = blocks,
                     textMeasurer = textMeasurer,
@@ -300,43 +247,53 @@ private fun NotesTabContent(
     }
 }
 
+internal fun buildShowNotesAnnotatedString(block: ShowNotesBlock): AnnotatedString =
+    buildAnnotatedString {
+        append(block.text)
+        for (span in block.timestamps) {
+            if (span.startIndex in 0 until span.endIndex && span.endIndex <= block.text.length) {
+                addStyle(
+                    style = SpanStyle(
+                        fontWeight = FontWeight.Bold,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                    start = span.startIndex,
+                    end = span.endIndex,
+                )
+            }
+        }
+    }
+
 @Composable
 private fun ShowNotesBlockText(
     block: ShowNotesBlock,
     style: TextStyle,
     onTimestampClick: (Long) -> Unit,
 ) {
-    val annotated = remember(block) {
-        buildAnnotatedString {
-            append(block.text)
-            for (span in block.timestamps) {
-                if (span.startIndex in 0 until span.endIndex && span.endIndex <= block.text.length) {
-                    addStyle(
-                        style = SpanStyle(
-                            fontWeight = FontWeight.Bold,
-                            textDecoration = TextDecoration.Underline,
-                        ),
-                        start = span.startIndex,
-                        end = span.endIndex,
-                    )
-                }
-            }
-        }
-    }
+    val annotated = remember(block) { buildShowNotesAnnotatedString(block) }
 
     var layoutResult by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
 
     val gestureModifier = if (block.timestamps.isNotEmpty()) {
-        Modifier.pointerInput(block.timestamps) {
-            detectTapGestures { offset ->
-                val layout = layoutResult ?: return@detectTapGestures
-                val charIndex = layout.getOffsetForPosition(offset)
-                val hit = block.timestamps.firstOrNull { charIndex in it.startIndex until it.endIndex }
-                if (hit != null) {
-                    onTimestampClick(hit.positionMs)
+        Modifier
+            .semantics {
+                customActions = block.timestamps.map { span ->
+                    CustomAccessibilityAction("Seek to ${span.label}") {
+                        onTimestampClick(span.positionMs)
+                        true
+                    }
                 }
             }
-        }
+            .pointerInput(block.timestamps) {
+                detectTapGestures { offset ->
+                    val layout = layoutResult ?: return@detectTapGestures
+                    val charIndex = layout.getOffsetForPosition(offset)
+                    val hit = block.timestamps.firstOrNull { charIndex in it.startIndex until it.endIndex }
+                    if (hit != null) {
+                        onTimestampClick(hit.positionMs)
+                    }
+                }
+            }
     } else {
         Modifier
     }
@@ -366,7 +323,7 @@ private fun ChaptersTabContent(
     if (chapters.isEmpty()) {
         Box(
             modifier = modifier
-                .detailsTabHorizontalSwipe(onSwipeRight = onSwipeToDescription)
+                .eInkHorizontalSwipe(onSwipeRight = onSwipeToDescription)
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -381,7 +338,7 @@ private fun ChaptersTabContent(
     val activeIdx = ChapterExtractor.activeChapterIndexAt(chapters, positionMs)
     val density = LocalDensity.current
     val fontScale = density.fontScale
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 256)
 
     EInkPagedContainer(
         currentPage = currentPage,
@@ -464,6 +421,7 @@ private fun ChapterRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .background(rowBg)
+            .semantics { selected = isActive }
             .eInkClickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -484,6 +442,41 @@ private fun ChapterRow(
     }
 }
 
+private data class MeasuredNotesBlock(
+    val block: ShowNotesBlock,
+    val heightPx: Int,
+)
+
+internal fun sliceBlockRangeWithTimestamps(
+    block: ShowNotesBlock,
+    charStart: Int,
+    charEnd: Int,
+    isFirstLineOfBlock: Boolean,
+): ShowNotesBlock? {
+    val safeStart = charStart.coerceIn(0, block.text.length)
+    val safeEnd = charEnd.coerceIn(safeStart, block.text.length)
+    val sliceText = block.text.substring(safeStart, safeEnd).trimEnd()
+    if (sliceText.isEmpty()) return null
+    val sliceTimestamps = block.timestamps.mapNotNull { span ->
+        if (span.startIndex >= safeStart && span.endIndex <= safeStart + sliceText.length) {
+            TimestampSpan(
+                startIndex = span.startIndex - safeStart,
+                endIndex = span.endIndex - safeStart,
+                label = span.label,
+                positionMs = span.positionMs,
+            )
+        } else {
+            null
+        }
+    }
+    return ShowNotesBlock(
+        text = sliceText,
+        isHeading = block.isHeading,
+        isBullet = block.isBullet && isFirstLineOfBlock,
+        timestamps = sliceTimestamps,
+    )
+}
+
 private fun paginateShowNotesBlocks(
     blocks: List<ShowNotesBlock>,
     textMeasurer: TextMeasurer,
@@ -493,15 +486,16 @@ private fun paginateShowNotesBlocks(
     headingStyle: TextStyle,
     bodyStyle: TextStyle,
 ): List<List<ShowNotesBlock>> {
-    val splitBlocks = mutableListOf<ShowNotesBlock>()
+    val measuredBlocks = mutableListOf<MeasuredNotesBlock>()
     val constraints = Constraints(maxWidth = maxWidthPx)
 
     // Split oversized paragraphs across lines so zero text ever clips off the bottom
     for (block in blocks) {
         val style = if (block.isHeading) headingStyle else bodyStyle
-        val measured = textMeasurer.measure(AnnotatedString(block.text), style = style, constraints = constraints)
+        val annotated = buildShowNotesAnnotatedString(block)
+        val measured = textMeasurer.measure(annotated, style = style, constraints = constraints)
         if (measured.size.height <= maxHeightPx || measured.lineCount <= 1) {
-            splitBlocks.add(block)
+            measuredBlocks.add(MeasuredNotesBlock(block, measured.size.height))
         } else {
             var lineStartIdx = 0
             while (lineStartIdx < measured.lineCount) {
@@ -514,28 +508,19 @@ private fun paginateShowNotesBlocks(
                 }
                 val charStart = measured.getLineStart(lineStartIdx)
                 val charEnd = measured.getLineEnd(lineEndIdx, visibleEnd = true).coerceAtLeast(charStart)
-                val sliceText = block.text.substring(charStart, charEnd).trimEnd()
-                if (sliceText.isNotEmpty()) {
-                    val sliceTimestamps = block.timestamps.mapNotNull { span ->
-                        if (span.startIndex >= charStart && span.endIndex <= charStart + sliceText.length) {
-                            TimestampSpan(
-                                startIndex = span.startIndex - charStart,
-                                endIndex = span.endIndex - charStart,
-                                label = span.label,
-                                positionMs = span.positionMs,
-                            )
-                        } else {
-                            null
-                        }
-                    }
-                    splitBlocks.add(
-                        ShowNotesBlock(
-                            text = sliceText,
-                            isHeading = block.isHeading,
-                            isBullet = block.isBullet && lineStartIdx == 0,
-                            timestamps = sliceTimestamps,
-                        ),
-                    )
+                val sliced = sliceBlockRangeWithTimestamps(
+                    block = block,
+                    charStart = charStart,
+                    charEnd = charEnd,
+                    isFirstLineOfBlock = lineStartIdx == 0,
+                )
+                if (sliced != null) {
+                    val sliceHeight = textMeasurer.measure(
+                        buildShowNotesAnnotatedString(sliced),
+                        style = style,
+                        constraints = constraints,
+                    ).size.height
+                    measuredBlocks.add(MeasuredNotesBlock(sliced, sliceHeight))
                 }
                 lineStartIdx = lineEndIdx + 1
             }
@@ -546,17 +531,16 @@ private fun paginateShowNotesBlocks(
     var currentPage = mutableListOf<ShowNotesBlock>()
     var usedHeight = 0
 
-    for (block in splitBlocks) {
-        val style = if (block.isHeading) headingStyle else bodyStyle
-        val blockHeight = textMeasurer.measure(AnnotatedString(block.text), style = style, constraints = constraints).size.height
+    for (measuredBlock in measuredBlocks) {
+        val blockHeight = measuredBlock.heightPx
         val addition = if (currentPage.isEmpty()) blockHeight else blockSpacingPx + blockHeight
 
         if (currentPage.isNotEmpty() && usedHeight + addition > maxHeightPx) {
             pages.add(currentPage)
-            currentPage = mutableListOf(block)
+            currentPage = mutableListOf(measuredBlock.block)
             usedHeight = blockHeight
         } else {
-            currentPage.add(block)
+            currentPage.add(measuredBlock.block)
             usedHeight += addition
         }
     }

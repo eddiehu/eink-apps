@@ -25,6 +25,7 @@ import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -216,15 +217,15 @@ class PodcastsViewModelTest {
         val (vm, _, player) = createHarness(this, initialQueue = listOf(sampleEpisode("ep-1", 0)))
         advanceUntilIdle()
 
-        assertEquals(NowPlayingBottomBarMode.Default, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.Default, vm.uiState.value.topBarMode)
 
         vm.onSpeedButtonClicked()
         advanceUntilIdle()
-        assertEquals(NowPlayingBottomBarMode.SpeedStrip, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.SpeedStrip, vm.uiState.value.topBarMode)
 
         vm.onSpeedSelected(1.5f)
         advanceUntilIdle()
-        assertEquals(NowPlayingBottomBarMode.Default, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.Default, vm.uiState.value.topBarMode)
         assertEquals(1.5f, vm.uiState.value.playbackSpeed, 0.001f)
         assertEquals(1.5f, player.playbackStateFlow.value.playbackSpeed, 0.001f)
     }
@@ -239,21 +240,21 @@ class PodcastsViewModelTest {
         // Tap Played -> Cancel with No
         vm.onMarkPlayedClicked()
         advanceUntilIdle()
-        assertEquals(NowPlayingBottomBarMode.ConfirmMarkPlayed, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.ConfirmMarkPlayed, vm.uiState.value.topBarMode)
 
         vm.onCancelMarkPlayed()
         advanceUntilIdle()
-        assertEquals(NowPlayingBottomBarMode.Default, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.Default, vm.uiState.value.topBarMode)
         assertEquals(2, vm.uiState.value.queue.size)
 
         // Tap Played -> Confirm with Yes -> advances to ep2 and keeps playing
         vm.onMarkPlayedClicked()
         advanceUntilIdle()
-        assertEquals(NowPlayingBottomBarMode.ConfirmMarkPlayed, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.ConfirmMarkPlayed, vm.uiState.value.topBarMode)
 
         vm.onConfirmMarkPlayed()
         advanceUntilIdle()
-        assertEquals(NowPlayingBottomBarMode.Default, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.Default, vm.uiState.value.topBarMode)
         assertEquals(listOf("ep-2"), vm.uiState.value.queue.map { it.uuid })
         assertEquals("ep-2", player.playbackStateFlow.value.episodeUuid)
         assertTrue(player.playbackStateFlow.value.isPlaying)
@@ -268,11 +269,11 @@ class PodcastsViewModelTest {
 
         vm.onSpeedButtonClicked()
         advanceUntilIdle()
-        assertEquals(NowPlayingBottomBarMode.SpeedStrip, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.SpeedStrip, vm.uiState.value.topBarMode)
 
         vm.onQueueEpisodeClicked(ep2)
         advanceUntilIdle()
-        assertEquals(NowPlayingBottomBarMode.Default, vm.uiState.value.bottomBarMode)
+        assertEquals(NowPlayingTopBarMode.Default, vm.uiState.value.topBarMode)
         assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
         assertEquals("ep-2", vm.uiState.value.queue.first().uuid)
     }
@@ -469,5 +470,186 @@ class PodcastsViewModelTest {
         assertTrue(vm.navigateBack())
         advanceUntilIdle()
         assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+    }
+
+    @Test
+    fun `artworkBitmapFlow serves cached lookup and ignores stale rapid-switch completions`() =
+        runTest(testDispatcher) {
+            val bmp1 = allocateTestBitmap()
+            val bmp2 = allocateTestBitmap()
+            val bmp3 = allocateTestBitmap()
+            val pod2Gate = CompletableDeferred<Bitmap?>()
+            var loaderCalls = 0
+
+            val ep1 = sampleEpisode("ep-1", 0, podcastUuid = "pod-1")
+            val ep2 = sampleEpisode("ep-2", 1, podcastUuid = "pod-2")
+            val ep3 = sampleEpisode("ep-3", 2, podcastUuid = "pod-3")
+
+            val (vm, _, player) = createHarness(
+                scope = this,
+                initialQueue = listOf(ep1, ep2, ep3),
+                cachedArtworkLookup = { podUuid -> if (podUuid == "pod-1") bmp1 else null },
+                artworkLoader = { podUuid, _ ->
+                    loaderCalls++
+                    when (podUuid) {
+                        "pod-2" -> pod2Gate.await()
+                        "pod-3" -> bmp3
+                        else -> null
+                    }
+                },
+            )
+            advanceUntilIdle()
+            assertTrue(vm.artworkBitmapFlow.value === bmp1)
+            assertEquals(0, loaderCalls)
+
+            // Rapidly switch pod-1 -> pod-2 (suspends) -> pod-3 (completes)
+            player.onActiveEpisodeChanged(ep2, autoPlay = true)
+            testScheduler.runCurrent()
+            assertNull(vm.artworkBitmapFlow.value)
+
+            player.onActiveEpisodeChanged(ep3, autoPlay = true)
+            advanceUntilIdle()
+            assertTrue(vm.artworkBitmapFlow.value === bmp3)
+
+            // Late pod-2 completion must not overwrite pod-3 artwork
+            pod2Gate.complete(bmp2)
+            advanceUntilIdle()
+            assertTrue(vm.artworkBitmapFlow.value === bmp3)
+        }
+
+    @Test
+    fun `active episode change while NotesChapters is open reloads details or exits to Queue when empty`() =
+        runTest(testDispatcher) {
+            val ep1 = sampleEpisode("ep-1", 0, title = "Episode One")
+            val ep2 = sampleEpisode("ep-2", 1, title = "Episode Two")
+            val (vm, api, player) = createHarness(this, initialQueue = listOf(ep1, ep2))
+            api.showNotesResponse = ShowNotesResponse(
+                podcast = ShowNotesPodcastDto(
+                    episodes = listOf(
+                        ShowNotesEpisodeDto(uuid = "ep-1", showNotes = "<p>Notes One</p>"),
+                        ShowNotesEpisodeDto(uuid = "ep-2", showNotes = "<p>Notes Two</p>"),
+                    ),
+                ),
+            )
+            advanceUntilIdle()
+
+            vm.openNotesChapters(NotesTab.NOTES)
+            advanceUntilIdle()
+            assertEquals(AppRoute.NotesChapters("ep-1", NotesTab.NOTES), vm.uiState.value.route)
+            assertEquals("Notes One", vm.uiState.value.notesState.showNotes.plainText)
+
+            // Active episode advances to ep-2 while Details sheet is open
+            player.onActiveEpisodeChanged(ep2, autoPlay = true)
+            advanceUntilIdle()
+            assertEquals(AppRoute.NotesChapters("ep-2", NotesTab.NOTES), vm.uiState.value.route)
+            assertEquals("ep-2", vm.uiState.value.notesState.episodeUuid)
+            assertEquals("Notes Two", vm.uiState.value.notesState.showNotes.plainText)
+
+            // Queue clears -> Details exits cleanly back to Queue
+            player.onActiveEpisodeChanged(null, autoPlay = false)
+            vm.signOut()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Login, vm.uiState.value.route)
+        }
+
+    @Test
+    fun `active episode cleared to null while NotesChapters open exits to Queue when still logged in`() =
+        runTest(testDispatcher) {
+            val ep1 = sampleEpisode("ep-1", 0, title = "Episode One")
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+            val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep1)) }
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController()
+            val sync = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(
+                syncCoordinator = sync,
+                appPreferences = prefs,
+                initialState = PlaybackState(episodeUuid = "ep-1", podcastUuid = "pod-1", isPlaying = true),
+            )
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = sync,
+                downloadController = downloads,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+            )
+            advanceUntilIdle()
+
+            vm.openNotesChapters()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.route is AppRoute.NotesChapters)
+
+            localStore.replaceQueue(emptyList())
+            player.onActiveEpisodeChanged(null, autoPlay = false)
+            advanceUntilIdle()
+            assertEquals(AppRoute.Queue, vm.uiState.value.route)
+            assertNull(vm.uiState.value.notesState.episodeUuid)
+        }
+
+    @Test
+    fun `navigateBack full route and topBarMode matrix plus index-0 click resume`() =
+        runTest(testDispatcher) {
+            // 1. Login route returns false on navigateBack
+            val (loggedOutVm, _, _) = createHarness(this, loggedIn = false)
+            advanceUntilIdle()
+            assertEquals(AppRoute.Login, loggedOutVm.uiState.value.route)
+            assertFalse(loggedOutVm.navigateBack())
+
+            // 2. Logged-in navigation matrix
+            val ep1 = sampleEpisode("ep-1", 0)
+            val (vm, _, player) = createHarness(this, initialQueue = listOf(ep1))
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+            // NowPlaying with SpeedStrip -> navigateBack resets topBarMode to Default and stays on NowPlaying
+            vm.onSpeedButtonClicked()
+            advanceUntilIdle()
+            assertEquals(NowPlayingTopBarMode.SpeedStrip, vm.uiState.value.topBarMode)
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(NowPlayingTopBarMode.Default, vm.uiState.value.topBarMode)
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+            // NotesChapters -> navigateBack returns to NowPlaying
+            vm.openNotesChapters()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.route is AppRoute.NotesChapters)
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+            // NowPlaying (Default) -> navigateBack goes to Queue -> navigateBack returns false
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.Queue, vm.uiState.value.route)
+            assertFalse(vm.navigateBack())
+
+            // Pause ep-1 and tap index-0 episode in Queue -> resumes playback and opens NowPlaying
+            player.pause()
+            advanceUntilIdle()
+            assertFalse(player.playbackStateFlow.value.isPlaying)
+            vm.onQueueEpisodeClicked(ep1)
+            advanceUntilIdle()
+            assertTrue(player.playbackStateFlow.value.isPlaying)
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+        }
+
+    private fun allocateTestBitmap(): Bitmap {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(unsafe, Bitmap::class.java) as Bitmap
     }
 }

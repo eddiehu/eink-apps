@@ -9,7 +9,6 @@ import android.os.PowerManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,7 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -52,7 +50,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.playback.PlaybackState
-import com.epod.podcasts.ui.NowPlayingBottomBarMode
+import com.epod.podcasts.ui.NowPlayingTopBarMode
 import com.epod.podcasts.ui.components.CheckmarkGlyph
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkButtonShape
@@ -63,6 +61,7 @@ import com.epod.podcasts.ui.components.EInkSeekBar
 import com.epod.podcasts.ui.components.PlayPauseGlyph
 import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
+import com.epod.podcasts.ui.components.eInkVerticalSwipe
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 import kotlin.math.abs
@@ -74,7 +73,7 @@ fun NowPlayingScreen(
     playbackState: PlaybackState,
     nowPlayingEpisode: QueuedEpisodeEntity?,
     playbackSpeed: Float,
-    bottomBarMode: NowPlayingBottomBarMode,
+    topBarMode: NowPlayingTopBarMode,
     artworkBitmap: Bitmap?,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -165,7 +164,7 @@ fun NowPlayingScreen(
             .background(colors.background),
     ) {
         NowPlayingTopBar(
-            mode = bottomBarMode,
+            mode = topBarMode,
             playbackSpeed = playbackSpeed,
             hasEpisode = hasEpisode,
             onOpenQueue = onOpenQueue,
@@ -189,27 +188,10 @@ fun NowPlayingScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .pointerInput(onOpenQueue, onNotesClicked, hasEpisode) {
-                        var totalDragY = 0f
-                        val downThresholdPx = 56.dp.toPx()
-                        val upThresholdPx = 56.dp.toPx()
-                        detectVerticalDragGestures(
-                            onDragStart = { totalDragY = 0f },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                totalDragY += dragAmount
-                            },
-                            onDragCancel = { totalDragY = 0f },
-                            onDragEnd = {
-                                if (totalDragY >= downThresholdPx) {
-                                    onOpenQueue()
-                                } else if (hasEpisode && totalDragY <= -upThresholdPx) {
-                                    onNotesClicked()
-                                }
-                                totalDragY = 0f
-                            },
-                        )
-                    },
+                    .eInkVerticalSwipe(
+                        onSwipeUp = if (hasEpisode) onNotesClicked else null,
+                        onSwipeDown = onOpenQueue,
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // Flexible 1:1 artwork slot that expands cleanly on 480×800 and larger screens
@@ -313,6 +295,8 @@ fun NowPlayingScreen(
                 enabled = hasEpisode && durationMs > 0L,
             )
 
+            Spacer(modifier = Modifier.height(4.dp))
+
             Box(
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -326,29 +310,16 @@ fun NowPlayingScreen(
                     Row(
                         modifier = Modifier
                             .align(Alignment.Center)
+                            .defaultMinSize(minHeight = 32.dp)
                             .eInkClickable(
                                 contentDescription = "Open episode details",
                                 onClick = onNotesClicked,
                             )
-                            .pointerInput(onNotesClicked) {
-                                var totalDragY = 0f
-                                val swipeThresholdPx = 28.dp.toPx()
-                                detectVerticalDragGestures(
-                                    onDragStart = { totalDragY = 0f },
-                                    onVerticalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        totalDragY += dragAmount
-                                    },
-                                    onDragCancel = { totalDragY = 0f },
-                                    onDragEnd = {
-                                        if (totalDragY <= -swipeThresholdPx) {
-                                            onNotesClicked()
-                                        }
-                                        totalDragY = 0f
-                                    },
-                                )
-                            }
-                            .padding(horizontal = 10.dp, vertical = 1.dp),
+                            .eInkVerticalSwipe(
+                                threshold = 28.dp,
+                                onSwipeUp = onNotesClicked,
+                            )
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -413,7 +384,7 @@ fun NowPlayingScreen(
 
 @Composable
 private fun NowPlayingTopBar(
-    mode: NowPlayingBottomBarMode,
+    mode: NowPlayingTopBarMode,
     playbackSpeed: Float,
     hasEpisode: Boolean,
     onOpenQueue: () -> Unit,
@@ -431,40 +402,20 @@ private fun NowPlayingTopBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
-            .then(
-                if (mode == NowPlayingBottomBarMode.Default) {
-                    Modifier.pointerInput(onOpenQueue) {
-                        var totalDragY = 0f
-                        val swipeThresholdPx = 36.dp.toPx()
-                        detectVerticalDragGestures(
-                            onDragStart = { totalDragY = 0f },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                totalDragY += dragAmount
-                            },
-                            onDragCancel = { totalDragY = 0f },
-                            onDragEnd = {
-                                if (totalDragY >= swipeThresholdPx) {
-                                    onOpenQueue()
-                                }
-                                totalDragY = 0f
-                            },
-                        )
-                    }
-                } else {
-                    Modifier
-                },
+            .eInkVerticalSwipe(
+                threshold = 36.dp,
+                onSwipeDown = if (mode == NowPlayingTopBarMode.Default) onOpenQueue else null,
             )
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = when (mode) {
-            NowPlayingBottomBarMode.Default -> Arrangement.SpaceBetween
-            NowPlayingBottomBarMode.SpeedStrip -> Arrangement.spacedBy(6.dp)
-            NowPlayingBottomBarMode.ConfirmMarkPlayed -> Arrangement.spacedBy(8.dp)
+            NowPlayingTopBarMode.Default -> Arrangement.SpaceBetween
+            NowPlayingTopBarMode.SpeedStrip -> Arrangement.spacedBy(6.dp)
+            NowPlayingTopBarMode.ConfirmMarkPlayed -> Arrangement.spacedBy(8.dp)
         },
     ) {
         when (mode) {
-            NowPlayingBottomBarMode.Default -> {
+            NowPlayingTopBarMode.Default -> {
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -519,7 +470,7 @@ private fun NowPlayingTopBar(
                 }
             }
 
-            NowPlayingBottomBarMode.SpeedStrip -> {
+            NowPlayingTopBarMode.SpeedStrip -> {
                 AppPreferences.SPEED_PRESETS.forEach { preset ->
                     val isSelected = abs(preset - playbackSpeed) < 0.05f
                     EInkButton(
@@ -535,7 +486,7 @@ private fun NowPlayingTopBar(
                 }
             }
 
-            NowPlayingBottomBarMode.ConfirmMarkPlayed -> {
+            NowPlayingTopBarMode.ConfirmMarkPlayed -> {
                 BasicText(
                     text = "Mark Played?",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),

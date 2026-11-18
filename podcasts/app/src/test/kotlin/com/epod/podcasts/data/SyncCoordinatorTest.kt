@@ -14,6 +14,7 @@ import com.epod.podcasts.api.UserPodcastEpisodeDto
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
 import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.RecordingPlaybackBridge
+import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
 import java.io.File
 import java.nio.file.Files
@@ -32,12 +33,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoordinatorTest {
-
-    private fun kotlinx.coroutines.test.TestScope.drainTasks() {
-        runCurrent()
-        advanceUntilIdle()
-        runCurrent()
-    }
 
     @Test
     fun `playEpisode bumps tapped episode C to index 0 and shifts A to index 1`() = runTest {
@@ -645,4 +640,34 @@ class SyncCoordinatorTest {
                 tempDir.deleteRecursively()
             }
         }
+
+    @Test
+    fun `signIn succeeds even when initial up_next sync fails transiently`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val authStore = InMemoryAuthStore()
+        val api = FakePocketCastsApi(authStore).apply {
+            onSyncUpNext = { throw PocketCastsApiException(503, "Service Unavailable") }
+        }
+        val localStore = InMemoryPodcastLocalStore()
+        val prefs = InMemoryAppPreferences()
+        val downloads = FakeEpisodeDownloadController()
+        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+        val coordinator = SyncCoordinator(
+            api = api,
+            authStore = authStore,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            networkMonitor = network,
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+
+        val result = coordinator.signIn("listener@example.com", "secret")
+        assertTrue(result.isSuccess)
+        assertTrue(authStore.isLoggedIn)
+        assertEquals("listener@example.com", result.getOrNull()?.email)
+        assertTrue(coordinator.syncStatusFlow.value is SyncStatus.Error)
+    }
 }

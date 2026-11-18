@@ -2,79 +2,11 @@ package com.epod.podcasts.ui.components
 
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.SyncStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EInkFormattersTest {
-
-    @Test
-    fun `pagination math scales from 480x800 Mudita Kompakt to large tablets and fontScale`() {
-        // 480x800 px at 240 dpi -> ~533 dp total height, ~377 dp queue body height (101 dp worst-case row)
-        val kompaktRows = EInkFormatters.calculateQueueRowsPerPage(377f, fontScale = 1f)
-        assertEquals(3, kompaktRows)
-
-        // 480x800 px at 160 dpi -> ~800 dp total height, ~644 dp queue body height
-        val mdpiRows = EInkFormatters.calculateQueueRowsPerPage(644f, fontScale = 1f)
-        assertEquals(6, mdpiRows)
-
-        // Larger 10-inch e-reader / tablet viewport (~950 dp body height)
-        val tabletRows = EInkFormatters.calculateQueueRowsPerPage(950f, fontScale = 1f)
-        assertEquals(9, tabletRows)
-
-        // Large system fontScale (1.3x -> 27 + 74 * 1.3 = 123.2 dp/row) shrinks rows per page to prevent clipping
-        assertEquals(3, EInkFormatters.calculateQueueRowsPerPage(377f, fontScale = 1.3f))
-        assertEquals(5, EInkFormatters.calculateQueueRowsPerPage(644f, fontScale = 1.3f))
-
-        // Minimum floor of 1 row even on constrained windows
-        assertEquals(1, EInkFormatters.calculateQueueRowsPerPage(120f, fontScale = 1f))
-        assertEquals(1, EInkFormatters.calculateQueueRowsPerPage(120f, fontScale = 1.3f))
-
-        // Chapters per page at 1.0x (61 dp/row) vs 1.3x (73 dp/row)
-        assertEquals(6, EInkFormatters.calculateChaptersPerPage(377f, fontScale = 1f))
-        assertEquals(5, EInkFormatters.calculateChaptersPerPage(377f, fontScale = 1.3f))
-        assertEquals(1, EInkFormatters.calculateChaptersPerPage(70f, fontScale = 1.3f))
-
-        // Page slicing and total page counts
-        val items = (1..10).toList()
-        assertEquals(3, EInkFormatters.pageCount<Int>(items.size, perPage = 4))
-        assertEquals(listOf(1, 2, 3, 4), EInkFormatters.slicePage(items, pageIndex = 0, perPage = 4))
-        assertEquals(listOf(5, 6, 7, 8), EInkFormatters.slicePage(items, pageIndex = 1, perPage = 4))
-        assertEquals(listOf(9, 10), EInkFormatters.slicePage(items, pageIndex = 2, perPage = 4))
-        // Out-of-bounds page clamps safely
-        assertEquals(listOf(9, 10), EInkFormatters.slicePage(items, pageIndex = 99, perPage = 4))
-    }
-
-    @Test
-    fun `pager height reservation prevents bottom clipping when items exceed single page`() {
-        // 410 dp fits 4 worst-case queue rows (4 * 101 = 404 dp) without a pager bar
-        val singlePage = EInkFormatters.computePagedCounts(
-            totalItems = 4,
-            availableHeightDp = 410f,
-        ) { h -> EInkFormatters.calculateQueueRowsPerPage(h, fontScale = 1f) }
-        assertEquals(4 to 1, singlePage)
-
-        // Adding a 5th item activates the 47 dp pager bar (410 - 47 = 363 dp -> 3 rows/page, 2 pages)
-        val multiPage = EInkFormatters.computePagedCounts(
-            totalItems = 5,
-            availableHeightDp = 410f,
-        ) { h -> EInkFormatters.calculateQueueRowsPerPage(h, fontScale = 1f) }
-        assertEquals(3 to 2, multiPage)
-
-        // Chapters: 377 dp fits 6 chapters (6 * 61 = 366 dp); adding 7th reserves 47 dp -> 330 dp -> 5 chapters/page
-        val singleChapterPage = EInkFormatters.computePagedCounts(
-            totalItems = 6,
-            availableHeightDp = 377f,
-        ) { h -> EInkFormatters.calculateChaptersPerPage(h, fontScale = 1f) }
-        assertEquals(6 to 1, singleChapterPage)
-
-        val multiChapterPage = EInkFormatters.computePagedCounts(
-            totalItems = 7,
-            availableHeightDp = 377f,
-        ) { h -> EInkFormatters.calculateChaptersPerPage(h, fontScale = 1f) }
-        assertEquals(5 to 2, multiChapterPage)
-    }
 
     @Test
     fun `time and speed formatters produce concise E-Ink labels`() {
@@ -122,12 +54,7 @@ class EInkFormattersTest {
     }
 
     @Test
-    fun `sync and storage formatters match UI spec`() {
-        assertEquals("Synced", EInkFormatters.formatSyncLabel(SyncStatus.Synced(1000L)))
-        assertEquals("Syncing…", EInkFormatters.formatSyncLabel(SyncStatus.Syncing))
-        assertEquals("Offline", EInkFormatters.formatSyncLabel(SyncStatus.Offline(2)))
-        assertEquals("Error", EInkFormatters.formatSyncLabel(SyncStatus.Error("500")))
-
+    fun `storage and performance formatters match UI spec`() {
         assertEquals("1 episode downloaded · 12.5 MB", EInkFormatters.formatStorageSummary(1, 12.5f))
         assertEquals("4 episodes downloaded · 98.0 MB", EInkFormatters.formatStorageSummary(4, 98.04f))
         assertEquals(

@@ -21,10 +21,6 @@ class PodcastsApplication : Application() {
             private set
 
         @Volatile
-        var coldStartTtidMs: Long? = null
-            private set
-
-        @Volatile
         var coldStartFullyDrawnMs: Long? = null
             private set
 
@@ -40,7 +36,6 @@ class PodcastsApplication : Application() {
                 activityStartRealtimeMs
             }
             val elapsed = (nowRealtimeMs - baselineMs).coerceAtLeast(1L)
-            coldStartTtidMs = elapsed
             coldStartFullyDrawnMs = elapsed
         }
     }

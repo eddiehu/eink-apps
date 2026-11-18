@@ -18,13 +18,6 @@ interface PodcastLocalStore {
     suspend fun getEpisode(uuid: String): QueuedEpisodeEntity?
     suspend fun replaceQueue(episodes: List<QueuedEpisodeEntity>)
     suspend fun upsertEpisode(episode: QueuedEpisodeEntity)
-    suspend fun updatePlaybackProgress(
-        uuid: String,
-        playedUpToMs: Long,
-        durationSec: Long,
-        playingStatus: Int,
-        modifiedAtMs: Long,
-    )
     suspend fun recordPlaybackProgressTransaction(
         uuid: String,
         positionMs: Long,
@@ -74,22 +67,6 @@ class RoomPodcastLocalStore(
 
     override suspend fun upsertEpisode(episode: QueuedEpisodeEntity) {
         queueDao.upsert(episode)
-    }
-
-    override suspend fun updatePlaybackProgress(
-        uuid: String,
-        playedUpToMs: Long,
-        durationSec: Long,
-        playingStatus: Int,
-        modifiedAtMs: Long,
-    ) {
-        queueDao.updatePlaybackProgress(
-            uuid = uuid,
-            playedUpToMs = playedUpToMs,
-            durationSec = durationSec,
-            playingStatus = playingStatus,
-            modifiedAtMs = modifiedAtMs,
-        )
     }
 
     override suspend fun recordPlaybackProgressTransaction(
@@ -257,27 +234,6 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
             current.add(episode)
         }
         queueState.value = current.sortedBy { it.queuePosition }
-    }
-
-    override suspend fun updatePlaybackProgress(
-        uuid: String,
-        playedUpToMs: Long,
-        durationSec: Long,
-        playingStatus: Int,
-        modifiedAtMs: Long,
-    ) = mutex.withLock {
-        queueState.value = queueState.value.map { ep ->
-            if (ep.uuid == uuid) {
-                ep.copy(
-                    playedUpToMs = playedUpToMs,
-                    durationSec = if (durationSec > 0L) durationSec else ep.durationSec,
-                    playingStatus = playingStatus,
-                    localModifiedAtMs = modifiedAtMs,
-                )
-            } else {
-                ep
-            }
-        }
     }
 
     override suspend fun recordPlaybackProgressTransaction(

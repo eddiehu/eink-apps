@@ -38,6 +38,7 @@ class PocketCastsApiClient(
     private val cacheBaseUrl: String = PocketCastsConstants.DEFAULT_CACHE_BASE_URL,
     private val staticBaseUrl: String = PocketCastsConstants.DEFAULT_STATIC_BASE_URL,
     val json: Json = defaultJson(),
+    internal val maxApiJsonBytes: Long = MAX_API_JSON_BYTES,
 ) : PocketCastsApi, TokenRefresher {
 
     private val unauthenticatedClient: OkHttpClient = baseHttpClient.newBuilder()
@@ -256,7 +257,7 @@ class PocketCastsApiClient(
                 if (!response.isSuccessful) return@withContext emptyList()
                 decodeBoundedJsonStreamOrNull<RawChaptersResponse>(
                     body = response.body,
-                    maxBytes = MAX_API_JSON_BYTES,
+                    maxBytes = maxApiJsonBytes,
                 )?.chapters.orEmpty()
             }
         }

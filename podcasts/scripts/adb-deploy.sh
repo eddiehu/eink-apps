@@ -42,12 +42,14 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PODCASTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=adb-common.sh
+source "$SCRIPT_DIR/adb-common.sh"
 
 if ! command -v java >/dev/null 2>&1; then
   if [ -d "/home/deck/.local/jdks/temurin-21" ]; then
     export JAVA_HOME="/home/deck/.local/jdks/temurin-21"
     export PATH="$JAVA_HOME/bin:$PATH"
-  elif [ -d "/tmp/android-toolchain/jdk17" ]; then
+  elif [ -O "/tmp/android-toolchain/jdk17" ] && [ -d "/tmp/android-toolchain/jdk17" ]; then
     export JAVA_HOME="/tmp/android-toolchain/jdk17"
     export PATH="$JAVA_HOME/bin:$PATH"
   else
@@ -56,41 +58,7 @@ if ! command -v java >/dev/null 2>&1; then
   fi
 fi
 
-resolve_adb() {
-  if command -v adb >/dev/null 2>&1; then
-    command -v adb
-    return 0
-  fi
-
-  local local_props="$PODCASTS_DIR/local.properties"
-  if [ -f "$local_props" ]; then
-    local sdk_dir
-    sdk_dir="$(grep -E '^sdk\.dir=' "$local_props" | head -n1 | cut -d'=' -f2- | tr -d '\r')"
-    if [ -n "$sdk_dir" ] && [ -x "$sdk_dir/platform-tools/adb" ]; then
-      echo "$sdk_dir/platform-tools/adb"
-      return 0
-    fi
-  fi
-
-  if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
-    echo "$ANDROID_HOME/platform-tools/adb"
-    return 0
-  fi
-
-  if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -x "$ANDROID_SDK_ROOT/platform-tools/adb" ]; then
-    echo "$ANDROID_SDK_ROOT/platform-tools/adb"
-    return 0
-  fi
-
-  if [ -x "/tmp/android-toolchain/android-sdk/platform-tools/adb" ]; then
-    echo "/tmp/android-toolchain/android-sdk/platform-tools/adb"
-    return 0
-  fi
-
-  return 1
-}
-
-ADB_BIN="$(resolve_adb)" || {
+ADB_BIN="$(resolve_adb "$PODCASTS_DIR")" || {
   echo "Error: Could not find adb on PATH, in local.properties sdk.dir, ANDROID_HOME, or /tmp/android-toolchain/android-sdk." >&2
   exit 1
 }
@@ -103,22 +71,7 @@ else
   APK_PATH="$PODCASTS_DIR/app/build/outputs/apk/release/app-release.apk"
 fi
 
-if [ -n "$TARGET" ]; then
-  echo "Connecting to $TARGET..."
-  "$ADB_BIN" connect "$TARGET"
-fi
-
-CONNECTED_COUNT="$("$ADB_BIN" devices | awk 'NR > 1 && $2 == "device" { count++ } END { print count + 0 }')"
-if [ "$CONNECTED_COUNT" -eq 0 ]; then
-  echo "Error: No authorized adb device connected." >&2
-  "$ADB_BIN" devices >&2
-  exit 1
-fi
-
-ADB_ARGS=()
-if [ -n "$TARGET" ] && "$ADB_BIN" devices | awk -v target="$TARGET" 'NR > 1 && $1 == target && $2 == "device" { found=1 } END { exit !found }'; then
-  ADB_ARGS=(-s "$TARGET")
-fi
+connect_and_select_adb_target "$ADB_BIN" "$TARGET"
 
 # Match any higher installed Obtainium versionCode on device so `adb install -r` never fails with
 # INSTALL_FAILED_VERSION_DOWNGRADE while still allowing the next +1 Obtainium release to upgrade cleanly.

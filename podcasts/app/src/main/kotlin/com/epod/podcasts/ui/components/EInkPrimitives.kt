@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +86,73 @@ fun Modifier.eInkClickable(
         role = role,
         onClick = onClick,
     )
+}
+
+/**
+ * Shared E-Ink vertical swipe gesture modifier. Skips [pointerInput] when both callbacks are null.
+ */
+@Composable
+fun Modifier.eInkVerticalSwipe(
+    threshold: Dp = 56.dp,
+    onSwipeUp: (() -> Unit)? = null,
+    onSwipeDown: (() -> Unit)? = null,
+): Modifier {
+    if (onSwipeUp == null && onSwipeDown == null) return this
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val currentOnSwipeDown by rememberUpdatedState(onSwipeDown)
+    return this.pointerInput(threshold, onSwipeUp != null, onSwipeDown != null) {
+        var totalDragY = 0f
+        val thresholdPx = threshold.toPx()
+        detectVerticalDragGestures(
+            onDragStart = { totalDragY = 0f },
+            onVerticalDrag = { change, dragAmount ->
+                change.consume()
+                totalDragY += dragAmount
+            },
+            onDragCancel = { totalDragY = 0f },
+            onDragEnd = {
+                if (totalDragY <= -thresholdPx) {
+                    currentOnSwipeUp?.invoke()
+                } else if (totalDragY >= thresholdPx) {
+                    currentOnSwipeDown?.invoke()
+                }
+                totalDragY = 0f
+            },
+        )
+    }
+}
+
+/**
+ * Shared E-Ink horizontal swipe gesture modifier. Skips [pointerInput] when both callbacks are null.
+ */
+@Composable
+fun Modifier.eInkHorizontalSwipe(
+    threshold: Dp = 64.dp,
+    onSwipeLeft: (() -> Unit)? = null,
+    onSwipeRight: (() -> Unit)? = null,
+): Modifier {
+    if (onSwipeLeft == null && onSwipeRight == null) return this
+    val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val currentOnSwipeRight by rememberUpdatedState(onSwipeRight)
+    return this.pointerInput(threshold, onSwipeLeft != null, onSwipeRight != null) {
+        var totalDragX = 0f
+        val thresholdPx = threshold.toPx()
+        detectHorizontalDragGestures(
+            onDragStart = { totalDragX = 0f },
+            onHorizontalDrag = { _, dragAmount ->
+                totalDragX += dragAmount
+            },
+            onDragCancel = { totalDragX = 0f },
+            onDragEnd = {
+                if (totalDragX <= -thresholdPx) {
+                    currentOnSwipeLeft?.invoke()
+                } else if (totalDragX >= thresholdPx) {
+                    currentOnSwipeRight?.invoke()
+                }
+                totalDragX = 0f
+            },
+        )
+    }
 }
 
 @Composable
@@ -383,7 +452,7 @@ fun EInkPagerBar(
 
 /**
  * High-contrast E-Ink seek bar supporting both tap-to-seek and horizontal drag-to-seek.
- * Draws a 6dp outlined/filled bar and a 16dp solid thumb inside a 48dp touch target.
+ * Draws a 6dp outlined/filled bar and a 16dp solid thumb inside a 38dp touch target.
  */
 @Composable
 fun EInkSeekBar(
@@ -406,7 +475,7 @@ fun EInkSeekBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(38.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = "Playback position"
                 progressBarRangeInfo = ProgressBarRangeInfo(
@@ -517,34 +586,22 @@ fun InstantPageFlipContainer(
     onSwipePastEnd: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val handleSwipeLeft: (() -> Unit)? = if (currentPage < totalPages - 1) {
+        { onPageChange(currentPage + 1) }
+    } else {
+        onSwipePastEnd
+    }
+    val handleSwipeRight: (() -> Unit)? = if (currentPage > 0) {
+        { onPageChange(currentPage - 1) }
+    } else {
+        onSwipePastStart
+    }
     Box(
-        modifier = modifier.pointerInput(currentPage, totalPages, onPageChange, onSwipePastStart, onSwipePastEnd) {
-            var totalDragX = 0f
-            val thresholdPx = 64.dp.toPx()
-            detectHorizontalDragGestures(
-                onDragStart = { totalDragX = 0f },
-                onHorizontalDrag = { _, dragAmount ->
-                    totalDragX += dragAmount
-                },
-                onDragEnd = {
-                    if (totalDragX <= -thresholdPx) {
-                        if (currentPage < totalPages - 1) {
-                            onPageChange(currentPage + 1)
-                        } else {
-                            onSwipePastEnd?.invoke()
-                        }
-                    } else if (totalDragX >= thresholdPx) {
-                        if (currentPage > 0) {
-                            onPageChange(currentPage - 1)
-                        } else {
-                            onSwipePastStart?.invoke()
-                        }
-                    }
-                    totalDragX = 0f
-                },
-                onDragCancel = { totalDragX = 0f },
-            )
-        },
+        modifier = modifier.eInkHorizontalSwipe(
+            threshold = 64.dp,
+            onSwipeLeft = handleSwipeLeft,
+            onSwipeRight = handleSwipeRight,
+        ),
         content = content,
     )
 }

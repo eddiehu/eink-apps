@@ -1,6 +1,7 @@
 package com.epod.podcasts.data
 
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -452,4 +453,189 @@ class EpisodeDownloadManagerTest {
         assertEquals(tempDir.canonicalFile, resolved.canonicalFile.parentFile)
         assertNotEquals("../evil.audio", resolved.name)
     }
+
+    @Test
+    fun `cancelling in-flight ep-1 via deleteEpisodeFiles continues downloading ep-2`() = runTest {
+        val ep1ChunkRead = CountDownLatch(1)
+        val allowEp1Continue = CountDownLatch(1)
+        val ep2Payload = "EP2-CLEAN-PAYLOAD".encodeToByteArray()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.encodedPath
+                if (url == "/ep-1.mp3") {
+                    val stream = object : InputStream() {
+                        private var step = 0
+                        override fun read(): Int = 0
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            return when (step++) {
+                                0 -> {
+                                    ep1ChunkRead.countDown()
+                                    minOf(len, 256)
+                                }
+                                1 -> {
+                                    allowEp1Continue.await(2, TimeUnit.SECONDS)
+                                    minOf(len, 256)
+                                }
+                                else -> -1
+                            }
+                        }
+                    }
+                    val body = object : ResponseBody() {
+                        override fun contentType() = "audio/mpeg".toMediaType()
+                        override fun contentLength(): Long = 512L
+                        override fun source(): BufferedSource = stream.source().buffer()
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body)
+                        .build()
+                } else {
+                    val body = object : ResponseBody() {
+                        override fun contentType() = "audio/mpeg".toMediaType()
+                        override fun contentLength(): Long = ep2Payload.size.toLong()
+                        override fun source(): BufferedSource = Buffer().write(ep2Payload)
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body)
+                        .build()
+                }
+            }
+            .build()
+
+        val localStore = InMemoryPodcastLocalStore()
+        val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val manager = EpisodeDownloadManager(
+            episodesDir = tempDir,
+            localStore = localStore,
+            appPreferences = prefs,
+            networkMonitor = network,
+            httpClient = client,
+            scope = backgroundScope,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+        )
+
+        val ep1 = QueuedEpisodeEntity(uuid = "ep-1", queuePosition = 0, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-1.mp3")
+        val ep2 = QueuedEpisodeEntity(uuid = "ep-2", queuePosition = 1, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-2.mp3")
+        localStore.replaceQueue(listOf(ep1, ep2))
+        manager.reconcileWithQueue(listOf(ep1, ep2))
+
+        assertTrue(ep1ChunkRead.await(2, TimeUnit.SECONDS))
+        manager.deleteEpisodeFiles("ep-1")
+        allowEp1Continue.countDown()
+
+        // Wait for ep-2 download to complete on IO dispatcher
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (localStore.getEpisode("ep-2")?.downloadStatus != DownloadStatus.DOWNLOADED && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+
+        assertFalse(File(tempDir, "ep-1.audio").exists())
+        assertFalse(File(tempDir, "ep-1.part").exists())
+        assertEquals(DownloadStatus.DOWNLOADED, localStore.getEpisode("ep-2")?.downloadStatus)
+        assertArrayEquals(ep2Payload, File(tempDir, "ep-2.audio").readBytes())
+    }
+
+    @Test
+    fun `maxEpisodeAudioBytes cap deletes oversized part file while transient IOException preserves part for Range resume`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            val flakyClient = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val path = chain.request().url.encodedPath
+                    if (path == "/ep-big.mp3") {
+                        // Chunked/unknown content-length stream that exceeds 1024-byte cap mid-read
+                        val bigStream = object : InputStream() {
+                            private var remaining = 2048
+                            override fun read(): Int = 0
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                if (remaining <= 0) return -1
+                                val n = minOf(len, 512, remaining)
+                                remaining -= n
+                                return n
+                            }
+                        }
+                        val body = object : ResponseBody() {
+                            override fun contentType() = "audio/mpeg".toMediaType()
+                            override fun contentLength(): Long = -1L
+                            override fun source(): BufferedSource = bigStream.source().buffer()
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(body)
+                            .build()
+                    } else {
+                        // Writes 512 bytes then throws IOException mid-stream
+                        val failingStream = object : InputStream() {
+                            private var sent = false
+                            override fun read(): Int = 0
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                if (!sent) {
+                                    sent = true
+                                    return minOf(len, 512)
+                                }
+                                throw IOException("Simulated socket drop")
+                            }
+                        }
+                        val body = object : ResponseBody() {
+                            override fun contentType() = "audio/mpeg".toMediaType()
+                            override fun contentLength(): Long = 1024L
+                            override fun source(): BufferedSource = failingStream.source().buffer()
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(body)
+                            .build()
+                    }
+                }
+                .build()
+
+            val manager = EpisodeDownloadManager(
+                episodesDir = tempDir,
+                localStore = localStore,
+                appPreferences = prefs,
+                networkMonitor = network,
+                httpClient = flakyClient,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                maxEpisodeAudioBytes = 1024L,
+            )
+
+            localStore.replaceQueue(
+                listOf(
+                    QueuedEpisodeEntity(uuid = "ep-big", queuePosition = 0, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-big.mp3"),
+                    QueuedEpisodeEntity(uuid = "ep-net", queuePosition = 1, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-net.mp3"),
+                ),
+            )
+            manager.downloadPendingNow()
+
+            // Oversized download deletes .part and marks FAILED
+            assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-big")?.downloadStatus)
+            assertFalse(File(tempDir, "ep-big.part").exists())
+            assertFalse(File(tempDir, "ep-big.audio").exists())
+
+            // Transient IOException preserves .part with 512 bytes for Range resume
+            assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-net")?.downloadStatus)
+            val netPart = File(tempDir, "ep-net.part")
+            assertTrue(netPart.exists())
+            assertEquals(512L, netPart.length())
+        }
 }
