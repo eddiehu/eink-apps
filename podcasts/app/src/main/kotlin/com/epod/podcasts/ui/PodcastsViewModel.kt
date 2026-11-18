@@ -11,6 +11,7 @@ import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.EpisodeDownloadController
+import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.ParsedShowNotes
 import com.epod.podcasts.data.QueuedEpisodeEntity
@@ -76,6 +77,7 @@ data class PodcastsUiState(
     val nightMode: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val playbackSpeed: Float = 1.0f,
+    val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val syncStatus: SyncStatus = SyncStatus.Idle,
     val queue: List<QueuedEpisodeEntity> = emptyList(),
     val nowPlayingEpisode: QueuedEpisodeEntity? = null,
@@ -193,7 +195,8 @@ class PodcastsViewModel(
         coreFlow,
         mediaFlow,
         localUiFlow,
-    ) { core, media, local ->
+        appPreferences.kompaktPreviewModeFlow,
+    ) { core, media, local, kompaktPreviewMode ->
         val isLoggedIn = core.session != null
         val effectiveRoute = if (!isLoggedIn) AppRoute.Login else local.route
         PodcastsUiState(
@@ -203,6 +206,7 @@ class PodcastsViewModel(
             nightMode = core.nightMode,
             wifiOnlyDownloads = core.wifiOnly,
             playbackSpeed = core.playbackSpeed,
+            kompaktPreviewMode = kompaktPreviewMode,
             syncStatus = core.syncStatus,
             queue = media.queue,
             nowPlayingEpisode = media.nowPlaying,
@@ -222,6 +226,7 @@ class PodcastsViewModel(
             nightMode = appPreferences.nightModeFlow.value,
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
+            kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
             syncStatus = syncCoordinator.syncStatusFlow.value,
             queue = syncCoordinator.queueFlow.value,
             nowPlayingEpisode = syncCoordinator.nowPlayingFlow.value?.copy(downloadProgressPct = 0),
@@ -555,6 +560,10 @@ class PodcastsViewModel(
 
     fun setWifiOnlyDownloads(wifiOnly: Boolean) {
         appPreferences.setWifiOnlyDownloads(wifiOnly)
+    }
+
+    fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
+        appPreferences.setKompaktPreviewMode(mode)
     }
 
     fun refreshStorageStats() {

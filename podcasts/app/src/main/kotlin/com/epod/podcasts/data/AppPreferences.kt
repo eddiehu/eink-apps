@@ -6,11 +6,23 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class KompaktPreviewMode {
+    OFF,
+    PHYSICAL_4_3,
+    FIT_SCREEN;
+
+    companion object {
+        fun fromStorageKey(value: String?): KompaktPreviewMode =
+            entries.firstOrNull { it.name == value } ?: OFF
+    }
+}
+
 interface AppPreferences {
     val nightModeFlow: StateFlow<Boolean>
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
     val playbackSpeedFlow: StateFlow<Float>
     val lastSyncEpochMsFlow: StateFlow<Long?>
+    val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
 
     var upNextServerModified: Long
 
@@ -18,6 +30,7 @@ interface AppPreferences {
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPlaybackSpeed(speed: Float)
     fun setLastSyncEpochMs(epochMs: Long?)
+    fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun resetSyncState()
 
     companion object {
@@ -31,16 +44,20 @@ class InMemoryAppPreferences(
     playbackSpeed: Float = 1.0f,
     override var upNextServerModified: Long = 0L,
     lastSyncEpochMs: Long? = null,
+    kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
 ) : AppPreferences {
     private val _nightModeFlow = MutableStateFlow(nightMode)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
+    private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
+    override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> =
+        _kompaktPreviewModeFlow.asStateFlow()
 
     override fun setNightMode(enabled: Boolean) {
         _nightModeFlow.value = enabled
@@ -56,6 +73,10 @@ class InMemoryAppPreferences(
 
     override fun setLastSyncEpochMs(epochMs: Long?) {
         _lastSyncEpochMsFlow.value = epochMs
+    }
+
+    override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
+        _kompaktPreviewModeFlow.value = mode
     }
 
     override fun resetSyncState() {
@@ -76,11 +97,16 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
+    private val _kompaktPreviewModeFlow = MutableStateFlow(
+        KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
+    )
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
+    override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> =
+        _kompaktPreviewModeFlow.asStateFlow()
 
     override var upNextServerModified: Long
         get() = prefs.getLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
@@ -109,6 +135,11 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         _lastSyncEpochMsFlow.value = epochMs
     }
 
+    override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
+        prefs.edit().putString(KEY_KOMPAKT_PREVIEW_MODE, mode.name).apply()
+        _kompaktPreviewModeFlow.value = mode
+    }
+
     override fun resetSyncState() {
         prefs.edit()
             .putLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
@@ -124,5 +155,6 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_PLAYBACK_SPEED = "playback_speed"
         private const val KEY_UP_NEXT_SERVER_MODIFIED = "up_next_server_modified"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
+        private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
     }
 }

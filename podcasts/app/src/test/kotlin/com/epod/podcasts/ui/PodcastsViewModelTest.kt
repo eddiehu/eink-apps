@@ -15,6 +15,7 @@ import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FakeNetworkMonitor
 import com.epod.podcasts.data.InMemoryAppPreferences
+import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.InMemoryPodcastLocalStore
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.QueuedEpisodeEntity
@@ -157,11 +158,11 @@ class PodcastsViewModelTest {
         initialQueue: List<QueuedEpisodeEntity> = emptyList(),
         cachedArtworkLookup: (String) -> Bitmap? = { null },
         artworkLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
+        prefs: InMemoryAppPreferences = InMemoryAppPreferences(),
     ): Triple<PodcastsViewModel, FakePocketCastsApi, FakePlayerController> {
         val authStore = InMemoryAuthStore(
             if (loggedIn) AuthSession("acc", "ref", "reader@example.com", "user-1") else null,
         )
-        val prefs = InMemoryAppPreferences()
         val localStore = InMemoryPodcastLocalStore()
         if (initialQueue.isNotEmpty()) {
             localStore.replaceQueue(initialQueue)
@@ -393,4 +394,32 @@ class PodcastsViewModelTest {
             assertEquals(50, vm.uiState.value.queue.single().downloadProgressPct)
             assertEquals(0, vm.uiState.value.nowPlayingEpisode?.downloadProgressPct)
         }
+
+    @Test
+    fun `setKompaktPreviewMode updates uiState and appPreferences`() = runTest(testDispatcher) {
+        val prefs = InMemoryAppPreferences()
+        val (vm, _, _) = createHarness(
+            scope = this,
+            prefs = prefs,
+            initialQueue = listOf(sampleEpisode("ep-1", 0)),
+        )
+        advanceUntilIdle()
+
+        assertEquals(KompaktPreviewMode.OFF, vm.uiState.value.kompaktPreviewMode)
+
+        vm.setKompaktPreviewMode(KompaktPreviewMode.PHYSICAL_4_3)
+        advanceUntilIdle()
+        assertEquals(KompaktPreviewMode.PHYSICAL_4_3, vm.uiState.value.kompaktPreviewMode)
+        assertEquals(KompaktPreviewMode.PHYSICAL_4_3, prefs.kompaktPreviewModeFlow.value)
+
+        vm.setKompaktPreviewMode(KompaktPreviewMode.FIT_SCREEN)
+        advanceUntilIdle()
+        assertEquals(KompaktPreviewMode.FIT_SCREEN, vm.uiState.value.kompaktPreviewMode)
+        assertEquals(KompaktPreviewMode.FIT_SCREEN, prefs.kompaktPreviewModeFlow.value)
+
+        vm.setKompaktPreviewMode(KompaktPreviewMode.OFF)
+        advanceUntilIdle()
+        assertEquals(KompaktPreviewMode.OFF, vm.uiState.value.kompaktPreviewMode)
+        assertEquals(KompaktPreviewMode.OFF, prefs.kompaktPreviewModeFlow.value)
+    }
 }

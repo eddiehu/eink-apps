@@ -25,8 +25,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.PodcastsViewModel
+import com.epod.podcasts.ui.components.KompaktPreviewContainer
 import com.epod.podcasts.ui.screens.LoginScreen
 import com.epod.podcasts.ui.screens.NotesChaptersScreen
 import com.epod.podcasts.ui.screens.NowPlayingScreen
@@ -124,75 +126,82 @@ private fun PodcastsAppShell(
                 .background(colors.background)
                 .systemBarsPadding(),
         ) {
-            when (val route = state.route) {
-                AppRoute.Login -> {
-                    LoginScreen(
-                        loginState = state.loginState,
-                        onSignIn = viewModel::signIn,
-                        onInputChanged = viewModel::clearLoginError,
-                    )
-                }
+            KompaktPreviewContainer(
+                mode = state.kompaktPreviewMode,
+                onExitPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
+            ) {
+                when (val route = state.route) {
+                    AppRoute.Login -> {
+                        LoginScreen(
+                            loginState = state.loginState,
+                            onSignIn = viewModel::signIn,
+                            onInputChanged = viewModel::clearLoginError,
+                        )
+                    }
 
-                AppRoute.NowPlaying -> {
-                    NowPlayingScreen(
-                        playbackState = state.playbackState,
-                        nowPlayingEpisode = state.nowPlayingEpisode,
-                        playbackSpeed = state.playbackSpeed,
-                        syncStatus = state.syncStatus,
-                        bottomBarMode = state.bottomBarMode,
-                        artworkBitmap = artworkBitmap,
-                        onOpenQueue = viewModel::openQueue,
-                        onSyncNow = viewModel::syncNow,
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                        onSkipBack15s = viewModel::skipBack15s,
-                        onSkipForward30s = viewModel::skipForward30s,
-                        onSeekTo = viewModel::seekTo,
-                        onRefreshPosition = viewModel::refreshPlaybackPosition,
-                        onSpeedButtonClicked = viewModel::onSpeedButtonClicked,
-                        onSpeedSelected = viewModel::onSpeedSelected,
-                        onNotesClicked = { viewModel.openNotesChapters() },
-                        onMarkPlayedClicked = viewModel::onMarkPlayedClicked,
-                        onConfirmMarkPlayed = viewModel::onConfirmMarkPlayed,
-                        onCancelMarkPlayed = viewModel::onCancelMarkPlayed,
-                    )
-                }
+                    AppRoute.NowPlaying -> {
+                        NowPlayingScreen(
+                            playbackState = state.playbackState,
+                            nowPlayingEpisode = state.nowPlayingEpisode,
+                            playbackSpeed = state.playbackSpeed,
+                            syncStatus = state.syncStatus,
+                            bottomBarMode = state.bottomBarMode,
+                            artworkBitmap = artworkBitmap,
+                            onOpenQueue = viewModel::openQueue,
+                            onSyncNow = viewModel::syncNow,
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            onSkipBack15s = viewModel::skipBack15s,
+                            onSkipForward30s = viewModel::skipForward30s,
+                            onSeekTo = viewModel::seekTo,
+                            onRefreshPosition = viewModel::refreshPlaybackPosition,
+                            onSpeedButtonClicked = viewModel::onSpeedButtonClicked,
+                            onSpeedSelected = viewModel::onSpeedSelected,
+                            onNotesClicked = { viewModel.openNotesChapters() },
+                            onMarkPlayedClicked = viewModel::onMarkPlayedClicked,
+                            onConfirmMarkPlayed = viewModel::onConfirmMarkPlayed,
+                            onCancelMarkPlayed = viewModel::onCancelMarkPlayed,
+                        )
+                    }
 
-                AppRoute.Queue -> {
-                    QueueScreen(
-                        queue = state.queue,
-                        nowPlayingTitle = state.playbackState.episodeTitle,
-                        isPlaying = state.playbackState.isPlaying,
-                        syncStatus = state.syncStatus,
-                        onSyncNow = viewModel::syncNow,
-                        onOpenSettings = viewModel::openSettings,
-                        onEpisodeClicked = viewModel::onQueueEpisodeClicked,
-                        onOpenNowPlaying = viewModel::openNowPlaying,
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                    )
-                }
+                    AppRoute.Queue -> {
+                        QueueScreen(
+                            queue = state.queue,
+                            nowPlayingTitle = state.playbackState.episodeTitle,
+                            isPlaying = state.playbackState.isPlaying,
+                            syncStatus = state.syncStatus,
+                            onSyncNow = viewModel::syncNow,
+                            onOpenSettings = viewModel::openSettings,
+                            onEpisodeClicked = viewModel::onQueueEpisodeClicked,
+                            onOpenNowPlaying = viewModel::openNowPlaying,
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                        )
+                    }
 
-                is AppRoute.NotesChapters -> {
-                    NotesChaptersScreen(
-                        notesState = state.notesState,
-                        playbackState = state.playbackState,
-                        initialTab = route.initialTab,
-                        onBackToPlayer = viewModel::openNowPlaying,
-                        onSeekAndReturnToPlayer = viewModel::seekToTimestampAndReturnToPlayer,
-                    )
-                }
+                    is AppRoute.NotesChapters -> {
+                        NotesChaptersScreen(
+                            notesState = state.notesState,
+                            playbackState = state.playbackState,
+                            initialTab = route.initialTab,
+                            onBackToPlayer = viewModel::openNowPlaying,
+                            onSeekAndReturnToPlayer = viewModel::seekToTimestampAndReturnToPlayer,
+                        )
+                    }
 
-                is AppRoute.Settings -> {
-                    SettingsScreen(
-                        nightMode = state.nightMode,
-                        wifiOnlyDownloads = state.wifiOnlyDownloads,
-                        storageStats = state.storageStats,
-                        accountEmail = state.session?.email.orEmpty(),
-                        onBack = { viewModel.navigateBack() },
-                        onSetNightMode = viewModel::setNightMode,
-                        onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
-                        onRefreshStorageStats = viewModel::refreshStorageStats,
-                        onSignOut = viewModel::signOut,
-                    )
+                    is AppRoute.Settings -> {
+                        SettingsScreen(
+                            nightMode = state.nightMode,
+                            wifiOnlyDownloads = state.wifiOnlyDownloads,
+                            storageStats = state.storageStats,
+                            accountEmail = state.session?.email.orEmpty(),
+                            onBack = { viewModel.navigateBack() },
+                            onSetNightMode = viewModel::setNightMode,
+                            onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
+                            onRefreshStorageStats = viewModel::refreshStorageStats,
+                            onSignOut = viewModel::signOut,
+                            kompaktPreviewMode = state.kompaktPreviewMode,
+                            onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
+                        )
+                    }
                 }
             }
         }

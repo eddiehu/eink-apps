@@ -28,6 +28,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.podcasts.PerformanceDiagnostics
+import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.playback.BatteryOptimizationHelper
 import com.epod.podcasts.ui.components.EInkBackButton
@@ -36,6 +37,9 @@ import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkSegmentedToggle
 import com.epod.podcasts.ui.components.EInkTopBar
+import com.epod.podcasts.ui.components.LocalKompaktViewportSpec
+import com.epod.podcasts.ui.components.formatActiveKompaktViewportSummary
+import com.epod.podcasts.ui.components.formatKompaktPreviewSummary
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 import java.util.Locale
@@ -52,6 +56,8 @@ fun SettingsScreen(
     onRefreshStorageStats: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
+    kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    onSetKompaktPreviewMode: (KompaktPreviewMode) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -114,6 +120,43 @@ fun SettingsScreen(
                     selectedIndex = if (nightMode) 1 else 0,
                     onSelect = { idx -> onSetNightMode(idx == 1) },
                     modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // Kompakt Preview (480x800)
+            SettingSection(title = "KOMPAKT PREVIEW (480\u00D7800)") {
+                EInkSegmentedToggle(
+                    options = listOf("Off", "4.3\" Real", "Fit 3:5"),
+                    selectedIndex = when (kompaktPreviewMode) {
+                        KompaktPreviewMode.OFF -> 0
+                        KompaktPreviewMode.PHYSICAL_4_3 -> 1
+                        KompaktPreviewMode.FIT_SCREEN -> 2
+                    },
+                    onSelect = { idx ->
+                        val nextMode = when (idx) {
+                            1 -> KompaktPreviewMode.PHYSICAL_4_3
+                            2 -> KompaktPreviewMode.FIT_SCREEN
+                            else -> KompaktPreviewMode.OFF
+                        }
+                        onSetKompaktPreviewMode(nextMode)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                val activeViewportSpec = LocalKompaktViewportSpec.current
+                val previewSummary = if (activeViewportSpec != null && kompaktPreviewMode != KompaktPreviewMode.OFF) {
+                    formatActiveKompaktViewportSummary(kompaktPreviewMode, activeViewportSpec)
+                } else {
+                    formatKompaktPreviewSummary(
+                        mode = kompaktPreviewMode,
+                        displayMetrics = context.resources.displayMetrics,
+                    )
+                }
+                BasicText(
+                    text = previewSummary,
+                    style = EInkTypography.caption.copy(color = colors.ink),
                 )
             }
 
