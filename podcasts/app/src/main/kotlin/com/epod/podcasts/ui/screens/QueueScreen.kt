@@ -5,17 +5,12 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,6 +61,8 @@ fun QueueScreen(
     val fontScale = density.fontScale
     val textMeasurer = rememberTextMeasurer()
     var currentPage by remember { mutableIntStateOf(0) }
+    val nowPlaying = queue.firstOrNull()
+    val upNextEpisodes = if (queue.size > 1) queue.drop(1) else emptyList()
 
     Column(
         modifier = modifier
@@ -75,7 +72,7 @@ fun QueueScreen(
         EInkTopBar(
             leftContent = {
                 BasicText(
-                    text = "UP NEXT (${queue.size})",
+                    text = "UP NEXT (${upNextEpisodes.size})",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
                     modifier = Modifier.padding(start = 2.dp),
@@ -108,7 +105,7 @@ fun QueueScreen(
             },
         )
 
-        if (queue.isEmpty()) {
+        if (nowPlaying == null) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -136,84 +133,100 @@ fun QueueScreen(
                 }
             }
         } else {
-            EInkPagedContainer(
-                currentPage = currentPage,
-                onPageChange = { currentPage = it },
-                paginate = { availableWidth, availableHeight ->
-                    val widthPx = with(density) { availableWidth.roundToPx() }
-                    val heightPx = with(density) { availableHeight.roundToPx() }
-                    val horizPaddingPx = with(density) { 2 * 12.dp.roundToPx() }
-                    val activeIndicatorPx = with(density) { 4.dp.roundToPx() + 10.dp.roundToPx() }
-                    val minTextWidthPx = with(density) { 80.dp.roundToPx() }
-                    val verticalPaddingPx = with(density) { 2 * 8.dp.roundToPx() }
-                    val gapsPx = with(density) { 2 * 2.dp.roundToPx() }
-                    val minRowHeightPx = with(density) { 52.dp.roundToPx() }
-                    val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
+            if (upNextEpisodes.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = "No more episodes up next.",
+                        style = EInkTypography.body.copy(
+                            color = colors.ink,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                }
+            } else {
+                EInkPagedContainer(
+                    currentPage = currentPage,
+                    onPageChange = { currentPage = it },
+                    paginate = { availableWidth, availableHeight ->
+                        val widthPx = with(density) { availableWidth.roundToPx() }
+                        val heightPx = with(density) { availableHeight.roundToPx() }
+                        val horizPaddingPx = with(density) { 2 * 12.dp.roundToPx() }
+                        val minTextWidthPx = with(density) { 80.dp.roundToPx() }
+                        val verticalPaddingPx = with(density) { 2 * 8.dp.roundToPx() }
+                        val gapsPx = with(density) { 2 * 2.dp.roundToPx() }
+                        val minRowHeightPx = with(density) { 52.dp.roundToPx() }
+                        val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
 
-                    remember(queue, widthPx, heightPx, fontScale) {
-                        EInkFormatters.paginateItemsByHeight(
-                            items = queue,
-                            availableHeightPx = heightPx,
-                        ) { episode ->
-                            val isNowPlayingRow = episode.queuePosition == 0
-                            val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
-                            val headerLine = if (isNowPlayingRow) {
-                                "▶ Now · $podcastLabel"
-                            } else {
-                                "${episode.queuePosition}. $podcastLabel"
+                        remember(upNextEpisodes, widthPx, heightPx, fontScale) {
+                            EInkFormatters.paginateItemsByHeight(
+                                items = upNextEpisodes.withIndex().toList(),
+                                availableHeightPx = heightPx,
+                            ) { indexedEpisode ->
+                                val episode = indexedEpisode.value
+                                val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (indexedEpisode.index + 1)
+                                val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
+                                val headerLine = "$displayPosition. $podcastLabel"
+                                val titleText = episode.title.ifBlank { "Untitled Episode" }
+                                val metaLine = EInkFormatters.formatQueueEpisodeMeta(episode)
+                                val textWidthPx = (widthPx - horizPaddingPx)
+                                    .coerceAtLeast(minTextWidthPx)
+                                val constraints = Constraints(maxWidth = textWidthPx)
+
+                                val headerH = textMeasurer.measure(
+                                    text = AnnotatedString(headerLine),
+                                    style = EInkTypography.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    constraints = constraints,
+                                ).size.height
+                                val titleH = textMeasurer.measure(
+                                    text = AnnotatedString(titleText),
+                                    style = EInkTypography.rowTitle,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    constraints = constraints,
+                                ).size.height
+                                val metaH = textMeasurer.measure(
+                                    text = AnnotatedString(metaLine),
+                                    style = EInkTypography.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    constraints = constraints,
+                                ).size.height
+
+                                val rowBoxPx = maxOf(
+                                    minRowHeightPx,
+                                    verticalPaddingPx + gapsPx + headerH + titleH + metaH,
+                                )
+                                rowBoxPx + dividerPx
                             }
-                            val titleText = episode.title.ifBlank { "Untitled Episode" }
-                            val metaLine = EInkFormatters.formatQueueEpisodeMeta(episode)
-                            val textWidthPx = (widthPx - horizPaddingPx - if (isNowPlayingRow) activeIndicatorPx else 0)
-                                .coerceAtLeast(minTextWidthPx)
-                            val constraints = Constraints(maxWidth = textWidthPx)
-
-                            val headerH = textMeasurer.measure(
-                                text = AnnotatedString(headerLine),
-                                style = EInkTypography.caption,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                constraints = constraints,
-                            ).size.height
-                            val titleH = textMeasurer.measure(
-                                text = AnnotatedString(titleText),
-                                style = EInkTypography.rowTitle,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                constraints = constraints,
-                            ).size.height
-                            val metaH = textMeasurer.measure(
-                                text = AnnotatedString(metaLine),
-                                style = EInkTypography.caption,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                constraints = constraints,
-                            ).size.height
-
-                            val rowBoxPx = maxOf(
-                                minRowHeightPx,
-                                verticalPaddingPx + gapsPx + headerH + titleH + metaH,
-                            )
-                            rowBoxPx + dividerPx
                         }
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) { pageItems, _, _ ->
-                Column(modifier = Modifier.fillMaxSize()) {
-                    pageItems.forEach { episode ->
-                        QueueEpisodeRow(
-                            episode = episode,
-                            onClick = { onEpisodeClicked(episode) },
-                        )
-                        EInkDivider(thickness = 1.dp)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) { pageItems, _, _ ->
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        pageItems.forEach { indexedEpisode ->
+                            val episode = indexedEpisode.value
+                            val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (indexedEpisode.index + 1)
+                            QueueEpisodeRow(
+                                episode = episode,
+                                displayPosition = displayPosition,
+                                onClick = { onEpisodeClicked(episode) },
+                            )
+                            EInkDivider(thickness = 1.dp)
+                        }
                     }
                 }
             }
 
-            val nowPlaying = queue.first()
             EInkDivider(thickness = 2.dp)
             PinnedNowPlayingBar(
                 episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
@@ -228,37 +241,21 @@ fun QueueScreen(
 @Composable
 private fun QueueEpisodeRow(
     episode: QueuedEpisodeEntity,
+    displayPosition: Int,
     onClick: () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    val isNowPlayingRow = episode.queuePosition == 0
     val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
-    val headerLine = if (isNowPlayingRow) {
-        "▶ Now · $podcastLabel"
-    } else {
-        "${episode.queuePosition}. $podcastLabel"
-    }
+    val headerLine = "$displayPosition. $podcastLabel"
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 52.dp)
-            .height(IntrinsicSize.Min)
             .eInkClickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (isNowPlayingRow) {
-            // Structural active-row left bar intentionally stays sharp (0.dp)
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .fillMaxHeight()
-                    .background(colors.ink),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-        }
-
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -54,14 +54,12 @@ import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.NowPlayingBottomBarMode
 import com.epod.podcasts.ui.components.CheckmarkGlyph
-import com.epod.podcasts.ui.components.EInkBackButton
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkButtonShape
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkIconButton
 import com.epod.podcasts.ui.components.EInkSeekBar
-import com.epod.podcasts.ui.components.NotesGlyph
 import com.epod.podcasts.ui.components.PlayPauseGlyph
 import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
@@ -173,7 +171,6 @@ fun NowPlayingScreen(
             onOpenQueue = onOpenQueue,
             onSpeedButtonClicked = onSpeedButtonClicked,
             onSpeedSelected = onSpeedSelected,
-            onNotesClicked = onNotesClicked,
             onMarkPlayedClicked = onMarkPlayedClicked,
             onConfirmMarkPlayed = onConfirmMarkPlayed,
             onCancelMarkPlayed = onCancelMarkPlayed,
@@ -187,14 +184,15 @@ fun NowPlayingScreen(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Instant E-Ink vertical swipe-down zone (excludes seek bar so horizontal scrubbing never competes)
+            // Instant E-Ink vertical swipe zone: down -> Queue, up -> Show Notes (excludes seek bar)
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .pointerInput(onOpenQueue) {
+                    .pointerInput(onOpenQueue, onNotesClicked, hasEpisode) {
                         var totalDragY = 0f
-                        val swipeThresholdPx = 56.dp.toPx()
+                        val downThresholdPx = 56.dp.toPx()
+                        val upThresholdPx = 56.dp.toPx()
                         detectVerticalDragGestures(
                             onDragStart = { totalDragY = 0f },
                             onVerticalDrag = { change, dragAmount ->
@@ -203,8 +201,10 @@ fun NowPlayingScreen(
                             },
                             onDragCancel = { totalDragY = 0f },
                             onDragEnd = {
-                                if (totalDragY >= swipeThresholdPx) {
+                                if (totalDragY >= downThresholdPx) {
                                     onOpenQueue()
+                                } else if (hasEpisode && totalDragY <= -upThresholdPx) {
+                                    onNotesClicked()
                                 }
                                 totalDragY = 0f
                             },
@@ -313,19 +313,62 @@ fun NowPlayingScreen(
                 enabled = hasEpisode && durationMs > 0L,
             )
 
-            Row(
+            Box(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 BasicText(
                     text = EInkFormatters.formatClockTime(positionMs),
                     style = EInkTypography.caption.copy(color = colors.ink),
                     maxLines = 1,
+                    modifier = Modifier.align(Alignment.CenterStart),
                 )
+                if (hasEpisode) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .eInkClickable(
+                                contentDescription = "Open show notes and chapters",
+                                onClick = onNotesClicked,
+                            )
+                            .pointerInput(onNotesClicked) {
+                                var totalDragY = 0f
+                                val swipeThresholdPx = 28.dp.toPx()
+                                detectVerticalDragGestures(
+                                    onDragStart = { totalDragY = 0f },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        totalDragY += dragAmount
+                                    },
+                                    onDragCancel = { totalDragY = 0f },
+                                    onDragEnd = {
+                                        if (totalDragY <= -swipeThresholdPx) {
+                                            onNotesClicked()
+                                        }
+                                        totalDragY = 0f
+                                    },
+                                )
+                            }
+                            .padding(horizontal = 10.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        VerticalChevronGlyph(
+                            color = colors.ink,
+                            directionDown = false,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        BasicText(
+                            text = "Notes",
+                            style = EInkTypography.caption.copy(color = colors.ink),
+                            maxLines = 1,
+                        )
+                    }
+                }
                 BasicText(
                     text = EInkFormatters.formatRemainingClockTime(positionMs, durationMs),
                     style = EInkTypography.caption.copy(color = colors.ink),
                     maxLines = 1,
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
         }
@@ -376,7 +419,6 @@ private fun NowPlayingTopBar(
     onOpenQueue: () -> Unit,
     onSpeedButtonClicked: () -> Unit,
     onSpeedSelected: (Float) -> Unit,
-    onNotesClicked: () -> Unit,
     onMarkPlayedClicked: () -> Unit,
     onConfirmMarkPlayed: () -> Unit,
     onCancelMarkPlayed: () -> Unit,
@@ -389,6 +431,30 @@ private fun NowPlayingTopBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
+            .then(
+                if (mode == NowPlayingBottomBarMode.Default) {
+                    Modifier.pointerInput(onOpenQueue) {
+                        var totalDragY = 0f
+                        val swipeThresholdPx = 36.dp.toPx()
+                        detectVerticalDragGestures(
+                            onDragStart = { totalDragY = 0f },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                totalDragY += dragAmount
+                            },
+                            onDragCancel = { totalDragY = 0f },
+                            onDragEnd = {
+                                if (totalDragY >= swipeThresholdPx) {
+                                    onOpenQueue()
+                                }
+                                totalDragY = 0f
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = when (mode) {
@@ -399,19 +465,30 @@ private fun NowPlayingTopBar(
     ) {
         when (mode) {
             NowPlayingBottomBarMode.Default -> {
-                EInkBackButton(
-                    label = "Queue",
-                    onClick = onOpenQueue,
-                    textStyle = EInkTypography.headerTitle,
-                    contentDescription = "Collapse player to queue",
-                    leadingIcon = { fg ->
-                        VerticalChevronGlyph(
-                            color = fg,
-                            directionDown = true,
-                            modifier = Modifier.size(16.dp),
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 32.dp)
+                        .eInkClickable(
+                            contentDescription = "Collapse player to queue",
+                            onClick = onOpenQueue,
                         )
-                    },
-                )
+                        .padding(start = 2.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    VerticalChevronGlyph(
+                        color = colors.ink,
+                        directionDown = true,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    BasicText(
+                        text = "Queue",
+                        style = EInkTypography.headerTitle.copy(color = colors.ink),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -427,18 +504,6 @@ private fun NowPlayingTopBar(
                         contentDescription = "Playback speed ${EInkFormatters.formatPlaybackSpeed(playbackSpeed)}",
                         textStyle = compactLabelStyle,
                     )
-                    EInkIconButton(
-                        contentDescription = "Show notes and chapters",
-                        onClick = onNotesClicked,
-                        enabled = hasEpisode,
-                        buttonSize = 32.dp,
-                        modifier = Modifier.size(32.dp),
-                    ) { fgColor ->
-                        NotesGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
                     EInkIconButton(
                         contentDescription = "Mark episode played",
                         onClick = onMarkPlayedClicked,

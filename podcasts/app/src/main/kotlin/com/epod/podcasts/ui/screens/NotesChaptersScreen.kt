@@ -2,6 +2,7 @@ package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,12 +42,11 @@ import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.NotesTab
-import com.epod.podcasts.ui.components.EInkBackButton
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkPagedContainer
 import com.epod.podcasts.ui.components.EInkSegmentedToggle
-import com.epod.podcasts.ui.components.EInkTopBar
+import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
@@ -69,51 +70,114 @@ fun NotesChaptersScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        EInkTopBar(
-            leftContent = {
-                EInkBackButton(
-                    label = "Player",
-                    onClick = onBackToPlayer,
-                    textStyle = EInkTypography.button,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 46.dp)
+                .background(colors.background)
+                .pointerInput(onBackToPlayer) {
+                    var totalDragY = 0f
+                    val swipeThresholdPx = 56.dp.toPx()
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDragY = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDragY += dragAmount
+                        },
+                        onDragCancel = { totalDragY = 0f },
+                        onDragEnd = {
+                            if (totalDragY >= swipeThresholdPx) {
+                                onBackToPlayer()
+                            }
+                            totalDragY = 0f
+                        },
+                    )
+                }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 32.dp)
+                    .eInkClickable(
+                        contentDescription = "Collapse notes to player",
+                        onClick = onBackToPlayer,
+                    )
+                    .padding(start = 2.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                VerticalChevronGlyph(
+                    color = colors.ink,
+                    directionDown = true,
+                    modifier = Modifier.size(16.dp),
                 )
-            },
-            rightContent = {
-                EInkSegmentedToggle(
-                    options = listOf("Notes", "Chapters (${notesState.chapters.size})"),
-                    selectedIndex = if (selectedTab == NotesTab.NOTES) 0 else 1,
-                    onSelect = { idx ->
-                        selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
-                    },
-                    minHeight = 32.dp,
-                    modifier = Modifier.defaultMinSize(minWidth = 176.dp),
-                )
-            },
-        )
-
-        when (selectedTab) {
-            NotesTab.NOTES -> {
-                NotesTabContent(
-                    notesState = notesState,
-                    currentPage = notesPage,
-                    onPageChange = { notesPage = it },
-                    onTimestampClick = onSeekAndReturnToPlayer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+                BasicText(
+                    text = "Player",
+                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            NotesTab.CHAPTERS -> {
-                ChaptersTabContent(
-                    chapters = notesState.chapters,
-                    positionMs = playbackState.positionMs,
-                    currentPage = chaptersPage,
-                    onPageChange = { chaptersPage = it },
-                    onChapterClick = onSeekAndReturnToPlayer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                )
+            EInkSegmentedToggle(
+                options = listOf("Notes", "Chapters (${notesState.chapters.size})"),
+                selectedIndex = if (selectedTab == NotesTab.NOTES) 0 else 1,
+                onSelect = { idx ->
+                    selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
+                },
+                minHeight = 32.dp,
+                modifier = Modifier.defaultMinSize(minWidth = 176.dp),
+            )
+        }
+        EInkDivider(thickness = 2.dp)
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(onBackToPlayer) {
+                    var totalDragY = 0f
+                    val swipeThresholdPx = 56.dp.toPx()
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDragY = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDragY += dragAmount
+                        },
+                        onDragCancel = { totalDragY = 0f },
+                        onDragEnd = {
+                            if (totalDragY >= swipeThresholdPx) {
+                                onBackToPlayer()
+                            }
+                            totalDragY = 0f
+                        },
+                    )
+                },
+        ) {
+            when (selectedTab) {
+                NotesTab.NOTES -> {
+                    NotesTabContent(
+                        notesState = notesState,
+                        currentPage = notesPage,
+                        onPageChange = { notesPage = it },
+                        onTimestampClick = onSeekAndReturnToPlayer,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                NotesTab.CHAPTERS -> {
+                    ChaptersTabContent(
+                        chapters = notesState.chapters,
+                        positionMs = playbackState.positionMs,
+                        currentPage = chaptersPage,
+                        onPageChange = { chaptersPage = it },
+                        onChapterClick = onSeekAndReturnToPlayer,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }
