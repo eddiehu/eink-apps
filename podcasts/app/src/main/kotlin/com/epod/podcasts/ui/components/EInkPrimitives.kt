@@ -513,10 +513,12 @@ fun InstantPageFlipContainer(
     totalPages: Int,
     onPageChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onSwipePastStart: (() -> Unit)? = null,
+    onSwipePastEnd: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
-        modifier = modifier.pointerInput(currentPage, totalPages, onPageChange) {
+        modifier = modifier.pointerInput(currentPage, totalPages, onPageChange, onSwipePastStart, onSwipePastEnd) {
             var totalDragX = 0f
             val thresholdPx = 64.dp.toPx()
             detectHorizontalDragGestures(
@@ -525,10 +527,18 @@ fun InstantPageFlipContainer(
                     totalDragX += dragAmount
                 },
                 onDragEnd = {
-                    if (totalDragX <= -thresholdPx && currentPage < totalPages - 1) {
-                        onPageChange(currentPage + 1)
-                    } else if (totalDragX >= thresholdPx && currentPage > 0) {
-                        onPageChange(currentPage - 1)
+                    if (totalDragX <= -thresholdPx) {
+                        if (currentPage < totalPages - 1) {
+                            onPageChange(currentPage + 1)
+                        } else {
+                            onSwipePastEnd?.invoke()
+                        }
+                    } else if (totalDragX >= thresholdPx) {
+                        if (currentPage > 0) {
+                            onPageChange(currentPage - 1)
+                        } else {
+                            onSwipePastStart?.invoke()
+                        }
                     }
                     totalDragX = 0f
                 },
@@ -552,6 +562,8 @@ fun <P> EInkPagedContainer(
     paginate: @Composable (availableWidth: Dp, availableHeight: Dp) -> List<P>,
     modifier: Modifier = Modifier,
     pagerReserveHeight: Dp = EInkFormatters.PAGER_BAR_RESERVE_DP.dp,
+    onSwipePastStart: (() -> Unit)? = null,
+    onSwipePastEnd: (() -> Unit)? = null,
     pageContent: @Composable (page: P, pageIndex: Int, totalPages: Int) -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -578,6 +590,8 @@ fun <P> EInkPagedContainer(
                 currentPage = clampedPage,
                 totalPages = totalPages,
                 onPageChange = onPageChange,
+                onSwipePastStart = onSwipePastStart,
+                onSwipePastEnd = onSwipePastEnd,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),

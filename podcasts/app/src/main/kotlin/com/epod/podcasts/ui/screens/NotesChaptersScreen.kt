@@ -1,6 +1,7 @@
 package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -167,6 +168,10 @@ fun NotesChaptersScreen(
                         notesState = notesState,
                         currentPage = notesPage,
                         onPageChange = { notesPage = it },
+                        onSwipeToChapters = {
+                            chaptersPage = 0
+                            selectedTab = NotesTab.CHAPTERS
+                        },
                         onTimestampClick = onSeekAndReturnToPlayer,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -178,6 +183,7 @@ fun NotesChaptersScreen(
                         positionMs = playbackState.positionMs,
                         currentPage = chaptersPage,
                         onPageChange = { chaptersPage = it },
+                        onSwipeToDescription = { selectedTab = NotesTab.NOTES },
                         onChapterClick = onSeekAndReturnToPlayer,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -187,11 +193,35 @@ fun NotesChaptersScreen(
     }
 }
 
+private fun Modifier.detailsTabHorizontalSwipe(
+    onSwipeLeft: (() -> Unit)? = null,
+    onSwipeRight: (() -> Unit)? = null,
+): Modifier = this.pointerInput(onSwipeLeft, onSwipeRight) {
+    var totalDragX = 0f
+    val thresholdPx = 64.dp.toPx()
+    detectHorizontalDragGestures(
+        onDragStart = { totalDragX = 0f },
+        onHorizontalDrag = { _, dragAmount ->
+            totalDragX += dragAmount
+        },
+        onDragEnd = {
+            if (totalDragX <= -thresholdPx) {
+                onSwipeLeft?.invoke()
+            } else if (totalDragX >= thresholdPx) {
+                onSwipeRight?.invoke()
+            }
+            totalDragX = 0f
+        },
+        onDragCancel = { totalDragX = 0f },
+    )
+}
+
 @Composable
 private fun NotesTabContent(
     notesState: NotesChaptersUiState,
     currentPage: Int,
     onPageChange: (Int) -> Unit,
+    onSwipeToChapters: () -> Unit,
     onTimestampClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -199,7 +229,10 @@ private fun NotesTabContent(
     val blocks = notesState.showNotes.blocks
 
     if (notesState.isLoading && blocks.isEmpty()) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Box(
+            modifier = modifier.detailsTabHorizontalSwipe(onSwipeLeft = onSwipeToChapters),
+            contentAlignment = Alignment.Center,
+        ) {
             BasicText(
                 text = "Loading description…",
                 style = EInkTypography.body.copy(color = colors.ink),
@@ -209,7 +242,12 @@ private fun NotesTabContent(
     }
 
     if (blocks.isEmpty()) {
-        Box(modifier = modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = modifier
+                .detailsTabHorizontalSwipe(onSwipeLeft = onSwipeToChapters)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             BasicText(
                 text = "No description available for this episode.",
                 style = EInkTypography.body.copy(color = colors.ink),
@@ -226,6 +264,7 @@ private fun NotesTabContent(
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
+        onSwipePastEnd = onSwipeToChapters,
         paginate = { availableWidth, availableHeight ->
             val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
             val heightPx = with(density) { (availableHeight - 20.dp).coerceAtLeast(1.dp).roundToPx() }
@@ -318,13 +357,19 @@ private fun ChaptersTabContent(
     positionMs: Long,
     currentPage: Int,
     onPageChange: (Int) -> Unit,
+    onSwipeToDescription: () -> Unit,
     onChapterClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
 
     if (chapters.isEmpty()) {
-        Box(modifier = modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = modifier
+                .detailsTabHorizontalSwipe(onSwipeRight = onSwipeToDescription)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             BasicText(
                 text = "No chapters found for this episode.",
                 style = EInkTypography.body.copy(color = colors.ink),
@@ -341,6 +386,7 @@ private fun ChaptersTabContent(
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
+        onSwipePastStart = onSwipeToDescription,
         paginate = { availableWidth, availableHeight ->
             val widthPx = with(density) { availableWidth.roundToPx() }
             val heightPx = with(density) { availableHeight.roundToPx() }
