@@ -57,10 +57,10 @@ Releases are triggered **explicitly** (never automatically on regular `main` pus
 
 - **CLI**:
   ```bash
-  ./podcasts/scripts/publish-release.sh         # defaults to 1.0.<run_number>
-  ./podcasts/scripts/publish-release.sh 1.1.0   # explicit version
+  ./podcasts/scripts/publish-release.sh      # auto-increments +1 (v1 -> v2 -> v3 ...)
+  ./podcasts/scripts/publish-release.sh 5    # optional explicit integer version (v5)
   ```
-- **GitHub UI**: **Actions → Release Podcasts APK → Run workflow** (or push a tag `podcasts-v1.1.0`).
+- **GitHub UI**: **Actions → Release Podcasts APK → Run workflow** (or push a tag `podcasts-v2`).
 
 **Obtainium Configuration on Android / Mudita Kompakt**:
 - **App Source URL**: `https://github.com/eddiehu/epod`

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional version number (e.g. 1.1.0). Defaults to 1.0.<run_number>'
+        description: 'Optional integer version override (e.g. 1 or v1). Defaults to previous release + 1 (v1, v2, ...)'
         required: false
         type: string
   push:
@@ -33,27 +33,37 @@ jobs:
 
       - name: Compute release version
         env:
+          GH_TOKEN: ${{ github.token }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           if [ "$REF_TYPE" = "tag" ] && [[ "$REF_NAME" == podcasts-v* ]]; then
-            VERSION_NAME="${REF_NAME#podcasts-v}"
+            RAW_NUM="${REF_NAME#podcasts-v}"
           elif [ -n "$INPUT_VERSION" ]; then
-            VERSION_NAME="${INPUT_VERSION#v}"
+            RAW_NUM="${INPUT_VERSION#podcasts-}"
+            RAW_NUM="${RAW_NUM#v}"
           else
-            VERSION_NAME="1.0.${RUN_NUMBER}"
+            MAX_NUM=$({ gh release list --limit 200 --json tagName --jq '.[].tagName' 2>/dev/null || true; } \
+              | sed -n 's/^podcasts-v\([0-9][0-9]*\)$/\1/p' \
+              | sort -n \
+              | tail -n 1)
+            MAX_NUM="${MAX_NUM:-0}"
+            RAW_NUM=$((MAX_NUM + 1))
           fi
 
-          if [ -z "$VERSION_NAME" ]; then
-            echo "Error: Computed VERSION_NAME is empty." >&2
+          if ! [[ "$RAW_NUM" =~ ^[0-9]+$ ]] || [ "$RAW_NUM" -lt 1 ]; then
+            echo "Error: Expected positive integer version (got '$RAW_NUM')." >&2
             exit 1
           fi
 
-          TAG_NAME="podcasts-v${VERSION_NAME}"
-          VERSION_CODE=$((100 + RUN_NUMBER))
+          VERSION_NUM="$RAW_NUM"
+          VERSION_NAME="v${VERSION_NUM}"
+          TAG_NAME="podcasts-v${VERSION_NUM}"
+          # Offset by 1000 so versionCode strictly increases (+1 per release) and stays above legacy 10x builds
+          VERSION_CODE=$((1000 + VERSION_NUM))
 
+          echo "VERSION_NUM=$VERSION_NUM" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
@@ -102,7 +112,7 @@ jobs:
             exit 1
           fi
 
-          ASSET_NAME="epod-podcasts-v${VERSION_NAME}.apk"
+          ASSET_NAME="epod-podcasts-${VERSION_NAME}.apk"
           cp "$SIGNED_APK" "$ASSET_NAME"
           ls -lh "$ASSET_NAME"
 
@@ -110,11 +120,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ASSET_NAME="epod-podcasts-v${VERSION_NAME}.apk"
+          ASSET_NAME="epod-podcasts-${VERSION_NAME}.apk"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$ASSET_NAME" --clobber
           else
             gh release create "$TAG_NAME" "$ASSET_NAME" \
-              --title "Podcasts v${VERSION_NAME}" \
+              --title "Podcasts ${VERSION_NAME}" \
               --generate-notes
           fi

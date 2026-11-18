@@ -6,7 +6,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 Usage: ./podcasts/scripts/publish-release.sh [version]
 
 Triggers the GitHub Actions Obtainium release workflow (release-podcasts.yml).
-If [version] is omitted, CI defaults to 1.0.<run_number>.
+If [version] is omitted, CI automatically increments the latest release by +1 (v1, v2, v3, ...).
 EOF
   exit 0
 fi

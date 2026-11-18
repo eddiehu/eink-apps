@@ -8,8 +8,8 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val epodVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
-val epodVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
+val epodVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1001
+val epodVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "v1"
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
