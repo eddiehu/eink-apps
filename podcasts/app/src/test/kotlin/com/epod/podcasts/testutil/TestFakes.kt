@@ -286,7 +286,7 @@ internal class FakeMediaPlayerAdapter(
     private fun updateIsPlaying() {
         val shouldPlay = playWhenReady &&
             currentItem != null &&
-            (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
+            playbackState == Player.STATE_READY
         if (shouldPlay != isPlaying) {
             isPlaying = shouldPlay
             listener?.onIsPlayingChanged(shouldPlay)

@@ -91,6 +91,15 @@ class MonochromeArtworkRepository(
     }
 
     /**
+     * Pure RAM-only `O(1)` bitmap cache lookup safe to call synchronously on `Dispatchers.Main`
+     * (zero disk I/O and zero `BitmapFactory` decoding).
+     */
+    fun peekCachedBitmapOrNull(podcastUuid: String): Bitmap? {
+        if (podcastUuid.isBlank()) return null
+        return memoryBitmapCache.get(podcastUuid)
+    }
+
+    /**
      * Non-blocking synchronous RAM bitmap lookup so switching episodes of cached podcasts never flashes null.
      */
     fun getCachedBitmapOrNull(podcastUuid: String): Bitmap? {
@@ -242,25 +251,35 @@ class MonochromeArtworkRepository(
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inMutable = true
             }
-            val sourceBitmap = BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, decodeOpts)
+            val decodedBitmap = BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, decodeOpts)
                 ?: return null
 
-            val width = sourceBitmap.width
-            val height = sourceBitmap.height
-            val pixels = IntArray(width * height)
-            sourceBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-            sourceBitmap.recycle()
+            val workingBitmap = if (decodedBitmap.isMutable && decodedBitmap.config == Bitmap.Config.ARGB_8888) {
+                decodedBitmap
+            } else {
+                val copy = decodedBitmap.copy(Bitmap.Config.ARGB_8888, true)
+                decodedBitmap.recycle()
+                copy ?: return null
+            }
 
-            MonochromeLuminanceConverter.convertPixelsInPlace(pixels)
+            return try {
+                val width = workingBitmap.width
+                val height = workingBitmap.height
+                val rowPixels = IntArray(width)
+                for (y in 0 until height) {
+                    workingBitmap.getPixels(rowPixels, 0, width, 0, y, width, 1)
+                    MonochromeLuminanceConverter.convertPixelsInPlace(rowPixels)
+                    workingBitmap.setPixels(rowPixels, 0, width, 0, y, width, 1)
+                }
 
-            val grayBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            grayBitmap.setPixels(pixels, 0, width, 0, 0, width, height)
-
-            val out = ByteArrayOutputStream()
-            grayBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            grayBitmap.recycle()
-            return out.toByteArray()
+                val out = ByteArrayOutputStream()
+                workingBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            } finally {
+                workingBitmap.recycle()
+            }
         }
     }
 }

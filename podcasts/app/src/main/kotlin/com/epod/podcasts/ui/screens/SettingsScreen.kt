@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +30,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.podcasts.PerformanceDiagnostics
+import com.epod.podcasts.PerformanceSnapshot
+import com.epod.podcasts.PodcastsApplication
 import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.playback.BatteryOptimizationHelper
@@ -45,6 +48,9 @@ import com.epod.podcasts.ui.components.formatKompaktPreviewSummary
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -244,10 +250,23 @@ fun DevSettingsScreen(
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
-    var perfSnapshot by remember { mutableStateOf(PerformanceDiagnostics.sampleSnapshot()) }
+    val coroutineScope = rememberCoroutineScope()
+    var perfSnapshot by remember {
+        mutableStateOf(
+            PerformanceSnapshot(
+                coldStartMs = PodcastsApplication.coldStartFullyDrawnMs,
+                totalPssMb = 0f,
+                javaHeapUsedMb = 0f,
+                cpuTimeMs = 0L,
+            ),
+        )
+    }
 
     LaunchedEffect(Unit) {
         onRefreshStorageStats()
+        perfSnapshot = withContext(Dispatchers.IO) {
+            PerformanceDiagnostics.sampleSnapshot()
+        }
     }
 
     Column(
@@ -349,7 +368,14 @@ fun DevSettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 EInkButton(
                     text = "Refresh",
-                    onClick = { perfSnapshot = PerformanceDiagnostics.sampleSnapshot() },
+                    onClick = {
+                        onRefreshStorageStats()
+                        coroutineScope.launch {
+                            perfSnapshot = withContext(Dispatchers.IO) {
+                                PerformanceDiagnostics.sampleSnapshot()
+                            }
+                        }
+                    },
                     minHeight = 40.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )

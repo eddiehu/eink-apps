@@ -17,6 +17,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +28,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 sealed interface SyncStatus {
@@ -146,7 +151,11 @@ class SyncCoordinator(
                 lastActiveUserUuid = session.uuid.takeIf { it.isNotBlank() }
                 hadActiveSession = true
             }
-            syncNow(silent = false).getOrThrow()
+            val syncResult = syncNow(silent = false)
+            if (syncResult.isFailure && !authStore.isLoggedIn) {
+                throw syncResult.exceptionOrNull()
+                    ?: IllegalStateException("Session rejected during initial sync.")
+            }
             session
         }
     }
@@ -400,13 +409,15 @@ class SyncCoordinator(
                     lastFullReconcileEpochMs > 0L &&
                     (syncStartedMs - lastFullReconcileEpochMs) < FULL_RECONCILE_TTL_MS
 
-                val fullyReconciledQueue = if (canSkipEpisodeReconcile) {
-                    localStore.getQueue()
-                } else {
-                    val enriched = enrichAndReconcileEpisodes(queueAfterUpNext, syncStartedMs)
-                    lastFullReconcileEpochMs = clockMs()
-                    enriched
+                if (canSkipEpisodeReconcile) {
+                    if (_syncStatusFlow.value !is SyncStatus.Synced) {
+                        _syncStatusFlow.value = SyncStatus.Synced(clockMs())
+                    }
+                    return@runCatching
                 }
+
+                val fullyReconciledQueue = enrichAndReconcileEpisodes(queueAfterUpNext, syncStartedMs)
+                lastFullReconcileEpochMs = clockMs()
 
                 // 4. Prune removed/played audio files, chapters, show notes, and artwork; enqueue downloads for 0..N
                 downloadController.reconcileWithQueue(fullyReconciledQueue)
@@ -633,12 +644,19 @@ class SyncCoordinator(
     ): List<QueuedEpisodeEntity> {
         if (queue.isEmpty()) return emptyList()
 
-        val remoteUserEpisodesByPodcast = mutableMapOf<String, Map<String, UserPodcastEpisodeDto>>()
         val uniquePodcasts = queue.map { it.podcastUuid }.filter { it.isNotBlank() }.distinct()
-        for (podcastUuid in uniquePodcasts) {
-            remoteUserEpisodesByPodcast[podcastUuid] = runCatching {
-                api.fetchUserPodcastEpisodes(podcastUuid).associateBy { it.uuid }
-            }.getOrDefault(emptyMap())
+        val fetchSemaphore = Semaphore(MAX_CONCURRENT_PODCAST_FETCHES)
+        val remoteUserEpisodesByPodcast: Map<String, Map<String, UserPodcastEpisodeDto>> = coroutineScope {
+            uniquePodcasts.map { podcastUuid ->
+                async {
+                    fetchSemaphore.withPermit {
+                        val byEpisode = runCatching {
+                            api.fetchUserPodcastEpisodes(podcastUuid).associateBy { it.uuid }
+                        }.getOrDefault(emptyMap())
+                        podcastUuid to byEpisode
+                    }
+                }
+            }.awaitAll().toMap()
         }
 
         // Resolve missing podcast/episode metadata outside localMutationMutex, handling sibling episodes cleanly
@@ -797,6 +815,7 @@ class SyncCoordinator(
 
     companion object {
         private const val POSITION_RECONCILE_THRESHOLD_MS = 2_000L
+        private const val MAX_CONCURRENT_PODCAST_FETCHES = 4
         internal const val FULL_RECONCILE_TTL_MS = 5 * 60_000L
     }
 }

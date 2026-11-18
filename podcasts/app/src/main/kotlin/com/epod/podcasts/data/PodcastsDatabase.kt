@@ -29,8 +29,8 @@ interface QueuedEpisodeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(episode: QueuedEpisodeEntity)
 
-    @Query("DELETE FROM queued_episodes WHERE uuid NOT IN (:keepUuids)")
-    suspend fun deleteNotIn(keepUuids: List<String>)
+    @Query("DELETE FROM queued_episodes WHERE uuid IN (:uuids)")
+    suspend fun deleteByUuids(uuids: List<String>)
 
     @Query("DELETE FROM queued_episodes")
     suspend fun clearAll()
@@ -45,7 +45,11 @@ interface QueuedEpisodeDao {
         if (normalized.isEmpty()) {
             clearAll()
         } else {
-            deleteNotIn(normalized.map { it.uuid })
+            val keepSet = normalized.mapTo(HashSet(normalized.size)) { it.uuid }
+            val removed = existing.map { it.uuid }.filter { it !in keepSet }
+            for (chunk in removed.chunked(SQLITE_MAX_BIND_PARAMS)) {
+                deleteByUuids(chunk)
+            }
             upsertAll(normalized)
         }
     }
@@ -114,11 +118,14 @@ interface ChapterDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(chapters: List<ChapterEntity>)
 
+    @Query("SELECT DISTINCT episodeUuid FROM episode_chapters")
+    suspend fun getDistinctEpisodeUuids(): List<String>
+
     @Query("DELETE FROM episode_chapters WHERE episodeUuid = :episodeUuid")
     suspend fun deleteForEpisode(episodeUuid: String)
 
-    @Query("DELETE FROM episode_chapters WHERE episodeUuid NOT IN (:keepUuids)")
-    suspend fun deleteNotIn(keepUuids: List<String>)
+    @Query("DELETE FROM episode_chapters WHERE episodeUuid IN (:uuids)")
+    suspend fun deleteByEpisodeUuids(uuids: List<String>)
 
     @Query("DELETE FROM episode_chapters")
     suspend fun clearAll()
@@ -137,15 +144,20 @@ interface EpisodeShowNotesDao {
     @Query("SELECT * FROM episode_show_notes WHERE episodeUuid = :episodeUuid LIMIT 1")
     suspend fun getByEpisodeUuid(episodeUuid: String): EpisodeShowNotesEntity?
 
+    @Query("SELECT episodeUuid FROM episode_show_notes")
+    suspend fun getAllEpisodeUuids(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(entries: List<EpisodeShowNotesEntity>)
 
-    @Query("DELETE FROM episode_show_notes WHERE episodeUuid NOT IN (:keepUuids)")
-    suspend fun deleteNotIn(keepUuids: List<String>)
+    @Query("DELETE FROM episode_show_notes WHERE episodeUuid IN (:uuids)")
+    suspend fun deleteByEpisodeUuids(uuids: List<String>)
 
     @Query("DELETE FROM episode_show_notes")
     suspend fun clearAll()
 }
+
+internal const val SQLITE_MAX_BIND_PARAMS = 900
 
 @Database(
     entities = [

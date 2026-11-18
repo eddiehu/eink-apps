@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -36,7 +37,14 @@ class AppContainer(context: Context) {
     val database: PodcastsDatabase by lazy { PodcastsDatabase.build(appContext) }
     val localStore: PodcastLocalStore by lazy { RoomPodcastLocalStore(database) }
 
-    private val apiClient: PocketCastsApiClient by lazy { PocketCastsApiClient(authStore = authStore) }
+    private val baseHttpClient: OkHttpClient by lazy { PocketCastsApiClient.defaultBaseHttpClient() }
+
+    private val apiClient: PocketCastsApiClient by lazy {
+        PocketCastsApiClient(
+            authStore = authStore,
+            baseHttpClient = baseHttpClient,
+        )
+    }
     val api: PocketCastsApi
         get() = apiClient
 
@@ -53,7 +61,7 @@ class AppContainer(context: Context) {
             localStore = localStore,
             appPreferences = appPreferences,
             networkMonitor = networkMonitor,
-            httpClient = PocketCastsApiClient.defaultBaseHttpClient(),
+            httpClient = baseHttpClient,
             scope = appScope,
             onEpisodeDownloaded = { episodeUuid, audioFile ->
                 chapterExtractor.extractEmbeddedFromAudioFile(episodeUuid, audioFile)
@@ -103,10 +111,17 @@ class AppContainer(context: Context) {
      */
     fun prewarmAsync() {
         appScope.launch(Dispatchers.IO) {
-            authStore
+            val authWarm = launch { authStore }
+            val dbWarm = launch {
+                runCatching { database.openHelper.writableDatabase }
+                localStore
+            }
+            val httpWarm = launch { baseHttpClient }
             appPreferences
             networkMonitor
-            localStore
+            authWarm.join()
+            dbWarm.join()
+            httpWarm.join()
             api
             chapterExtractor
             downloadManager

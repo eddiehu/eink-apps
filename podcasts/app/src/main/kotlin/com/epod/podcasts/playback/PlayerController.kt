@@ -275,7 +275,7 @@ class AudioPlayerController internal constructor(
                 startCheckpointLoop()
             } else {
                 stopCheckpointLoop()
-                if (!suppressPausePersistence && player.playbackState != Player.STATE_ENDED) {
+                if (!suppressPausePersistence && !player.playWhenReady && player.playbackState != Player.STATE_ENDED) {
                     val snapshotUuid = loadedEpisodeUuid
                     val posMs = player.currentPositionMs.coerceAtLeast(0L)
                     val durMs = effectiveDurationMs(player)
@@ -408,7 +408,7 @@ class AudioPlayerController internal constructor(
     override fun togglePlayPause() {
         appScope.launch(mainDispatcher) {
             val player = getOrCreatePlayer()
-            if (player.isPlaying) {
+            if (isPlayerActiveOrBuffering(player)) {
                 pause()
             } else {
                 play()
@@ -521,7 +521,7 @@ class AudioPlayerController internal constructor(
 
     override fun isActivelyPlaying(episodeUuid: String): Boolean {
         val state = _playbackStateFlow.value
-        return state.isPlaying && state.episodeUuid == episodeUuid
+        return (state.isPlaying || state.isBuffering) && state.episodeUuid == episodeUuid
     }
 
     override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
@@ -552,7 +552,7 @@ class AudioPlayerController internal constructor(
 
     override suspend fun onRemotePositionUpdated(episodeUuid: String, positionMs: Long) {
         withContext(mainDispatcher) {
-            if (loadedEpisodeUuid == episodeUuid && mediaPlayer?.isPlaying != true) {
+            if (loadedEpisodeUuid == episodeUuid && mediaPlayer?.let(::isPlayerActiveOrBuffering) != true) {
                 val clamped = positionMs.coerceAtLeast(0L)
                 if (mediaPlayer?.mediaItemCount ?: 0 > 0) {
                     mediaPlayer?.seekTo(clamped)
@@ -735,23 +735,30 @@ class AudioPlayerController internal constructor(
         }
     }
 
-    private fun maybeUpgradeToLocalFile(
+    private suspend fun maybeUpgradeToLocalFile(
         player: MediaPlayerAdapter,
         targetPositionMs: Long?,
     ): Boolean {
         val uuid = loadedEpisodeUuid ?: return false
         val state = _playbackStateFlow.value
         if (state.isUsingLocalFile) return false
-        val localFile = downloadController.getLocalAudioFileIfReady(uuid) ?: return false
+        val tokenAtStart = prepareToken
+        val localFile = withContext(ioDispatcher) {
+            downloadController.getLocalAudioFileIfReady(uuid)
+        } ?: return false
+        if (tokenAtStart != prepareToken || loadedEpisodeUuid != uuid || _playbackStateFlow.value.isUsingLocalFile) {
+            return false
+        }
 
-        val resumePos = (targetPositionMs ?: maxOf(player.currentPositionMs, state.positionMs)).coerceAtLeast(0L)
-        val wasPlaying = player.isPlaying
-        val cachedArtwork = artworkRepository.getCachedPngBytesOrNull(state.podcastUuid)
+        val currentState = _playbackStateFlow.value
+        val resumePos = (targetPositionMs ?: maxOf(player.currentPositionMs, currentState.positionMs)).coerceAtLeast(0L)
+        val shouldPlay = isPlayerActiveOrBuffering(player)
+        val cachedArtwork = artworkRepository.getCachedPngBytesOrNull(currentState.podcastUuid)
         val request = PlayerMediaRequest(
             mediaId = uuid,
             uri = localFile.toURI().toString(),
-            title = state.episodeTitle,
-            podcastTitle = state.podcastTitle,
+            title = currentState.episodeTitle,
+            podcastTitle = currentState.podcastTitle,
             artworkBytes = cachedArtwork,
         )
 
@@ -759,7 +766,7 @@ class AudioPlayerController internal constructor(
         try {
             player.setMediaItem(request, resumePos)
             player.prepare()
-            if (wasPlaying) {
+            if (shouldPlay) {
                 player.play()
             }
         } finally {
@@ -769,13 +776,16 @@ class AudioPlayerController internal constructor(
         _playbackStateFlow.update {
             it.copy(
                 isUsingLocalFile = true,
-                isBuffering = false,
+                isBuffering = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING,
                 positionMs = resumePos,
                 errorMessage = null,
             )
         }
         return true
     }
+
+    private fun isPlayerActiveOrBuffering(player: MediaPlayerAdapter): Boolean =
+        player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
 
     private fun startCheckpointLoop() {
         if (checkpointJob?.isActive == true) return

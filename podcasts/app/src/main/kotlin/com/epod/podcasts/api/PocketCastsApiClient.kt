@@ -331,18 +331,25 @@ class PocketCastsApiClient(
             throw IOException("Response content-length ($reportedLength) exceeds limit ($maxBytes bytes)")
         }
         val source = body.source()
-        // Skip leading ASCII whitespace to detect blank bodies without buffering the full payload
+        // Skip leading ASCII whitespace to detect blank bodies without buffering the full payload,
+        // counting skipped bytes against maxBytes so oversized whitespace streams cannot bypass limits.
+        var skippedWhitespaceBytes = 0L
         while (source.request(1L)) {
             val b = source.buffer[0].toInt() and 0xFF
             if (b == ' '.code || b == '\n'.code || b == '\r'.code || b == '\t'.code) {
                 source.readByte()
+                skippedWhitespaceBytes++
+                if (skippedWhitespaceBytes > maxBytes) {
+                    throw IOException("Response exceeded maximum allowed size of $maxBytes bytes")
+                }
             } else {
                 break
             }
         }
         if (!source.request(1L)) return null
 
-        val boundedStream = BoundedInputStream(source.inputStream(), maxBytes)
+        val remainingBudget = (maxBytes - skippedWhitespaceBytes).coerceAtLeast(0L)
+        val boundedStream = BoundedInputStream(source.inputStream(), remainingBudget)
         return json.decodeFromStream<T>(boundedStream)
     }
 

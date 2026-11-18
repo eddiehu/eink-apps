@@ -393,7 +393,7 @@ fun NowPlayingScreen(
             )
 
             PlayPauseTransportButton(
-                isPlaying = playbackState.isPlaying,
+                isPlaying = playbackState.isPlaying || playbackState.isBuffering,
                 enabled = hasEpisode,
                 onClick = onTogglePlayPause,
                 modifier = Modifier.weight(1f),

@@ -23,20 +23,11 @@ data class ParsedShowNotes(
 }
 
 object ShowNotesParser {
-    private val SCRIPT_STYLE_REGEX =
-        Regex("(?is)<(script|style|head|noscript|svg)\\b[^>]*>.*?</\\1>")
-    private val COMMENT_REGEX = Regex("(?s)<!--.*?-->")
-    private val BLOCK_BREAK_OPEN_REGEX =
-        Regex("(?i)<\\s*(p|div|section|article|blockquote|ul|ol|tr)\\b[^>]*>")
-    private val HEADING_OPEN_REGEX = Regex("(?i)<\\s*h[1-6]\\b[^>]*>")
-    private val HEADING_CLOSE_REGEX = Regex("(?i)</\\s*h[1-6]\\s*>")
-    private val LIST_ITEM_OPEN_REGEX = Regex("(?i)<\\s*li\\b[^>]*>")
-    private val LINE_BREAK_REGEX = Regex("(?i)<\\s*(br|hr)\\s*/?\\s*>")
-    private val BLOCK_CLOSE_REGEX =
-        Regex("(?i)</\\s*(p|div|section|article|blockquote|li|ul|ol|tr)\\s*>")
-    private val ANY_TAG_REGEX = Regex("(?s)<[^>]+>")
+    const val MAX_SHOW_NOTES_CHARS = 512 * 1024
+
     private val HORIZONTAL_WHITESPACE_REGEX = Regex("[ \\t\\x0B\\f\\r]+")
-    private val ENTITY_REGEX = Regex("&(?:#(\\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z]+));")
+    private val ENTITY_REGEX =
+        Regex("&(?:#(\\d{1,7})|#[xX]([0-9a-fA-F]{1,7})|([A-Za-z][A-Za-z0-9]{1,15}));")
 
     /**
      * Matches standalone `mm:ss`, `mmm:ss`, or `h:mm:ss` / `hh:mm:ss` timestamps
@@ -45,52 +36,87 @@ object ShowNotesParser {
     private val TIMESTAMP_REGEX =
         Regex("(?<![A-Za-z0-9:/])(?:(\\d{1,2}):(\\d{2}):(\\d{2})|(\\d{1,3}):(\\d{2}))(?![A-Za-z0-9:])")
 
+    private val IGNORED_SUBTREE_TAGS = setOf("script", "style", "head", "noscript", "svg")
+    private val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+    private val BLOCK_CONTAINER_TAGS = setOf(
+        "hr",
+        "p",
+        "div",
+        "section",
+        "article",
+        "blockquote",
+        "pre",
+        "ul",
+        "ol",
+        "tr",
+        "table",
+    )
+
     private const val HEADING_MARKER = "\u0001H:"
     private const val BULLET_MARKER = "\u0001B:"
+    private const val END_MARKER = "\u0001E"
 
     fun parse(rawHtml: String?): ParsedShowNotes {
         if (rawHtml.isNullOrBlank()) {
             return ParsedShowNotes(plainText = "", blocks = emptyList())
         }
 
-        var working = rawHtml
-            .replace(COMMENT_REGEX, "")
-            .replace(SCRIPT_STYLE_REGEX, "")
-            .replace("\r\n", "\n")
-            .replace('\r', '\n')
+        val capped = if (rawHtml.length > MAX_SHOW_NOTES_CHARS) {
+            rawHtml.substring(0, MAX_SHOW_NOTES_CHARS)
+        } else {
+            rawHtml
+        }
+        val hasHtmlTags = containsHtmlTags(capped)
+        val scanned = scanHtmlLinearly(capped, hasHtmlTags = hasHtmlTags)
+        val decoded = decodeHtmlEntities(scanned)
 
-        working = working
-            .replace(HEADING_OPEN_REGEX, "\n\n$HEADING_MARKER")
-            .replace(HEADING_CLOSE_REGEX, "\n\n")
-            .replace(LIST_ITEM_OPEN_REGEX, "\n$BULLET_MARKER")
-            .replace(LINE_BREAK_REGEX, "\n")
-            .replace(BLOCK_BREAK_OPEN_REGEX, "\n\n")
-            .replace(BLOCK_CLOSE_REGEX, "\n")
-            .replace(ANY_TAG_REGEX, "")
-
-        working = decodeHtmlEntities(working)
-
-        val rawLines = working.split('\n')
+        val rawLines = decoded.split('\n')
         val blocks = mutableListOf<ShowNotesBlock>()
+        var pendingHeading = false
+        var pendingBullet = false
 
         for (rawLine in rawLines) {
             var line = rawLine
-            var isHeading = false
-            var isBullet = false
+            var lineStartsHeading = false
+            var lineStartsBullet = false
+            var lineEndsContainer = false
 
             if (line.startsWith(HEADING_MARKER)) {
-                isHeading = true
+                lineStartsHeading = true
+                pendingHeading = false
+                pendingBullet = false
                 line = line.removePrefix(HEADING_MARKER)
             } else if (line.startsWith(BULLET_MARKER)) {
-                isBullet = true
+                lineStartsBullet = true
+                pendingBullet = false
+                pendingHeading = false
                 line = line.removePrefix(BULLET_MARKER)
             }
 
-            // Strip any stray internal markers if nested tags existed
+            if (END_MARKER in line) {
+                lineEndsContainer = true
+                line = line.replace(END_MARKER, "")
+            }
+
+            // Strip any stray internal markers if nested heading/list tags existed on the same line
             line = line.replace(HEADING_MARKER, "").replace(BULLET_MARKER, "")
             line = line.replace(HORIZONTAL_WHITESPACE_REGEX, " ").trim()
 
-            if (line.isEmpty()) continue
+            if (line.isEmpty()) {
+                if (lineEndsContainer) {
+                    pendingHeading = false
+                    pendingBullet = false
+                } else {
+                    if (lineStartsHeading) pendingHeading = true
+                    if (lineStartsBullet) pendingBullet = true
+                }
+                continue
+            }
+
+            val isHeading = lineStartsHeading || pendingHeading
+            val isBullet = !isHeading && (lineStartsBullet || pendingBullet)
+            pendingHeading = false
+            pendingBullet = false
 
             val displayLine = if (isBullet && !line.startsWith("•")) "• $line" else line
             val timestamps = extractTimestamps(displayLine)
@@ -110,6 +136,160 @@ object ShowNotesParser {
             blocks = blocks,
         )
     }
+
+    private fun containsHtmlTags(s: String): Boolean {
+        val len = s.length
+        var i = 0
+        while (i < len) {
+            if (s[i] == '<' && i + 1 < len) {
+                if (s.startsWith("<!--", i)) return true
+                val next = s[i + 1]
+                if (next == '/' || next == '!' || next == '?' || isAsciiLetter(next)) {
+                    return s.indexOf('>', i + 2) >= 0 || s.indexOf("<!--", i + 2) >= 0
+                }
+            }
+            i++
+        }
+        return false
+    }
+
+    /**
+     * Single-pass `O(N)` HTML tag/comment scanner with monotonic `'>'` and closing-tag lookups
+     * so unclosed `'<'`, `"<!--"`, or `"<script>"` sequences never trigger quadratic re-scanning.
+     */
+    private fun scanHtmlLinearly(s: String, hasHtmlTags: Boolean): String {
+        val len = s.length
+        val out = StringBuilder(len)
+        var i = 0
+        var nextGtPos = -2
+
+        while (i < len) {
+            val ch = s[i]
+            if (ch == '\u0001') {
+                i++
+                continue
+            }
+
+            if (ch == '<' && i + 1 < len) {
+                if (s.startsWith("<!--", i)) {
+                    val commentEnd = s.indexOf("-->", i + 4)
+                    i = if (commentEnd >= 0) commentEnd + 3 else len
+                    continue
+                }
+
+                val next = s[i + 1]
+                if (next == '/' || next == '!' || next == '?' || isAsciiLetter(next)) {
+                    if (nextGtPos != -1 && nextGtPos <= i + 1) {
+                        nextGtPos = s.indexOf('>', i + 2)
+                    }
+                    if (nextGtPos >= 0) {
+                        val gtPos = nextGtPos
+                        if (next == '!' || next == '?') {
+                            i = gtPos + 1
+                            continue
+                        }
+
+                        var isClosing = false
+                        var nameStart = i + 1
+                        if (next == '/') {
+                            isClosing = true
+                            nameStart++
+                            while (nameStart < gtPos && s[nameStart].isWhitespace()) {
+                                nameStart++
+                            }
+                        }
+                        var nameEnd = nameStart
+                        while (nameEnd < gtPos && isAsciiAlphaNum(s[nameEnd])) {
+                            nameEnd++
+                        }
+
+                        if (nameEnd > nameStart) {
+                            val tagName = s.substring(nameStart, nameEnd).lowercase()
+                            var trailingIdx = gtPos - 1
+                            while (trailingIdx >= nameEnd && s[trailingIdx].isWhitespace()) {
+                                trailingIdx--
+                            }
+                            val isSelfClosing = !isClosing && trailingIdx >= nameEnd && s[trailingIdx] == '/'
+
+                            if (tagName in IGNORED_SUBTREE_TAGS) {
+                                i = if (!isClosing && !isSelfClosing) {
+                                    findClosingTagEnd(s, tagName, gtPos + 1)
+                                } else {
+                                    gtPos + 1
+                                }
+                                continue
+                            }
+
+                            when {
+                                tagName == "br" -> out.append('\n')
+                                tagName in HEADING_TAGS -> {
+                                    if (!isClosing) {
+                                        out.append("\n\n").append(HEADING_MARKER)
+                                    } else {
+                                        out.append("\n\n").append(END_MARKER).append("\n\n")
+                                    }
+                                }
+                                tagName == "li" -> {
+                                    if (!isClosing) {
+                                        out.append('\n').append(BULLET_MARKER)
+                                    } else {
+                                        out.append('\n').append(END_MARKER).append('\n')
+                                    }
+                                }
+                                tagName in BLOCK_CONTAINER_TAGS -> out.append("\n\n")
+                            }
+
+                            i = gtPos + 1
+                            continue
+                        }
+                    }
+                }
+            }
+
+            when (ch) {
+                '\r' -> {
+                    if (i + 1 < len && s[i + 1] == '\n') {
+                        i++
+                    }
+                    out.append(if (hasHtmlTags) ' ' else '\n')
+                }
+                '\n' -> {
+                    out.append(if (hasHtmlTags) ' ' else '\n')
+                }
+                else -> out.append(ch)
+            }
+            i++
+        }
+
+        return out.toString()
+    }
+
+    private fun findClosingTagEnd(s: String, tagName: String, startIndex: Int): Int {
+        val len = s.length
+        var searchFrom = startIndex
+        while (searchFrom < len) {
+            val closeStart = s.indexOf("</", searchFrom)
+            if (closeStart < 0) return len
+            var namePos = closeStart + 2
+            while (namePos < len && s[namePos].isWhitespace()) {
+                namePos++
+            }
+            val afterName = namePos + tagName.length
+            if (afterName <= len &&
+                s.regionMatches(namePos, tagName, 0, tagName.length, ignoreCase = true) &&
+                (afterName == len || !isAsciiAlphaNum(s[afterName]))
+            ) {
+                val closeGt = s.indexOf('>', afterName)
+                return if (closeGt >= 0) closeGt + 1 else len
+            }
+            searchFrom = closeStart + 2
+        }
+        return len
+    }
+
+    private fun isAsciiLetter(c: Char): Boolean = c in 'A'..'Z' || c in 'a'..'z'
+
+    private fun isAsciiAlphaNum(c: Char): Boolean = isAsciiLetter(c) || c in '0'..'9'
 
     fun extractTimestamps(text: String): List<TimestampSpan> {
         if (text.isBlank()) return emptyList()

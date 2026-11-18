@@ -47,48 +47,71 @@ class ChapterExtractor(
 
             if (showNotesResponse != null) {
                 val siblingUuids = buildSet {
-                    add(episode.uuid)
                     for (queued in localStore.getQueue()) {
-                        if (queued.podcastUuid == episode.podcastUuid) {
+                        if (queued.podcastUuid == episode.podcastUuid && queued.uuid != episode.uuid) {
                             add(queued.uuid)
                         }
                     }
                 }
                 val remoteByUuid = showNotesResponse.podcast?.episodes.orEmpty().associateBy { it.uuid }
-                val notesBatch = LinkedHashMap<String, String>(siblingUuids.size)
-                for (uuid in siblingUuids) {
-                    val dto = remoteByUuid[uuid]
-                    notesBatch[uuid] = dto?.showNotes?.takeIf { it.isNotBlank() }.orEmpty()
-                    if (uuid != episode.uuid && dto != null && !dto.chapters.isNullOrEmpty() && dto.chaptersUrl.isNullOrBlank()) {
-                        val siblingChapters = mapPodcastIndexChapters(uuid, dto.chapters)
+                val notesBatch = LinkedHashMap<String, String>(siblingUuids.size + 1)
+                for (siblingUuid in siblingUuids) {
+                    val dto = remoteByUuid[siblingUuid]
+                    if (dto?.chaptersUrl.isNullOrBlank()) {
+                        notesBatch[siblingUuid] = dto?.showNotes?.takeIf { it.isNotBlank() }.orEmpty()
+                    }
+                    if (dto != null && !dto.chapters.isNullOrEmpty()) {
+                        val siblingChapters = mapPodcastIndexChapters(siblingUuid, dto.chapters)
                         if (siblingChapters.isNotEmpty()) {
-                            localStore.replaceChapters(uuid, siblingChapters)
+                            localStore.replaceChapters(siblingUuid, siblingChapters)
                         }
                     }
                 }
-                localStore.saveShowNotes(notesBatch)
-                cachedHtml = notesBatch[episode.uuid].orEmpty()
 
                 val episodeNotes = remoteByUuid[episode.uuid]
-                if (episodeNotes != null) {
-                    val linkedChapters = episodeNotes.chaptersUrl
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { url -> runCatching { api.fetchChaptersJson(url) }.getOrNull() }
-                        .orEmpty()
-                    val inlineChapters = episodeNotes.chapters.orEmpty()
+                val targetNotesHtml = episodeNotes?.showNotes?.takeIf { it.isNotBlank() }.orEmpty()
+                val targetChaptersUrl = episodeNotes?.chaptersUrl?.takeIf { it.isNotBlank() }
+                val inlineChapters = episodeNotes?.chapters.orEmpty()
+                val mappedInlineChapters = mapPodcastIndexChapters(episode.uuid, inlineChapters)
 
-                    val bestRemoteDtos = if (linkedChapters.size >= inlineChapters.size && linkedChapters.isNotEmpty()) {
-                        linkedChapters
-                    } else {
-                        inlineChapters
+                var shouldCacheTargetNotes = true
+                if (episodeNotes != null) {
+                    var linkedChapters: List<PodcastIndexChapterDto> = emptyList()
+                    if (targetChaptersUrl != null) {
+                        val fetchResult = runCatching { api.fetchChaptersJson(targetChaptersUrl) }
+                        if (fetchResult.isSuccess) {
+                            linkedChapters = fetchResult.getOrDefault(emptyList())
+                        } else if (mappedInlineChapters.isEmpty()) {
+                            // Transient failure fetching chapters_url with no inline fallback:
+                            // return parsed show notes in memory without caching episode_show_notes
+                            // so reopening Details retries chapters_url.
+                            shouldCacheTargetNotes = false
+                        }
                     }
 
-                    val mappedTier1 = mapPodcastIndexChapters(episode.uuid, bestRemoteDtos)
-                    if (mappedTier1.isNotEmpty()) {
-                        localStore.replaceChapters(episode.uuid, mappedTier1)
-                        cachedChapters = mappedTier1
+                    val mappedLinkedChapters = mapPodcastIndexChapters(episode.uuid, linkedChapters)
+                    val bestMappedTier1 = if (
+                        mappedLinkedChapters.size >= mappedInlineChapters.size &&
+                        mappedLinkedChapters.isNotEmpty()
+                    ) {
+                        mappedLinkedChapters
+                    } else {
+                        mappedInlineChapters
+                    }
+
+                    if (bestMappedTier1.isNotEmpty()) {
+                        localStore.replaceChapters(episode.uuid, bestMappedTier1)
+                        cachedChapters = bestMappedTier1
                     }
                 }
+
+                if (shouldCacheTargetNotes) {
+                    notesBatch[episode.uuid] = targetNotesHtml
+                }
+                if (notesBatch.isNotEmpty()) {
+                    localStore.saveShowNotes(notesBatch)
+                }
+                cachedHtml = targetNotesHtml
             }
         }
 
@@ -135,9 +158,11 @@ class ChapterExtractor(
         episodeUuid: String,
         dtos: List<PodcastIndexChapterDto>,
     ): List<ChapterEntity> {
-        val filtered = dtos
+        val boundedInput = if (dtos.size > MAX_RAW_CHAPTER_DTOS) dtos.take(MAX_RAW_CHAPTER_DTOS) else dtos
+        val filtered = boundedInput
             .filter { it.toc != false && it.startTime >= 0.0 }
             .sortedBy { it.startTime }
+            .take(MAX_CHAPTER_COUNT)
 
         return filtered.mapIndexed { idx, dto ->
             val startMs = (dto.startTime * 1000.0).roundToLong().coerceAtLeast(0L)
@@ -156,6 +181,9 @@ class ChapterExtractor(
     }
 
     companion object {
+        const val MAX_CHAPTER_COUNT = 4096
+        private const val MAX_RAW_CHAPTER_DTOS = 16_384
+
         fun activeChapterIndexAt(chapters: List<ChapterEntity>, positionMs: Long): Int {
             if (chapters.isEmpty()) return -1
             var activeIdx = -1

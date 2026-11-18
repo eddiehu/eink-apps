@@ -70,21 +70,28 @@ class TokenRefreshAuthenticator(
                     .build()
             }
 
+            val refreshSnapshot = currentSession
             return try {
-                val refreshed = tokenRefresher.refreshTokensBlocking(currentSession.refreshToken)
+                val refreshed = tokenRefresher.refreshTokensBlocking(refreshSnapshot.refreshToken)
+                val latestSession = authStore.currentSession
+                if (latestSession == null || latestSession.refreshToken != refreshSnapshot.refreshToken) {
+                    return null
+                }
                 authStore.saveSession(
                     AuthSession(
                         accessToken = refreshed.accessToken,
-                        refreshToken = refreshed.refreshToken.ifBlank { currentSession.refreshToken },
-                        email = refreshed.email.ifBlank { currentSession.email },
-                        uuid = refreshed.uuid.ifBlank { currentSession.uuid },
+                        refreshToken = refreshed.refreshToken.ifBlank { refreshSnapshot.refreshToken },
+                        email = refreshed.email.ifBlank { refreshSnapshot.email },
+                        uuid = refreshed.uuid.ifBlank { refreshSnapshot.uuid },
                     ),
                 )
                 response.request.newBuilder()
                     .header(BearerAuthInterceptor.HEADER_AUTHORIZATION, "Bearer ${refreshed.accessToken}")
                     .build()
             } catch (e: PocketCastsApiException) {
-                if (e.statusCode in 400..499) {
+                if (e.statusCode in PERMANENT_AUTH_FAILURE_CODES &&
+                    authStore.currentSession?.refreshToken == refreshSnapshot.refreshToken
+                ) {
                     // Refresh token expired/revoked -> sign out cleanly
                     authStore.clear()
                 }
@@ -104,5 +111,9 @@ class TokenRefreshAuthenticator(
             prior = prior.priorResponse
         }
         return count
+    }
+
+    companion object {
+        private val PERMANENT_AUTH_FAILURE_CODES = setOf(400, 401, 403)
     }
 }

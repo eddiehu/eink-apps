@@ -100,8 +100,10 @@ object BinaryMediaChapterParser {
         )
 
         val rawChapters = mutableListOf<RawChap>()
+        val stepCounter = IntArray(1)
 
         while (tagEnd - cursor >= 10L) {
+            if (++stepCounter[0] > MAX_CONTAINER_SCAN_STEPS) break
             val frameHeader = source.readBytesAt(cursor, 10)
             if (frameHeader.size < 10 || frameHeader[0] == 0.toByte()) {
                 // Reached ID3 padding
@@ -121,8 +123,11 @@ object BinaryMediaChapterParser {
             val payloadStart = cursor + 10L
             if (frameId == "CHAP" && frameSize <= MAX_SINGLE_FRAME_BYTES) {
                 val payload = source.readBytesAt(payloadStart, frameSize.toInt())
-                parseSingleChapPayload(payload, majorVersion)?.let { chap ->
+                parseSingleChapPayload(payload, majorVersion, stepCounter)?.let { chap ->
                     rawChapters.add(RawChap(chap.first, chap.second, chap.third, chap.fourth))
+                }
+                if (rawChapters.size >= MAX_CHAPTER_COUNT) {
+                    break
                 }
             }
             cursor += 10L + frameSize
@@ -132,6 +137,7 @@ object BinaryMediaChapterParser {
 
         return rawChapters
             .sortedBy { it.startTimeMs }
+            .take(MAX_CHAPTER_COUNT)
             .mapIndexed { idx, raw ->
                 ChapterEntity(
                     episodeUuid = episodeUuid,
@@ -152,7 +158,11 @@ object BinaryMediaChapterParser {
         val fourth: String?,
     )
 
-    private fun parseSingleChapPayload(payload: ByteArray, majorVersion: Int): Quad? {
+    private fun parseSingleChapPayload(
+        payload: ByteArray,
+        majorVersion: Int,
+        stepCounter: IntArray,
+    ): Quad? {
         // Null-terminated Element ID (ISO-8859-1) + 16 bytes (startTime, endTime, startOffset, endOffset)
         var nullPos = -1
         for (i in payload.indices) {
@@ -174,6 +184,7 @@ object BinaryMediaChapterParser {
         var url: String? = null
 
         while (payload.size - subCursor >= 10) {
+            if (++stepCounter[0] > MAX_CONTAINER_SCAN_STEPS) break
             if (payload[subCursor] == 0.toByte()) break
             val subId = String(payload, subCursor, 4, StandardCharsets.ISO_8859_1)
             val subSize = if (majorVersion == 4) {
@@ -263,8 +274,15 @@ object BinaryMediaChapterParser {
         episodeUuid: String,
         source: SeekableByteSource,
     ): List<ChapterEntity> {
-        val chplPayload = findMp4BoxPayload(source, 0L, source.length, targetType = "chpl", depth = 0)
-            ?: return emptyList()
+        val stepCounter = IntArray(1)
+        val chplPayload = findMp4BoxPayload(
+            source = source,
+            rangeStart = 0L,
+            rangeEnd = source.length,
+            targetType = "chpl",
+            depth = 0,
+            stepCounter = stepCounter,
+        ) ?: return emptyList()
         return decodeChplBox(episodeUuid, chplPayload)
     }
 
@@ -274,12 +292,14 @@ object BinaryMediaChapterParser {
         rangeEnd: Long,
         targetType: String,
         depth: Int,
+        stepCounter: IntArray,
     ): ByteArray? {
         if (depth >= MAX_MP4_BOX_DEPTH || rangeStart < 0L || rangeEnd <= rangeStart) {
             return null
         }
         var pos = rangeStart
         while (rangeEnd - pos >= 8L) {
+            if (++stepCounter[0] > MAX_CONTAINER_SCAN_STEPS) return null
             val header = source.readBytesAt(pos, 8)
             if (header.size < 8) return null
             val size32 = readUint32Be(header, 0)
@@ -321,6 +341,7 @@ object BinaryMediaChapterParser {
                         rangeEnd = payloadEnd,
                         targetType = targetType,
                         depth = depth + 1,
+                        stepCounter = stepCounter,
                     )
                     if (found != null) return found
                 }
@@ -345,7 +366,7 @@ object BinaryMediaChapterParser {
             // Version 0: 1 (version) + 3 (flags) + 1 (reserved) + 4 (uint32 count) = 9 bytes
             val rawCount = readUint32Be(payload, 5)
             if (rawCount <= 0L) return emptyList()
-            count = minOf(rawCount, MAX_CHAPTER_COUNT).toInt()
+            count = minOf(rawCount, MAX_CHAPTER_COUNT.toLong()).toInt()
             cursor = 9
         }
 
@@ -455,5 +476,6 @@ object BinaryMediaChapterParser {
     private val MP4_CONTAINER_TYPES = setOf("moov", "udta", "meta", "trak", "mdia", "minf", "stbl")
     private const val MAX_SINGLE_FRAME_BYTES = 2L * 1024L * 1024L
     internal const val MAX_MP4_BOX_DEPTH = 16
-    private const val MAX_CHAPTER_COUNT = 4096L
+    const val MAX_CHAPTER_COUNT = 4096
+    internal const val MAX_CONTAINER_SCAN_STEPS = 16_384
 }

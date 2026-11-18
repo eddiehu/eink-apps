@@ -193,10 +193,18 @@ class RoomPodcastLocalStore(
             if (activeEpisodeUuids.isEmpty()) {
                 chapterDao.clearAll()
                 showNotesDao.clearAll()
-            } else if (activeEpisodeUuids.size <= MAX_SQL_BIND_VARS) {
-                val keepList = activeEpisodeUuids.toList()
-                chapterDao.deleteNotIn(keepList)
-                showNotesDao.deleteNotIn(keepList)
+            } else {
+                val staleChapterUuids = chapterDao.getDistinctEpisodeUuids()
+                    .filter { it !in activeEpisodeUuids }
+                for (chunk in staleChapterUuids.chunked(MAX_SQL_BIND_VARS)) {
+                    chapterDao.deleteByEpisodeUuids(chunk)
+                }
+
+                val staleShowNotesUuids = showNotesDao.getAllEpisodeUuids()
+                    .filter { it !in activeEpisodeUuids }
+                for (chunk in staleShowNotesUuids.chunked(MAX_SQL_BIND_VARS)) {
+                    showNotesDao.deleteByEpisodeUuids(chunk)
+                }
             }
         }
     }

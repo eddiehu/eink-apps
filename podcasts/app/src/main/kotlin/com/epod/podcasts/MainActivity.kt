@@ -1,6 +1,11 @@
 package com.epod.podcasts
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -12,11 +17,15 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -79,7 +88,12 @@ private fun PodcastsAppShell(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val artworkBitmap by viewModel.artworkBitmapFlow.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    var isScreenInteractive by remember {
+        mutableStateOf(queryPowerInteractive(context))
+    }
 
     // Report exact Time-To-Full-Display once the first UI frame completes layout & composition
     LaunchedEffect(Unit) {
@@ -87,21 +101,49 @@ private fun PodcastsAppShell(
         onFirstFrameDrawn()
     }
 
-    // Trigger immediate sync on foreground start
-    DisposableEffect(lifecycleOwner) {
+    // Trigger immediate sync on foreground start and refresh screen interactivity on resume
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
                 viewModel.onForegroundStart()
+            }
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isScreenInteractive = queryPowerInteractive(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Lightweight 60-second queue reconciliation loop ONLY while app UI is open in STARTED state
-    LaunchedEffect(lifecycleOwner, state.isLoggedIn) {
-        if (!state.isLoggedIn) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                isScreenInteractive = when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> false
+                    Intent.ACTION_SCREEN_ON -> true
+                    else -> queryPowerInteractive(context)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    // Lightweight 60-second queue reconciliation loop ONLY while app UI is RESUMED and screen is interactive
+    LaunchedEffect(lifecycleOwner, state.isLoggedIn, isScreenInteractive) {
+        if (!state.isLoggedIn || !isScreenInteractive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 delay(FOREGROUND_SYNC_POLL_MS)
                 viewModel.onBackgroundPollSync()
@@ -113,7 +155,7 @@ private fun PodcastsAppShell(
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
 
-        SideEffect {
+        LaunchedEffect(state.nightMode, bgArgb) {
             onApplySystemBars(state.nightMode, bgArgb)
         }
 
@@ -166,7 +208,7 @@ private fun PodcastsAppShell(
                         QueueScreen(
                             queue = state.queue,
                             nowPlayingTitle = state.playbackState.episodeTitle,
-                            isPlaying = state.playbackState.isPlaying,
+                            isPlaying = state.playbackState.isPlaying || state.playbackState.isBuffering,
                             onSyncNow = viewModel::syncNow,
                             onOpenSettings = viewModel::openSettings,
                             onEpisodeClicked = viewModel::onQueueEpisodeClicked,
@@ -211,6 +253,11 @@ private fun PodcastsAppShell(
             }
         }
     }
+}
+
+private fun queryPowerInteractive(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isInteractive
 }
 
 private const val FOREGROUND_SYNC_POLL_MS = 60_000L
