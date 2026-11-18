@@ -75,25 +75,32 @@ fun QueueScreen(
                     text = "UP NEXT (${queue.size})",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
+                    modifier = Modifier.padding(start = 2.dp),
                 )
             },
             rightContent = {
                 EInkIconButton(
                     contentDescription = "Sync queue",
                     onClick = onSyncNow,
-                    modifier = Modifier.size(48.dp),
+                    buttonSize = 32.dp,
+                    modifier = Modifier.size(32.dp),
                 ) { fgColor ->
                     SyncGlyph(
                         color = fgColor,
                         isSyncing = syncStatus is SyncStatus.Syncing,
+                        modifier = Modifier.size(17.dp),
                     )
                 }
                 EInkIconButton(
                     contentDescription = "Settings",
                     onClick = onOpenSettings,
-                    modifier = Modifier.size(48.dp),
+                    buttonSize = 32.dp,
+                    modifier = Modifier.size(32.dp),
                 ) { fgColor ->
-                    SettingsGearGlyph(color = fgColor)
+                    SettingsGearGlyph(
+                        color = fgColor,
+                        modifier = Modifier.size(17.dp),
+                    )
                 }
             },
         )
@@ -121,6 +128,7 @@ fun QueueScreen(
                         text = "Refresh Queue",
                         onClick = onSyncNow,
                         filled = true,
+                        minHeight = 38.dp,
                     )
                 }
             }
@@ -131,7 +139,7 @@ fun QueueScreen(
                 paginate = { availableWidth, availableHeight ->
                     val widthPx = with(density) { availableWidth.roundToPx() }
                     val heightPx = with(density) { availableHeight.roundToPx() }
-                    val horizPaddingPx = with(density) { 2 * 16.dp.roundToPx() }
+                    val horizPaddingPx = with(density) { 2 * 12.dp.roundToPx() }
                     val activeIndicatorPx = with(density) { 4.dp.roundToPx() + 10.dp.roundToPx() }
                     val minTextWidthPx = with(density) { 80.dp.roundToPx() }
                     val verticalPaddingPx = with(density) { 2 * 8.dp.roundToPx() }
@@ -234,7 +242,7 @@ private fun QueueEpisodeRow(
             .defaultMinSize(minHeight = 52.dp)
             .height(IntrinsicSize.Min)
             .eInkClickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (isNowPlayingRow) {
@@ -285,17 +293,18 @@ private fun PinnedNowPlayingBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
+            .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
                 .weight(1f)
-                .defaultMinSize(minHeight = 48.dp)
-                .eInkClickable(onClick = onOpenNowPlaying),
+                .defaultMinSize(minHeight = 32.dp)
+                .eInkClickable(onClick = onOpenNowPlaying)
+                .padding(start = 2.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             BasicText(
@@ -310,12 +319,13 @@ private fun PinnedNowPlayingBar(
             contentDescription = if (isPlaying) "Pause" else "Play",
             onClick = onTogglePlayPause,
             filled = true,
-            modifier = Modifier.size(width = 52.dp, height = 48.dp),
+            buttonSize = 32.dp,
+            modifier = Modifier.size(width = 36.dp, height = 32.dp),
         ) { fgColor ->
             PlayPauseGlyph(
                 isPlaying = isPlaying,
                 color = fgColor,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(15.dp),
             )
         }
     }

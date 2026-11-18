@@ -36,10 +36,10 @@ fun SyncGlyph(
             drawCircle(color = color, radius = dotRadius, center = Offset(cx, cy))
             drawCircle(color = color, radius = dotRadius, center = Offset(cx + spacing, cy))
         } else {
-            val strokeWidth = 2.dp.toPx()
-            val radius = size.minDimension * 0.34f
-            val startAngle = 35f
-            val sweepAngle = 280f
+            val strokeWidth = 1.9.dp.toPx()
+            val radius = size.minDimension * 0.33f
+            val startAngle = 45f
+            val sweepAngle = 262f
 
             drawArc(
                 color = color,
@@ -51,17 +51,24 @@ fun SyncGlyph(
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
             )
 
-            // Crisp axis-aligned right-triangle arrowhead centered over the -45° (315°) arc end
+            // Symmetric isosceles arrowhead centered squarely on the circle ring at 305°
+            val baseRad = Math.toRadians(305.0)
+            val rx = cos(baseRad).toFloat()
+            val ry = sin(baseRad).toFloat()
+            val tx = -ry
+            val ty = rx
+            val baseX = cx + rx * radius
+            val baseY = cy + ry * radius
+            val wingHalf = strokeWidth * 1.45f
+            val headLength = strokeWidth * 2.35f
+
             val arrowPath = Path().apply {
-                moveTo(cx + radius * 0.12f, cy - radius * 0.14f)
-                lineTo(cx + radius * 0.98f, cy - radius * 0.14f)
-                lineTo(cx + radius * 0.98f, cy - radius * 1.00f)
+                moveTo(baseX + rx * wingHalf, baseY + ry * wingHalf)
+                lineTo(baseX - rx * wingHalf, baseY - ry * wingHalf)
+                lineTo(baseX + tx * headLength, baseY + ty * headLength)
                 close()
             }
-            drawPath(
-                path = arrowPath,
-                color = color,
-            )
+            drawPath(path = arrowPath, color = color)
         }
     }
 }

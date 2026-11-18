@@ -220,12 +220,12 @@ fun EInkBackButton(
     val colors = EInkTheme.colors
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 32.dp)
             .eInkClickable(
                 contentDescription = "Back to $label",
                 onClick = onClick,
             )
-            .padding(end = 12.dp),
+            .padding(start = 2.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -252,9 +252,9 @@ fun EInkTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp)
+            .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
-            .padding(horizontal = 16.dp, vertical = 2.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -337,17 +337,19 @@ fun EInkPagerBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
+            .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
     ) {
         if (hasPrev) {
             EInkButton(
                 text = "Prev",
                 onClick = onPrev,
-                minHeight = 48.dp,
+                minHeight = 32.dp,
                 borderWidth = 2.dp,
-                leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                textStyle = EInkTypography.caption,
+                leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true, modifier = Modifier.size(12.dp)) },
                 modifier = Modifier.align(Alignment.CenterStart),
             )
         }
@@ -361,9 +363,11 @@ fun EInkPagerBar(
             EInkButton(
                 text = "Next",
                 onClick = onNext,
-                minHeight = 48.dp,
+                minHeight = 32.dp,
                 borderWidth = 2.dp,
-                trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                textStyle = EInkTypography.caption,
+                trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false, modifier = Modifier.size(12.dp)) },
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
         }
@@ -531,7 +535,7 @@ fun InstantPageFlipContainer(
 /**
  * Shared two-pass E-Ink pagination container with `BoxWithConstraints` as its outer root.
  * Checks whether content fits on 1 page in full `maxHeight`; if multiple pages are needed,
- * recomputes page slicing with `57.dp` reserved for `1.dp` `EInkDivider` + `56.dp` `EInkPagerBar`
+ * recomputes page slicing with `47.dp` reserved for `1.dp` `EInkDivider` + `46.dp` `EInkPagerBar`
  * so page items never clip at the bottom.
  */
 @Composable

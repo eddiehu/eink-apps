@@ -55,14 +55,14 @@ class EInkFormattersTest {
         ) { h -> EInkFormatters.calculateQueueRowsPerPage(h, fontScale = 1f) }
         assertEquals(4 to 1, singlePage)
 
-        // Adding a 5th item activates the 57 dp pager bar (410 - 57 = 353 dp -> 3 rows/page, 2 pages)
+        // Adding a 5th item activates the 47 dp pager bar (410 - 47 = 363 dp -> 3 rows/page, 2 pages)
         val multiPage = EInkFormatters.computePagedCounts(
             totalItems = 5,
             availableHeightDp = 410f,
         ) { h -> EInkFormatters.calculateQueueRowsPerPage(h, fontScale = 1f) }
         assertEquals(3 to 2, multiPage)
 
-        // Chapters: 377 dp fits 6 chapters (6 * 61 = 366 dp); adding 7th reserves 57 dp -> 320 dp -> 5 chapters/page
+        // Chapters: 377 dp fits 6 chapters (6 * 61 = 366 dp); adding 7th reserves 47 dp -> 330 dp -> 5 chapters/page
         val singleChapterPage = EInkFormatters.computePagedCounts(
             totalItems = 6,
             availableHeightDp = 377f,

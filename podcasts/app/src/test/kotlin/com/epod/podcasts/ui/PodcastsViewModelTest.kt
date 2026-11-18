@@ -422,4 +422,52 @@ class PodcastsViewModelTest {
         assertEquals(KompaktPreviewMode.OFF, vm.uiState.value.kompaktPreviewMode)
         assertEquals(KompaktPreviewMode.OFF, prefs.kompaktPreviewModeFlow.value)
     }
+
+    @Test
+    fun `dev settings navigation preserves returnTo through Settings and Back`() = runTest(testDispatcher) {
+        val (vm, _, _) = createHarness(this, initialQueue = listOf(sampleEpisode("ep-1", 0)))
+        advanceUntilIdle()
+
+        // Queue -> Settings -> DevSettings -> Settings -> Queue
+        vm.openQueue()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Queue, vm.uiState.value.route)
+
+        vm.openSettings()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Settings(returnTo = AppRoute.Queue), vm.uiState.value.route)
+
+        vm.openDevSettings()
+        advanceUntilIdle()
+        assertEquals(AppRoute.DevSettings(returnTo = AppRoute.Queue), vm.uiState.value.route)
+
+        assertTrue(vm.navigateBack())
+        advanceUntilIdle()
+        assertEquals(AppRoute.Settings(returnTo = AppRoute.Queue), vm.uiState.value.route)
+
+        assertTrue(vm.navigateBack())
+        advanceUntilIdle()
+        assertEquals(AppRoute.Queue, vm.uiState.value.route)
+
+        // NowPlaying -> Settings -> DevSettings -> Settings -> NowPlaying
+        vm.openNowPlaying()
+        advanceUntilIdle()
+        assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+        vm.openSettings()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Settings(returnTo = AppRoute.NowPlaying), vm.uiState.value.route)
+
+        vm.openDevSettings()
+        advanceUntilIdle()
+        assertEquals(AppRoute.DevSettings(returnTo = AppRoute.NowPlaying), vm.uiState.value.route)
+
+        assertTrue(vm.navigateBack())
+        advanceUntilIdle()
+        assertEquals(AppRoute.Settings(returnTo = AppRoute.NowPlaying), vm.uiState.value.route)
+
+        assertTrue(vm.navigateBack())
+        advanceUntilIdle()
+        assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+    }
 }

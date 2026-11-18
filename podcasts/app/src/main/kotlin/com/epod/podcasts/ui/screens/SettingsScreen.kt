@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -31,6 +32,7 @@ import com.epod.podcasts.PerformanceDiagnostics
 import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.playback.BatteryOptimizationHelper
+import com.epod.podcasts.ui.components.ChevronGlyph
 import com.epod.podcasts.ui.components.EInkBackButton
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkDivider
@@ -48,16 +50,13 @@ import java.util.Locale
 fun SettingsScreen(
     nightMode: Boolean,
     wifiOnlyDownloads: Boolean,
-    storageStats: StorageStats,
     accountEmail: String,
     onBack: () -> Unit,
     onSetNightMode: (Boolean) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
-    onRefreshStorageStats: () -> Unit,
+    onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
-    kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
-    onSetKompaktPreviewMode: (KompaktPreviewMode) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -67,11 +66,6 @@ fun SettingsScreen(
         mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
     }
     var confirmSignOut by remember { mutableStateOf(false) }
-    var perfSnapshot by remember { mutableStateOf(PerformanceDiagnostics.sampleSnapshot()) }
-
-    LaunchedEffect(Unit) {
-        onRefreshStorageStats()
-    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -110,8 +104,8 @@ fun SettingsScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Night Mode
             SettingSection(title = "NIGHT MODE") {
@@ -119,44 +113,8 @@ fun SettingsScreen(
                     options = listOf("Off", "On"),
                     selectedIndex = if (nightMode) 1 else 0,
                     onSelect = { idx -> onSetNightMode(idx == 1) },
+                    minHeight = 40.dp,
                     modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            EInkDivider(thickness = 1.dp)
-
-            // Kompakt Preview (480x800)
-            SettingSection(title = "KOMPAKT PREVIEW (480\u00D7800)") {
-                EInkSegmentedToggle(
-                    options = listOf("Off", "4.3\" Real", "Fit 3:5"),
-                    selectedIndex = when (kompaktPreviewMode) {
-                        KompaktPreviewMode.OFF -> 0
-                        KompaktPreviewMode.PHYSICAL_4_3 -> 1
-                        KompaktPreviewMode.FIT_SCREEN -> 2
-                    },
-                    onSelect = { idx ->
-                        val nextMode = when (idx) {
-                            1 -> KompaktPreviewMode.PHYSICAL_4_3
-                            2 -> KompaktPreviewMode.FIT_SCREEN
-                            else -> KompaktPreviewMode.OFF
-                        }
-                        onSetKompaktPreviewMode(nextMode)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                val activeViewportSpec = LocalKompaktViewportSpec.current
-                val previewSummary = if (activeViewportSpec != null && kompaktPreviewMode != KompaktPreviewMode.OFF) {
-                    formatActiveKompaktViewportSummary(kompaktPreviewMode, activeViewportSpec)
-                } else {
-                    formatKompaktPreviewSummary(
-                        mode = kompaktPreviewMode,
-                        displayMetrics = context.resources.displayMetrics,
-                    )
-                }
-                BasicText(
-                    text = previewSummary,
-                    style = EInkTypography.caption.copy(color = colors.ink),
                 )
             }
 
@@ -168,22 +126,23 @@ fun SettingsScreen(
                     options = listOf("Wi-Fi Only", "Any Network"),
                     selectedIndex = if (wifiOnlyDownloads) 0 else 1,
                     onSelect = { idx -> onSetWifiOnlyDownloads(idx == 0) },
+                    minHeight = 40.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
             EInkDivider(thickness = 1.dp)
 
-            // Background Audio (MuditaOS)
-            SettingSection(title = "BACKGROUND AUDIO (MUDITAOS)") {
+            // Background Activity
+            SettingSection(title = "BACKGROUND ACTIVITY") {
                 BasicText(
                     text = if (isUnrestrictedBattery) "Status: Unrestricted ✓" else "Status: Restricted",
                     style = EInkTypography.body.copy(color = colors.ink),
                 )
                 if (!isUnrestrictedBattery) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     EInkButton(
-                        text = "Allow Background Audio",
+                        text = "Allow Background Activity",
                         onClick = {
                             val launched = runCatching {
                                 context.startActivity(
@@ -199,22 +158,10 @@ fun SettingsScreen(
                             }
                         },
                         filled = false,
+                        minHeight = 40.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-            }
-
-            EInkDivider(thickness = 1.dp)
-
-            // Storage
-            SettingSection(title = "STORAGE") {
-                BasicText(
-                    text = EInkFormatters.formatStorageSummary(
-                        episodeCount = storageStats.downloadedEpisodeCount,
-                        totalMegabytes = storageStats.totalMegabytes,
-                    ),
-                    style = EInkTypography.body.copy(color = colors.ink),
-                )
             }
 
             EInkDivider(thickness = 1.dp)
@@ -225,11 +172,12 @@ fun SettingsScreen(
                     text = accountEmail.ifBlank { "Signed in" },
                     style = EInkTypography.body.copy(color = colors.ink),
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 if (!confirmSignOut) {
                     EInkButton(
                         text = "Sign Out",
                         onClick = { confirmSignOut = true },
+                        minHeight = 40.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
@@ -250,16 +198,135 @@ fun SettingsScreen(
                                 onSignOut()
                             },
                             filled = true,
+                            minHeight = 40.dp,
                             modifier = Modifier.defaultMinSize(minWidth = 68.dp),
                         )
                         EInkButton(
                             text = "No",
                             onClick = { confirmSignOut = false },
                             filled = false,
+                            minHeight = 40.dp,
                             modifier = Modifier.defaultMinSize(minWidth = 68.dp),
                         )
                     }
                 }
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // Dev Settings subpage entry
+            EInkButton(
+                text = "Dev Settings",
+                onClick = onOpenDevSettings,
+                filled = false,
+                minHeight = 40.dp,
+                trailingIcon = { fg ->
+                    ChevronGlyph(
+                        color = fg,
+                        directionLeft = false,
+                        modifier = Modifier.size(13.dp),
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+fun DevSettingsScreen(
+    kompaktPreviewMode: KompaktPreviewMode,
+    storageStats: StorageStats,
+    onBack: () -> Unit,
+    onSetKompaktPreviewMode: (KompaktPreviewMode) -> Unit,
+    onRefreshStorageStats: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val context = LocalContext.current
+    var perfSnapshot by remember { mutableStateOf(PerformanceDiagnostics.sampleSnapshot()) }
+
+    LaunchedEffect(Unit) {
+        onRefreshStorageStats()
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        EInkTopBar(
+            leftContent = {
+                EInkBackButton(
+                    label = "Settings",
+                    onClick = onBack,
+                    textStyle = EInkTypography.headerTitle,
+                )
+            },
+            rightContent = {
+                BasicText(
+                    text = "DEV SETTINGS",
+                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                    maxLines = 1,
+                )
+            },
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Small Screen Preview (480x800)
+            SettingSection(title = "SMALL SCREEN PREVIEW (480\u00D7800)") {
+                EInkSegmentedToggle(
+                    options = listOf("Off", "4.3\" Real", "Fit 3:5"),
+                    selectedIndex = when (kompaktPreviewMode) {
+                        KompaktPreviewMode.OFF -> 0
+                        KompaktPreviewMode.PHYSICAL_4_3 -> 1
+                        KompaktPreviewMode.FIT_SCREEN -> 2
+                    },
+                    onSelect = { idx ->
+                        val nextMode = when (idx) {
+                            1 -> KompaktPreviewMode.PHYSICAL_4_3
+                            2 -> KompaktPreviewMode.FIT_SCREEN
+                            else -> KompaktPreviewMode.OFF
+                        }
+                        onSetKompaktPreviewMode(nextMode)
+                    },
+                    minHeight = 40.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                val activeViewportSpec = LocalKompaktViewportSpec.current
+                val previewSummary = if (activeViewportSpec != null && kompaktPreviewMode != KompaktPreviewMode.OFF) {
+                    formatActiveKompaktViewportSummary(kompaktPreviewMode, activeViewportSpec)
+                } else {
+                    formatKompaktPreviewSummary(
+                        mode = kompaktPreviewMode,
+                        displayMetrics = context.resources.displayMetrics,
+                    )
+                }
+                BasicText(
+                    text = previewSummary,
+                    style = EInkTypography.caption.copy(color = colors.ink),
+                )
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // Storage
+            SettingSection(title = "STORAGE") {
+                BasicText(
+                    text = EInkFormatters.formatStorageSummary(
+                        episodeCount = storageStats.downloadedEpisodeCount,
+                        totalMegabytes = storageStats.totalMegabytes,
+                    ),
+                    style = EInkTypography.body.copy(color = colors.ink),
+                )
             }
 
             EInkDivider(thickness = 1.dp)
@@ -279,10 +346,11 @@ fun SettingsScreen(
                     text = String.format(Locale.US, "Java heap: %.1f MB", perfSnapshot.javaHeapUsedMb),
                     style = EInkTypography.caption.copy(color = colors.ink),
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 EInkButton(
                     text = "Refresh",
                     onClick = { perfSnapshot = PerformanceDiagnostics.sampleSnapshot() },
+                    minHeight = 40.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -301,7 +369,7 @@ private fun SettingSection(
             text = title,
             style = EInkTypography.podcastLabel.copy(color = colors.ink),
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         content()
     }
 }

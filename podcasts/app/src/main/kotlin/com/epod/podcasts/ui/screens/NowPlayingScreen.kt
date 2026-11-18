@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,9 +41,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncStatus
@@ -91,19 +94,14 @@ fun NowPlayingScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var isResumed by remember {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-    }
     var isScreenInteractive by remember {
         mutableStateOf(queryPowerInteractive(context))
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> isResumed = true
-                Lifecycle.Event.ON_PAUSE -> isResumed = false
-                else -> Unit
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isScreenInteractive = queryPowerInteractive(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -124,18 +122,28 @@ fun NowPlayingScreen(
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
         }
-        runCatching { context.registerReceiver(receiver, filter) }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    // 15-second awake-only progress ticker (0 Hz when paused or screen is off)
-    LaunchedEffect(playbackState.isPlaying, isResumed, isScreenInteractive, playbackState.episodeUuid) {
-        if (isResumed && isScreenInteractive) {
-            onRefreshPosition()
-        }
-        while (isActive && playbackState.isPlaying && isResumed && isScreenInteractive) {
-            delay(POSITION_POLL_INTERVAL_MS)
-            onRefreshPosition()
+    // 5-second awake-only progress ticker (0 Hz when paused, backgrounded, or screen is off)
+    val currentOnRefreshPosition by rememberUpdatedState(onRefreshPosition)
+    LaunchedEffect(lifecycleOwner, playbackState.isPlaying, isScreenInteractive, playbackState.episodeUuid) {
+        if (!isScreenInteractive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            currentOnRefreshPosition()
+            if (!playbackState.isPlaying) return@repeatOnLifecycle
+            while (isActive) {
+                delay(POSITION_POLL_INTERVAL_MS)
+                currentOnRefreshPosition()
+            }
         }
     }
 
@@ -167,9 +175,9 @@ fun NowPlayingScreen(
             rightContent = {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
+                        .defaultMinSize(minHeight = 32.dp)
                         .eInkClickable(onClick = onSyncNow)
-                        .padding(start = 12.dp),
+                        .padding(start = 10.dp, end = 2.dp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     BasicText(
@@ -493,4 +501,4 @@ private fun queryPowerInteractive(context: Context): Boolean {
     return pm.isInteractive
 }
 
-private const val POSITION_POLL_INTERVAL_MS = 15_000L
+private const val POSITION_POLL_INTERVAL_MS = 5_000L

@@ -55,6 +55,10 @@ sealed interface AppRoute {
     data class Settings(
         val returnTo: AppRoute = AppRoute.Queue,
     ) : AppRoute
+
+    data class DevSettings(
+        val returnTo: AppRoute = AppRoute.Queue,
+    ) : AppRoute
 }
 
 data class LoginUiState(
@@ -316,9 +320,25 @@ class PodcastsViewModel(
     fun openSettings() {
         hasUserNavigated = true
         val current = _route.value
-        val returnTarget = if (current is AppRoute.Settings) current.returnTo else current
+        val returnTarget = when (current) {
+            is AppRoute.Settings -> current.returnTo
+            is AppRoute.DevSettings -> current.returnTo
+            else -> current
+        }
         downloadController.refreshStorageStats()
         _route.value = AppRoute.Settings(returnTo = returnTarget)
+    }
+
+    fun openDevSettings() {
+        hasUserNavigated = true
+        val current = _route.value
+        val returnTarget = when (current) {
+            is AppRoute.Settings -> current.returnTo
+            is AppRoute.DevSettings -> current.returnTo
+            else -> current
+        }
+        downloadController.refreshStorageStats()
+        _route.value = AppRoute.DevSettings(returnTo = returnTarget)
     }
 
     fun openNotesChapters(initialTab: NotesTab = NotesTab.NOTES) {
@@ -344,11 +364,26 @@ class PodcastsViewModel(
                 true
             }
             is AppRoute.Settings -> {
-                _route.value = if (current.returnTo is AppRoute.Settings || current.returnTo == AppRoute.Login) {
+                _route.value = if (current.returnTo is AppRoute.Settings ||
+                    current.returnTo is AppRoute.DevSettings ||
+                    current.returnTo == AppRoute.Login
+                ) {
                     AppRoute.Queue
                 } else {
                     current.returnTo
                 }
+                true
+            }
+            is AppRoute.DevSettings -> {
+                val safeReturnTo = if (current.returnTo is AppRoute.Settings ||
+                    current.returnTo is AppRoute.DevSettings ||
+                    current.returnTo == AppRoute.Login
+                ) {
+                    AppRoute.Queue
+                } else {
+                    current.returnTo
+                }
+                _route.value = AppRoute.Settings(returnTo = safeReturnTo)
                 true
             }
             AppRoute.NowPlaying -> {

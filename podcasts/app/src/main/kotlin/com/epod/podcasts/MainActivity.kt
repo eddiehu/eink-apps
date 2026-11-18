@@ -29,6 +29,7 @@ import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.PodcastsViewModel
 import com.epod.podcasts.ui.components.KompaktPreviewContainer
+import com.epod.podcasts.ui.screens.DevSettingsScreen
 import com.epod.podcasts.ui.screens.LoginScreen
 import com.epod.podcasts.ui.screens.NotesChaptersScreen
 import com.epod.podcasts.ui.screens.NowPlayingScreen
@@ -191,15 +192,22 @@ private fun PodcastsAppShell(
                         SettingsScreen(
                             nightMode = state.nightMode,
                             wifiOnlyDownloads = state.wifiOnlyDownloads,
-                            storageStats = state.storageStats,
                             accountEmail = state.session?.email.orEmpty(),
                             onBack = { viewModel.navigateBack() },
                             onSetNightMode = viewModel::setNightMode,
                             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
-                            onRefreshStorageStats = viewModel::refreshStorageStats,
+                            onOpenDevSettings = viewModel::openDevSettings,
                             onSignOut = viewModel::signOut,
+                        )
+                    }
+
+                    is AppRoute.DevSettings -> {
+                        DevSettingsScreen(
                             kompaktPreviewMode = state.kompaktPreviewMode,
+                            storageStats = state.storageStats,
+                            onBack = { viewModel.navigateBack() },
                             onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
+                            onRefreshStorageStats = viewModel::refreshStorageStats,
                         )
                     }
                 }

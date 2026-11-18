@@ -84,8 +84,8 @@ fun NotesChaptersScreen(
                     onSelect = { idx ->
                         selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
                     },
-                    minHeight = 48.dp,
-                    modifier = Modifier.defaultMinSize(minWidth = 196.dp),
+                    minHeight = 32.dp,
+                    modifier = Modifier.defaultMinSize(minWidth = 176.dp),
                 )
             },
         )

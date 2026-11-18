@@ -259,7 +259,7 @@ fun KompaktPreviewContainer(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     BasicText(
-                        text = "KOMPAKT 480\u00D7800",
+                        text = "SMALL SCREEN 480\u00D7800",
                         style = EInkTypography.podcastLabel.copy(color = colors.ink),
                         maxLines = 1,
                     )
@@ -267,7 +267,7 @@ fun KompaktPreviewContainer(
                         modifier = Modifier
                             .border(1.dp, colors.ink, RoundedCornerShape(6.dp))
                             .eInkClickable(
-                                contentDescription = "Exit Kompakt preview to full screen",
+                                contentDescription = "Exit small screen preview to full screen",
                                 onClick = onExitPreview,
                             )
                             .padding(horizontal = 8.dp, vertical = 4.dp),

@@ -93,7 +93,7 @@ object EInkFormatters {
         return "$startupPart · $ramPart · $cpuPart"
     }
 
-    const val PAGER_BAR_RESERVE_DP = 57f
+    const val PAGER_BAR_RESERVE_DP = 47f
 
     /**
      * Greedily packs variable-height items in order into pages without exceeding [availableHeightPx].
@@ -152,7 +152,7 @@ object EInkFormatters {
 
     /**
      * Two-pass pager sizing for fixed-row lists: checks if items fit in full height without a pager bar,
-     * and subtracts [pagerReserveDp] (`1.dp` divider + `56.dp` pager bar) if multiple pages are needed.
+     * and subtracts [pagerReserveDp] (`1.dp` divider + `46.dp` pager bar) if multiple pages are needed.
      */
     fun computePagedCounts(
         totalItems: Int,
