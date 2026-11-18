@@ -129,7 +129,9 @@ fun NotesChaptersScreen(
                     selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
                 },
                 minHeight = 32.dp,
-                modifier = Modifier.defaultMinSize(minWidth = 176.dp),
+                horizontalPadding = 10.dp,
+                useEqualWeights = false,
+                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
             )
         }
         EInkDivider(thickness = 2.dp)

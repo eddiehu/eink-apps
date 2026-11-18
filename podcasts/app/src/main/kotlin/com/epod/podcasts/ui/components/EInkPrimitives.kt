@@ -282,6 +282,9 @@ fun EInkSegmentedToggle(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     minHeight: Dp = 48.dp,
+    horizontalPadding: Dp = 8.dp,
+    useEqualWeights: Boolean = true,
+    textStyle: TextStyle = EInkTypography.button,
     shape: Shape = EInkButtonShape,
 ) {
     val colors = EInkTheme.colors
@@ -301,19 +304,19 @@ fun EInkSegmentedToggle(
                 )
             }
             val isSelected = index == selectedIndex
+            val widthModifier = if (useEqualWeights) Modifier.weight(1f) else Modifier
             Box(
-                modifier = Modifier
-                    .weight(1f)
+                modifier = widthModifier
                     .defaultMinSize(minHeight = minHeight)
                     .background(if (isSelected) colors.ink else colors.background)
                     .semantics { selected = isSelected }
                     .eInkClickable(role = Role.Tab) { onSelect(index) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = horizontalPadding, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 BasicText(
                     text = label,
-                    style = EInkTypography.button.copy(
+                    style = textStyle.copy(
                         color = if (isSelected) colors.background else colors.ink,
                     ),
                     maxLines = 1,
