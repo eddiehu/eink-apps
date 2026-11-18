@@ -112,6 +112,10 @@ class AppContainer(context: Context) {
             downloadManager
             artworkRepository
             syncCoordinator
+            val headPodcastUuid = runCatching { localStore.getQueue().firstOrNull()?.podcastUuid }.getOrNull()
+            if (!headPodcastUuid.isNullOrBlank()) {
+                artworkRepository.warmDiskCachedBitmapIfPresent(headPodcastUuid)
+            }
             audioPlayerController
         }
     }

@@ -102,6 +102,23 @@ class MonochromeArtworkRepository(
         return decoded
     }
 
+    /**
+     * Pre-loads an already disk-cached podcast cover into RAM during background startup warmup
+     * (zero network calls) so frame 1 of NowPlayingScreen renders the cover art without a monogram flash.
+     */
+    fun warmDiskCachedBitmapIfPresent(podcastUuid: String): Bitmap? {
+        if (podcastUuid.isBlank()) return null
+        getCachedBitmapOrNull(podcastUuid)?.let { return it }
+        val cachedFile = cachedFileFor(podcastUuid)
+        if (!cachedFile.exists() || cachedFile.length() <= 0L) return null
+        val diskBytes = runCatching { cachedFile.readBytes() }.getOrNull() ?: return null
+        if (diskBytes.isEmpty()) return null
+        memoryPngCache.put(podcastUuid, diskBytes)
+        val decoded = bitmapDecoder(diskBytes) ?: return null
+        memoryBitmapCache.put(podcastUuid, decoded)
+        return decoded
+    }
+
     suspend fun getArtworkPngBytes(
         podcastUuid: String,
         fallbackUrl: String? = null,

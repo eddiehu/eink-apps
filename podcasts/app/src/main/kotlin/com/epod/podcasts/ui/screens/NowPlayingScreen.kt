@@ -258,21 +258,29 @@ fun NowPlayingScreen(
                 playbackState.isBuffering -> "Buffering…"
                 else -> null
             }
-            if (statusNote != null) {
-                Spacer(modifier = Modifier.height(2.dp))
-                BasicText(
-                    text = statusNote,
-                    style = EInkTypography.caption.copy(
-                        color = colors.ink,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            // Always reserve a fixed 19.dp slot so transient "Buffering…" or error messages
+            // never shift title coordinates or resize the weighted 1:1 album art container.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(19.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (statusNote != null) {
+                    BasicText(
+                        text = statusNote,
+                        style = EInkTypography.caption.copy(
+                            color = colors.ink,
+                            textAlign = TextAlign.Center,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             EInkSeekBar(
                 positionMs = positionMs,

@@ -74,6 +74,7 @@ internal data class PlayerMediaRequest(
 
 internal interface MediaPlayerAdapter {
     val isPlaying: Boolean
+    val playWhenReady: Boolean
     val playbackState: Int
     val currentPositionMs: Long
     val durationMs: Long
@@ -125,6 +126,9 @@ internal class ExoPlayerAdapter(
 
     override val isPlaying: Boolean
         get() = exoPlayer.isPlaying
+
+    override val playWhenReady: Boolean
+        get() = exoPlayer.playWhenReady
 
     override val playbackState: Int
         get() = exoPlayer.playbackState
@@ -685,16 +689,6 @@ class AudioPlayerController internal constructor(
 
         player.setPlaybackSpeed(appPreferences.playbackSpeedFlow.value)
         player.setMediaItem(mediaRequest, resumePosMs)
-        player.prepare()
-
-        _playbackStateFlow.update {
-            it.copy(
-                isUsingLocalFile = usingLocal,
-                isBuffering = autoPlay && !usingLocal && player.playbackState == Player.STATE_BUFFERING,
-                errorMessage = null,
-            )
-        }
-
         if (autoPlay) {
             invokeServiceStarter()
             player.play()
@@ -705,6 +699,15 @@ class AudioPlayerController internal constructor(
             } finally {
                 suppressPausePersistence = false
             }
+        }
+        player.prepare()
+
+        _playbackStateFlow.update {
+            it.copy(
+                isUsingLocalFile = usingLocal,
+                isBuffering = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING,
+                errorMessage = null,
+            )
         }
         syncSnapshotFromPlayer(player, overridePositionMs = resumePosMs)
 
@@ -829,7 +832,7 @@ class AudioPlayerController internal constructor(
         _playbackStateFlow.update { prev ->
             prev.copy(
                 isPlaying = player.isPlaying,
-                isBuffering = player.playbackState == Player.STATE_BUFFERING,
+                isBuffering = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING,
                 positionMs = posMs,
                 durationMs = durMs,
                 playbackSpeed = player.playbackSpeed,

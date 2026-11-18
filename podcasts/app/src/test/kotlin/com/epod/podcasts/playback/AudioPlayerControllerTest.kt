@@ -381,4 +381,22 @@ class AudioPlayerControllerTest {
         h.controller.pause()
         runCurrent()
     }
+
+    @Test
+    fun `cold start paused prepare in STATE_BUFFERING never sets isBuffering true until play is pressed`() = runTest {
+        val ep = makeQueuedEpisode("ep-buf", 0, playedUpToMs = 120_000L)
+        val h = createPlayerHarness(initialQueue = listOf(ep))
+        h.adapter.autoReadyOnPrepare = false
+        drainTasks()
+
+        // Adapter entered STATE_BUFFERING during paused cold-start prepare(), but playWhenReady is false
+        assertFalse(h.adapter.playWhenReady)
+        assertFalse(h.controller.playbackStateFlow.value.isBuffering)
+
+        // Pressing Play sets playWhenReady = true while still buffering -> now isBuffering becomes true
+        h.controller.play()
+        drainTasks()
+        assertTrue(h.adapter.playWhenReady)
+        assertTrue(h.controller.playbackStateFlow.value.isBuffering)
+    }
 }

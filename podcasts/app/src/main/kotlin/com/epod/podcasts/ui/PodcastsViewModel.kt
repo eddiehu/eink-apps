@@ -116,12 +116,21 @@ class PodcastsViewModel(
     private var chaptersObserverJob: Job? = null
     private var notesLoadJob: Job? = null
 
-    private val _artworkBitmap = MutableStateFlow<Pair<String, Bitmap?>>(Pair("", null))
+    private val initialPodcastUuid: String =
+        playerController.playbackStateFlow.value.podcastUuid
+            .ifBlank { syncCoordinator.nowPlayingFlow.value?.podcastUuid.orEmpty() }
+    private val initialArtworkBitmap: Bitmap? =
+        if (initialPodcastUuid.isNotBlank()) cachedArtworkLookup(initialPodcastUuid) else null
+
+    private val _artworkBitmap = MutableStateFlow<Pair<String, Bitmap?>>(
+        initialPodcastUuid to initialArtworkBitmap,
+    )
     val artworkBitmapFlow: StateFlow<Bitmap?> = _artworkBitmap
         .map { it.second }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialArtworkBitmap)
 
-    private var loadedArtworkPodcastUuid: String? = null
+    private var loadedArtworkPodcastUuid: String? =
+        if (initialArtworkBitmap != null) initialPodcastUuid else null
 
     private data class CoreSnapshot(
         val session: AuthSession?,
@@ -577,7 +586,7 @@ class PodcastsViewModel(
                 chapterExtractor = chapterExtractor,
                 playerController = playerController,
                 cachedArtworkLookup = { podcastUuid ->
-                    artworkRepository.getCachedBitmapOrNull(podcastUuid)
+                    artworkRepository.warmDiskCachedBitmapIfPresent(podcastUuid)
                 },
                 artworkLoader = { podcastUuid, fallbackUrl ->
                     artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
@@ -598,7 +607,7 @@ class PodcastsViewModel(
                             chapterExtractor = container.chapterExtractor,
                             playerController = container.playerController,
                             cachedArtworkLookup = { podcastUuid ->
-                                container.artworkRepository.getCachedBitmapOrNull(podcastUuid)
+                                container.artworkRepository.warmDiskCachedBitmapIfPresent(podcastUuid)
                             },
                             artworkLoader = { podcastUuid, fallbackUrl ->
                                 container.artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)

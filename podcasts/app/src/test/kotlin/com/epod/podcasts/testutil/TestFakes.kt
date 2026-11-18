@@ -167,7 +167,8 @@ internal class FakeMediaPlayerAdapter(
     var autoReadyOnPrepare: Boolean = true,
 ) : MediaPlayerAdapter {
     private var listener: MediaPlayerAdapter.Listener? = null
-    private var playWhenReady: Boolean = false
+    override var playWhenReady: Boolean = false
+        private set
 
     var currentItem: PlayerMediaRequest? = null
         private set
