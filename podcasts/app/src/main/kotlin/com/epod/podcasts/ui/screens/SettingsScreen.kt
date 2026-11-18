@@ -92,7 +92,7 @@ fun SettingsScreen(
             },
             rightContent = {
                 BasicText(
-                    text = "SETTINGS",
+                    text = "Settings",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
                 )
@@ -265,7 +265,7 @@ fun DevSettingsScreen(
             },
             rightContent = {
                 BasicText(
-                    text = "DEV SETTINGS",
+                    text = "Dev Settings",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
                 )

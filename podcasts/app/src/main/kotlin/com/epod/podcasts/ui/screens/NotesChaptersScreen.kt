@@ -102,7 +102,7 @@ fun NotesChaptersScreen(
                     .weight(1f)
                     .defaultMinSize(minHeight = 32.dp)
                     .eInkClickable(
-                        contentDescription = "Collapse notes to player",
+                        contentDescription = "Collapse details to Now Playing",
                         onClick = onBackToPlayer,
                     )
                     .padding(start = 2.dp, end = 8.dp),
@@ -115,7 +115,7 @@ fun NotesChaptersScreen(
                     modifier = Modifier.size(16.dp),
                 )
                 BasicText(
-                    text = "Player",
+                    text = "Details",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

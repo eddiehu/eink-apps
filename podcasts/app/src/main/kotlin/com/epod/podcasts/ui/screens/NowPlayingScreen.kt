@@ -327,7 +327,7 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .eInkClickable(
-                                contentDescription = "Open show notes and chapters",
+                                contentDescription = "Open episode details",
                                 onClick = onNotesClicked,
                             )
                             .pointerInput(onNotesClicked) {
@@ -358,7 +358,7 @@ fun NowPlayingScreen(
                             modifier = Modifier.size(12.dp),
                         )
                         BasicText(
-                            text = "Notes",
+                            text = "Details",
                             style = EInkTypography.caption.copy(color = colors.ink),
                             maxLines = 1,
                         )
@@ -470,7 +470,7 @@ private fun NowPlayingTopBar(
                         .weight(1f)
                         .defaultMinSize(minHeight = 32.dp)
                         .eInkClickable(
-                            contentDescription = "Collapse player to queue",
+                            contentDescription = "Collapse Now Playing to Up Next",
                             onClick = onOpenQueue,
                         )
                         .padding(start = 2.dp, end = 8.dp),
@@ -483,7 +483,7 @@ private fun NowPlayingTopBar(
                         modifier = Modifier.size(16.dp),
                     )
                     BasicText(
-                        text = "Queue",
+                        text = "Now Playing",
                         style = EInkTypography.headerTitle.copy(color = colors.ink),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

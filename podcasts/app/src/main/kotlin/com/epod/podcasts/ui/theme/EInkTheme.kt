@@ -46,7 +46,7 @@ object EInkTypography {
         fontWeight = FontWeight.Bold,
         fontSize = 16.sp,
         lineHeight = 20.sp,
-        letterSpacing = 0.3.sp,
+        letterSpacing = 0.sp,
         platformStyle = noFontPadding,
     )
 
