@@ -44,11 +44,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PODCASTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 if ! command -v java >/dev/null 2>&1; then
-  if [ -d "/tmp/android-toolchain/jdk17" ]; then
+  if [ -d "/home/deck/.local/jdks/temurin-21" ]; then
+    export JAVA_HOME="/home/deck/.local/jdks/temurin-21"
+    export PATH="$JAVA_HOME/bin:$PATH"
+  elif [ -d "/tmp/android-toolchain/jdk17" ]; then
     export JAVA_HOME="/tmp/android-toolchain/jdk17"
     export PATH="$JAVA_HOME/bin:$PATH"
   else
-    echo "Error: java not found on PATH and /tmp/android-toolchain/jdk17 does not exist." >&2
+    echo "Error: java not found on PATH, /home/deck/.local/jdks/temurin-21, or /tmp/android-toolchain/jdk17." >&2
     exit 1
   fi
 fi
@@ -100,17 +103,6 @@ else
   APK_PATH="$PODCASTS_DIR/app/build/outputs/apk/release/app-release.apk"
 fi
 
-echo "Building $GRADLE_TASK in $PODCASTS_DIR..."
-(cd "$PODCASTS_DIR" && ./gradlew "$GRADLE_TASK")
-
-if [ ! -f "$APK_PATH" ]; then
-  echo "Error: Signed APK not found at $APK_PATH" >&2
-  if [ "$BUILD_TYPE" = "release" ] && [ -f "$PODCASTS_DIR/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
-    echo "Hint: Only app-release-unsigned.apk was generated. Ensure podcasts/keystore.properties or EPOD_KEYSTORE_* env vars are configured." >&2
-  fi
-  exit 1
-fi
-
 if [ -n "$TARGET" ]; then
   echo "Connecting to $TARGET..."
   "$ADB_BIN" connect "$TARGET"
@@ -126,6 +118,33 @@ fi
 ADB_ARGS=()
 if [ -n "$TARGET" ] && "$ADB_BIN" devices | awk -v target="$TARGET" 'NR > 1 && $1 == target && $2 == "device" { found=1 } END { exit !found }'; then
   ADB_ARGS=(-s "$TARGET")
+fi
+
+# Match any higher installed Obtainium versionCode on device so `adb install -r` never fails with
+# INSTALL_FAILED_VERSION_DOWNGRADE while still allowing the next +1 Obtainium release to upgrade cleanly.
+INSTALLED_VERSION_CODE="$("$ADB_BIN" "${ADB_ARGS[@]}" shell dumpsys package com.epod.podcasts 2>/dev/null \
+  | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' \
+  | head -n1 || true)"
+
+TARGET_VERSION_CODE=1001
+if [[ "${INSTALLED_VERSION_CODE:-}" =~ ^[0-9]+$ ]] && [ "$INSTALLED_VERSION_CODE" -gt "$TARGET_VERSION_CODE" ]; then
+  TARGET_VERSION_CODE="$INSTALLED_VERSION_CODE"
+fi
+if [ "$TARGET_VERSION_CODE" -gt 1000 ]; then
+  TARGET_VERSION_NAME="v$((TARGET_VERSION_CODE - 1000))-local"
+else
+  TARGET_VERSION_NAME="v1-local"
+fi
+
+echo "Building $GRADLE_TASK (versionCode=$TARGET_VERSION_CODE, versionName=$TARGET_VERSION_NAME) in $PODCASTS_DIR..."
+(cd "$PODCASTS_DIR" && ./gradlew "$GRADLE_TASK" -PversionCode="$TARGET_VERSION_CODE" -PversionName="$TARGET_VERSION_NAME")
+
+if [ ! -f "$APK_PATH" ]; then
+  echo "Error: Signed APK not found at $APK_PATH" >&2
+  if [ "$BUILD_TYPE" = "release" ] && [ -f "$PODCASTS_DIR/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+    echo "Hint: Only app-release-unsigned.apk was generated. Ensure podcasts/keystore.properties or EPOD_KEYSTORE_* env vars are configured." >&2
+  fi
+  exit 1
 fi
 
 echo "Installing $APK_PATH..."
