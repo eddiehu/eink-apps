@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -123,15 +124,16 @@ fun NotesChaptersScreen(
             }
 
             EInkSegmentedToggle(
-                options = listOf("Notes", "Chapters (${notesState.chapters.size})"),
+                options = listOf("Description", "Chapters (${notesState.chapters.size})"),
                 selectedIndex = if (selectedTab == NotesTab.NOTES) 0 else 1,
                 onSelect = { idx ->
                     selectedTab = if (idx == 0) NotesTab.NOTES else NotesTab.CHAPTERS
                 },
                 minHeight = 32.dp,
-                horizontalPadding = 10.dp,
-                useEqualWeights = false,
+                horizontalPadding = 6.dp,
+                useEqualWeights = true,
                 textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                modifier = Modifier.width(196.dp),
             )
         }
         EInkDivider(thickness = 2.dp)
@@ -199,7 +201,7 @@ private fun NotesTabContent(
     if (notesState.isLoading && blocks.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             BasicText(
-                text = "Loading show notes…",
+                text = "Loading description…",
                 style = EInkTypography.body.copy(color = colors.ink),
             )
         }
@@ -209,7 +211,7 @@ private fun NotesTabContent(
     if (blocks.isEmpty()) {
         Box(modifier = modifier.padding(24.dp), contentAlignment = Alignment.Center) {
             BasicText(
-                text = "No show notes available for this episode.",
+                text = "No description available for this episode.",
                 style = EInkTypography.body.copy(color = colors.ink),
             )
         }
