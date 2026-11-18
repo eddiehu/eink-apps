@@ -227,3 +227,38 @@ fun BackArrowGlyph(
         )
     }
 }
+
+@Composable
+fun NotesGlyph(
+    color: Color,
+    modifier: Modifier = Modifier.size(16.dp),
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 2.dp.toPx()
+        val leftX = size.width * 0.14f
+        val fullRightX = size.width * 0.86f
+        val shortRightX = size.width * 0.60f
+
+        drawLine(
+            color = color,
+            start = Offset(leftX, size.height * 0.24f),
+            end = Offset(fullRightX, size.height * 0.24f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(leftX, size.height * 0.50f),
+            end = Offset(fullRightX, size.height * 0.50f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(leftX, size.height * 0.76f),
+            end = Offset(shortRightX, size.height * 0.76f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
