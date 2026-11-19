@@ -28,7 +28,6 @@ import com.epod.reader.data.KompaktPreviewMode
 import com.epod.reader.data.StorageStats
 import com.epod.reader.ui.components.EInkBackButton
 import com.epod.reader.ui.components.EInkButton
-import com.epod.reader.ui.components.EInkDivider
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EInkSegmentedToggle
 import com.epod.reader.ui.components.EInkTopBar
@@ -100,7 +99,7 @@ fun DevSettingsScreen(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             SettingSection(title = "SMALL SCREEN PREVIEW (480\u00D7800)") {
                 EInkSegmentedToggle(
@@ -137,8 +136,6 @@ fun DevSettingsScreen(
                 )
             }
 
-            EInkDivider(thickness = 1.dp)
-
             SettingSection(title = "STORAGE") {
                 BasicText(
                     text = EInkFormatters.formatStorageSummary(storageStats),
@@ -148,8 +145,6 @@ fun DevSettingsScreen(
                     ),
                 )
             }
-
-            EInkDivider(thickness = 1.dp)
 
             SettingSection(title = "PERFORMANCE") {
                 BasicText(

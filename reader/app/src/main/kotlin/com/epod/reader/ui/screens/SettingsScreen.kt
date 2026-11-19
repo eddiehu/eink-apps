@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,11 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.epod.reader.data.StorageStats
 import com.epod.reader.ui.components.ChevronGlyph
 import com.epod.reader.ui.components.EInkBackButton
 import com.epod.reader.ui.components.EInkButton
-import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EInkSegmentedToggle
 import com.epod.reader.ui.components.EInkTopBar
 import com.epod.reader.ui.theme.EInkTheme
@@ -42,13 +39,10 @@ fun SettingsScreen(
     nightMode: Boolean,
     wifiOnlyDownloads: Boolean,
     postSessionsToFeed: Boolean,
-    storageStats: StorageStats,
     onBack: () -> Unit,
     onSetNightMode: (Boolean) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetPostSessionsToFeed: (Boolean) -> Unit,
-    onRefreshStorageStats: () -> Unit,
-    onClearUnpinnedCache: () -> Unit,
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -57,10 +51,6 @@ fun SettingsScreen(
 ) {
     val colors = EInkTheme.colors
     var confirmSignOut by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        onRefreshStorageStats()
-    }
 
     Column(
         modifier = modifier
@@ -154,54 +144,6 @@ fun SettingsScreen(
                     )
                 }
 
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        BasicText(
-                            text = "STORAGE",
-                            style = EInkTypography.sectionLabel.copy(color = colors.ink),
-                            maxLines = 1,
-                        )
-                        BasicText(
-                            text = EInkFormatters.formatCompactStorageSummary(storageStats),
-                            style = EInkTypography.caption.copy(
-                                color = colors.ink,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    EInkButton(
-                        text = "Clear Unpinned Cache",
-                        onClick = onClearUnpinnedCache,
-                        minHeight = 36.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                EInkButton(
-                    text = "Dev Settings",
-                    onClick = onOpenDevSettings,
-                    filled = false,
-                    minHeight = 36.dp,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    trailingIcon = { fg ->
-                        ChevronGlyph(
-                            color = fg,
-                            directionLeft = false,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
                 SettingSection(title = "ACCOUNT") {
                     if (!confirmSignOut) {
                         EInkButton(
@@ -246,6 +188,22 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                EInkButton(
+                    text = "Dev Settings",
+                    onClick = onOpenDevSettings,
+                    filled = false,
+                    minHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    trailingIcon = { fg ->
+                        ChevronGlyph(
+                            color = fg,
+                            directionLeft = false,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -256,7 +214,7 @@ internal data class SettingsVerticalRhythm(
     val sectionSpacingDp: Float,
 )
 
-internal const val SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 320f
+internal const val SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 260f
 internal const val SETTINGS_MIN_SECTION_SPACING_DP = 8f
 internal const val SETTINGS_MAX_SECTION_SPACING_DP = 16f
 
@@ -268,7 +226,7 @@ internal fun computeSettingsVerticalRhythm(
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
     val verticalPad = if (safeHeight < 430f) 8f else 12f
     val estimatedItemsHeight = SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP * safeScale
-    val gap = ((safeHeight - verticalPad * 2f - estimatedItemsHeight) / 5f)
+    val gap = ((safeHeight - verticalPad * 2f - estimatedItemsHeight) / 4f)
         .coerceIn(SETTINGS_MIN_SECTION_SPACING_DP, SETTINGS_MAX_SECTION_SPACING_DP)
     return SettingsVerticalRhythm(
         verticalPaddingDp = verticalPad,

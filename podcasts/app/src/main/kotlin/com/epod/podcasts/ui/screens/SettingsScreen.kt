@@ -38,7 +38,6 @@ import com.epod.podcasts.playback.BatteryOptimizationHelper
 import com.epod.podcasts.ui.components.ChevronGlyph
 import com.epod.podcasts.ui.components.EInkBackButton
 import com.epod.podcasts.ui.components.EInkButton
-import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkSegmentedToggle
 import com.epod.podcasts.ui.components.EInkTopBar
@@ -113,7 +112,7 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Night Mode
             SettingSection(title = "NIGHT MODE") {
@@ -126,8 +125,6 @@ fun SettingsScreen(
                 )
             }
 
-            EInkDivider(thickness = 1.dp)
-
             // App Icon
             SettingSection(title = "APP ICON") {
                 EInkSegmentedToggle(
@@ -139,8 +136,6 @@ fun SettingsScreen(
                 )
             }
 
-            EInkDivider(thickness = 1.dp)
-
             // Auto-Download Network
             SettingSection(title = "AUTO-DOWNLOAD") {
                 EInkSegmentedToggle(
@@ -151,8 +146,6 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-
-            EInkDivider(thickness = 1.dp)
 
             // Background Activity
             SettingSection(title = "BACKGROUND ACTIVITY") {
@@ -184,8 +177,6 @@ fun SettingsScreen(
                     )
                 }
             }
-
-            EInkDivider(thickness = 1.dp)
 
             // Account
             SettingSection(title = "ACCOUNT") {
@@ -232,8 +223,6 @@ fun SettingsScreen(
                     }
                 }
             }
-
-            EInkDivider(thickness = 1.dp)
 
             // Dev Settings subpage entry
             EInkButton(
@@ -312,7 +301,7 @@ fun DevSettingsScreen(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Small Screen Preview (480x800)
             SettingSection(title = "SMALL SCREEN PREVIEW (480\u00D7800)") {
@@ -351,8 +340,6 @@ fun DevSettingsScreen(
                 )
             }
 
-            EInkDivider(thickness = 1.dp)
-
             // Storage
             SettingSection(title = "STORAGE") {
                 BasicText(
@@ -363,8 +350,6 @@ fun DevSettingsScreen(
                     style = EInkTypography.body.copy(color = colors.ink),
                 )
             }
-
-            EInkDivider(thickness = 1.dp)
 
             // On-Device Runtime Performance Diagnostics (zero background polling)
             SettingSection(title = "PERFORMANCE") {
