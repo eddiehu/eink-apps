@@ -1011,7 +1011,7 @@ class HtmlAndEpubParserTest {
 
     @Test
     fun parsedDocument_withArticleHeaderPrependsTitleMetaRuleDeduplicatesLeadingHeadingAndShiftsToc() {
-        // 1. Matching leading H1 (with different case + extra whitespace) is dropped and TOC shifted by headerBlocks.size - 1
+        // 1. Matching leading H1 (with different case + extra whitespace) remaps TOC[0] to cleanTitle at index 0 and shifts remaining TOC by headerBlocks.size - 1
         val h1Parsed = HtmlBlockParser.parseDocument(
             docId = "art_h1",
             title = "E-Ink Typography",
@@ -1033,20 +1033,26 @@ class HtmlAndEpubParserTest {
         assertEquals(DocBlock.ArticleHeaderRule, withH1Dedup.blocks[2])
         assertEquals("Opening paragraph.", (withH1Dedup.blocks[3] as DocBlock.Paragraph).text.plainText)
         assertEquals("Section One", (withH1Dedup.blocks[4] as DocBlock.Heading).text.plainText)
-        assertEquals(1, withH1Dedup.toc.size)
-        assertEquals("Section One", withH1Dedup.toc[0].title)
-        assertEquals(4, withH1Dedup.toc[0].blockIndex)
+        assertEquals(2, withH1Dedup.toc.size)
+        assertEquals("E-Ink Typography", withH1Dedup.toc[0].title)
+        assertEquals(0, withH1Dedup.toc[0].blockIndex)
+        assertEquals(0, withH1Dedup.toc[0].charOffset)
+        assertEquals("Section One", withH1Dedup.toc[1].title)
+        assertEquals(4, withH1Dedup.toc[1].blockIndex)
 
-        // 2. Matching leading H2 is also deduplicated
+        // 2. Matching leading H2 is also deduplicated while remapping its TOC entry to index 0
         val h2Parsed = HtmlBlockParser.parseDocument(
             docId = "art_h2",
             title = "Subheading Title",
             author = null,
-            html = """<h2>Subheading Title</h2><p>Body.</p>""",
+            html = """<h2>  subheading   title </h2><p>Body.</p>""",
         ).withArticleHeader(title = "Subheading Title", metaLine = "2 min")
         assertEquals(4, h2Parsed.blocks.size)
         assertEquals("Body.", (h2Parsed.blocks[3] as DocBlock.Paragraph).text.plainText)
-        assertTrue(h2Parsed.toc.isEmpty())
+        assertEquals(1, h2Parsed.toc.size)
+        assertEquals("Subheading Title", h2Parsed.toc[0].title)
+        assertEquals(0, h2Parsed.toc[0].blockIndex)
+        assertEquals(0, h2Parsed.toc[0].charOffset)
 
         // 3. Non-matching leading H1 and matching leading H3 are preserved; all TOC indices shift by headerBlocks.size
         val h3Parsed = HtmlBlockParser.parseDocument(
@@ -1085,9 +1091,67 @@ class HtmlAndEpubParserTest {
         assertEquals(DocBlock.ArticleHeaderRule, blankTitle.blocks[1])
         assertEquals(2, blankTitle.toc.single().blockIndex)
 
-        // 5. Blank title + blank/null meta returns document unchanged
+        // 5. Empty blocks document prepends title, meta, and rule cleanly
+        val emptyDoc = ParsedDocument.create(
+            docId = "art_empty",
+            title = "Empty Body Article",
+            author = null,
+            blocks = emptyList(),
+        ).withArticleHeader(title = "Empty Body Article", metaLine = "Feed · 1 min")
+        assertEquals(3, emptyDoc.blocks.size)
+        assertEquals(DocBlock.Heading(1, RichText.plain("Empty Body Article")), emptyDoc.blocks[0])
+        assertEquals(DocBlock.ArticleMeta(RichText.plain("Feed · 1 min")), emptyDoc.blocks[1])
+        assertEquals(DocBlock.ArticleHeaderRule, emptyDoc.blocks[2])
+        assertTrue(emptyDoc.toc.isEmpty())
+
+        // 6. Blank title + blank/null meta returns document unchanged
         val untouched = h1Parsed.withArticleHeader(title = "  ", metaLine = "  ")
         assertEquals(h1Parsed, untouched)
+    }
+
+    @Test
+    fun contentDownloadManager_loadParsedDocumentUsesParsedTotalCharsWhenDocCharCountIsZero() {
+        val tempDir = Files.createTempDirectory("cdm_header_chars_test").toFile()
+        try {
+            val api = com.epod.reader.testutil.FakeReaderApi()
+            val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val dm = com.epod.reader.data.ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = dao,
+                artworkRepository = artwork,
+            )
+            val bodyText = "Word ".repeat(1_280).trim() // ~6,399 chars
+            val htmlFile = File(tempDir, "zero_char_count.html").apply {
+                writeText("<p>$bodyText</p>")
+            }
+            val doc = com.epod.reader.data.ReaderDocumentEntity(
+                id = "art_zero_chars",
+                kind = com.epod.reader.data.DocumentKinds.ARTICLE,
+                location = com.epod.reader.data.DocumentLocations.FEED,
+                title = "First Open Article",
+                sourceName = "Journal",
+                charCount = 0,
+                wordCount = 0,
+                readingMinutes = 0,
+                isDownloaded = true,
+                localContentPath = htmlFile.absolutePath,
+            )
+
+            val parsed = kotlinx.coroutines.runBlocking {
+                dm.loadParsedDocument(
+                    doc = doc,
+                    readingCharsPerMinute = 1_280f,
+                    nowEpochMs = 1_795_003_200_000L,
+                )
+            }
+            val meta = parsed.blocks[1] as DocBlock.ArticleMeta
+            assertEquals("Journal · 5 min", meta.text.plainText)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     companion object {

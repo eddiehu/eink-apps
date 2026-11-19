@@ -492,8 +492,13 @@ class ContentDownloadManager(
                     html = html,
                     imageResolver = { src -> resolveCachedArticleImage(ensured.id, src) },
                 )
+                val docForMeta = if (ensured.charCount > 0) {
+                    ensured
+                } else {
+                    ensured.copy(charCount = parsed.totalChars)
+                }
                 val metaLine = EInkFormatters.formatReaderArticleHeaderMeta(
-                    doc = ensured,
+                    doc = docForMeta,
                     charsPerMinute = readingCharsPerMinute,
                     nowEpochMs = nowEpochMs,
                 )

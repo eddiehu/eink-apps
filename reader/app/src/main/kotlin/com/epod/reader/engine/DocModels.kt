@@ -176,9 +176,12 @@ data class ParsedDocument(
 
         val shiftedToc = if (dropLeadingHeading) {
             val delta = headerBlocks.size - 1
-            toc.mapNotNull { entry ->
-                if (entry.blockIndex == 0) null
-                else entry.copy(blockIndex = entry.blockIndex + delta)
+            toc.map { entry ->
+                if (entry.blockIndex == 0) {
+                    entry.copy(title = cleanTitle, blockIndex = 0, charOffset = 0)
+                } else {
+                    entry.copy(blockIndex = entry.blockIndex + delta)
+                }
             }
         } else {
             val delta = headerBlocks.size

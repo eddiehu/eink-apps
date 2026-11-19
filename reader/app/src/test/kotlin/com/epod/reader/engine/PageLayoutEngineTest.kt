@@ -1222,6 +1222,66 @@ class PageLayoutEngineTest {
         )
     }
 
+    @Test
+    fun paginate_shortArticleWithHeaderAndFooterReserveRebalancesWithoutClippingOrCrash() {
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.MEDIUM,
+            justified = false,
+        )
+        val density = 1.5f
+        val footerReservePx = 84 // 56dp at 1.5x density
+        val doc = ParsedDocument.create(
+            docId = "short_header_footer_reserve",
+            title = "Short Article",
+            author = "Alice",
+            blocks = listOf(
+                DocBlock.Heading(level = 1, text = RichText.plain("Short Article")),
+                DocBlock.ArticleMeta(RichText.plain("Blog · Alice · Nov 18 · 1 min")),
+                DocBlock.ArticleHeaderRule,
+                DocBlock.Paragraph(RichText.plain("Compact single-paragraph body below the header divider.")),
+            ),
+            toc = listOf(TocEntry(title = "Short Article", blockIndex = 0, charOffset = 0, depth = 0)),
+        )
+
+        // Tight viewport triggers rebalanceFinalPageForFooter across header + body slices
+        val viewportH = 260
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = viewportH,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = footerReservePx,
+        )
+
+        val vPadPx = (fmt.marginPreset.verticalDp * density).roundToInt().coerceIn(6, viewportH / 6)
+        val maxContentBottom = viewportH - vPadPx
+        val maxFinalBottom = maxContentBottom - footerReservePx
+
+        assertTrue(paginated.pageCount >= 2)
+        assertEquals("Short Article", paginated.pages.first().activeChapterTitle)
+        for (i in paginated.pages.indices) {
+            val page = paginated.pages[i]
+            val limit = if (page.isFinalPage) maxFinalBottom else maxContentBottom
+            assertTrue(
+                "Page $i contentBottomPx (${page.contentBottomPx}) exceeded $limit",
+                page.contentBottomPx <= limit,
+            )
+            if (i > 0) {
+                assertEquals(paginated.pages[i - 1].endCharOffset, page.startCharOffset)
+            }
+            for (slice in page.items) {
+                assertTrue(slice.yPx >= vPadPx)
+                assertTrue(slice.yPx + slice.heightPx <= limit)
+            }
+        }
+        assertEquals(doc.totalChars, paginated.pages.last().endCharOffset)
+    }
+
     private fun assertNullOrEquals(expected: String?, actual: String?) {
         assertEquals(expected, actual)
     }
