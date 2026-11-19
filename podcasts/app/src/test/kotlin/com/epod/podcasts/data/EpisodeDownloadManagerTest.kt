@@ -8,9 +8,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -532,11 +535,16 @@ class EpisodeDownloadManagerTest {
         manager.deleteEpisodeFiles("ep-1")
         allowEp1Continue.countDown()
 
-        // Wait for ep-2 download to complete on IO dispatcher
-        val deadline = System.currentTimeMillis() + 2_000L
-        while (localStore.getEpisode("ep-2")?.downloadStatus != DownloadStatus.DOWNLOADED && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10)
+        // Wait deterministically for ep-2 download to complete on IO dispatcher
+        val ep2Downloaded = CountDownLatch(1)
+        val queueWatcher = backgroundScope.launch(Dispatchers.IO) {
+            localStore.observeQueue().first { queue ->
+                queue.firstOrNull { it.uuid == "ep-2" }?.downloadStatus == DownloadStatus.DOWNLOADED
+            }
+            ep2Downloaded.countDown()
         }
+        assertTrue(ep2Downloaded.await(2, TimeUnit.SECONDS))
+        queueWatcher.cancel()
 
         assertFalse(File(tempDir, "ep-1.audio").exists())
         assertFalse(File(tempDir, "ep-1.part").exists())

@@ -317,6 +317,7 @@ fun DevSettingsScreen(
                         onSetKompaktPreviewMode(nextMode)
                     },
                     minHeight = 40.dp,
+                    horizontalPadding = 4.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(modifier = Modifier.height(6.dp))

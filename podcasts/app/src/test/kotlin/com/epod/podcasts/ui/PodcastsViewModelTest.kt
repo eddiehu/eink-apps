@@ -25,6 +25,7 @@ import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -160,11 +161,11 @@ class PodcastsViewModelTest {
         cachedArtworkLookup: (String) -> Bitmap? = { null },
         artworkLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
         prefs: InMemoryAppPreferences = InMemoryAppPreferences(),
+        localStore: InMemoryPodcastLocalStore = InMemoryPodcastLocalStore(),
     ): Triple<PodcastsViewModel, FakePocketCastsApi, FakePlayerController> {
         val authStore = InMemoryAuthStore(
             if (loggedIn) AuthSession("acc", "ref", "reader@example.com", "user-1") else null,
         )
-        val localStore = InMemoryPodcastLocalStore()
         if (initialQueue.isNotEmpty()) {
             localStore.replaceQueue(initialQueue)
         }
@@ -594,33 +595,11 @@ class PodcastsViewModelTest {
     fun `active episode cleared to null while Chapters or Description open exits to Queue when still logged in`() =
         runTest(testDispatcher) {
             val ep1 = sampleEpisode("ep-1", 0, title = "Episode One")
-            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
-            val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep1)) }
-            val prefs = InMemoryAppPreferences()
-            val api = FakePocketCastsApi(authStore)
-            val downloads = FakeEpisodeDownloadController()
-            val sync = SyncCoordinator(
-                api = api,
-                authStore = authStore,
+            val localStore = InMemoryPodcastLocalStore()
+            val (vm, _, player) = createHarness(
+                scope = this,
+                initialQueue = listOf(ep1),
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = FakeNetworkMonitor(),
-                scope = backgroundScope,
-                ioDispatcher = testDispatcher,
-            )
-            val player = FakePlayerController(
-                syncCoordinator = sync,
-                appPreferences = prefs,
-                initialState = PlaybackState(episodeUuid = "ep-1", podcastUuid = "pod-1", isPlaying = true),
-            )
-            val vm = PodcastsViewModel(
-                authStore = authStore,
-                appPreferences = prefs,
-                syncCoordinator = sync,
-                downloadController = downloads,
-                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
-                playerController = player,
             )
             advanceUntilIdle()
 
@@ -780,6 +759,114 @@ class PodcastsViewModelTest {
             advanceUntilIdle()
             assertTrue(player.playbackStateFlow.value.isPlaying)
             assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+        }
+
+    @Test
+    fun `paused onConfirmMarkPlayed sets autoPlayNext false and clears player when last episode played`() =
+        runTest(testDispatcher) {
+            val ep1 = sampleEpisode("ep-1", 0, "First")
+            val ep2 = sampleEpisode("ep-2", 1, "Last")
+            val (vm, _, player) = createHarness(this, initialQueue = listOf(ep1, ep2))
+            advanceUntilIdle()
+
+            player.pause()
+            advanceUntilIdle()
+            assertFalse(player.playbackStateFlow.value.isPlaying)
+
+            // Mark ep-1 played while paused -> advances to ep-2 with isPlaying == false
+            vm.onMarkPlayedClicked()
+            vm.onConfirmMarkPlayed()
+            advanceUntilIdle()
+            assertEquals(listOf("ep-2"), vm.uiState.value.queue.map { it.uuid })
+            assertEquals("ep-2", player.playbackStateFlow.value.episodeUuid)
+            assertFalse(player.playbackStateFlow.value.isPlaying)
+
+            // Mark last episode ep-2 played -> queue becomes empty and active episode clears
+            vm.onMarkPlayedClicked()
+            vm.onConfirmMarkPlayed()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.queue.isEmpty())
+            assertNull(player.playbackStateFlow.value.episodeUuid)
+            assertFalse(player.playbackStateFlow.value.isPlaying)
+        }
+
+    @Test
+    fun `paused seekToTimestampAndReturnToPlayer auto-resumes playback and returns to NowPlaying`() =
+        runTest(testDispatcher) {
+            val ep1 = sampleEpisode("ep-1", 0)
+            val (vm, _, player) = createHarness(this, initialQueue = listOf(ep1))
+            advanceUntilIdle()
+
+            player.pause()
+            vm.openDescription()
+            advanceUntilIdle()
+            assertFalse(player.playbackStateFlow.value.isPlaying)
+            assertEquals(AppRoute.Description("ep-1"), vm.uiState.value.route)
+
+            vm.seekToTimestampAndReturnToPlayer(95_000L)
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+            assertEquals(95_000L, player.playbackStateFlow.value.positionMs)
+            assertTrue(player.playbackStateFlow.value.isPlaying)
+        }
+
+    @Test
+    fun `openChapters retries loadNotesAndChapters when previous load had transient failure`() =
+        runTest(testDispatcher) {
+            val ep1 = sampleEpisode("ep-1", 0)
+            val (vm, api, _) = createHarness(this, initialQueue = listOf(ep1))
+            var shouldFailNotes = true
+            api.onFetchPodcastShowNotes = {
+                if (shouldFailNotes) {
+                    null
+                } else {
+                    ShowNotesResponse(
+                        podcast = ShowNotesPodcastDto(
+                            episodes = listOf(
+                                ShowNotesEpisodeDto(
+                                    uuid = "ep-1",
+                                    showNotes = "<p>Recovered notes</p>",
+                                    chapters = listOf(PodcastIndexChapterDto(startTime = 0.0, title = "Recovered Ch1")),
+                                ),
+                            ),
+                        ),
+                    )
+                }
+            }
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.notesState.hasTransientFailure)
+            assertTrue(vm.uiState.value.notesState.chapters.isEmpty())
+
+            shouldFailNotes = false
+            vm.openChapters()
+            advanceUntilIdle()
+
+            assertEquals(AppRoute.Chapters("ep-1"), vm.uiState.value.route)
+            assertFalse(vm.uiState.value.notesState.hasTransientFailure)
+            assertEquals("Recovered Ch1", vm.uiState.value.notesState.chapters.single().title)
+            assertEquals("Recovered notes", vm.uiState.value.notesState.showNotes.plainText)
+        }
+
+    @Test
+    fun `signIn API failure sets login errorMessage and clearLoginError clears it`() =
+        runTest(testDispatcher) {
+            val (vm, api, _) = createHarness(this, loggedIn = false)
+            advanceUntilIdle()
+            assertEquals(AppRoute.Login, vm.uiState.value.route)
+
+            api.loginHandler = { _, _ -> throw IOException("Invalid email or password") }
+            vm.signIn("reader@example.com", "wrong-pass")
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.isLoggedIn)
+            assertFalse(vm.uiState.value.loginState.isSubmitting)
+            assertEquals("Invalid email or password", vm.uiState.value.loginState.errorMessage)
+            assertEquals(AppRoute.Login, vm.uiState.value.route)
+
+            vm.clearLoginError()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.loginState.errorMessage)
         }
 
     private fun allocateTestBitmap(): Bitmap {

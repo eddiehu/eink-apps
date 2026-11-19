@@ -383,6 +383,19 @@ internal fun sliceBlockRangeWithTimestamps(
     )
 }
 
+internal interface ShowNotesLineLayout {
+    val heightPx: Int
+    val lineCount: Int
+    fun getLineTop(lineIndex: Int): Float
+    fun getLineBottom(lineIndex: Int): Float
+    fun getLineStart(lineIndex: Int): Int
+    fun getLineEnd(lineIndex: Int, visibleEnd: Boolean): Int
+}
+
+internal fun interface ShowNotesBlockMeasurer {
+    fun measure(block: ShowNotesBlock): ShowNotesLineLayout
+}
+
 internal fun paginateShowNotesBlocks(
     blocks: List<ShowNotesBlock>,
     textMeasurer: TextMeasurer,
@@ -395,6 +408,41 @@ internal fun paginateShowNotesBlocks(
     stopAfterPages: Int = Int.MAX_VALUE,
 ): List<List<ShowNotesBlock>> {
     val constraints = Constraints(maxWidth = maxWidthPx)
+    val measurer = ShowNotesBlockMeasurer { block ->
+        val style = if (block.isHeading) headingStyle else bodyStyle
+        val result = textMeasurer.measure(
+            buildShowNotesAnnotatedString(block),
+            style = style,
+            constraints = constraints,
+        )
+        object : ShowNotesLineLayout {
+            override val heightPx: Int get() = result.size.height
+            override val lineCount: Int get() = result.lineCount
+            override fun getLineTop(lineIndex: Int): Float = result.getLineTop(lineIndex)
+            override fun getLineBottom(lineIndex: Int): Float = result.getLineBottom(lineIndex)
+            override fun getLineStart(lineIndex: Int): Int = result.getLineStart(lineIndex)
+            override fun getLineEnd(lineIndex: Int, visibleEnd: Boolean): Int =
+                result.getLineEnd(lineIndex, visibleEnd = visibleEnd)
+        }
+    }
+    return paginateShowNotesBlocksWithMeasurer(
+        blocks = blocks,
+        measurer = measurer,
+        maxHeightPx = maxHeightPx,
+        blockSpacingPx = blockSpacingPx,
+        firstPageHeaderHeightPx = firstPageHeaderHeightPx,
+        stopAfterPages = stopAfterPages,
+    )
+}
+
+internal fun paginateShowNotesBlocksWithMeasurer(
+    blocks: List<ShowNotesBlock>,
+    measurer: ShowNotesBlockMeasurer,
+    maxHeightPx: Int,
+    blockSpacingPx: Int,
+    firstPageHeaderHeightPx: Int = 0,
+    stopAfterPages: Int = Int.MAX_VALUE,
+): List<List<ShowNotesBlock>> {
     val maxPages = stopAfterPages.coerceAtLeast(1)
     val hasPageLimit = stopAfterPages < Int.MAX_VALUE
     val pages = mutableListOf<List<ShowNotesBlock>>()
@@ -408,19 +456,14 @@ internal fun paginateShowNotesBlocks(
 
         while (remainingBlock != null) {
             val activeBlock = remainingBlock
-            val style = if (activeBlock.isHeading) headingStyle else bodyStyle
-            val measured = textMeasurer.measure(
-                buildShowNotesAnnotatedString(activeBlock),
-                style = style,
-                constraints = constraints,
-            )
+            val measured = measurer.measure(activeBlock)
             val spacingBefore = if (currentPage.isNotEmpty() || hasHeaderOnCurrentPage) blockSpacingPx else 0
             val availableForBlock = maxHeightPx - usedHeight - spacingBefore
             val pageIsCompletelyEmpty = currentPage.isEmpty() && !hasHeaderOnCurrentPage
 
-            if (measured.size.height <= availableForBlock || (pageIsCompletelyEmpty && measured.lineCount <= 1)) {
+            if (measured.heightPx <= availableForBlock || (pageIsCompletelyEmpty && measured.lineCount <= 1)) {
                 currentPage.add(activeBlock)
-                usedHeight += spacingBefore + measured.size.height
+                usedHeight += spacingBefore + measured.heightPx
                 remainingBlock = null
             } else {
                 val baseTop = if (measured.lineCount > 0) measured.getLineTop(0) else 0f

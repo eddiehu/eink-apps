@@ -39,6 +39,7 @@ class PocketCastsApiClient(
     private val staticBaseUrl: String = PocketCastsConstants.DEFAULT_STATIC_BASE_URL,
     val json: Json = defaultJson(),
     internal val maxApiJsonBytes: Long = MAX_API_JSON_BYTES,
+    internal val maxArtworkBytes: Long = MAX_ARTWORK_BYTES,
 ) : PocketCastsApi, TokenRefresher {
 
     constructor(
@@ -49,6 +50,7 @@ class PocketCastsApiClient(
         staticBaseUrl: String = PocketCastsConstants.DEFAULT_STATIC_BASE_URL,
         json: Json = defaultJson(),
         maxApiJsonBytes: Long = MAX_API_JSON_BYTES,
+        maxArtworkBytes: Long = MAX_ARTWORK_BYTES,
     ) : this(
         authStore = authStore,
         baseHttpClientProvider = { baseHttpClient },
@@ -57,6 +59,7 @@ class PocketCastsApiClient(
         staticBaseUrl = staticBaseUrl,
         json = json,
         maxApiJsonBytes = maxApiJsonBytes,
+        maxArtworkBytes = maxArtworkBytes,
     )
 
     private val unauthenticatedClient: OkHttpClient by lazy {
@@ -304,7 +307,7 @@ class PocketCastsApiClient(
             if (!response.isSuccessful) {
                 throw IOException("Failed to fetch $url: HTTP ${response.code}")
             }
-            response.body?.readBoundedBytes(MAX_ARTWORK_BYTES) ?: ByteArray(0)
+            response.body?.readBoundedBytes(maxArtworkBytes) ?: ByteArray(0)
         }
     }
 

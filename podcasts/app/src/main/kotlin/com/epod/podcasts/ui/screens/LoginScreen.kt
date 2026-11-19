@@ -32,6 +32,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -89,6 +91,7 @@ fun LoginScreen(
                 email = it
                 onInputChanged()
             },
+            contentDescription = "Email",
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Email,
                 imeAction = ImeAction.Next,
@@ -113,6 +116,7 @@ fun LoginScreen(
                     password = it
                     onInputChanged()
                 },
+                contentDescription = "Password",
                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -128,6 +132,7 @@ fun LoginScreen(
                 onClick = { passwordVisible = !passwordVisible },
                 minHeight = 48.dp,
                 borderWidth = 2.dp,
+                contentDescription = if (passwordVisible) "Hide password" else "Show password",
                 modifier = Modifier.defaultMinSize(minWidth = 64.dp),
             )
         }
@@ -165,6 +170,7 @@ private fun EInkTextField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
@@ -210,6 +216,13 @@ private fun EInkTextField(
             onTextLayout = { textLayoutResult = it },
             modifier = Modifier
                 .fillMaxWidth()
+                .then(
+                    if (contentDescription != null) {
+                        Modifier.semantics { this.contentDescription = contentDescription }
+                    } else {
+                        Modifier
+                    },
+                )
                 .onFocusChanged { isFocused = it.isFocused }
                 .drawWithContent {
                     drawContent()

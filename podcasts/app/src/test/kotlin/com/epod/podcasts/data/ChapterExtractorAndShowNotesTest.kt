@@ -5,6 +5,9 @@ import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto
 import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import com.epod.podcasts.ui.screens.ShowNotesBlockMeasurer
+import com.epod.podcasts.ui.screens.ShowNotesLineLayout
+import com.epod.podcasts.ui.screens.paginateShowNotesBlocksWithMeasurer
 import com.epod.podcasts.ui.screens.sliceBlockRangeWithTimestamps
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -13,6 +16,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -587,6 +592,207 @@ class ChapterExtractorAndShowNotesTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `paginateShowNotesBlocksWithMeasurer handles header overflow, timestamp splits, orphan guard, oversized line, and stopAfterPages`() {
+        fun fakeMeasurer(
+            charsPerLine: Int,
+            lineHeightPx: Int,
+            counter: IntArray? = null,
+        ): ShowNotesBlockMeasurer = ShowNotesBlockMeasurer { block ->
+            counter?.let { it[0]++ }
+            val lines = mutableListOf<IntRange>()
+            val text = block.text
+            if (text.isEmpty()) {
+                lines.add(0..0)
+            } else {
+                var pos = 0
+                while (pos < text.length) {
+                    val end = minOf(pos + charsPerLine, text.length)
+                    lines.add(pos until end)
+                    pos = end
+                }
+            }
+            object : ShowNotesLineLayout {
+                override val heightPx: Int = lines.size * lineHeightPx
+                override val lineCount: Int = lines.size
+                override fun getLineTop(lineIndex: Int): Float = (lineIndex * lineHeightPx).toFloat()
+                override fun getLineBottom(lineIndex: Int): Float = ((lineIndex + 1) * lineHeightPx).toFloat()
+                override fun getLineStart(lineIndex: Int): Int = lines[lineIndex].first
+                override fun getLineEnd(lineIndex: Int, visibleEnd: Boolean): Int =
+                    if (text.isEmpty()) 0 else lines[lineIndex].last + 1
+            }
+        }
+
+        // 1. firstPageHeaderHeightPx leaving < 1 line on Page 0 -> emits emptyList() on Page 0 + body on Page 1
+        val blocks1 = listOf(ShowNotesBlock(text = "Short body"))
+        val headerOnlyPages = paginateShowNotesBlocksWithMeasurer(
+            blocks = blocks1,
+            measurer = fakeMeasurer(charsPerLine = 20, lineHeightPx = 20),
+            maxHeightPx = 100,
+            blockSpacingPx = 10,
+            firstPageHeaderHeightPx = 85, // 100 - 85 - 10 = 5px < 20px line height
+        )
+        assertEquals(2, headerOnlyPages.size)
+        assertTrue(headerOnlyPages[0].isEmpty())
+        assertEquals(listOf("Short body"), headerOnlyPages[1].map { it.text })
+
+        // 2. firstPageHeaderHeightPx splitting multi-line paragraph with TimestampSpans across Page 0 -> Page 1
+        // 4 lines of 10 chars each = 40 chars
+        val splitText = "012300:459" + "abcdefghij" + "klmno01:23" + "pqrstuvwxy"
+        val splitBlock = ShowNotesBlock(
+            text = splitText,
+            timestamps = listOf(
+                TimestampSpan(startIndex = 4, endIndex = 9, label = "00:45", positionMs = 45_000L),
+                TimestampSpan(startIndex = 25, endIndex = 30, label = "01:23", positionMs = 83_000L),
+            ),
+        )
+        val splitPages = paginateShowNotesBlocksWithMeasurer(
+            blocks = listOf(splitBlock),
+            measurer = fakeMeasurer(charsPerLine = 10, lineHeightPx = 20),
+            maxHeightPx = 100,
+            blockSpacingPx = 10,
+            firstPageHeaderHeightPx = 45, // availableForBlock = 100 - 45 - 10 = 45 -> 2 lines (40px) fit on Page 0
+        )
+        assertEquals(2, splitPages.size)
+        assertEquals("012300:459abcdefghij", splitPages[0].single().text)
+        assertEquals(4, splitPages[0].single().timestamps.single().startIndex)
+        assertEquals(9, splitPages[0].single().timestamps.single().endIndex)
+        assertEquals("klmno01:23pqrstuvwxy", splitPages[1].single().text)
+        assertEquals(5, splitPages[1].single().timestamps.single().startIndex)
+        assertEquals(10, splitPages[1].single().timestamps.single().endIndex)
+
+        // 3. minLinesToSplit = 2 orphan prevention when currentPage.isNotEmpty()
+        val orphanBlocks = listOf(
+            ShowNotesBlock(text = "1234567890"), // 1 line = 20px; Page 0 used = 20px + 10px spacing -> remaining 30px (fits 1 line only)
+            ShowNotesBlock(text = "aaaaaaaaaa" + "bbbbbbbbbb" + "cccccccccc"), // 3 lines = 60px
+        )
+        val orphanPages = paginateShowNotesBlocksWithMeasurer(
+            blocks = orphanBlocks,
+            measurer = fakeMeasurer(charsPerLine = 10, lineHeightPx = 20),
+            maxHeightPx = 60,
+            blockSpacingPx = 10,
+        )
+        assertEquals(2, orphanPages.size)
+        assertEquals(1, orphanPages[0].size) // whole 3-line block moved to Page 1 instead of leaving 1 orphan line
+        assertEquals("1234567890", orphanPages[0].single().text)
+        assertEquals("aaaaaaaaaabbbbbbbbbbcccccccccc", orphanPages[1].single().text)
+
+        // 4. Oversized single-line forward-progress fallback (1 line > maxHeightPx)
+        val oversizedPages = paginateShowNotesBlocksWithMeasurer(
+            blocks = listOf(ShowNotesBlock(text = "1234567890" + "abcdefghij")),
+            measurer = fakeMeasurer(charsPerLine = 10, lineHeightPx = 60), // 1 line = 60px > maxHeightPx = 50px
+            maxHeightPx = 50,
+            blockSpacingPx = 10,
+        )
+        assertEquals(2, oversizedPages.size)
+        assertEquals("1234567890", oversizedPages[0].single().text)
+        assertEquals("abcdefghij", oversizedPages[1].single().text)
+
+        // 5. stopAfterPages = 2 early exit stops measuring once Page 2 begins
+        val measureCount = IntArray(1)
+        val manyBlocks = (0 until 10).map { idx -> ShowNotesBlock(text = "Block $idx") }
+        val stoppedPages = paginateShowNotesBlocksWithMeasurer(
+            blocks = manyBlocks,
+            measurer = fakeMeasurer(charsPerLine = 20, lineHeightPx = 30, counter = measureCount),
+            maxHeightPx = 40, // 1 block per page
+            blockSpacingPx = 10,
+            stopAfterPages = 2,
+        )
+        assertEquals(2, stoppedPages.size)
+        assertTrue("Expected early stop to measure < 10 blocks, measured ${measureCount[0]}", measureCount[0] < 10)
+    }
+
+    @Test
+    fun `ChapterExtractor chapter boundary helpers cover pre-roll, gaps, outro, and offline Tier-2 fallback`() =
+        runTest {
+            val gappedChapters = listOf(
+                ChapterEntity(
+                    episodeUuid = "ep-1",
+                    chapterIndex = 0,
+                    startTimeMs = 10_000L,
+                    endTimeMs = 20_000L,
+                    title = "Ch 1",
+                    source = ChapterSource.PODCAST_INDEX_JSON,
+                ),
+                ChapterEntity(
+                    episodeUuid = "ep-1",
+                    chapterIndex = 1,
+                    startTimeMs = 30_000L,
+                    endTimeMs = 40_000L,
+                    title = "Ch 2",
+                    source = ChapterSource.PODCAST_INDEX_JSON,
+                ),
+            )
+            // Pre-roll (< first startTimeMs) -> -1
+            assertEquals(-1, ChapterExtractor.activeChapterIndexAt(gappedChapters, 5_000L))
+            // Inter-chapter gap (between 20s explicit end and 30s next start) -> -1
+            assertEquals(-1, ChapterExtractor.activeChapterIndexAt(gappedChapters, 25_000L))
+            // Outro past last chapter's explicit endTimeMs -> lastIndex (1)
+            assertEquals(1, ChapterExtractor.activeChapterIndexAt(gappedChapters, 50_000L))
+
+            // nextChapterStartMs 500ms lookahead tolerance
+            assertEquals(10_000L, ChapterExtractor.nextChapterStartMs(gappedChapters, 0L))
+            assertEquals(30_000L, ChapterExtractor.nextChapterStartMs(gappedChapters, 9_600L))
+            assertNull(ChapterExtractor.nextChapterStartMs(gappedChapters, 30_000L))
+
+            // previousChapterTargetMs boundaries
+            assertNull(ChapterExtractor.previousChapterTargetMs(emptyList(), 15_000L))
+            assertNull(ChapterExtractor.previousChapterTargetMs(gappedChapters, 2_000L))
+            assertEquals(0L, ChapterExtractor.previousChapterTargetMs(gappedChapters, 5_000L))
+            assertEquals(0L, ChapterExtractor.previousChapterTargetMs(gappedChapters, 11_000L))
+            assertEquals(10_000L, ChapterExtractor.previousChapterTargetMs(gappedChapters, 15_000L))
+            assertEquals(10_000L, ChapterExtractor.previousChapterTargetMs(gappedChapters, 31_000L))
+            assertEquals(30_000L, ChapterExtractor.previousChapterTargetMs(gappedChapters, 35_000L))
+
+            // Offline loadNotesAndChapters (fetchPodcastShowNotes -> null) falls back to Tier-2 with hasTransientFailure == true
+            val tempDir = Files.createTempDirectory("epod-offline-chap").toFile()
+            try {
+                val mp3File = File(tempDir, "ep-off.audio").apply {
+                    val utf16Wxxx = byteArrayOf(1) +
+                        "link".toByteArray(StandardCharsets.UTF_16) +
+                        byteArrayOf(0, 0) +
+                        "https://example.com/utf16-chap".toByteArray(StandardCharsets.ISO_8859_1)
+                    val apicSubframe = id3v23Frame("APIC", ByteArray(512) { 0x42 })
+                    val chapPayload = ByteArrayOutputStream().apply {
+                        val out = DataOutputStream(this)
+                        out.write("ch0\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+                        out.writeInt(0)
+                        out.writeInt(45_000)
+                        out.writeInt(-1)
+                        out.writeInt(-1)
+                        out.write(apicSubframe)
+                        out.write(id3v23Frame("TIT2", byteArrayOf(3) + "Offline Embedded".toByteArray(StandardCharsets.UTF_8)))
+                        out.write(id3v23Frame("WXXX", utf16Wxxx))
+                    }.toByteArray()
+                    writeBytes(buildId3v23Tag(listOf(id3v23Frame("CHAP", chapPayload))))
+                }
+
+                // Verify BinaryMediaChapterParser.parseFile skips APIC and decodes UTF-16 WXXX directly
+                val parsedFileChapters = BinaryMediaChapterParser.parseFile("ep-off", mp3File)
+                assertEquals(1, parsedFileChapters.size)
+                assertEquals("Offline Embedded", parsedFileChapters.single().title)
+                assertEquals("https://example.com/utf16-chap", parsedFileChapters.single().url)
+
+                val localStore = InMemoryPodcastLocalStore()
+                val offlineApi = FakePocketCastsApi().apply { showNotesResponse = null }
+                val extractor = ChapterExtractor(api = offlineApi, localStore = localStore)
+                val episode = QueuedEpisodeEntity(
+                    uuid = "ep-off",
+                    queuePosition = 0,
+                    podcastUuid = "pod-off",
+                    localAudioPath = mp3File.absolutePath,
+                    downloadStatus = DownloadStatus.DOWNLOADED,
+                )
+                val offlineResult = extractor.loadNotesAndChapters(episode)
+                assertTrue(offlineResult.hasTransientFailure)
+                assertEquals("Offline Embedded", offlineResult.chapters.single().title)
+                assertEquals(ChapterSource.EMBEDDED_ID3, offlineResult.chapters.single().source)
+                assertFalse(offlineResult.chapters.isEmpty())
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
 
     // =========================================================================
     // Test Binary Builders

@@ -16,13 +16,13 @@ A minimal, high-contrast E-Ink Android podcast player engineered for **Mudita Ko
 - **E-Ink & Mudita Kompakt Optimizations**:
   - **Strict 2-Token Palette**: Day (`#FFFFFF` / `#000000`) and Night Mode (`#000000` / `#FFFFFF`) via `EInkTheme`, with **zero animations, zero ripples, and zero overscroll glow**.
   - **Carta 1300 Monochrome Artwork (`RGB_565`)**: `MonochromeArtworkRepository` composites alpha over white, applies Rec. 601 luminance + a 16-gray-level S-curve (`960 × 960` max, `.v2.png` disk cache, `RGB_565` half-RAM decode), and keeps artwork non-inverted in Night Mode.
-  - **3-Tier Sheet Navigation (`Up Next` ↕ `Now Playing` ↕ `Details`)**:
+  - **2-Axis Sheet Navigation (`Up Next` ↕ (`Chapters` ↔ `Now Playing` ↔ `Description`))**:
     - `Up Next` (`QueueScreen`): excludes index `0` active episode from the list, supports pull-down-to-refresh (`Refreshing…` E-Ink toast), swipe-up or bottom `∧ Now:` bar to expand `Now Playing`, horizontal page flips, and top-bar `[x / y]` pill to jump back to page 1.
-    - `Now Playing` (`NowPlayingScreen`): flexible `weight(1f)` sharp square cover art, tap/drag seek bar, rounded `8.dp` `-15s` / `Play-Pause` / `+30s` transport, `∨ Now Playing` top bar with 3-state in-place speed selector strip and `Mark Played? [Yes] [No]` menus (`NowPlayingTopBar`), and swipe-up / `∧ Details` link between seek timestamps.
-    - `Details` (`NotesChaptersScreen`): `∨ Details` top bar with `Description | Chapters (N)` segmented toggle, horizontal swipes across pages and between tabs, and vertical swipe-down back to `Now Playing`.
+    - `Now Playing` (`NowPlayingScreen`): full-bleed edge-to-edge square cover art (`480×480 px` on `480×800`), inline `< chapter title >` skip chevrons when chapters exist, tap/drag seek bar, rounded `8.dp` `-15s` / `Play-Pause` / `+30s` transport, `∨ Now Playing` top bar with 3-state in-place speed selector strip and `Mark Played? [Yes] [No]` menus, and horizontal swipes to `Chapters` (right) or `Description` (left).
+    - `Chapters` (`ChaptersScreen`) & `Description` (`DescriptionScreen`): `∨ Chapters` / `∨ Description` top bars (`EInkCollapseTopBar`), horizontal swipes back to `Now Playing` (and paged show notes inside `Description`), and vertical swipe-down or header tap straight back to `Up Next`.
   - **5-Second Awake-Only Progress Ticker**: Polls player position every 5s only while playing, resumed, and `PowerManager.isInteractive == true` (`0 Hz` when screen is off).
   - **Dynamic Height-Packed Paged Lists**: Queue, Show Notes, and Chapters measure exact line wraps via `TextMeasurer` to pack 1-line and 2-line items tightly without scroll blur or bottom clipping.
-  - **Dev Settings & Performance Diagnostics**: Includes an in-app `Small Screen Preview (480×800)` container (`KompaktPreview.kt`), `Storage` stats, and an on-device `Performance` readout (`Settings → Dev Settings`), alongside ART Baseline Profile (`assets/dexopt/baseline.prof` + `profileinstaller`), `<profileable android:shell="true" />`, non-blocking `Dispatchers.IO` container warmup, and `reportFullyDrawn()` TTFD reporting.
+  - **Dev Settings & Performance Diagnostics**: Includes an in-app `Small Screen Preview (480×800)` container (`KompaktPreview.kt`), `Storage` stats, and an on-device `Performance` readout (`Settings → Dev Settings` / `DevSettings`), alongside ART Baseline Profile (`assets/dexopt/baseline.prof` + `profileinstaller`), `<profileable android:shell="true" />`, non-blocking `Dispatchers.IO` container warmup, and `reportFullyDrawn()` TTFD reporting.
 
 ## Module Layout
 
@@ -32,7 +32,7 @@ podcasts/
 │   ├── api/        # PocketCastsApiClient, AuthStore, AuthInterceptorAndAuthenticator, PocketCastsModels
 │   ├── data/       # Room DB, SyncCoordinator, EpisodeDownloadManager, ChapterExtractor, BinaryMediaChapterParser, ShowNotesParser, MonochromeArtworkRepository, AppPreferences, NetworkMonitor, SafeKey
 │   ├── playback/   # PlaybackService (Media3), AudioPlayerController, BatteryOptimizationHelper
-│   └── ui/         # PodcastsViewModel, theme/EInkTheme, components/ (EInkPrimitives, EInkIcons, EInkFormatters, KompaktPreview), screens/ (NowPlaying, Queue, NotesChapters, Settings, Login)
+│   └── ui/         # PodcastsViewModel, theme/EInkTheme, components/ (EInkPrimitives, EInkIcons, EInkFormatters, KompaktPreview), screens/ (NowPlayingScreen, QueueScreen, ChaptersScreen, DescriptionScreen, SettingsScreen, DevSettings, LoginScreen)
 └── scripts/
     ├── adb-common.sh      # Shared adb discovery and strict target connection/selection
     ├── adb-deploy.sh      # Build signed APK, install via adb, and launch MainActivity

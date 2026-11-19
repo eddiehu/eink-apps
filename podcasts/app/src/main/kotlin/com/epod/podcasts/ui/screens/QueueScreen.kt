@@ -96,6 +96,7 @@ fun QueueScreen(
                     text = "Up Next (${upNextEpisodes.size})",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp),
                 )
             },

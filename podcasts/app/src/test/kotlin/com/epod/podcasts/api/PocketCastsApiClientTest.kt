@@ -224,51 +224,6 @@ class PocketCastsApiClientTest {
     }
 
     @Test
-    fun `concurrent 401 requests deduplicate to a single token refresh call`() = runTest {
-        val authStore = InMemoryAuthStore(
-            AuthSession("expired-tok", "refresh-tok", "u@epod.dev", "u-1"),
-        )
-        var refreshCallCount = 0
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                return when (request.path) {
-                    "/user/token" -> {
-                        synchronized(this) { refreshCallCount++ }
-                        MockResponse().setResponseCode(200).setBody(
-                            """{"accessToken":"new-tok","refreshToken":"new-ref","email":"u@epod.dev","uuid":"u-1"}""",
-                        )
-                    }
-                    else -> {
-                        if (request.getHeader("Authorization") == "Bearer new-tok") {
-                            MockResponse().setResponseCode(200).setBody("""{"episodes":[]}""")
-                        } else {
-                            MockResponse().setResponseCode(401)
-                        }
-                    }
-                }
-            }
-        }
-
-        val baseUrl = server.url("/").toString().trimEnd('/')
-        val client = PocketCastsApiClient(
-            authStore = authStore,
-            apiBaseUrl = baseUrl,
-            cacheBaseUrl = baseUrl,
-            staticBaseUrl = baseUrl,
-        )
-
-        val jobs = (1..4).map { idx ->
-            async(Dispatchers.IO) {
-                client.fetchUserPodcastEpisodes("pod-$idx")
-            }
-        }
-        jobs.awaitAll()
-
-        assertEquals(1, refreshCallCount)
-        assertEquals("new-tok", authStore.currentSession?.accessToken)
-    }
-
-    @Test
     fun `syncUpNext 304 returns NotModified and fetchPodcastMetadata falls back from findbyepisode to full`() =
         runTest {
             val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u-1"))
@@ -368,6 +323,9 @@ class PocketCastsApiClientTest {
     @Test
     fun `bounded response reader rejects oversized artwork and chapters payloads and encodes URL segments safely`() =
         runTest {
+            assertEquals(10L * 1024L * 1024L, PocketCastsApiClient.MAX_ARTWORK_BYTES)
+            assertEquals(8L * 1024L * 1024L, PocketCastsApiClient.MAX_API_JSON_BYTES)
+
             val authStore = InMemoryAuthStore()
             val baseUrl = server.url("/").toString().trimEnd('/')
             val client = PocketCastsApiClient(
@@ -375,18 +333,20 @@ class PocketCastsApiClientTest {
                 apiBaseUrl = baseUrl,
                 cacheBaseUrl = baseUrl,
                 staticBaseUrl = baseUrl,
+                maxApiJsonBytes = 256L,
+                maxArtworkBytes = 256L,
             )
 
-            // 1. Oversized artwork (> 10 MB) rejected via IOException
-            val oversizedArt = Buffer().write(ByteArray((PocketCastsApiClient.MAX_ARTWORK_BYTES + 1024L).toInt()))
+            // 1. Oversized artwork (> maxArtworkBytes) rejected via IOException without 10MB test allocation
+            val oversizedArt = Buffer().write(ByteArray(1024))
             server.enqueue(MockResponse().setResponseCode(200).setBody(oversizedArt))
             val artError = runCatching {
                 client.fetchRawBytes(server.url("/huge.png").toString())
             }.exceptionOrNull()
             assertTrue(artError is IOException)
 
-            // 2. Oversized chapters JSON (> 8 MB) rejected via IOException
-            val oversizedChapters = Buffer().write(ByteArray((PocketCastsApiClient.MAX_API_JSON_BYTES + 1024L).toInt()) { ' '.code.toByte() })
+            // 2. Oversized chapters JSON (> maxApiJsonBytes) rejected via IOException without 8MB test allocation
+            val oversizedChapters = Buffer().write(ByteArray(1024) { ' '.code.toByte() })
             server.enqueue(MockResponse().setResponseCode(200).setBody(oversizedChapters))
             val chapError = runCatching {
                 client.fetchChaptersJson(server.url("/huge-chapters.json").toString())

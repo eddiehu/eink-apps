@@ -90,7 +90,7 @@ class ChapterExtractor(
                         } else if (mappedInlineChapters.isEmpty()) {
                             // Transient failure fetching chapters_url with no inline fallback:
                             // return parsed show notes in memory without caching episode_show_notes
-                            // so reopening Details retries chapters_url.
+                            // so reopening Chapters retries chapters_url.
                             shouldCacheTargetNotes = false
                         }
                     }

@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -495,6 +496,9 @@ fun EInkTopBar(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             content = leftContent,
         )
@@ -617,8 +621,9 @@ fun EInkSegmentedToggle(
                     text = label,
                     style = textStyle.copy(
                         color = if (isSelected) colors.background else colors.ink,
+                        textAlign = TextAlign.Center,
                     ),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
