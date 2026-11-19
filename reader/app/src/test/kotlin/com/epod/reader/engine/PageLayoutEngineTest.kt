@@ -908,6 +908,114 @@ class PageLayoutEngineTest {
         assertFalse(sliceUncached.heightPx == sliceBackfilled.heightPx)
     }
 
+    @Test
+    fun paginate_embedBlocksNeverSplitMoveWholeRebalanceFooterAndInvalidateStampOnThumbnail() {
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.SMALL,
+            justified = false,
+        )
+        val ytId = "dQw4w9WgXcQ"
+        val ytUncached = EmbedClassifier.classify(
+            rawSrc = "https://www.youtube.com/embed/$ytId",
+            titleAttr = "Designing High-Contrast Monochrome Interfaces on Carta 1300 Displays",
+            tag = "iframe",
+        )!!
+        val ytCached = ytUncached.copy(
+            thumbnailLocalPath = "/cache/yt_thumb.v2.png",
+            thumbnailWidth = 480,
+            thumbnailHeight = 360,
+        )
+        val tweetEmbed = EmbedClassifier.classify(
+            rawSrc = "https://x.com/jack/status/20",
+            titleAttr = "Short note",
+            tag = "iframe",
+        )!!
+
+        // 1. Overflow moves whole EmbedBlock to next page without splitting; card height <= 88% budget
+        val filler = DocBlock.Paragraph(
+            RichText.plain((1..8).joinToString(" ") { "ParagraphToken$it" }),
+        )
+        val overflowDoc = ParsedDocument.create(
+            docId = "embed_overflow",
+            title = "Embed Overflow",
+            author = null,
+            blocks = listOf(filler, ytCached, tweetEmbed),
+        )
+        val paginated = engine.paginate(
+            doc = overflowDoc,
+            viewportWidthPx = 320,
+            viewportHeightPx = 420,
+            formatting = fmt,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            finalPageFooterReservePx = 0,
+        )
+        val embedSlices = paginated.pages.flatMap { it.items }.filterIsInstance<PageSlice.EmbedSlice>()
+        assertEquals("Each EmbedBlock must produce exactly 1 unsplittable EmbedSlice", 2, embedSlices.size)
+        val ytSlice = embedSlices[0]
+        val tweetSlice = embedSlices[1]
+
+        val hPadPx = (fmt.marginPreset.horizontalDp * 1.5f).roundToInt().coerceIn(8, 320 / 4)
+        val vPadPx = (fmt.marginPreset.verticalDp * 1.5f).roundToInt().coerceIn(6, 420 / 6)
+        val contentWidthPx = 320 - 2 * hPadPx
+        val fullBudgetPx = 420 - 2 * vPadPx
+        val maxCardHeight = (fullBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
+        assertTrue(ytSlice.heightPx <= maxCardHeight)
+        assertEquals(minOf(contentWidthPx * 9 / 16, (fullBudgetPx * 0.45f).toInt()), ytSlice.thumbnailHeightPx)
+        assertEquals(0, tweetSlice.thumbnailHeightPx)
+        assertTrue("YouTube card must overflow whole onto page 1 at contentTopPx", paginated.pages[0].items.none { it is PageSlice.EmbedSlice })
+        assertEquals(vPadPx, (paginated.pages[1].items.first() as PageSlice.EmbedSlice).yPx)
+
+        // 2. rebalanceFinalPageForFooter with trailing EmbedBlock preserves monotonic char offsets and footer budget
+        val trailingDoc = ParsedDocument.create(
+            docId = "embed_footer_rebalance",
+            title = "Trailing Embed",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("First paragraph occupying upper portion of final page.")),
+                DocBlock.Paragraph(RichText.plain("Second paragraph pushing trailing embed into footer reserve zone.")),
+                tweetEmbed,
+            ),
+        )
+        val footerReserve = 120
+        val rebalanced = engine.paginate(
+            doc = trailingDoc,
+            viewportWidthPx = 320,
+            viewportHeightPx = 360,
+            formatting = fmt,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = footerReserve,
+        )
+        assertTrue(rebalanced.pageCount >= 2)
+        val maxFinalBottom = 360 - fmt.marginPreset.verticalDp.coerceIn(6, 360 / 6) - footerReserve
+        assertTrue(rebalanced.pages.last().contentBottomPx <= maxFinalBottom)
+        for (i in 1 until rebalanced.pages.size) {
+            assertEquals(rebalanced.pages[i - 1].endCharOffset, rebalanced.pages[i].startCharOffset)
+            assertTrue(rebalanced.pages[i].endCharOffset >= rebalanced.pages[i].startCharOffset)
+        }
+        assertEquals(trailingDoc.totalChars, rebalanced.pages.last().endCharOffset)
+
+        // 3. computeContentStamp invalidates cached layout when thumbnailLocalPath populates
+        val docBeforeThumb = ParsedDocument.create("yt_stamp", "YT", null, listOf(ytUncached))
+        val docAfterThumb = ParsedDocument.create("yt_stamp", "YT", null, listOf(ytCached))
+        assertFalse(
+            PageLayoutEngine.computeContentStamp(docBeforeThumb) ==
+                PageLayoutEngine.computeContentStamp(docAfterThumb),
+        )
+        val layoutBefore = engine.paginate(docBeforeThumb, 480, 800, fmt, density = 1.5f, scaledDensity = 1.5f)
+        val layoutAfter = engine.paginate(docAfterThumb, 480, 800, fmt, density = 1.5f, scaledDensity = 1.5f)
+        assertFalse(layoutBefore === layoutAfter)
+        val beforeEmbed = layoutBefore.pages[0].items.filterIsInstance<PageSlice.EmbedSlice>().single()
+        val afterEmbed = layoutAfter.pages[0].items.filterIsInstance<PageSlice.EmbedSlice>().single()
+        assertEquals(null, beforeEmbed.thumbnailLocalPath)
+        assertEquals("/cache/yt_thumb.v2.png", afterEmbed.thumbnailLocalPath)
+        assertEquals("Pre-reserved 16:9 YouTube height must stay stable on backfill", beforeEmbed.heightPx, afterEmbed.heightPx)
+    }
+
     private fun assertNullOrEquals(expected: String?, actual: String?) {
         assertEquals(expected, actual)
     }

@@ -83,6 +83,58 @@ sealed interface PageSlice {
         val alt: String?,
         val isAnimated: Boolean = false,
     ) : PageSlice
+
+    /**
+     * Unsplittable embed card. Vertical stack inside [heightPx]: optional thumbnail band
+     * ([thumbnailHeightPx], 0 when absent) on top, then a text area with [paddingPx] insets holding a
+     * provider line, up to [titleMaxLines] title lines and a display-URL line (see [EmbedCardMetrics]).
+     */
+    data class EmbedSlice(
+        override val blockIndex: Int,
+        override val xPx: Int,
+        override val yPx: Int,
+        override val widthPx: Int,
+        override val heightPx: Int,
+        val kind: EmbedKind,
+        val url: String,
+        val title: String?,
+        val providerLabel: String,
+        val displayUrl: String,
+        val thumbnailLocalPath: String?,
+        val thumbnailHeightPx: Int,
+        val titleMaxLines: Int = 0,
+        val paddingPx: Int = 0,
+    ) : PageSlice
+}
+
+/** Deterministic embed-card text metrics shared by layout (Run 1) and drawing (Run 2). */
+data class EmbedCardMetrics(
+    val paddingPx: Int,
+    val smallTextSizePx: Float,
+    val smallLinePx: Int,
+    val titleTextSizePx: Float,
+    val titleLinePx: Int,
+) {
+    fun textAreaHeightPx(titleLines: Int): Int =
+        paddingPx * 2 + smallLinePx + titleLines.coerceAtLeast(0) * titleLinePx + smallLinePx
+
+    companion object {
+        const val SMALL_TEXT_EM = 0.8f
+        const val SMALL_LINE_MULT = 1.25f
+        const val TITLE_LINE_EM = 1.25f
+        const val PADDING_DP = 10f
+
+        fun from(bodyTextSizePx: Float, density: Float): EmbedCardMetrics {
+            val small = bodyTextSizePx * SMALL_TEXT_EM
+            return EmbedCardMetrics(
+                paddingPx = (PADDING_DP * density).roundToInt().coerceAtLeast(6),
+                smallTextSizePx = small,
+                smallLinePx = ceil(small * SMALL_LINE_MULT).toInt().coerceAtLeast(10),
+                titleTextSizePx = bodyTextSizePx,
+                titleLinePx = ceil(bodyTextSizePx * TITLE_LINE_EM).toInt().coerceAtLeast(12),
+            )
+        }
+    }
 }
 
 data class RenderedPage(
@@ -448,6 +500,59 @@ class PageLayoutEngine(
                         charStart = blockGlobalStart,
                         charEnd = blockGlobalEnd,
                         nextCursorY = y + drawH + (if (followedByCaption) imageCaptionGapPx else paragraphGapPx),
+                    )
+                }
+
+                is DocBlock.EmbedBlock -> {
+                    val metrics = EmbedCardMetrics.from(bodyTextSizePx, density)
+                    val maxCardHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
+                    val hasThumb = block.thumbnailLocalPath != null ||
+                        (block.kind == EmbedKind.YOUTUBE && block.thumbnailSrc != null)
+                    var thumbH = if (hasThumb) {
+                        minOf(contentWidthPx * 9 / 16, (fullPageBudgetPx * 0.45f).toInt()).coerceAtLeast(0)
+                    } else {
+                        0
+                    }
+                    var titleLines = estimateEmbedTitleLines(
+                        title = block.title,
+                        innerWidthPx = contentWidthPx - 2 * metrics.paddingPx,
+                        titleTextSizePx = metrics.titleTextSizePx,
+                    )
+                    while (titleLines > 0 && metrics.textAreaHeightPx(titleLines) > maxCardHeight) {
+                        titleLines--
+                    }
+                    val textAreaH = metrics.textAreaHeightPx(titleLines).coerceAtMost(maxCardHeight)
+                    if (thumbH + textAreaH > maxCardHeight) {
+                        thumbH = (maxCardHeight - textAreaH).coerceAtLeast(0)
+                    }
+                    val cardH = (thumbH + textAreaH).coerceAtLeast(1)
+                    val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
+                    if (currentPage.items.isNotEmpty() &&
+                        currentPage.cursorY + topGap + cardH > contentBottomLimitPx
+                    ) {
+                        commitCurrentPageAndReset()
+                    }
+                    val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
+                    currentPage.addSlice(
+                        slice = PageSlice.EmbedSlice(
+                            blockIndex = blockIndex,
+                            xPx = contentLeftPx,
+                            yPx = y,
+                            widthPx = contentWidthPx,
+                            heightPx = cardH,
+                            kind = block.kind,
+                            url = block.url,
+                            title = block.title,
+                            providerLabel = block.providerLabel,
+                            displayUrl = block.displayUrl,
+                            thumbnailLocalPath = if (thumbH > 0) block.thumbnailLocalPath else null,
+                            thumbnailHeightPx = thumbH,
+                            titleMaxLines = titleLines,
+                            paddingPx = metrics.paddingPx,
+                        ),
+                        charStart = blockGlobalStart,
+                        charEnd = blockGlobalEnd,
+                        nextCursorY = y + cardH + paragraphGapPx,
                     )
                 }
 
@@ -829,12 +934,21 @@ class PageLayoutEngine(
         is DocBlock.ListItem -> block.text.plainText
         is DocBlock.CodeBlock -> block.code
         DocBlock.HorizontalRule, DocBlock.PageBreak, is DocBlock.ImageBlock -> ""
+        is DocBlock.EmbedBlock -> block.title.orEmpty()
+    }
+
+    private fun estimateEmbedTitleLines(title: String?, innerWidthPx: Int, titleTextSizePx: Float): Int {
+        if (title.isNullOrBlank()) return 0
+        val avgCharPx = (titleTextSizePx * 0.5f).coerceAtLeast(1f)
+        val charsPerLine = (innerWidthPx.coerceAtLeast(1) / avgCharPx).toInt().coerceAtLeast(1)
+        return if (title.length <= charsPerLine) 1 else 2
     }
 
     private fun shiftSliceY(slice: PageSlice, deltaY: Int): PageSlice = when (slice) {
         is PageSlice.TextSlice -> slice.copy(yPx = slice.yPx + deltaY)
         is PageSlice.RuleSlice -> slice.copy(yPx = slice.yPx + deltaY)
         is PageSlice.ImageSlice -> slice.copy(yPx = slice.yPx + deltaY)
+        is PageSlice.EmbedSlice -> slice.copy(yPx = slice.yPx + deltaY)
     }
 
     private fun computeImageDimensions(
@@ -1050,6 +1164,11 @@ class PageLayoutEngine(
                     h = 31 * h + block.intrinsicWidth
                     h = 31 * h + block.intrinsicHeight
                     h = 31 * h + if (block.isAnimated) 1 else 0
+                } else if (block is DocBlock.EmbedBlock) {
+                    h = 31 * h + block.kind.ordinal
+                    h = 31 * h + block.url.hashCode()
+                    h = 31 * h + (block.thumbnailLocalPath?.hashCode() ?: 0)
+                    h = 31 * h + (block.title?.hashCode() ?: 0)
                 }
             }
             return h

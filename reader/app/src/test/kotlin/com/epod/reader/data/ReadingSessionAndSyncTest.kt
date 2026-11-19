@@ -16,7 +16,9 @@ import com.epod.reader.testutil.ReaderTestFixtures
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -1252,9 +1254,9 @@ class ReadingSessionAndSyncTest {
             assertEquals(600, hugeImgBlock.intrinsicWidth)
             assertEquals(338, hugeImgBlock.intrinsicHeight)
 
-            // 2. Self-healing loadParsedDocument: legacy cached HTML missing .v2.png degrades offline & backfills online
+            // 2. Non-blocking loadParsedDocument + explicit backfillMissingInlineImages with 24h .fail marker
             val legacyHtmlFile = downloadManager.articleHtmlFile("art_legacy_gif")
-            com.epod.reader.engine.SafeKey.writeTextAtomically(
+            com.epod.eink.storage.SafeKey.writeTextAtomically(
                 legacyHtmlFile,
                 """<p>Cached earlier</p><img src="$backfillGifUrl" alt="Missing"/>""",
             )
@@ -1268,17 +1270,22 @@ class ReadingSessionAndSyncTest {
             )
             docDao.upsert(legacyDoc)
 
-            // Offline (asset missing -> 404): still loads parsed document cleanly with localPath == null & isAnimated == true
+            // Offline (asset missing -> 404): loadParsedDocument returns immediately without touching network
             val parsedOffline = downloadManager.loadParsedDocument(legacyDoc)
             val offlineImg = parsedOffline.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
             assertNull(offlineImg.localPath)
             assertTrue(offlineImg.isAnimated)
+            assertFalse(downloadManager.backfillMissingInlineImages(legacyDoc))
+            assertTrue(downloadManager.articleInlineFailMarkerFile("art_legacy_gif", backfillGifUrl).exists())
 
-            // Online (asset available): opening again self-heals .v2.png + .anim marker and populates localPath & dims!
+            // Advance past 24h .fail TTL while online: backfillMissingInlineImages heals .v2.png + .anim marker!
+            clockMs += ContentDownloadManager.FAILURE_MARKER_TTL_MS + 1_000L
             api.binaryAssets[backfillGifUrl] = backfillGifBytes
+            assertTrue(downloadManager.backfillMissingInlineImages(legacyDoc))
+            assertFalse(downloadManager.articleInlineFailMarkerFile("art_legacy_gif", backfillGifUrl).exists())
             val parsedHealed = downloadManager.loadParsedDocument(legacyDoc)
             val healedImg = parsedHealed.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
-            assertNotNull("Missing inline GIF must backfill on open", healedImg.localPath)
+            assertNotNull("Missing inline GIF must resolve after backfill", healedImg.localPath)
             assertTrue(healedImg.isAnimated)
             assertEquals(480, healedImg.intrinsicWidth)
             assertEquals(270, healedImg.intrinsicHeight)
@@ -1321,6 +1328,245 @@ class ReadingSessionAndSyncTest {
             downloadManager.clearUnpinnedCache(pinnedDocIds = setOf("art_huge_gif", "art_legacy_gif"))
             assertFalse(file1.exists())
             assertFalse(file3.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun contentDownloadManager_prefetchesEmbedThumbnailsNonBlockingBackfillFailureMarkersAndCoalescedAnimatedDownloads() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("embed_backfill_fail_test").toFile()
+        try {
+            var clockMs = 1_790_000_000_000L
+            var allowAutoBackfill = true
+            val ytId = "dQw4w9WgXcQ"
+            val ytThumbUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
+            val ytThumbBytes = ReaderTestFixtures.makeValidPngHeader(480, 360)
+
+            val slowInlineUrl = "https://cdn.example.com/slow_inline.png"
+            val failingInlineUrl = "https://cdn.example.com/flaky_inline.png"
+            val oversizedAnimUrl = "https://cdn.example.com/oversized_frame0.gif"
+            val coalescedAnimUrl = "https://cdn.example.com/shared_loop.gif"
+
+            val streamAttempts = HashMap<String, Int>()
+            val downloadAttempts = HashMap<String, Int>()
+            var blockInlineStreamGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+            var blockAnimDownloadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+            val baseApi = FakeReaderApi(
+                binaryAssets = mutableMapOf(
+                    ytThumbUrl to ytThumbBytes,
+                    slowInlineUrl to ReaderTestFixtures.makeValidPngHeader(640, 320),
+                    coalescedAnimUrl to ReaderTestFixtures.makeValidGif89a(200, 150, frameCount = 2),
+                ),
+            )
+            val trackedApi = object : com.epod.reader.api.ReaderApi by baseApi {
+                override suspend fun <T> streamRemoteAsset(
+                    url: String,
+                    includeAuth: Boolean,
+                    acceptHeader: String?,
+                    block: (java.io.InputStream) -> T,
+                ): T {
+                    streamAttempts[url] = (streamAttempts[url] ?: 0) + 1
+                    if (url == slowInlineUrl) {
+                        blockInlineStreamGate?.await()
+                    }
+                    return baseApi.streamRemoteAsset(url, includeAuth, acceptHeader, block)
+                }
+
+                override suspend fun downloadToFile(
+                    url: String,
+                    destFile: File,
+                    resumePartFile: File,
+                    maxBytes: Long,
+                    includeAuth: Boolean,
+                    acceptHeader: String?,
+                ): File {
+                    downloadAttempts[url] = (downloadAttempts[url] ?: 0) + 1
+                    if (url == coalescedAnimUrl) {
+                        blockAnimDownloadGate?.await()
+                    }
+                    if (url == oversizedAnimUrl) {
+                        // Stream >16 MB Frame 0 directly to destFile without 16 MB heap allocation
+                        destFile.parentFile?.mkdirs()
+                        java.io.BufferedOutputStream(destFile.outputStream(), 65_536).use { out ->
+                            out.write("GIF89a".toByteArray(java.nio.charset.StandardCharsets.US_ASCII))
+                            out.write(byteArrayOf(16, 0, 16, 0, 0x00, 0, 0))
+                            out.write(byteArrayOf(0x2C, 0, 0, 0, 0, 16, 0, 16, 0, 0x00, 0x02))
+                            val sub = ByteArray(255) { 0x33 }
+                            // 66,000 * 256 = ~16.89 MB > DEFAULT_MAX_GIF_FRAME_BYTES (16 MB)
+                            repeat(66_000) {
+                                out.write(255)
+                                out.write(sub)
+                            }
+                            out.write(0x00)
+                            out.write(byteArrayOf(0x2C, 0, 0, 0, 0, 16, 0, 16, 0, 0x00, 0x02, 0x02, 0x4C, 0x01, 0x00, 0x3B))
+                        }
+                        return destFile
+                    }
+                    return baseApi.downloadToFile(url, destFile, resumePartFile, maxBytes, includeAuth, acceptHeader)
+                }
+            }
+
+            val docDao = InMemoryReaderDocumentDao()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(tempDir, "covers"),
+                readerApi = trackedApi,
+                ioDispatcher = ioDispatcher,
+            )
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = trackedApi,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                canAutoBackfill = { allowAutoBackfill },
+                nowMs = { clockMs },
+            )
+
+            // 1. YouTube EmbedBlock.thumbnailSrc prefetched with includeAuth == false & resolved into thumbnailLocalPath
+            val ytDoc = ReaderDocumentEntity(
+                id = "art_yt_embed",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "YouTube Embed Article",
+            )
+            docDao.upsert(ytDoc)
+            val downloadedYt = downloadManager.downloadArticle(
+                doc = ytDoc,
+                preloadedHtml = """<p>Watch this:</p><iframe src="https://www.youtube.com/embed/$ytId" title="Demo Talk"></iframe>""",
+            )!!
+            assertEquals(false, baseApi.lastFetchIncludeAuthByUrl[ytThumbUrl])
+            val parsedYt = downloadManager.loadParsedDocument(downloadedYt)
+            val ytBlock = parsedYt.blocks.filterIsInstance<DocBlock.EmbedBlock>().single()
+            assertNotNull(ytBlock.thumbnailLocalPath)
+            assertTrue(File(ytBlock.thumbnailLocalPath!!).exists())
+            assertEquals(480, ytBlock.thumbnailWidth)
+            assertEquals(360, ytBlock.thumbnailHeight)
+
+            // 2. loadParsedDocument returns immediately without awaiting remote stream; Wi-Fi-only metered skips backfill
+            val slowHtmlFile = downloadManager.articleHtmlFile("art_slow_backfill")
+            com.epod.eink.storage.SafeKey.writeTextAtomically(
+                slowHtmlFile,
+                """<p>Instant body</p><img src="$slowInlineUrl" alt="Slow"/>""",
+            )
+            val slowDoc = ReaderDocumentEntity(
+                id = "art_slow_backfill",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Slow Inline",
+                isDownloaded = true,
+                localContentPath = slowHtmlFile.absolutePath,
+            )
+            docDao.upsert(slowDoc)
+
+            val hungGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            blockInlineStreamGate = hungGate
+            val instantParsed = downloadManager.loadParsedDocument(slowDoc)
+            assertEquals("loadParsedDocument must not touch network", null, streamAttempts[slowInlineUrl])
+            assertNull(instantParsed.blocks.filterIsInstance<DocBlock.ImageBlock>().single().localPath)
+
+            // Metered + Wi-Fi-only (canAutoBackfill == false) skips backfill completely
+            allowAutoBackfill = false
+            assertFalse(downloadManager.backfillMissingInlineImages(slowDoc))
+            assertEquals(null, streamAttempts[slowInlineUrl])
+
+            // Unmetered Wi-Fi (canAutoBackfill == true): cancelling mid-stream rethrows CancellationException without writing .fail!
+            allowAutoBackfill = true
+            val cancelJob = kotlinx.coroutines.CoroutineScope(ioDispatcher).launch {
+                downloadManager.backfillMissingInlineImages(slowDoc)
+            }
+            testScheduler.runCurrent()
+            assertEquals(1, streamAttempts[slowInlineUrl])
+            cancelJob.cancel()
+            testScheduler.runCurrent()
+            assertFalse(
+                "Cancelled backfill must not poison URL with .fail marker",
+                downloadManager.articleInlineFailMarkerFile("art_slow_backfill", slowInlineUrl).exists(),
+            )
+
+            // Unblocked backfill caches image and returns true
+            blockInlineStreamGate = null
+            assertTrue(downloadManager.backfillMissingInlineImages(slowDoc))
+            assertNotNull(
+                downloadManager.loadParsedDocument(slowDoc)
+                    .blocks.filterIsInstance<DocBlock.ImageBlock>().single().localPath,
+            )
+
+            // 3. Failing inline image writes .fail, skips within 24h, and refetches after 24h expiry
+            val flakyHtmlFile = downloadManager.articleHtmlFile("art_flaky")
+            com.epod.eink.storage.SafeKey.writeTextAtomically(
+                flakyHtmlFile,
+                """<p>Flaky</p><img src="$failingInlineUrl"/>""",
+            )
+            val flakyDoc = ReaderDocumentEntity(
+                id = "art_flaky",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Flaky",
+                isDownloaded = true,
+                localContentPath = flakyHtmlFile.absolutePath,
+            )
+            docDao.upsert(flakyDoc)
+
+            assertFalse(downloadManager.backfillMissingInlineImages(flakyDoc))
+            assertEquals(1, streamAttempts[failingInlineUrl])
+            assertTrue(downloadManager.articleInlineFailMarkerFile("art_flaky", failingInlineUrl).exists())
+
+            // Even once remote asset recovers, within 24h it is NOT refetched
+            baseApi.binaryAssets[failingInlineUrl] = ReaderTestFixtures.makeValidPngHeader(200, 100)
+            clockMs += ContentDownloadManager.FAILURE_MARKER_TTL_MS - 60_000L
+            assertFalse(downloadManager.backfillMissingInlineImages(flakyDoc))
+            assertEquals("Must skip .fail URL within 24h", 1, streamAttempts[failingInlineUrl])
+
+            // Past 24h: refetches, caches .v2.png, and deletes .fail marker
+            clockMs += 120_000L
+            assertTrue(downloadManager.backfillMissingInlineImages(flakyDoc))
+            assertEquals(2, streamAttempts[failingInlineUrl])
+            assertFalse(downloadManager.articleInlineFailMarkerFile("art_flaky", failingInlineUrl).exists())
+
+            // 4. getOrFetchAnimatedMediaFile: >16 MB Frame-0 writes .animfail (<24h skip), stale .part (>1h) pruned, 2 concurrent calls coalesced into 1 download
+            downloadManager.animatedMediaCacheDir.mkdirs()
+            val stalePart = File(downloadManager.animatedMediaCacheDir, "orphan_old.animbin.part").apply {
+                writeBytes(ByteArray(64))
+                setLastModified(clockMs - ContentDownloadManager.STALE_ANIMATED_PART_TTL_MS - 5_000L)
+            }
+            val freshPart = File(downloadManager.animatedMediaCacheDir, "active_recent.animbin.part").apply {
+                writeBytes(ByteArray(64))
+                setLastModified(clockMs - 30_000L)
+            }
+
+            assertNull(downloadManager.getOrFetchAnimatedMediaFile(oversizedAnimUrl, localPath = null))
+            assertEquals(1, downloadAttempts[oversizedAnimUrl])
+            assertTrue(downloadManager.animatedMediaFailMarkerFile(oversizedAnimUrl).exists())
+            assertFalse("Stale >1h .animbin.part must be pruned", stalePart.exists())
+            assertTrue("Recent <1h .animbin.part must be preserved", freshPart.exists())
+
+            // Within 24h, oversizedAnimUrl returns null immediately without re-downloading
+            clockMs += 3_600_000L
+            assertNull(downloadManager.getOrFetchAnimatedMediaFile(oversizedAnimUrl, localPath = null))
+            assertEquals("Must not re-download .animfail URL within 24h", 1, downloadAttempts[oversizedAnimUrl])
+
+            // Concurrent coalescing: 2 simultaneous requests for coalescedAnimUrl execute only 1 download
+            val animGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            blockAnimDownloadGate = animGate
+            val req1 = kotlinx.coroutines.CoroutineScope(ioDispatcher).async {
+                downloadManager.getOrFetchAnimatedMediaFile(coalescedAnimUrl, localPath = null)
+            }
+            val req2 = kotlinx.coroutines.CoroutineScope(ioDispatcher).async {
+                downloadManager.getOrFetchAnimatedMediaFile(coalescedAnimUrl, localPath = null)
+            }
+            testScheduler.runCurrent()
+            assertEquals(1, downloadAttempts[coalescedAnimUrl])
+            animGate.complete(Unit)
+            val res1 = req1.await()
+            val res2 = req2.await()
+            assertNotNull(res1)
+            assertEquals(res1, res2)
+            assertEquals("Concurrent calls for same animated URL must coalesce into 1 download", 1, downloadAttempts[coalescedAnimUrl])
         } finally {
             tempDir.deleteRecursively()
         }

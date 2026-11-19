@@ -78,6 +78,8 @@ fun ReaderScreen(
     footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     nightMode: Boolean,
+    animateGifs: Boolean = false,
+    isScreenInteractive: Boolean = true,
     isDownloading: Boolean,
     isLoading: Boolean,
     loadError: String?,
@@ -109,9 +111,11 @@ fun ReaderScreen(
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightMode: (Boolean) -> Unit,
+    onSetAnimateGifs: (Boolean) -> Unit = {},
     onCycleFooterMetricMode: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    loadAnimatedMediaFile: suspend (String, String?) -> java.io.File? = { _, _ -> null },
     modifier: Modifier = Modifier,
     overlayTopInset: Dp = 0.dp,
 ) {
@@ -226,6 +230,7 @@ fun ReaderScreen(
                                     is PageSlice.TextSlice -> slice.plainTextSlice.trim().takeIf { it.isNotEmpty() }
                                     is PageSlice.ImageSlice -> slice.alt?.trim()?.takeIf { it.isNotEmpty() }
                                     is PageSlice.RuleSlice -> null
+                                    is PageSlice.EmbedSlice -> slice.title
                                 }
                             }
                             .joinToString("\n")
@@ -292,6 +297,9 @@ fun ReaderScreen(
                                             )
                                         }
                                     }
+
+                                    // TODO(Run 2): draw embed card (Run 1 placeholder for exhaustive when)
+                                    is PageSlice.EmbedSlice -> Unit
                                 }
                             }
                         }

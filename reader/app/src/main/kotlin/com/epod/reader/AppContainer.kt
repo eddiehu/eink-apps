@@ -91,6 +91,10 @@ class AppContainer(context: Context) {
             readerApi = readerApi,
             documentDao = documentDao,
             artworkRepository = artworkRepository,
+            canAutoBackfill = {
+                val net = networkMonitor.networkStateFlow.value
+                net.isConnected && (!appPreferences.wifiOnlyDownloadsFlow.value || net.isUnmeteredWifi)
+            },
         )
     }
 

@@ -572,6 +572,8 @@ class HtmlAndEpubParserTest {
             "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fclip_600x338.gif"
         val substackGifSmall =
             "https://substackcdn.com/image/fetch/w_424,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fsrcset_clip.gif"
+        val substackGifMid =
+            "https://substackcdn.com/image/fetch/w_848,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fsrcset_clip.gif"
         val substackGifLarge =
             "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fsrcset_clip.gif"
 
@@ -587,7 +589,9 @@ class HtmlAndEpubParserTest {
               <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
                    data-src="https://cdn.example.com/lazy-diagram.gif" alt="Lazy GIF"/>
               <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-                   srcset="$substackGifSmall 424w, $substackGifLarge 1456w" alt="Srcset GIF"/>
+                   srcset="$substackGifSmall 424w, $substackGifMid 848w, $substackGifLarge 1456w" alt="Srcset GIF"/>
+              <img srcset="https://cdn.example.com/sub_320.png 320w, https://cdn.example.com/sub_640.png 640w" alt="Sub720"/>
+              <img srcset="https://cdn.example.com/dpr_1x.png 1x, https://cdn.example.com/dpr_2x.png 2x" alt="Density"/>
               <video poster="https://cdn.example.com/video-poster.jpg" width="640" height="360" title="Clip preview">
                 <source src="https://cdn.example.com/video.mp4" type="video/mp4"/>
               </video>
@@ -597,7 +601,7 @@ class HtmlAndEpubParserTest {
 
         val parsed = HtmlBlockParser.parseBlocks(html)
         val images = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>()
-        assertEquals(4, images.size)
+        assertEquals(6, images.size)
 
         assertEquals(substackGifUrl, images[0].src)
         assertTrue(images[0].isAnimated)
@@ -608,15 +612,229 @@ class HtmlAndEpubParserTest {
         assertTrue(images[1].isAnimated)
         assertEquals("Lazy GIF", images[1].alt)
 
-        assertEquals(substackGifLarge, images[2].src)
+        // Smallest >= 720w candidate (848w) chosen over 1456w and 424w
+        assertEquals(substackGifMid, images[2].src)
         assertTrue(images[2].isAnimated)
         assertEquals("Srcset GIF", images[2].alt)
 
-        assertEquals("https://cdn.example.com/video-poster.jpg", images[3].src)
-        assertFalse(images[3].isAnimated)
-        assertEquals(640, images[3].intrinsicWidth)
-        assertEquals(360, images[3].intrinsicHeight)
-        assertEquals("Clip preview", images[3].alt)
+        // All < 720w falls back to largest width candidate (640w)
+        assertEquals("https://cdn.example.com/sub_640.png", images[3].src)
+        // Density-only srcset picks highest x descriptor (2x)
+        assertEquals("https://cdn.example.com/dpr_2x.png", images[4].src)
+
+        assertEquals("https://cdn.example.com/video-poster.jpg", images[5].src)
+        assertFalse(images[5].isAnimated)
+        assertEquals(640, images[5].intrinsicWidth)
+        assertEquals(360, images[5].intrinsicHeight)
+        assertEquals("Clip preview", images[5].alt)
+    }
+
+    @Test
+    fun htmlBlockParser_emitsEmbedCardsForIframesVideoAudioAndSubstackWrappersWithoutDuplicates() {
+        val ytId = "dQw4w9WgXcQ"
+        val iframeHtml = """
+            <p>Before the embed.</p>
+            <iframe src="https://www.youtube-nocookie.com/embed/$ytId?rel=0&amp;autoplay=0" width="560" height="315"
+                    title="A &amp; B talk">Your browser does not support iframes. <p>Fallback para</p></iframe>
+            <p>After the embed.</p>
+            <iframe src="javascript:alert(1)"></iframe>
+            <iframe src="https://ads.example.com/px" width="1" height="1"></iframe>
+            <iframe data-src="//player.vimeo.com/video/76979871"></iframe>
+        """.trimIndent()
+        val resolvedThumbs = ArrayList<String>()
+        val parsed = HtmlBlockParser.parseBlocks(iframeHtml) { src ->
+            resolvedThumbs.add(src)
+            if (src == "https://i.ytimg.com/vi/$ytId/hqdefault.jpg") {
+                ResolvedImageAsset(resolvedSrc = src, localPath = "/cache/yt.v2.png", intrinsicWidth = 480, intrinsicHeight = 360)
+            } else {
+                null
+            }
+        }
+        val blocks = parsed.blocks
+        assertEquals(4, blocks.size)
+        assertEquals("Before the embed.", (blocks[0] as DocBlock.Paragraph).text.plainText)
+        val yt = blocks[1] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.YOUTUBE, yt.kind)
+        assertEquals("https://www.youtube.com/watch?v=$ytId", yt.url)
+        assertEquals("A & B talk", yt.title)
+        assertEquals("/cache/yt.v2.png", yt.thumbnailLocalPath)
+        assertEquals(480, yt.thumbnailWidth)
+        assertEquals(360, yt.thumbnailHeight)
+        assertEquals("After the embed.", (blocks[2] as DocBlock.Paragraph).text.plainText)
+        val vimeo = blocks[3] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.VIMEO, vimeo.kind)
+        assertNull(vimeo.thumbnailLocalPath)
+        assertTrue(resolvedThumbs.contains("https://i.ytimg.com/vi/$ytId/hqdefault.jpg"))
+        assertFalse(blocks.any { it is DocBlock.Paragraph && it.text.plainText.contains("Fallback") })
+        assertFalse(blocks.any { it is DocBlock.Paragraph && it.text.plainText.contains("does not support") })
+        assertEquals(1, blocks.count { it is DocBlock.EmbedBlock && it.kind == EmbedKind.YOUTUBE })
+
+        val mediaHtml = """
+            <p>Media intro.</p>
+            <video poster="https://cdn.example.com/poster.jpg" src="https://cdn.example.com/a.mp4" title="Clip A"></video>
+            <video controls>
+              <source src="https://cdn.example.com/b.webm" type="video/webm">
+              <source src="https://cdn.example.com/b.mp4" type="video/mp4">
+            </video>
+            <video><source src="javascript:void(0)"></video>
+            <audio controls title="Episode 12"><source src="https://cdn.example.com/ep12.mp3" type="audio/mpeg"></audio>
+            <audio src="https://cdn.example.com/ep13.mp3"></audio>
+            <p>Media outro.</p>
+        """.trimIndent()
+        val media = HtmlBlockParser.parseBlocks(mediaHtml).blocks
+        assertEquals("Media intro.", (media[0] as DocBlock.Paragraph).text.plainText)
+        assertEquals("https://cdn.example.com/poster.jpg", (media[1] as DocBlock.ImageBlock).src)
+        val cardA = media[2] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.VIDEO, cardA.kind)
+        assertEquals("https://cdn.example.com/a.mp4", cardA.url)
+        assertEquals("Clip A", cardA.title)
+        val cardB = media[3] as DocBlock.EmbedBlock
+        assertEquals("https://cdn.example.com/b.webm", cardB.url)
+        val audio12 = media[4] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.AUDIO, audio12.kind)
+        assertEquals("Episode 12", audio12.title)
+        assertEquals("https://cdn.example.com/ep12.mp3", audio12.url)
+        val audio13 = media[5] as DocBlock.EmbedBlock
+        assertEquals("https://cdn.example.com/ep13.mp3", audio13.url)
+        assertEquals("Media outro.", (media[6] as DocBlock.Paragraph).text.plainText)
+        assertEquals(7, media.size)
+
+        val substackHtml = """
+            <p>Substack intro.</p>
+            <div id="youtube2-$ytId" class="youtube-wrap" data-attrs="{&quot;videoId&quot;:&quot;$ytId&quot;,&quot;startTime&quot;:null}" data-component-name="Youtube2ToDOM">
+              <div class="youtube-inner"><iframe src="https://www.youtube-nocookie.com/embed/$ytId?rel=0" frameborder="0"></iframe></div>
+            </div>
+            <div class="tweet" data-attrs="{&quot;url&quot;:&quot;https:\/\/twitter.com\/jack\/status\/20&quot;,&quot;full_text&quot;:&quot;hi&quot;}">
+              <p>just setting up my twttr</p>
+            </div>
+            <div class="youtube-wrap" data-attrs="{not json"></div>
+        """.trimIndent()
+        val substack = HtmlBlockParser.parseBlocks(substackHtml).blocks
+        assertEquals(4, substack.size)
+        assertEquals(EmbedKind.YOUTUBE, (substack[1] as DocBlock.EmbedBlock).kind)
+        val tweet = substack[2] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.TWITTER, tweet.kind)
+        assertEquals("https://x.com/i/status/20", tweet.url)
+        assertEquals("just setting up my twttr", (substack[3] as DocBlock.Paragraph).text.plainText)
+    }
+
+    @Test
+    fun gifFirstFrameExtractor_handlesTruncatedTablesLctNoGctCapsPostFrameCommentAndIsAnimatedFile() {
+        val tempDir = Files.createTempDirectory("gif_edge_cases").toFile()
+        try {
+            // 1. Truncated mid-GCT -> null (LSD 0x87 = 256-color GCT = 768 bytes, only 40 bytes supplied)
+            val truncatedMidGct = ByteArray(13 + 40).apply {
+                "GIF89a".toByteArray(StandardCharsets.US_ASCII).copyInto(this, 0)
+                this[6] = 16; this[8] = 16; this[10] = 0x87.toByte()
+            }
+            assertNull(GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(truncatedMidGct.inputStream()))
+
+            // 2. Truncated mid-LCT -> null (no GCT, Image Descriptor 0x87 = 768-byte LCT, only 30 bytes supplied)
+            val truncatedMidLct = java.io.ByteArrayOutputStream().apply {
+                write("GIF89a".toByteArray(StandardCharsets.US_ASCII))
+                write(byteArrayOf(16, 0, 16, 0, 0x00, 0, 0)) // no GCT
+                write(byteArrayOf(0x2C, 0, 0, 0, 0, 16, 0, 16, 0, 0x87.toByte())) // 768-byte LCT
+                write(ByteArray(30))
+            }.toByteArray()
+            assertNull(GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(truncatedMidLct.inputStream()))
+
+            // 3. Truncated mid-sub-block -> null (LZW sub-block declares 200 bytes, only 25 supplied)
+            val truncatedMidSubBlock = java.io.ByteArrayOutputStream().apply {
+                write("GIF89a".toByteArray(StandardCharsets.US_ASCII))
+                write(byteArrayOf(16, 0, 16, 0, 0x00, 0, 0))
+                write(byteArrayOf(0x2C, 0, 0, 0, 0, 16, 0, 16, 0, 0x00))
+                write(0x02) // LZW min code size
+                write(200)  // sub-block length = 200
+                write(ByteArray(25))
+            }.toByteArray()
+            assertNull(GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(truncatedMidSubBlock.inputStream()))
+
+            // 4. No-GCT GIF + Frame-0 LCT (2-color LCT on Frame 0, followed by 0x3B)
+            val noGctWithLct = java.io.ByteArrayOutputStream().apply {
+                write("GIF89a".toByteArray(StandardCharsets.US_ASCII))
+                write(byteArrayOf(32, 0, 24, 0, 0x00, 0, 0)) // LSD packed = 0x00 (no GCT)
+                write(byteArrayOf(0x2C, 0, 0, 0, 0, 32, 0, 24, 0, 0x80.toByte())) // Frame-0 2-color LCT (6 bytes)
+                write(byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0, 0, 0))
+                write(byteArrayOf(0x02, 0x02, 0x4C, 0x01, 0x00, 0x3B))
+            }.toByteArray()
+            val extractedNoGctLct = GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(noGctWithLct.inputStream())
+            assertNotNull(extractedNoGctLct)
+            assertFalse(extractedNoGctLct!!.isAnimated)
+            assertEquals(32 to 24, ImageHeaderSniffer.sniffBytes(extractedNoGctLct.firstFrameBytes))
+            assertEquals(0x3B.toByte(), extractedNoGctLct.firstFrameBytes.last())
+
+            // 5. Frame-0 > maxGifFrameBytes cap -> null
+            val oversizedFrame0 = java.io.ByteArrayOutputStream().apply {
+                write("GIF89a".toByteArray(StandardCharsets.US_ASCII))
+                write(byteArrayOf(16, 0, 16, 0, 0x00, 0, 0))
+                write(byteArrayOf(0x2C, 0, 0, 0, 0, 16, 0, 16, 0, 0x00, 0x02))
+                val chunk = ByteArray(255) { 0x11 }
+                repeat(6) {
+                    write(255)
+                    write(chunk)
+                }
+                write(0x00)
+                write(0x3B)
+            }.toByteArray()
+            assertNull(
+                GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(
+                    oversizedFrame0.inputStream(),
+                    maxGifFrameBytes = 512,
+                ),
+            )
+
+            // 6. Non-GIF > maxNonGifBytes cap -> null
+            val oversizedPng = makeValidPngHeader(100, 100) + ByteArray(2_048)
+            assertNull(
+                GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(
+                    oversizedPng.inputStream(),
+                    maxNonGifBytes = 1_024,
+                ),
+            )
+
+            // 7. >4 KB comment extension (0x21 0xFE) after Frame 0 bounds network peek without draining stream
+            val commentGifBytes = java.io.ByteArrayOutputStream().apply {
+                val base1Frame = ReaderTestFixtures.makeValidGif89a(40, 30, frameCount = 1)
+                // Write Frame 0 without trailing 0x3B
+                write(base1Frame, 0, base1Frame.size - 1)
+                // Append 6 KB comment extension (24 x 255-byte sub-blocks) + Frame 1 + 32 KB trailing bytes
+                write(byteArrayOf(0x21, 0xFE.toByte()))
+                val commentSub = ByteArray(255) { 'c'.code.toByte() }
+                repeat(24) {
+                    write(255)
+                    write(commentSub)
+                }
+                write(0x00)
+                write(byteArrayOf(0x2C, 0, 0, 0, 0, 40, 0, 30, 0, 0x00, 0x02, 0x02, 0x4C, 0x01, 0x00))
+                write(ByteArray(32_768))
+                write(0x3B)
+            }.toByteArray()
+            var commentBytesRead = 0
+            val countingCommentStream = object : java.io.InputStream() {
+                private val inner = commentGifBytes.inputStream()
+                override fun read(): Int = inner.read().also { if (it >= 0) commentBytesRead++ }
+                override fun read(b: ByteArray, off: Int, len: Int): Int =
+                    inner.read(b, off, len).also { if (it > 0) commentBytesRead += it }
+            }
+            val commentExtracted = GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(countingCommentStream)
+            assertNotNull(commentExtracted)
+            assertTrue(commentExtracted!!.isAnimated)
+            assertTrue("Expected bounded peek (< 5 KB read), got $commentBytesRead", commentBytesRead < 5_000)
+            assertTrue("First-frame slice must exclude 6 KB comment", commentExtracted.firstFrameBytes.size < 256)
+            assertEquals(0x3B.toByte(), commentExtracted.firstFrameBytes.last())
+
+            // 8. Buffered isAnimatedFile on 2-frame file vs 1-frame file
+            val twoFrameFile = File(tempDir, "two.gif").apply {
+                writeBytes(ReaderTestFixtures.makeValidGif89a(120, 80, frameCount = 2))
+            }
+            val oneFrameFile = File(tempDir, "one.gif").apply {
+                writeBytes(ReaderTestFixtures.makeValidGif89a(120, 80, frameCount = 1))
+            }
+            assertTrue(GifFirstFrameExtractor.isAnimatedFile(twoFrameFile))
+            assertFalse(GifFirstFrameExtractor.isAnimatedFile(oneFrameFile))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     @Test

@@ -5,10 +5,10 @@
 - Root (`main/kotlin/com/epod/reader/`): `ReaderApplication.kt`, `AppContainer.kt`, `MainActivity.kt`.
 - `api/`: `AuthStore.kt`, `ReadwiseReaderApiClient.kt`, `ReadwiseMcpClient.kt`, `ReadwiseModels.kt`.
 - `data/`: `ReaderDatabase.kt` (`+ sync_outbox`), `SyncCoordinator.kt`, `ContentDownloadManager.kt`, `ReadingPaceTracker.kt`, `ReadingSessionTracker.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`, `NetworkMonitor.kt`, `FeedSyncJobService.kt`.
-- `engine/`: `MarkupTokenizer.kt`, `HtmlBlockParser.kt`, `EpubParser.kt`, `PageLayoutEngine.kt`, `AndroidStaticLayoutMeasurer.kt`, `ReaderFormatting.kt`, `DocModels.kt`.
+- `engine/`: `MarkupTokenizer.kt`, `HtmlBlockParser.kt`, `EmbedClassifier.kt`, `GifFirstFrameExtractor.kt`, `EpubParser.kt`, `PageLayoutEngine.kt`, `AndroidStaticLayoutMeasurer.kt`, `ReaderFormatting.kt`, `DocModels.kt`.
 - `ui/`: `ReaderViewModel.kt`, `components/` (`ReaderIcons`, `EInkFormatters`), `screens/` (`LoginScreen`, `HomeScreen`, `ReaderScreen`, `TocScreen`, `FormattingSheet`, `SettingsScreen`).
 - `res/font/`: Bundled `reader_serif_*` (Noto Serif), `reader_sans_*` (Noto Sans), `reader_mono_*` (Hack).
-- `test/kotlin/com/epod/reader/`: `ReadwiseApiAndMcpTest`, `ReadingPaceTrackerTest`, `ReadingSessionAndSyncTest`, `HtmlAndEpubParserTest`, `PageLayoutEngineTest`, `ReaderViewModelTest`, `testutil/ReaderTestFakes`.
+- `test/kotlin/com/epod/reader/`: `ReadwiseApiAndMcpTest`, `ReadingPaceTrackerTest`, `ReadingSessionAndSyncTest`, `EmbedClassifierTest`, `HtmlAndEpubParserTest`, `PageLayoutEngineTest`, `ReaderViewModelTest`, `testutil/ReaderTestFakes`.
 
 ## Readwise Dual-API & Sync Invariants
 - **REST v3 (`ReadwiseReaderApiClient`)**: Send `"Token <token>"` **only** to Readwise/same-origin hosts—never leak auth headers to S3 pre-signed URLs or third-party image CDNs. Honor HTTP `429 Retry-After` backoff. Use `bulkUpdateDocuments` (`PATCH /api/v3/bulk_update/`) for batched `MARK_SEEN`/`MARK_UNSEEN` outbox writes.
@@ -19,7 +19,7 @@
   - Schedule 4-hour Wi-Fi + battery-not-low `JobScheduler` background sync (`FeedSyncJobService`) via `FeedSyncScheduler` when signed in. Refresh expired 1-hour S3 `raw_source_url` once on HTTP 400/403 during EPUB download; prune local files on archive/finish.
 
 ## Pagination & Typography Engine Invariants
-- **Parsing**: `MarkupTokenizer` → `HtmlBlockParser` / `EpubParser` (`XmlLite` depth cap 256, SVG `<image>` unwrapping, `DocBlock.PageBreak` between EPUB spine files). Extract raw EPUB assets on open; transcode monochrome `.v2.png` lazily per rendered page.
+- **Parsing & Media (`MarkupTokenizer`, `HtmlBlockParser`, `EmbedClassifier`, `GifFirstFrameExtractor`, `EpubParser`)**: `XmlLite` depth cap 256, SVG `<image>` unwrapping, `>=720w` `srcset` selection, Frame-0 GIF slicing (`<=16 MB`), and unsplittable `EmbedBlock` cards (`http(s)` only). Extract raw EPUB assets on open (keeping animated GIF/WebP siblings alongside `.v2.png`); `loadParsedDocument` returns immediately while `backfillMissingInlineImages` runs off-lock with 24h `.fail`/`.animfail` markers.
 - **Layout (`PageLayoutEngine` + `AndroidStaticLayoutMeasurer`)**:
   - Run off-main-thread on `Dispatchers.Default`; use bundled fonts with `fontFeatureSettings = "kern, liga"` and `HINTING_OFF`.
   - Apply `0.9em` first-line indent on body paragraphs; keep `justified = false` by default (enable `JUSTIFICATION_MODE_INTER_WORD` + `HYPHENATION_FREQUENCY_NORMAL` only when `FormattingState.justified` is toggled on).

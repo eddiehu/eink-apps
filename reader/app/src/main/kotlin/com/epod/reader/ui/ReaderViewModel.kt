@@ -186,6 +186,15 @@ class ReaderViewModel(
     private var lockedSessionSplitJob: Job? = null
     private var feedSeenFlushJob: Job? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
+    private var lastViewportSpec: ViewportSpec? = null
+
+    private data class ViewportSpec(
+        val widthPx: Int,
+        val heightPx: Int,
+        val density: Float,
+        val scaledDensity: Float,
+        val footerReservePx: Int,
+    )
 
     init {
         observeAuthState()
@@ -563,6 +572,7 @@ class ReaderViewModel(
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
+        lastViewportSpec = null
         readingPaceTracker.clearSession()
 
         val prevState = _uiState.value
@@ -642,6 +652,52 @@ class ReaderViewModel(
                         documentLoadError = null,
                     )
                 }
+                lastViewportSpec?.let { spec ->
+                    paginateReaderViewport(
+                        viewportWidthPx = spec.widthPx,
+                        viewportHeightPx = spec.heightPx,
+                        density = spec.density,
+                        scaledDensity = spec.scaledDensity,
+                        footerReservePx = spec.footerReservePx,
+                    )
+                }
+
+                if (!latestEntity.isBook) {
+                    val backfilled = try {
+                        downloadManager.backfillMissingInlineImages(latestEntity)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (backfilled && _uiState.value.activeDoc?.id == doc.id) {
+                        val refreshedEntity = withContext(ioDispatcher) {
+                            documentDao.getById(doc.id) ?: latestEntity
+                        }
+                        val refreshedParsed = try {
+                            downloadManager.loadParsedDocument(refreshedEntity)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (refreshedParsed != null && _uiState.value.activeDoc?.id == doc.id) {
+                            _uiState.update { cur ->
+                                if (cur.activeDoc?.id != doc.id) cur
+                                else cur.copy(parsedDocument = refreshedParsed)
+                            }
+                            lastViewportSpec?.let { spec ->
+                                paginateReaderViewport(
+                                    viewportWidthPx = spec.widthPx,
+                                    viewportHeightPx = spec.heightPx,
+                                    density = spec.density,
+                                    scaledDensity = spec.scaledDensity,
+                                    footerReservePx = spec.footerReservePx,
+                                )
+                            }
+                        }
+                    }
+                }
             } catch (err: Exception) {
                 if (err is kotlinx.coroutines.CancellationException) throw err
                 _uiState.update { cur ->
@@ -668,9 +724,16 @@ class ReaderViewModel(
         scaledDensity: Float,
         footerReservePx: Int,
     ) {
+        if (viewportWidthPx <= 0 || viewportHeightPx <= 0) return
+        lastViewportSpec = ViewportSpec(
+            widthPx = viewportWidthPx,
+            heightPx = viewportHeightPx,
+            density = density,
+            scaledDensity = scaledDensity,
+            footerReservePx = footerReservePx,
+        )
         val state = _uiState.value
         val parsed = state.parsedDocument ?: return
-        if (viewportWidthPx <= 0 || viewportHeightPx <= 0) return
 
         val formatting = state.formatting
         val targetProgress = state.anchoredProgress
@@ -690,14 +753,14 @@ class ReaderViewModel(
             }
             val resolvedPage = paginated.pageIndexForProgress(targetProgress)
             _uiState.update { cur ->
-                if (cur.parsedDocument?.docId != parsed.docId) cur
+                if (cur.parsedDocument !== parsed) cur
                 else cur.copy(
                     paginatedDocument = paginated,
                     currentReaderPage = resolvedPage,
                 )
             }
             val updatedState = _uiState.value
-            if (updatedState.parsedDocument?.docId == parsed.docId) {
+            if (updatedState.parsedDocument === parsed) {
                 readingPaceTracker.onPageDisplayed(
                     docId = parsed.docId,
                     pageIndex = resolvedPage,
@@ -964,6 +1027,7 @@ class ReaderViewModel(
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
+        lastViewportSpec = null
         readingPaceTracker.clearSession()
         pageLayoutEngine.clearCache()
     }
@@ -1246,6 +1310,7 @@ class ReaderViewModel(
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
+        lastViewportSpec = null
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
         _sessionSeenIds.value = emptySet()

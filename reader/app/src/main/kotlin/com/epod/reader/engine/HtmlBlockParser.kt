@@ -66,6 +66,9 @@ object HtmlBlockParser {
         var currentCellIsHeader = false
         val currentRowCells = ArrayList<RichText>()
 
+        // Open <video>/<audio> awaiting a playable URL from a nested <source>; null when none pending
+        var pendingMedia: PendingMedia? = null
+
         fun currentCharOffsetForAnchor(): Int {
             return if (preDepth > 0) preBuffer.length else activeText.length
         }
@@ -282,6 +285,31 @@ object HtmlBlockParser {
             }
         }
 
+        fun addEmbedBlock(embed: DocBlock.EmbedBlock?) {
+            if (embed == null) return
+            if (!inTableCell && preDepth == 0) {
+                flushActiveBlock()
+            }
+            val previous = blocks.lastOrNull()
+            if (previous is DocBlock.EmbedBlock && previous.url == embed.url) return
+            val thumb = embed.thumbnailSrc
+            val resolvedEmbed = if (thumb != null && imageResolver != null) {
+                val resolved = imageResolver.invoke(thumb)
+                if (resolved?.localPath != null) {
+                    embed.copy(
+                        thumbnailLocalPath = resolved.localPath,
+                        thumbnailWidth = resolved.intrinsicWidth,
+                        thumbnailHeight = resolved.intrinsicHeight,
+                    )
+                } else {
+                    embed
+                }
+            } else {
+                embed
+            }
+            blocks.add(resolvedEmbed)
+        }
+
         fun appendDecodedText(decoded: String) {
             if (decoded.isEmpty()) return
             if (preDepth > 0) {
@@ -331,13 +359,35 @@ object HtmlBlockParser {
                                     ignoredTagStack.removeAt(ignoredTagStack.lastIndex)
                                 }
                             }
-                        } else if (!token.isSelfClosing && tag in IGNORED_SUBTREE_TAGS) {
+                        } else if (!token.isSelfClosing && (tag in IGNORED_SUBTREE_TAGS || tag == "iframe")) {
                             ignoredTagStack.add(tag)
                         }
                         return@tokenize
                     }
 
                     if (!token.isClosing) {
+                        if (tag == "iframe") {
+                            val embedSrc = decodeEmbedAttr(token.attrs["src"])
+                                ?: decodeEmbedAttr(token.attrs["data-src"])
+                                ?: decodeEmbedAttr(token.attrs["data-lazy-src"])
+                            if (embedSrc != null) {
+                                addEmbedBlock(
+                                    EmbedClassifier.classify(
+                                        rawSrc = embedSrc,
+                                        titleAttr = decodedTitleAttr(token.attrs),
+                                        tag = tag,
+                                        widthAttr = token.attrs["width"],
+                                        heightAttr = token.attrs["height"],
+                                    ),
+                                )
+                            }
+                            // Fallback text inside <iframe>…</iframe> must never become stray paragraphs
+                            if (!token.isSelfClosing) {
+                                ignoredTagStack.add(tag)
+                            }
+                            return@tokenize
+                        }
+
                         if (tag in IGNORED_SUBTREE_TAGS) {
                             flushActiveBlock()
                             if (!token.isSelfClosing) {
@@ -370,6 +420,9 @@ object HtmlBlockParser {
                                             captionTagStack.removeAt(captionTagStack.lastIndex)
                                         }
                                         captionTagStack.add(tag to hasCaptionClassToken(token.attrs["class"]))
+                                    }
+                                    if (tag == "div") {
+                                        addEmbedBlock(classifySubstackWrapper(token.attrs))
                                     }
                                 }
                             }
@@ -458,11 +511,11 @@ object HtmlBlockParser {
                                 }
                             }
                             "video" -> {
+                                if (!inTableCell && preDepth == 0) {
+                                    flushActiveBlock()
+                                }
                                 val posterSrc = decodeUsableAttr(token.attrs["poster"])
                                 if (posterSrc != null) {
-                                    if (!inTableCell && preDepth == 0) {
-                                        flushActiveBlock()
-                                    }
                                     val resolved = imageResolver?.invoke(posterSrc)
                                     val finalSrc = resolved?.resolvedSrc ?: posterSrc
                                     val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
@@ -488,6 +541,48 @@ object HtmlBlockParser {
                                             isAnimated = isAnimated,
                                         ),
                                     )
+                                }
+                                val mediaTitle = decodedTitleAttr(token.attrs)
+                                val directSrc = decodeEmbedAttr(token.attrs["src"])
+                                val directEmbed = directSrc?.let {
+                                    EmbedClassifier.classify(rawSrc = it, titleAttr = mediaTitle, tag = tag)
+                                }
+                                if (directEmbed != null) {
+                                    addEmbedBlock(directEmbed)
+                                }
+                                pendingMedia = if (token.isSelfClosing) {
+                                    null
+                                } else {
+                                    PendingMedia(tag = tag, title = mediaTitle, emitted = directEmbed != null)
+                                }
+                            }
+                            "audio" -> {
+                                if (!inTableCell && preDepth == 0) {
+                                    flushActiveBlock()
+                                }
+                                val mediaTitle = decodedTitleAttr(token.attrs)
+                                val directEmbed = decodeEmbedAttr(token.attrs["src"])?.let {
+                                    EmbedClassifier.classify(rawSrc = it, titleAttr = mediaTitle, tag = tag)
+                                }
+                                if (directEmbed != null) {
+                                    addEmbedBlock(directEmbed)
+                                }
+                                pendingMedia = if (token.isSelfClosing) {
+                                    null
+                                } else {
+                                    PendingMedia(tag = tag, title = mediaTitle, emitted = directEmbed != null)
+                                }
+                            }
+                            "source" -> {
+                                val pending = pendingMedia
+                                if (pending != null && !pending.emitted) {
+                                    val sourceEmbed = decodeEmbedAttr(token.attrs["src"])?.let {
+                                        EmbedClassifier.classify(rawSrc = it, titleAttr = pending.title, tag = pending.tag)
+                                    }
+                                    if (sourceEmbed != null) {
+                                        addEmbedBlock(sourceEmbed)
+                                        pending.emitted = true
+                                    }
                                 }
                             }
                             "table" -> {
@@ -541,9 +636,12 @@ object HtmlBlockParser {
                                 flushActiveBlock()
                                 figcaptionDepth = (figcaptionDepth - 1).coerceAtLeast(0)
                             }
-                            "video" -> {
+                            "video", "audio" -> {
                                 if (!inTableCell && preDepth == 0) {
                                     flushActiveBlock()
+                                }
+                                if (pendingMedia?.tag == tag) {
+                                    pendingMedia = null
                                 }
                             }
                             "blockquote" -> {
@@ -650,6 +748,37 @@ object HtmlBlockParser {
         return null
     }
 
+    private fun decodeEmbedAttr(rawValue: String?): String? {
+        if (rawValue.isNullOrBlank()) return null
+        return HtmlEntities.decode(rawValue).trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun decodedTitleAttr(attrs: Map<String, String>): String? =
+        (attrs["title"] ?: attrs["aria-label"])?.let(HtmlEntities::decode)
+
+    /**
+     * Substack wrappers: `<div class="youtube-wrap" data-attrs='{"videoId":"…"}'>` and
+     * `<div class="tweet" data-attrs='{"url":"…"}'>`. Single-key regex lookup; null on any failure.
+     */
+    private fun classifySubstackWrapper(attrs: Map<String, String>): DocBlock.EmbedBlock? {
+        val classAttr = attrs["class"] ?: return null
+        val classes = classAttr.split(' ', '\t', '\n', '\r').filter { it.isNotEmpty() }
+        val isYoutube = "youtube-wrap" in classes
+        val isTweet = "tweet" in classes
+        if (!isYoutube && !isTweet) return null
+        val dataAttrs = attrs["data-attrs"]?.let(HtmlEntities::decode)?.takeIf { it.length <= 8_192 } ?: return null
+        return runCatching {
+            if (isYoutube) {
+                val videoId = SUBSTACK_VIDEO_ID.find(dataAttrs)?.groupValues?.get(1) ?: return@runCatching null
+                EmbedClassifier.classify("https://www.youtube.com/watch?v=$videoId", null, "iframe")
+            } else {
+                val url = SUBSTACK_URL.find(dataAttrs)?.groupValues?.get(1)?.replace("\\/", "/")
+                    ?: return@runCatching null
+                EmbedClassifier.classify(url, null, "iframe")?.takeIf { it.kind == EmbedKind.TWITTER }
+            }
+        }.getOrNull()
+    }
+
     private fun decodeUsableAttr(rawValue: String?): String? {
         if (rawValue.isNullOrBlank()) return null
         val decoded = HtmlEntities.decode(rawValue).trim()
@@ -674,8 +803,10 @@ object HtmlBlockParser {
         val decoded = HtmlEntities.decode(rawSrcset)
         val len = decoded.length
         var i = 0
-        var bestWidthUrl: String? = null
-        var bestWidth = -1
+        var smallestAdequateWidthUrl: String? = null
+        var smallestAdequateWidth = Int.MAX_VALUE
+        var largestSubTargetWidthUrl: String? = null
+        var largestSubTargetWidth = -1
         var bestDensityUrl: String? = null
         var bestDensity = -1f
         var lastFallbackUrl: String? = null
@@ -735,9 +866,16 @@ object HtmlBlockParser {
             val candidate = rawUrl.trim()
             if (isUsableImageCandidate(candidate)) {
                 lastFallbackUrl = candidate
-                if (widthDesc > 0 && widthDesc >= bestWidth) {
-                    bestWidth = widthDesc
-                    bestWidthUrl = candidate
+                if (widthDesc >= TARGET_SRCSET_MIN_WIDTH_PX) {
+                    if (widthDesc < smallestAdequateWidth) {
+                        smallestAdequateWidth = widthDesc
+                        smallestAdequateWidthUrl = candidate
+                    }
+                } else if (widthDesc > 0) {
+                    if (widthDesc >= largestSubTargetWidth) {
+                        largestSubTargetWidth = widthDesc
+                        largestSubTargetWidthUrl = candidate
+                    }
                 } else if (densityDesc > 0f && densityDesc >= bestDensity) {
                     bestDensity = densityDesc
                     bestDensityUrl = candidate
@@ -745,7 +883,10 @@ object HtmlBlockParser {
             }
         }
 
-        return bestWidthUrl ?: bestDensityUrl ?: lastFallbackUrl
+        return smallestAdequateWidthUrl
+            ?: largestSubTargetWidthUrl
+            ?: bestDensityUrl
+            ?: lastFallbackUrl
     }
 
     private fun hasCaptionClassToken(classAttr: String?): Boolean {
@@ -794,13 +935,23 @@ object HtmlBlockParser {
         }
     }
 
+    private class PendingMedia(
+        val tag: String,
+        val title: String?,
+        var emitted: Boolean,
+    )
+
+    private const val TARGET_SRCSET_MIN_WIDTH_PX = 720
+    private val SUBSTACK_VIDEO_ID = Regex("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"")
+    private val SUBSTACK_URL = Regex("\"url\"\\s*:\\s*\"([^\"]{1,2048})\"")
+
     private val IGNORED_SUBTREE_TAGS = setOf(
         "script", "style", "head", "svg", "noscript", "nav", "aside", "footer",
     )
 
     private val BLOCK_LEVEL_TAGS = setOf(
         "p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6",
-        "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "video", "table", "tr",
+        "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "video", "audio", "iframe", "table", "tr",
     )
 
     private val SPACER_DATA_URI_PREFIXES = listOf(

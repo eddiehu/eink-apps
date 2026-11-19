@@ -14,6 +14,7 @@ import com.epod.reader.engine.charLength
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,7 @@ class ContentDownloadManager(
     private val artworkRepository: MonochromeArtworkRepository,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxAnimatedCacheTotalBytes: Long = MAX_ANIMATED_CACHE_TOTAL_BYTES,
+    private val canAutoBackfill: () -> Boolean = { true },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     val articlesDir: File = File(filesRootDir, "articles")
@@ -84,6 +86,12 @@ class ContentDownloadManager(
 
     fun articleInlineAnimatedMarkerFile(docId: String, imageUrl: String): File =
         SafeKey.resolveChildFile(articleImagesDir(docId), imageUrl, ANIMATED_MARKER_SUFFIX)
+
+    fun articleInlineFailMarkerFile(docId: String, imageUrl: String): File =
+        SafeKey.resolveChildFile(articleImagesDir(docId), imageUrl, INLINE_FAIL_MARKER_SUFFIX)
+
+    fun animatedMediaFailMarkerFile(imageUrl: String): File =
+        SafeKey.resolveChildFile(animatedMediaCacheDir, imageUrl.trim(), ANIMATED_FAIL_MARKER_SUFFIX)
 
     fun bookEpubFile(docId: String): File =
         SafeKey.resolveChildFile(booksDir, docId, ".epub")
@@ -130,12 +138,7 @@ class ContentDownloadManager(
                 // Parse image URLs and stream/monochrome-dither inline http(s) images (slicing Frame 0 for GIFs)
                 val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
                 val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-                val remoteImageUrls = parsedPreview.blocks
-                    .filterIsInstance<DocBlock.ImageBlock>()
-                    .map { it.src.trim() }
-                    .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
-                    .distinct()
-                    .take(MAX_INLINE_IMAGES_PER_ARTICLE)
+                val remoteImageUrls = collectRemoteInlineImageUrls(parsedPreview.blocks)
 
                 fetchAndCacheInlineImages(doc.id, remoteImageUrls)
 
@@ -159,14 +162,32 @@ class ContentDownloadManager(
         }
     }
 
+    /** Inline images + embed-card thumbnails (http(s) only), deduped and capped per article. */
+    private fun collectRemoteInlineImageUrls(blocks: List<DocBlock>): List<String> =
+        blocks.asSequence()
+            .mapNotNull { block ->
+                when (block) {
+                    is DocBlock.ImageBlock -> block.src
+                    is DocBlock.EmbedBlock -> block.thumbnailSrc
+                    else -> null
+                }
+            }
+            .map { it.trim() }
+            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .distinct()
+            .take(MAX_INLINE_IMAGES_PER_ARTICLE)
+            .toList()
+
     private suspend fun fetchAndCacheInlineImages(
         docId: String,
         imageUrls: List<String>,
+        abortIfMissingContentFile: File? = null,
     ): Int {
         if (imageUrls.isEmpty()) return 0
         val imgDir = articleImagesDir(docId).apply { mkdirs() }
         var newlyCached = 0
         for (rawUrl in imageUrls) {
+            if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) break
             val imgUrl = rawUrl.trim()
             if (imgUrl.isEmpty()) continue
             val targetImgFile = runCatching {
@@ -174,7 +195,12 @@ class ContentDownloadManager(
             }.getOrNull() ?: continue
             if (targetImgFile.exists() && targetImgFile.length() > 0L) continue
 
-            val extracted = runCatching {
+            val failMarkerFile = runCatching {
+                SafeKey.resolveChildFile(imgDir, imgUrl, INLINE_FAIL_MARKER_SUFFIX)
+            }.getOrNull() ?: continue
+            if (hasFreshFailureMarker(failMarkerFile)) continue
+
+            val extracted = try {
                 readerApi.streamRemoteAsset(
                     url = imgUrl,
                     includeAuth = false,
@@ -182,24 +208,42 @@ class ContentDownloadManager(
                 ) { stream ->
                     GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(stream)
                 }
-            }.getOrNull() ?: continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (extracted == null) {
+                if (abortIfMissingContentFile == null || abortIfMissingContentFile.exists()) {
+                    writeFailureMarker(failMarkerFile)
+                }
+                continue
+            }
 
-            val written = artworkRepository.transcodeBytesToMonochromeFile(
-                rawBytes = extracted.firstFrameBytes,
-                destFile = targetImgFile,
-                maxWidthPx = MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX,
-                maxHeightPx = MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX,
-            ) ?: continue
+            if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) break
+            val written = runCatching {
+                artworkRepository.transcodeBytesToMonochromeFile(
+                    rawBytes = extracted.firstFrameBytes,
+                    destFile = targetImgFile,
+                    maxWidthPx = MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX,
+                    maxHeightPx = MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX,
+                )
+            }.getOrNull()
+            if (written == null || !written.exists() || written.length() <= 0L) {
+                if (abortIfMissingContentFile == null || abortIfMissingContentFile.exists()) {
+                    writeFailureMarker(failMarkerFile)
+                }
+                continue
+            }
 
-            if (written.exists() && written.length() > 0L) {
-                newlyCached++
-                if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
-                    val markerFile = runCatching {
-                        articleInlineAnimatedMarkerFile(docId, imgUrl)
-                    }.getOrNull()
-                    if (markerFile != null) {
-                        runCatching { SafeKey.writeTextAtomically(markerFile, "1") }
-                    }
+            runCatching { failMarkerFile.delete() }
+            newlyCached++
+            if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
+                val markerFile = runCatching {
+                    articleInlineAnimatedMarkerFile(docId, imgUrl)
+                }.getOrNull()
+                if (markerFile != null) {
+                    runCatching { SafeKey.writeTextAtomically(markerFile, "1") }
                 }
             }
         }
@@ -346,43 +390,47 @@ class ContentDownloadManager(
             result.document
         } else {
             val html = contentFile.readText(StandardCharsets.UTF_8)
-            var parsed = HtmlBlockParser.parseDocument(
+            HtmlBlockParser.parseDocument(
                 docId = ensured.id,
                 title = ensured.title,
                 author = ensured.author.takeIf { it.isNotBlank() },
                 html = html,
                 imageResolver = { src -> resolveCachedArticleImage(ensured.id, src) },
             )
-
-            val missingUrls = parsed.blocks
-                .filterIsInstance<DocBlock.ImageBlock>()
-                .map { it.src.trim() }
-                .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
-                .distinct()
-                .take(MAX_INLINE_IMAGES_PER_ARTICLE)
-                .filter { imgUrl ->
-                    val existing = runCatching { articleInlineImageFile(ensured.id, imgUrl) }.getOrNull()
-                    existing == null || !existing.exists() || existing.length() <= 0L
-                }
-
-            if (missingUrls.isNotEmpty()) {
-                val newlyCached = mutexFor(ensured.id).withLock {
-                    runCatching {
-                        fetchAndCacheInlineImages(ensured.id, missingUrls)
-                    }.getOrDefault(0)
-                }
-                if (newlyCached > 0) {
-                    parsed = HtmlBlockParser.parseDocument(
-                        docId = ensured.id,
-                        title = ensured.title,
-                        author = ensured.author.takeIf { it.isNotBlank() },
-                        html = html,
-                        imageResolver = { src -> resolveCachedArticleImage(ensured.id, src) },
-                    )
-                }
-            }
-            parsed
         }
+    }
+
+    /**
+     * Best-effort background backfill for missing inline images and embed thumbnails on already-downloaded
+     * articles. Never holds `mutexFor(doc.id)` across network I/O and respects [canAutoBackfill] + 24h `.fail` markers.
+     */
+    suspend fun backfillMissingInlineImages(doc: ReaderDocumentEntity): Boolean = withContext(ioDispatcher) {
+        if (doc.kind == DocumentKinds.BOOK || !canAutoBackfill()) return@withContext false
+        val contentFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: articleHtmlFile(doc.id)
+        if (!contentFile.exists() || !contentFile.isFile || contentFile.length() <= 0L) {
+            return@withContext false
+        }
+        val html = runCatching { contentFile.readText(StandardCharsets.UTF_8) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return@withContext false
+        val parsed = HtmlBlockParser.parseBlocks(html)
+        val now = nowMs()
+        val missingUrls = collectRemoteInlineImageUrls(parsed.blocks).filter { imgUrl ->
+            val existing = runCatching { articleInlineImageFile(doc.id, imgUrl) }.getOrNull()
+            if (existing != null && existing.exists() && existing.length() > 0L) {
+                false
+            } else {
+                val failFile = runCatching { articleInlineFailMarkerFile(doc.id, imgUrl) }.getOrNull()
+                failFile == null || !hasFreshFailureMarker(failFile, now)
+            }
+        }
+        if (missingUrls.isEmpty()) return@withContext false
+        fetchAndCacheInlineImages(
+            docId = doc.id,
+            imageUrls = missingUrls,
+            abortIfMissingContentFile = contentFile,
+        ) > 0
     }
 
     fun resolveCachedArticleImage(docId: String, rawSrc: String): ResolvedImageAsset? {
@@ -427,6 +475,7 @@ class ContentDownloadManager(
                         candidate != localFile &&
                         !candidate.name.endsWith(MonochromeArtworkRepository.PNG_SUFFIX) &&
                         !candidate.name.endsWith(ANIMATED_MARKER_SUFFIX) &&
+                        !candidate.name.endsWith(INLINE_FAIL_MARKER_SUFFIX) &&
                         candidate.nameWithoutExtension == stem &&
                         GifFirstFrameExtractor.isAnimatedFile(candidate)
                 }
@@ -450,19 +499,29 @@ class ContentDownloadManager(
         val part = runCatching {
             SafeKey.resolveChildFile(animatedMediaCacheDir, trimmedSrc, ANIMATED_MEDIA_PART_SUFFIX)
         }.getOrNull() ?: return@withContext null
+        val failMarker = runCatching {
+            SafeKey.resolveChildFile(animatedMediaCacheDir, trimmedSrc, ANIMATED_FAIL_MARKER_SUFFIX)
+        }.getOrNull() ?: return@withContext null
+        if (hasFreshFailureMarker(failMarker)) {
+            return@withContext null
+        }
         val stemKey = SafeKey.toSafeFileStem(trimmedSrc)
 
         animatedMutexFor(stemKey).withLock {
             if (dest.exists() && dest.length() > 0L) {
                 if (GifFirstFrameExtractor.isAnimatedFile(dest)) {
+                    runCatching { failMarker.delete() }
                     runCatching { dest.setLastModified(nowMs()) }
                     return@withLock dest
                 } else {
                     dest.delete()
                 }
             }
+            if (hasFreshFailureMarker(failMarker)) {
+                return@withLock null
+            }
 
-            val downloaded = runCatching {
+            val downloaded = try {
                 readerApi.downloadToFile(
                     url = trimmedSrc,
                     destFile = dest,
@@ -471,34 +530,69 @@ class ContentDownloadManager(
                     includeAuth = false,
                     acceptHeader = ANIMATED_MEDIA_ACCEPT_HEADER,
                 )
-            }.getOrNull() ?: run {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (downloaded == null) {
+                dest.delete()
                 part.delete()
+                writeFailureMarker(failMarker)
+                pruneAnimatedMediaCacheIfNeeded(keepFile = null, keepMarkerFile = failMarker)
                 return@withLock null
             }
 
             if (!GifFirstFrameExtractor.isAnimatedFile(downloaded)) {
                 downloaded.delete()
+                dest.delete()
                 part.delete()
+                writeFailureMarker(failMarker)
+                pruneAnimatedMediaCacheIfNeeded(keepFile = null, keepMarkerFile = failMarker)
                 return@withLock null
             }
 
+            runCatching { failMarker.delete() }
             runCatching { downloaded.setLastModified(nowMs()) }
             pruneAnimatedMediaCacheIfNeeded(keepFile = downloaded)
             downloaded
         }
     }
 
-    private suspend fun pruneAnimatedMediaCacheIfNeeded(keepFile: File) {
+    private suspend fun pruneAnimatedMediaCacheIfNeeded(
+        keepFile: File?,
+        keepMarkerFile: File? = null,
+    ) {
         animatedCachePruneMutex.withLock {
-            val cachedFiles = animatedMediaCacheDir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(ANIMATED_MEDIA_SUFFIX) }
-                .orEmpty()
-            var totalBytes = cachedFiles.sumOf { it.length() }
+            val now = nowMs()
+            val allFiles = animatedMediaCacheDir.listFiles()?.filter { it.isFile }.orEmpty()
+            val remainingFiles = ArrayList<File>(allFiles.size)
+            for (file in allFiles) {
+                val name = file.name
+                if (name.endsWith(ANIMATED_MEDIA_PART_SUFFIX)) {
+                    if (now - file.lastModified() > STALE_ANIMATED_PART_TTL_MS) {
+                        file.delete()
+                        continue
+                    }
+                } else if (name.endsWith(ANIMATED_FAIL_MARKER_SUFFIX)) {
+                    if (!hasFreshFailureMarker(file, now)) {
+                        file.delete()
+                        continue
+                    }
+                }
+                remainingFiles.add(file)
+            }
+
+            var totalBytes = remainingFiles.sumOf { it.length() }
             if (totalBytes <= maxAnimatedCacheTotalBytes) return@withLock
 
-            val evictionOrder = cachedFiles
-                .filter { it != keepFile }
-                .sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
+            val evictionOrder = remainingFiles
+                .filter { it != keepFile && it != keepMarkerFile && !it.name.endsWith(ANIMATED_MEDIA_PART_SUFFIX) }
+                .sortedWith(
+                    compareBy<File> { !it.name.endsWith(ANIMATED_MEDIA_SUFFIX) }
+                        .thenBy { it.lastModified() }
+                        .thenBy { it.name },
+                )
             for (victim in evictionOrder) {
                 if (totalBytes <= maxAnimatedCacheTotalBytes) break
                 val victimBytes = victim.length()
@@ -506,6 +600,23 @@ class ContentDownloadManager(
                     totalBytes -= victimBytes
                 }
             }
+        }
+    }
+
+    private fun hasFreshFailureMarker(markerFile: File, currentMs: Long = nowMs()): Boolean {
+        if (!markerFile.exists() || !markerFile.isFile) return false
+        val recordedMs = runCatching {
+            markerFile.readText(StandardCharsets.UTF_8).trim().toLongOrNull()
+        }.getOrNull() ?: return false
+        val ageMs = currentMs - recordedMs
+        return ageMs in 0L until FAILURE_MARKER_TTL_MS
+    }
+
+    private fun writeFailureMarker(markerFile: File, currentMs: Long = nowMs()) {
+        runCatching {
+            markerFile.parentFile?.mkdirs()
+            SafeKey.writeTextAtomically(markerFile, currentMs.toString())
+            markerFile.setLastModified(currentMs)
         }
     }
 
@@ -605,13 +716,17 @@ class ContentDownloadManager(
         const val MAX_INLINE_IMAGES_PER_ARTICLE = 60
         const val MAX_ANIMATED_MEDIA_BYTES = 48L * 1024L * 1024L
         const val MAX_ANIMATED_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
+        const val FAILURE_MARKER_TTL_MS = 24L * 60L * 60L * 1000L
+        const val STALE_ANIMATED_PART_TTL_MS = 60L * 60L * 1000L
 
         private const val INLINE_IMAGE_ACCEPT_HEADER =
             "image/gif,image/webp,image/png,image/jpeg,*/*;q=0.8"
         private const val ANIMATED_MEDIA_ACCEPT_HEADER =
             "image/webp,image/gif,*/*;q=0.8"
         private const val ANIMATED_MARKER_SUFFIX = ".anim"
+        private const val INLINE_FAIL_MARKER_SUFFIX = ".fail"
         private const val ANIMATED_MEDIA_SUFFIX = ".animbin"
         private const val ANIMATED_MEDIA_PART_SUFFIX = ".animbin.part"
+        private const val ANIMATED_FAIL_MARKER_SUFFIX = ".animfail"
     }
 }

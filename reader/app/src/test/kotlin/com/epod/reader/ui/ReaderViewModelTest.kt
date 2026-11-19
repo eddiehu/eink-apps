@@ -1534,6 +1534,94 @@ class ReaderViewModelTest {
         assertFalse(harness.preferences.animateGifsFlow.value)
     }
 
+    @Test
+    fun openDocument_displaysUnbackfilledArticleImmediatelyAndRepaginatesWhenBackfillCompletes() = runTest(testDispatcher) {
+        val imgUrl = "https://cdn.example.com/deferred_diagram.png"
+        val htmlFile = File(tempDir, "lazy_article.html").apply {
+            writeText("""<p>Immediate article body before remote inline diagram.</p><img src="$imgUrl" alt="Diagram"/>""")
+        }
+        val article = ReaderDocumentEntity(
+            id = "art_lazy_inline",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Lazy Inline Article",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+
+        val backfillGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val baseApi = FakeReaderApi(
+            validToken = "tok",
+            binaryAssets = mutableMapOf(
+                imgUrl to ReaderTestFixtures.makeValidPngHeader(width = 600, height = 200),
+            ),
+        )
+        val gatedApi = object : com.epod.reader.api.ReaderApi by baseApi {
+            override suspend fun <T> streamRemoteAsset(
+                url: String,
+                includeAuth: Boolean,
+                acceptHeader: String?,
+                block: (java.io.InputStream) -> T,
+            ): T {
+                if (url == imgUrl) {
+                    backfillGate.await()
+                }
+                return baseApi.streamRemoteAsset(url, includeAuth, acceptHeader, block)
+            }
+        }
+
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = gatedApi,
+            initialDocs = listOf(article),
+        )
+        testScheduler.runCurrent()
+
+        harness.viewModel.openDocument(article)
+        testScheduler.runCurrent()
+
+        // 1. While backfillGate is still suspended, parsedDocument is already displayed and ready to paginate!
+        val initialState = harness.viewModel.uiState.value
+        assertFalse(initialState.isLoadingDocument)
+        assertFalse(initialState.isDownloadingDocument)
+        assertNull(initialState.documentLoadError)
+        assertNotNull(initialState.parsedDocument)
+        val initialImgBlock = initialState.parsedDocument!!.blocks
+            .filterIsInstance<com.epod.reader.engine.DocBlock.ImageBlock>().single()
+        assertNull(initialImgBlock.localPath)
+
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 480,
+            viewportHeightPx = 700,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            footerReservePx = 84,
+        )
+        testScheduler.runCurrent()
+
+        val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
+        assertNotNull(initialPaginated)
+        val initialSlice = initialPaginated!!.pages.flatMap { it.items }
+            .filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
+        assertNull(initialSlice.localPath)
+
+        // 2. Release backfillGate: ViewModel automatically refreshes parsedDocument AND re-paginates using saved viewport!
+        backfillGate.complete(Unit)
+        advanceUntilIdle()
+
+        val refreshedState = harness.viewModel.uiState.value
+        val refreshedImgBlock = refreshedState.parsedDocument!!.blocks
+            .filterIsInstance<com.epod.reader.engine.DocBlock.ImageBlock>().single()
+        assertNotNull(refreshedImgBlock.localPath)
+        assertEquals(600, refreshedImgBlock.intrinsicWidth)
+        assertEquals(200, refreshedImgBlock.intrinsicHeight)
+
+        val refreshedSlice = refreshedState.paginatedDocument!!.pages.flatMap { it.items }
+            .filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
+        assertEquals(refreshedImgBlock.localPath, refreshedSlice.localPath)
+        assertFalse("3:1 backfilled aspect ratio must update paginated slice height from 4:3 placeholder", initialSlice.heightPx == refreshedSlice.heightPx)
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray {
         val f = File(tempDir, "tmp_dl.epub")
         ReaderTestFixtures.writeZip(
@@ -1562,7 +1650,7 @@ class ReaderViewModelTest {
 
     private fun createHarness(
         authStore: InMemoryAuthStore = InMemoryAuthStore(),
-        readerApi: FakeReaderApi = FakeReaderApi(validToken = "tok"),
+        readerApi: com.epod.reader.api.ReaderApi = FakeReaderApi(validToken = "tok"),
         mcpApi: FakeBooksMcpApi = FakeBooksMcpApi(),
         initialDocs: List<ReaderDocumentEntity> = emptyList(),
         sessionTracker: ReadingSessionTracker = ReadingSessionTracker(),

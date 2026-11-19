@@ -2,7 +2,9 @@ package com.epod.eink.artwork
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 /**
@@ -89,24 +91,31 @@ object MonochromeLuminanceConverter {
             return if (ImageHeaderSniffer.sniffBytes(encodedImage) != null) encodedImage else null
         }
 
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+        val decoded = decodeSoftwareBitmapWithImageDecoder(encodedImage, maxWidthPx, maxHeightPx)
+            ?: run {
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, boundsOpts)
+                if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
 
-        val sampleSize = computePowerOfTwoSampleSize(
-            outWidth = boundsOpts.outWidth,
-            outHeight = boundsOpts.outHeight,
-            maxWidthPx = maxWidthPx,
-            maxHeightPx = maxHeightPx,
-        )
+                val sampleSize = computePowerOfTwoSampleSize(
+                    outWidth = boundsOpts.outWidth,
+                    outHeight = boundsOpts.outHeight,
+                    maxWidthPx = maxWidthPx,
+                    maxHeightPx = maxHeightPx,
+                )
 
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-            inMutable = true
-        }
-        val decoded = BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, decodeOpts)
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inMutable = true
+                }
+                BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, decodeOpts)
+            }
             ?: return null
+        if (decoded.width <= 0 || decoded.height <= 0) {
+            decoded.recycle()
+            return null
+        }
 
         val scaled = if (decoded.width > maxWidthPx || decoded.height > maxHeightPx) {
             val scale = minOf(
@@ -168,4 +177,27 @@ object MonochromeLuminanceConverter {
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
+
+    private fun decodeSoftwareBitmapWithImageDecoder(
+        encodedImage: ByteArray,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+    ): Bitmap? = runCatching {
+        val source = ImageDecoder.createSource(ByteBuffer.wrap(encodedImage))
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = true
+            val srcW = info.size.width
+            val srcH = info.size.height
+            if (srcW > maxWidthPx || srcH > maxHeightPx) {
+                val scale = minOf(
+                    maxWidthPx.toFloat() / srcW.toFloat(),
+                    maxHeightPx.toFloat() / srcH.toFloat(),
+                )
+                val targetW = (srcW * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (srcH * scale).roundToInt().coerceAtLeast(1)
+                decoder.setTargetSize(targetW, targetH)
+            }
+        }
+    }.getOrNull()
 }

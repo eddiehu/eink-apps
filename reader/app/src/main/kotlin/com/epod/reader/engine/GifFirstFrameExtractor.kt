@@ -85,7 +85,7 @@ object GifFirstFrameExtractor {
 
     fun isAnimatedFile(file: File): Boolean = runCatching {
         if (!file.exists() || !file.isFile || file.length() < 14L) return false
-        file.inputStream().use { input ->
+        file.inputStream().buffered(8192).use { input ->
             val header = ByteArray(21)
             val readLen = readUpTo(input, header, 0, header.size)
             if (readLen < 13) return@use false

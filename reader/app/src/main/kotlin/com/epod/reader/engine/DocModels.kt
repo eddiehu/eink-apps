@@ -64,7 +64,25 @@ sealed interface DocBlock {
         val intrinsicHeight: Int = 0,
         val isAnimated: Boolean = false,
     ) : DocBlock
+
+    /**
+     * Unsplittable card for `<iframe>`/`<video>`/`<audio>` embeds. [url] is always a canonical
+     * http(s) URL (validated by [EmbedClassifier]); [displayUrl] is a short host+path (≤ 48 chars).
+     */
+    data class EmbedBlock(
+        val kind: EmbedKind,
+        val url: String,
+        val title: String?,
+        val providerLabel: String,
+        val displayUrl: String,
+        val thumbnailSrc: String? = null,
+        val thumbnailLocalPath: String? = null,
+        val thumbnailWidth: Int = 0,
+        val thumbnailHeight: Int = 0,
+    ) : DocBlock
 }
+
+enum class EmbedKind { YOUTUBE, VIMEO, TWITTER, SPOTIFY, VIDEO, AUDIO, GENERIC }
 
 fun DocBlock.charLength(): Int = when (this) {
     is DocBlock.Heading -> text.length.coerceAtLeast(1)
@@ -75,6 +93,7 @@ fun DocBlock.charLength(): Int = when (this) {
     DocBlock.HorizontalRule -> 1
     DocBlock.PageBreak -> 0
     is DocBlock.ImageBlock -> 1
+    is DocBlock.EmbedBlock -> 1
 }
 
 data class AnchorPosition(
