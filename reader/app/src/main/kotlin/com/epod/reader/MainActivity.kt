@@ -400,6 +400,7 @@ private fun ReaderAppShell(
                             onBack = viewModel::navigateBack,
                             onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                             onRefreshStorageStats = viewModel::refreshStorageStats,
+                            onClearUnpinnedCache = viewModel::clearUnpinnedCache,
                         )
                     }
                 }

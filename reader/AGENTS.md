@@ -8,7 +8,7 @@
 - `engine/`: `MarkupTokenizer.kt`, `HtmlBlockParser.kt`, `EmbedClassifier.kt`, `GifFirstFrameExtractor.kt`, `EpubParser.kt`, `PageLayoutEngine.kt`, `AndroidStaticLayoutMeasurer.kt`, `ReaderFormatting.kt`, `DocModels.kt`.
 - `ui/`: `ReaderViewModel.kt`, `HomePaginationHelper.kt`, `components/` (`ReaderIcons`, `EInkFormatters`), `screens/` (`LoginScreen`, `HomeScreen`, `ReaderScreen`, `TocScreen`, `FormattingSheet`, `SettingsScreen`).
 - `res/font/`: Bundled `reader_serif_*` (Noto Serif), `reader_sans_*` (Noto Sans), `reader_mono_*` (Hack).
-- `test/kotlin/com/epod/reader/`: `ReadwiseApiAndMcpTest`, `ReadingPaceTrackerTest`, `ReadingSessionAndSyncTest`, `EmbedClassifierTest`, `HtmlAndEpubParserTest`, `PageLayoutEngineTest`, `ReaderViewModelTest`, `testutil/ReaderTestFakes`.
+- `test/kotlin/com/epod/reader/`: `ReadwiseApiAndMcpTest`, `ReadingPaceTrackerTest`, `ReadingSessionAndSyncTest`, `data/FeedSyncSchedulerTest`, `EmbedClassifierTest`, `HtmlAndEpubParserTest`, `PageLayoutEngineTest`, `ReaderViewModelTest`, `testutil/ReaderTestFakes`.
 
 ## Readwise Dual-API & Sync Invariants
 - **REST v3 (`ReadwiseReaderApiClient`)**: Send `"Token <token>"` **only** to Readwise/same-origin hosts—never leak auth headers to S3 pre-signed URLs or third-party image CDNs. Honor HTTP `429 Retry-After` backoff. Use `bulkUpdateDocuments` (`PATCH /api/v3/bulk_update/`) for batched `MARK_SEEN`/`MARK_UNSEEN` outbox writes.
@@ -30,5 +30,5 @@
 - **Pace (`ReadingPaceTracker`)**: EWMA (`alpha = 0.20f`, clamped `400f..4000f` CPM) over forward page turns (`2.5s..180s` dwell, `>= 120` chars).
 - **Sessions (`ReadingSessionTracker`)**: Checkpoint active book session JSON to `AppPreferences`; count awake interactive time only (`3m` idle cap, `>10m` split on lock/background, `<60s` discard).
 - **Display & Keys (`MainActivity`)**: Use `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`; keep status bar hidden while reading and reveal it with `readerOverlayTopInset` (zeroed inside `KompaktPreview`). Intercept `KEYCODE_VOLUME_UP`/`DOWN` (`repeatCount == 0`) when `isPaginatedScreen` (`Home`, `Reader`, `Toc`).
-- **Home Progress Cadence**: `HomeScreen` samples `syncProgress` every 5s while `syncProgress.active` (`0 Hz` idle).
+- **Home Progress Cadence**: `HomeScreen` samples `syncProgress` every 5s while `syncProgress.active` and `Lifecycle.State.RESUMED` (`0 Hz` idle or screen-off/backgrounded).
 - **Known Gap**: `androidx.profileinstaller` is wired in `app/build.gradle.kts`, but `app/src/main/baseline-prof.txt` is not yet authored.

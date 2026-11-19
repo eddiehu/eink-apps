@@ -352,6 +352,7 @@ fun EInkDevSettingsScreen(
     onSetKompaktPreviewMode: (KompaktPreviewMode) -> Unit,
     onRefreshStorageStats: () -> Unit,
     modifier: Modifier = Modifier,
+    onClearUnpinnedCache: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -448,6 +449,15 @@ fun EInkDevSettingsScreen(
                         fontFeatureSettings = "tnum",
                     ),
                 )
+                if (onClearUnpinnedCache != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    EInkButton(
+                        text = "Clear Unpinned Cache",
+                        onClick = onClearUnpinnedCache,
+                        minHeight = 40.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             EInkSettingSection(title = "PERFORMANCE") {

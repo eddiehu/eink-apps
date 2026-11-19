@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.SyncProgress
@@ -118,15 +122,19 @@ fun HomeScreen(
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
     var showRefreshingToast by remember { mutableStateOf(false) }
 
-    // 5-second E-Ink cadence for sync/download progress updates (instant on start & finish, 0 Hz when idle)
+    // 5-second E-Ink cadence for sync/download progress updates (instant on start & resume, 0 Hz when idle or off-RESUMED)
+    val lifecycleOwner = LocalLifecycleOwner.current
     val latestSyncProgress by rememberUpdatedState(syncProgress)
     var displayedSyncProgress by remember { mutableStateOf(syncProgress) }
-    LaunchedEffect(syncProgress.active) {
+    LaunchedEffect(syncProgress.active, lifecycleOwner) {
         displayedSyncProgress = latestSyncProgress
         if (!syncProgress.active) return@LaunchedEffect
-        while (isActive && latestSyncProgress.active) {
-            delay(SYNC_PROGRESS_POLL_INTERVAL_MS)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             displayedSyncProgress = latestSyncProgress
+            while (isActive && latestSyncProgress.active) {
+                delay(SYNC_PROGRESS_POLL_INTERVAL_MS)
+                displayedSyncProgress = latestSyncProgress
+            }
         }
     }
 
@@ -160,7 +168,7 @@ fun HomeScreen(
     }
     val articlesTotalPages = ReaderViewModel.homePageCount(
         activeArticles.size,
-        ReaderViewModel.ARTICLES_PER_PAGE,
+        ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
     )
     val booksTotalPages = ReaderViewModel.homePageCount(
         activeBooks.size,
@@ -182,7 +190,7 @@ fun HomeScreen(
             leftContent = {
                 when (selectedTab) {
                     HomeTab.FEED -> {
-                        EInkSegmentedToggle(
+                        HomeTopSegmentedToggle(
                             options = listOf("Unseen", "Seen"),
                             selectedIndex = if (feedFilter == FeedFilter.UNSEEN) 0 else 1,
                             onSelect = { idx ->
@@ -190,15 +198,11 @@ fun HomeScreen(
                                     if (idx == 0) FeedFilter.UNSEEN else FeedFilter.SEEN,
                                 )
                             },
-                            minHeight = 32.dp,
-                            horizontalPadding = 12.dp,
-                            useEqualWeights = false,
-                            textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                         )
                     }
 
                     HomeTab.LATER -> {
-                        EInkSegmentedToggle(
+                        HomeTopSegmentedToggle(
                             options = listOf("Later", "Archive"),
                             selectedIndex = if (articleFilter == ArticleFilter.LATER) 0 else 1,
                             onSelect = { idx ->
@@ -206,10 +210,6 @@ fun HomeScreen(
                                     if (idx == 0) ArticleFilter.LATER else ArticleFilter.ARCHIVE,
                                 )
                             },
-                            minHeight = 32.dp,
-                            horizontalPadding = 12.dp,
-                            useEqualWeights = false,
-                            textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                         )
                     }
 
@@ -293,42 +293,29 @@ fun HomeScreen(
                     } else {
                         null
                     }
-                    InstantPageFlipContainer(
+                    val emptyMessage = when {
+                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                        feedFilter == FeedFilter.UNSEEN -> "All caught up.\nPull down to refresh."
+                        else -> "No seen feed items.\nPull down to refresh."
+                    }
+                    HomePagedTabBody(
+                        items = activeFeedItems,
                         currentPage = activePage,
-                        totalPages = feedTotalPages,
+                        pageSize = ReaderViewModel.FEED_ITEMS_PER_PAGE,
+                        isSyncing = isSyncing,
+                        syncProgress = displayedSyncProgress,
+                        syncingMessage = "Syncing Readwise feed…",
+                        emptyMessage = emptyMessage,
                         onPageChange = onPageChange,
                         onSwipePastEnd = swipePastEndHandler,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        if (activeFeedItems.isEmpty()) {
-                            if (isSyncing || displayedSyncProgress.active) {
-                                HomeSyncEmptyState(
-                                    progress = displayedSyncProgress,
-                                    fallbackMessage = "Syncing Readwise feed…",
-                                )
-                            } else {
-                                HomeEmptyState(
-                                    message = when {
-                                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
-                                        feedFilter == FeedFilter.UNSEEN -> "All caught up.\nPull down to refresh."
-                                        else -> "No seen feed items.\nPull down to refresh."
-                                    },
-                                )
-                            }
-                        } else {
-                            val startIdx = activePage * ReaderViewModel.FEED_ITEMS_PER_PAGE
-                            val pageItems = activeFeedItems.subList(
-                                startIdx,
-                                minOf(startIdx + ReaderViewModel.FEED_ITEMS_PER_PAGE, activeFeedItems.size),
-                            )
-                            FeedFixedFourRowPage(
-                                items = pageItems,
-                                sessionSeenIds = sessionSeenIds,
-                                activeDownloads = activeDownloads,
-                                readingCharsPerMinute = readingCharsPerMinute,
-                                onOpenDocument = onOpenDocument,
-                            )
-                        }
+                    ) { pageItems ->
+                        FeedFixedFourRowPage(
+                            items = pageItems,
+                            sessionSeenIds = sessionSeenIds,
+                            activeDownloads = activeDownloads,
+                            readingCharsPerMinute = readingCharsPerMinute,
+                            onOpenDocument = onOpenDocument,
+                        )
                     }
                 }
 
@@ -337,78 +324,52 @@ fun HomeScreen(
                         ArticleFilter.LATER -> onLaterPageChange
                         ArticleFilter.ARCHIVE -> onArchivePageChange
                     }
-                    InstantPageFlipContainer(
+                    val emptyMessage = when {
+                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                        articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
+                        else -> "Archive is empty.\nPull down to refresh."
+                    }
+                    HomePagedTabBody(
+                        items = activeArticles,
                         currentPage = activePage,
-                        totalPages = articlesTotalPages,
+                        pageSize = ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
+                        isSyncing = isSyncing,
+                        syncProgress = displayedSyncProgress,
+                        syncingMessage = "Syncing Later articles…",
+                        emptyMessage = emptyMessage,
                         onPageChange = onPageChange,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        if (activeArticles.isEmpty()) {
-                            if (isSyncing || displayedSyncProgress.active) {
-                                HomeSyncEmptyState(
-                                    progress = displayedSyncProgress,
-                                    fallbackMessage = "Syncing Readwise articles…",
-                                )
-                            } else {
-                                HomeEmptyState(
-                                    message = when {
-                                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
-                                        articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
-                                        else -> "Archive is empty.\nPull down to refresh."
-                                    },
-                                )
-                            }
-                        } else {
-                            val startIdx = activePage * ReaderViewModel.ARTICLES_PER_PAGE
-                            val pageItems = activeArticles.subList(
-                                startIdx,
-                                minOf(startIdx + ReaderViewModel.ARTICLES_PER_PAGE, activeArticles.size),
-                            )
-                            ArticlesFixedSixRowPage(
-                                items = pageItems,
-                                activeDownloads = activeDownloads,
-                                readingCharsPerMinute = readingCharsPerMinute,
-                                onOpenDocument = onOpenDocument,
-                            )
-                        }
+                    ) { pageItems ->
+                        SavedArticlesSixRowPage(
+                            items = pageItems,
+                            activeDownloads = activeDownloads,
+                            readingCharsPerMinute = readingCharsPerMinute,
+                            onOpenDocument = onOpenDocument,
+                        )
                     }
                 }
 
                 HomeTab.BOOKS -> {
-                    InstantPageFlipContainer(
+                    val emptyMessage = when {
+                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                        else -> "No active EPUB books.\nPull down to refresh."
+                    }
+                    HomePagedTabBody(
+                        items = activeBooks,
                         currentPage = activePage,
-                        totalPages = booksTotalPages,
+                        pageSize = ReaderViewModel.BOOKS_PER_PAGE,
+                        isSyncing = isSyncing,
+                        syncProgress = displayedSyncProgress,
+                        syncingMessage = "Syncing Readwise books…",
+                        emptyMessage = emptyMessage,
                         onPageChange = onBooksPageChange,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        if (activeBooks.isEmpty()) {
-                            if (isSyncing || displayedSyncProgress.active) {
-                                HomeSyncEmptyState(
-                                    progress = displayedSyncProgress,
-                                    fallbackMessage = "Syncing Readwise books…",
-                                )
-                            } else {
-                                HomeEmptyState(
-                                    message = when {
-                                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
-                                        else -> "No active EPUB books.\nPull down to refresh."
-                                    },
-                                )
-                            }
-                        } else {
-                            val startIdx = activePage * ReaderViewModel.BOOKS_PER_PAGE
-                            val pageItems = activeBooks.subList(
-                                startIdx,
-                                minOf(startIdx + ReaderViewModel.BOOKS_PER_PAGE, activeBooks.size),
-                            )
-                            BooksTwoByTwoGridPage(
-                                books = pageItems,
-                                activeDownloads = activeDownloads,
-                                onOpenDocument = onOpenDocument,
-                                peekCachedCover = peekCachedCover,
-                                loadCoverBitmap = loadCoverBitmap,
-                            )
-                        }
+                    ) { pageItems ->
+                        BooksTwoByTwoGridPage(
+                            books = pageItems,
+                            activeDownloads = activeDownloads,
+                            onOpenDocument = onOpenDocument,
+                            peekCachedCover = peekCachedCover,
+                            loadCoverBitmap = loadCoverBitmap,
+                        )
                     }
                 }
             }
@@ -440,6 +401,68 @@ fun HomeScreen(
             selectedTab = selectedTab,
             onSelectTab = onSelectTab,
         )
+    }
+}
+
+@Composable
+private fun HomeTopSegmentedToggle(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    EInkSegmentedToggle(
+        options = options,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        minHeight = 32.dp,
+        horizontalPadding = 12.dp,
+        useEqualWeights = false,
+        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+    )
+}
+
+@Composable
+private fun <T> HomePagedTabBody(
+    items: List<T>,
+    currentPage: Int,
+    pageSize: Int,
+    isSyncing: Boolean,
+    syncProgress: SyncProgress,
+    syncingMessage: String,
+    emptyMessage: String,
+    onPageChange: (Int) -> Unit,
+    onSwipePastEnd: (() -> Unit)? = null,
+    pageContent: @Composable (List<T>) -> Unit,
+) {
+    val totalPages = ReaderViewModel.homePageCount(items.size, pageSize)
+    val activePage = currentPage.coerceIn(0, totalPages - 1)
+    val pageItems = remember(items, activePage, pageSize) {
+        if (items.isEmpty()) {
+            emptyList()
+        } else {
+            val startIdx = activePage * pageSize
+            items.subList(startIdx, minOf(startIdx + pageSize, items.size))
+        }
+    }
+    InstantPageFlipContainer(
+        currentPage = activePage,
+        totalPages = totalPages,
+        onPageChange = onPageChange,
+        onSwipePastEnd = onSwipePastEnd,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        if (items.isEmpty()) {
+            if (isSyncing || syncProgress.active) {
+                HomeSyncEmptyState(
+                    progress = syncProgress,
+                    fallbackMessage = syncingMessage,
+                )
+            } else {
+                HomeEmptyState(message = emptyMessage)
+            }
+        } else {
+            pageContent(pageItems)
+        }
     }
 }
 
@@ -590,18 +613,18 @@ private fun HomeEmptyState(message: String) {
     }
 }
 
-internal data class ArticleRowLayoutSpec(
+internal data class SavedArticleRowLayoutSpec(
     val slotHeightDp: Float,
     val titleMaxLines: Int,
     val verticalPaddingDp: Float,
     val rowGapDp: Float,
 )
 
-internal fun computeArticleRowLayout(
+internal fun computeSavedArticleRowLayout(
     availableHeightDp: Float,
     fontScale: Float = 1f,
-    rowsPerPage: Int = ReaderViewModel.ARTICLES_PER_PAGE,
-): ArticleRowLayoutSpec {
+    rowsPerPage: Int = ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
+): SavedArticleRowLayoutSpec {
     val safeRows = rowsPerPage.coerceAtLeast(1)
     val safeScale = fontScale.coerceAtLeast(0.85f)
     val dividerTotalDp = (safeRows - 1).toFloat()
@@ -609,31 +632,31 @@ internal fun computeArticleRowLayout(
     // 2 lines of EInkTypography.rowTitle (2 * 20sp = 40sp) + 1 line of caption (17sp) = 57sp
     val twoLineTextDp = 57f * safeScale
     return when {
-        slotHeightDp >= twoLineTextDp + 15f -> ArticleRowLayoutSpec(
+        slotHeightDp >= twoLineTextDp + 15f -> SavedArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
             titleMaxLines = 2,
             verticalPaddingDp = 6f,
             rowGapDp = 3f,
         )
-        slotHeightDp >= twoLineTextDp + 10f -> ArticleRowLayoutSpec(
+        slotHeightDp >= twoLineTextDp + 10f -> SavedArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
             titleMaxLines = 2,
             verticalPaddingDp = 4f,
             rowGapDp = 2f,
         )
-        slotHeightDp >= twoLineTextDp + 6f -> ArticleRowLayoutSpec(
+        slotHeightDp >= twoLineTextDp + 6f -> SavedArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
             titleMaxLines = 2,
             verticalPaddingDp = 2f,
             rowGapDp = 2f,
         )
-        slotHeightDp >= twoLineTextDp + 3f -> ArticleRowLayoutSpec(
+        slotHeightDp >= twoLineTextDp + 3f -> SavedArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
             titleMaxLines = 2,
             verticalPaddingDp = 1f,
             rowGapDp = 1f,
         )
-        else -> ArticleRowLayoutSpec(
+        else -> SavedArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
             titleMaxLines = 1,
             verticalPaddingDp = 2f,
@@ -691,6 +714,53 @@ internal fun computeFeedRowLayout(
 }
 
 @Composable
+private fun <T> FixedSlotRowPage(
+    items: List<T>,
+    rowsPerPage: Int,
+    rowContent: @Composable (item: T, modifier: Modifier) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        for (slot in 0 until rowsPerPage) {
+            if (slot > 0) {
+                EInkDivider(thickness = 1.dp)
+            }
+            val rowModifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+            val item = items.getOrNull(slot)
+            if (item != null) {
+                rowContent(item, rowModifier)
+            } else {
+                Spacer(modifier = rowModifier)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeClickableRowShell(
+    verticalPadding: Dp,
+    rowGap: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .eInkClickable(contentDescription = contentDescription, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = verticalPadding),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+            content = content,
+        )
+    }
+}
+
+@Composable
 private fun FeedFixedFourRowPage(
     items: List<ReaderDocumentEntity>,
     sessionSeenIds: Set<String>,
@@ -708,34 +778,21 @@ private fun FeedFixedFourRowPage(
         val verticalPadding = rowLayout.verticalPaddingDp.dp
         val rowGap = rowLayout.rowGapDp.dp
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            for (slot in 0 until ReaderViewModel.FEED_ITEMS_PER_PAGE) {
-                if (slot > 0) {
-                    EInkDivider(thickness = 1.dp)
-                }
-                val doc = items.getOrNull(slot)
-                if (doc != null) {
-                    FeedArticleRow(
-                        doc = doc,
-                        isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
-                        isDownloading = doc.id in activeDownloads,
-                        readingCharsPerMinute = readingCharsPerMinute,
-                        snippetMaxLines = snippetMaxLines,
-                        verticalPadding = verticalPadding,
-                        rowGap = rowGap,
-                        onOpenDocument = { onOpenDocument(doc) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
-                } else {
-                    Spacer(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
-                }
-            }
+        FixedSlotRowPage(
+            items = items,
+            rowsPerPage = ReaderViewModel.FEED_ITEMS_PER_PAGE,
+        ) { doc, rowModifier ->
+            FeedArticleRow(
+                doc = doc,
+                isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
+                isDownloading = doc.id in activeDownloads,
+                readingCharsPerMinute = readingCharsPerMinute,
+                snippetMaxLines = snippetMaxLines,
+                verticalPadding = verticalPadding,
+                rowGap = rowGap,
+                onOpenDocument = { onOpenDocument(doc) },
+                modifier = rowModifier,
+            )
         }
     }
 }
@@ -753,63 +810,58 @@ private fun FeedArticleRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    Box(
-        modifier = modifier
-            .eInkClickable(onClick = onOpenDocument)
-            .padding(horizontal = 12.dp, vertical = verticalPadding),
-        contentAlignment = Alignment.CenterStart,
+    HomeClickableRowShell(
+        verticalPadding = verticalPadding,
+        rowGap = rowGap,
+        onClick = onOpenDocument,
+        modifier = modifier,
     ) {
-        Column(
+        BasicText(
+            text = doc.title.ifBlank { "Untitled Article" },
+            style = EInkTypography.rowTitle.copy(
+                color = colors.ink,
+                fontWeight = if (isSeenDisplay) FontWeight.Normal else FontWeight.Bold,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            BasicText(
-                text = doc.title.ifBlank { "Untitled Article" },
-                style = EInkTypography.rowTitle.copy(
+            if (isSeenDisplay) {
+                EyeGlyph(
                     color = colors.ink,
-                    fontWeight = if (isSeenDisplay) FontWeight.Normal else FontWeight.Bold,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            BasicText(
+                text = EInkFormatters.formatFeedMeta(doc, isDownloading, readingCharsPerMinute),
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (isSeenDisplay) {
-                    EyeGlyph(
-                        color = colors.ink,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-                BasicText(
-                    text = EInkFormatters.formatFeedMeta(doc, isDownloading, readingCharsPerMinute),
-                    style = EInkTypography.caption.copy(
-                        color = colors.ink,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (doc.summary.isNotBlank()) {
-                BasicText(
-                    text = doc.summary,
-                    style = EInkTypography.caption.copy(
-                        color = colors.ink,
-                        fontWeight = FontWeight.Normal,
-                    ),
-                    maxLines = snippetMaxLines.coerceIn(1, 2),
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        }
+        if (doc.summary.isNotBlank()) {
+            BasicText(
+                text = doc.summary,
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontWeight = FontWeight.Normal,
+                ),
+                maxLines = snippetMaxLines.coerceIn(1, 2),
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 @Composable
-private fun ArticlesFixedSixRowPage(
+private fun SavedArticlesSixRowPage(
     items: List<ReaderDocumentEntity>,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float,
@@ -817,7 +869,7 @@ private fun ArticlesFixedSixRowPage(
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val rowLayout = computeArticleRowLayout(
+        val rowLayout = computeSavedArticleRowLayout(
             availableHeightDp = maxHeight.value,
             fontScale = density.fontScale,
         )
@@ -825,39 +877,26 @@ private fun ArticlesFixedSixRowPage(
         val verticalPadding = rowLayout.verticalPaddingDp.dp
         val rowGap = rowLayout.rowGapDp.dp
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            for (slot in 0 until ReaderViewModel.ARTICLES_PER_PAGE) {
-                if (slot > 0) {
-                    EInkDivider(thickness = 1.dp)
-                }
-                val doc = items.getOrNull(slot)
-                if (doc != null) {
-                    ArticleUniformRow(
-                        doc = doc,
-                        isDownloading = doc.id in activeDownloads,
-                        readingCharsPerMinute = readingCharsPerMinute,
-                        titleMaxLines = titleMaxLines,
-                        verticalPadding = verticalPadding,
-                        rowGap = rowGap,
-                        onOpenDocument = { onOpenDocument(doc) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
-                } else {
-                    Spacer(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
-                }
-            }
+        FixedSlotRowPage(
+            items = items,
+            rowsPerPage = ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
+        ) { doc, rowModifier ->
+            SavedArticleRow(
+                doc = doc,
+                isDownloading = doc.id in activeDownloads,
+                readingCharsPerMinute = readingCharsPerMinute,
+                titleMaxLines = titleMaxLines,
+                verticalPadding = verticalPadding,
+                rowGap = rowGap,
+                onOpenDocument = { onOpenDocument(doc) },
+                modifier = rowModifier,
+            )
         }
     }
 }
 
 @Composable
-private fun ArticleUniformRow(
+private fun SavedArticleRow(
     doc: ReaderDocumentEntity,
     isDownloading: Boolean,
     readingCharsPerMinute: Float,
@@ -868,32 +907,27 @@ private fun ArticleUniformRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    Box(
-        modifier = modifier
-            .eInkClickable(onClick = onOpenDocument)
-            .padding(horizontal = 12.dp, vertical = verticalPadding),
-        contentAlignment = Alignment.CenterStart,
+    HomeClickableRowShell(
+        verticalPadding = verticalPadding,
+        rowGap = rowGap,
+        onClick = onOpenDocument,
+        modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
-        ) {
-            BasicText(
-                text = doc.title.ifBlank { "Untitled Article" },
-                style = EInkTypography.rowTitle.copy(color = colors.ink),
-                maxLines = titleMaxLines.coerceIn(1, 2),
-                overflow = TextOverflow.Ellipsis,
-            )
-            BasicText(
-                text = EInkFormatters.formatArticleMeta(doc, isDownloading, readingCharsPerMinute),
-                style = EInkTypography.caption.copy(
-                    color = colors.ink,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        BasicText(
+            text = doc.title.ifBlank { "Untitled Article" },
+            style = EInkTypography.rowTitle.copy(color = colors.ink),
+            maxLines = titleMaxLines.coerceIn(1, 2),
+            overflow = TextOverflow.Ellipsis,
+        )
+        BasicText(
+            text = EInkFormatters.formatArticleMeta(doc, isDownloading, readingCharsPerMinute),
+            style = EInkTypography.caption.copy(
+                color = colors.ink,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

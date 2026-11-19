@@ -12,9 +12,11 @@ import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
+import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
+import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.NetworkMonitor
 import com.epod.reader.data.NetworkState
 import com.epod.reader.data.OutboxDao
@@ -22,6 +24,8 @@ import com.epod.reader.data.OutboxMutationEntity
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
+import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.MeasureRequest
 import com.epod.reader.engine.MeasuredParagraph
@@ -31,11 +35,13 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.ceil
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -479,6 +485,18 @@ class InMemoryOutboxDao : OutboxDao {
 
     override suspend fun clearAll() {
         state.value = emptyList()
+    }
+}
+
+class RecordingParagraphMeasurer(
+    private val delegate: ParagraphMeasurer = DeterministicTestMeasurer(),
+) : ParagraphMeasurer {
+    val capturedRequests = ArrayList<MeasureRequest>()
+    val callCount: Int get() = capturedRequests.size
+
+    override fun measure(request: MeasureRequest): MeasuredParagraph {
+        capturedRequests.add(request)
+        return delegate.measure(request)
     }
 }
 
@@ -969,7 +987,11 @@ object ReaderTestFixtures {
     }
 
     fun writeZip(dest: File, entries: Map<String, ByteArray>) {
-        ZipOutputStream(dest.outputStream()).use { zos ->
+        dest.outputStream().use { out -> writeZip(out, entries) }
+    }
+
+    fun writeZip(dest: OutputStream, entries: Map<String, ByteArray>) {
+        ZipOutputStream(dest).use { zos ->
             for ((name, bytes) in entries) {
                 zos.putNextEntry(ZipEntry(name))
                 zos.write(bytes)
@@ -977,4 +999,179 @@ object ReaderTestFixtures {
             }
         }
     }
+
+    fun buildMinimalEpubEntries(
+        title: String = "Test Book",
+        author: String? = null,
+        chapters: List<Pair<String, String>> = listOf("Chapter 1" to "<html><body><p>Body text.</p></body></html>"),
+        includeNav: Boolean = chapters.size > 1,
+        includeNcx: Boolean = false,
+        coverBytes: ByteArray? = null,
+        extraAssets: Map<String, Pair<String, ByteArray>> = emptyMap(),
+    ): Map<String, ByteArray> {
+        val entries = LinkedHashMap<String, ByteArray>()
+        entries["META-INF/container.xml"] =
+            """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray()
+
+        val manifestItems = ArrayList<String>()
+        val spineRefs = ArrayList<String>()
+
+        if (coverBytes != null) {
+            manifestItems += """<item id="cov" href="cover.png" media-type="image/png" properties="cover-image"/>"""
+            entries["cover.png"] = coverBytes
+        }
+        extraAssets.entries.forEachIndexed { idx, (path, mediaAndBytes) ->
+            manifestItems += """<item id="asset_$idx" href="$path" media-type="${mediaAndBytes.first}"/>"""
+            entries[path] = mediaAndBytes.second
+        }
+        if (includeNav) {
+            manifestItems += """<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"""
+            val navItems = chapters.mapIndexed { idx, (chTitle, _) ->
+                """<li><a href="ch${idx + 1}.xhtml">$chTitle</a></li>"""
+            }.joinToString("")
+            entries["nav.xhtml"] = """
+                <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                  <nav epub:type="toc"><ol>$navItems</ol></nav>
+                </body></html>
+            """.trimIndent().toByteArray()
+        }
+        if (includeNcx) {
+            manifestItems += """<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>"""
+            val navPoints = chapters.mapIndexed { idx, (chTitle, _) ->
+                """<navPoint id="n${idx + 1}" playOrder="${idx + 1}"><navLabel><text>$chTitle</text></navLabel><content src="ch${idx + 1}.xhtml"/></navPoint>"""
+            }.joinToString("")
+            entries["toc.ncx"] = """<ncx><navMap>$navPoints</navMap></ncx>""".toByteArray()
+        }
+
+        chapters.forEachIndexed { idx, (_, xhtml) ->
+            val id = "c${idx + 1}"
+            val href = "ch${idx + 1}.xhtml"
+            manifestItems += """<item id="$id" href="$href" media-type="application/xhtml+xml"/>"""
+            spineRefs += """<itemref idref="$id"/>"""
+            entries[href] = xhtml.toByteArray()
+        }
+
+        val authorXml = author?.let { "<dc:creator>$it</dc:creator>" } ?: ""
+        val spineAttr = if (includeNcx) """ toc="ncx"""" else ""
+        entries["content.opf"] = """
+            <package version="3.0">
+              <metadata><dc:title>$title</dc:title>$authorXml</metadata>
+              <manifest>${manifestItems.joinToString("\n")}</manifest>
+              <spine$spineAttr>${spineRefs.joinToString("")}</spine>
+            </package>
+        """.trimIndent().toByteArray()
+
+        return entries
+    }
+
+    fun writeMinimalEpub(
+        dest: File,
+        title: String = "Test Book",
+        author: String? = null,
+        chapters: List<Pair<String, String>> = listOf("Chapter 1" to "<html><body><p>Body text.</p></body></html>"),
+        includeNav: Boolean = chapters.size > 1,
+        includeNcx: Boolean = false,
+        coverBytes: ByteArray? = null,
+        extraAssets: Map<String, Pair<String, ByteArray>> = emptyMap(),
+    ): File {
+        writeZip(
+            dest,
+            buildMinimalEpubEntries(
+                title = title,
+                author = author,
+                chapters = chapters,
+                includeNav = includeNav,
+                includeNcx = includeNcx,
+                coverBytes = coverBytes,
+                extraAssets = extraAssets,
+            ),
+        )
+        return dest
+    }
+
+    fun minimalEpubBytes(
+        title: String = "Test Book",
+        author: String? = null,
+        chapters: List<Pair<String, String>> = listOf("Chapter 1" to "<html><body><p>Body text.</p></body></html>"),
+        includeNav: Boolean = chapters.size > 1,
+        includeNcx: Boolean = false,
+        coverBytes: ByteArray? = null,
+        extraAssets: Map<String, Pair<String, ByteArray>> = emptyMap(),
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        writeZip(
+            out,
+            buildMinimalEpubEntries(
+                title = title,
+                author = author,
+                chapters = chapters,
+                includeNav = includeNav,
+                includeNcx = includeNcx,
+                coverBytes = coverBytes,
+                extraAssets = extraAssets,
+            ),
+        )
+        return out.toByteArray()
+    }
+}
+
+const val DEFAULT_TEST_NOW_MS = 1_763_500_000_000L
+
+val KOMPAKT_TEST_VIEWPORTS = listOf(
+    650f,     // tall phone
+    437.33f,  // KompaktPreview (533dp - header/footer)
+    413.33f,  // Mudita Kompakt with status bar
+    374.33f,  // Mudita Kompakt with sync banner
+    365.33f,  // 3-button nav
+)
+
+class TestSyncHarness(
+    tempDir: File,
+    ioDispatcher: CoroutineDispatcher,
+    val authStore: InMemoryAuthStore = InMemoryAuthStore("valid_token"),
+    val documentDao: InMemoryReaderDocumentDao = InMemoryReaderDocumentDao(),
+    val outboxDao: InMemoryOutboxDao = InMemoryOutboxDao(),
+    val preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
+    val networkMonitor: FakeNetworkMonitor = FakeNetworkMonitor(
+        NetworkState(isConnected = true, isUnmeteredWifi = true),
+    ),
+    val readerApi: ReaderApi = FakeReaderApi(validToken = "tok"),
+    val mcpApi: FakeBooksMcpApi = FakeBooksMcpApi(),
+    val nowMs: () -> Long = { DEFAULT_TEST_NOW_MS },
+    val sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
+    onSignOutCallback: (() -> Unit)? = null,
+) {
+    val filesDir: File = File(tempDir, "files").apply { mkdirs() }
+    val cacheDir: File = File(tempDir, "cache").apply { mkdirs() }
+    val coversDir: File = File(filesDir, "covers").apply { mkdirs() }
+
+    val artworkRepository = MonochromeArtworkRepository(
+        coversDir = coversDir,
+        readerApi = readerApi,
+        ioDispatcher = ioDispatcher,
+    )
+    val downloadManager = ContentDownloadManager(
+        filesRootDir = filesDir,
+        cacheRootDir = cacheDir,
+        readerApi = readerApi,
+        documentDao = documentDao,
+        artworkRepository = artworkRepository,
+        ioDispatcher = ioDispatcher,
+        nowMs = nowMs,
+    )
+    val syncCoordinator = SyncCoordinator(
+        authStore = authStore,
+        readerApi = readerApi,
+        booksMcpApi = mcpApi,
+        documentDao = documentDao,
+        outboxDao = outboxDao,
+        downloadManager = downloadManager,
+        artworkRepository = artworkRepository,
+        preferences = preferences,
+        networkMonitor = networkMonitor,
+        sessionTracker = sessionTracker,
+        ioDispatcher = ioDispatcher,
+        nowMs = nowMs,
+        onSignOutCallback = onSignOutCallback,
+    )
 }

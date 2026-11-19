@@ -20,9 +20,10 @@ import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
-import com.epod.reader.ui.screens.computeArticleRowLayout
 import com.epod.reader.ui.screens.computeFeedRowLayout
+import com.epod.reader.ui.screens.computeSavedArticleRowLayout
 import com.epod.reader.ui.screens.resolveActiveTocIndex
+import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeBooksMcpApi
 import com.epod.reader.testutil.FakeNetworkMonitor
@@ -31,7 +32,9 @@ import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryAuthStore
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
+import com.epod.reader.testutil.KOMPAKT_TEST_VIEWPORTS
 import com.epod.reader.testutil.ReaderTestFixtures
+import com.epod.reader.testutil.TestSyncHarness
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
@@ -254,25 +257,13 @@ class ReaderViewModelTest {
     fun openBook_tracksSessionAcrossPageTurnsAndEmitsOutboxSessionOnClose() = runTest(testDispatcher) {
         val epubFile = File(tempDir, "book.epub")
         val longChapterBody = (1..200).joinToString(" ") { "Word$it" }
-        ReaderTestFixtures.writeZip(
-            epubFile,
-            mapOf(
-                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                "content.opf" to """
-                    <package version="3.0">
-                      <metadata><dc:title>Clean Architecture</dc:title><dc:creator>Robert</dc:creator></metadata>
-                      <manifest>
-                        <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-                        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
-                      </manifest>
-                      <spine toc="ncx"><itemref idref="c1"/></spine>
-                    </package>
-                """.trimIndent().toByteArray(),
-                "toc.ncx" to """
-                    <ncx><navMap><navPoint id="n1" playOrder="1"><navLabel><text>Chapter One</text></navLabel><content src="ch1.xhtml"/></navPoint></navMap></ncx>
-                """.trimIndent().toByteArray(),
-                "ch1.xhtml" to """<html><body><h1>Chapter One</h1><p>$longChapterBody</p></body></html>""".toByteArray(),
-            ),
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Clean Architecture",
+            author = "Robert",
+            chapters = listOf("Chapter One" to "<html><body><h1>Chapter One</h1><p>$longChapterBody</p></body></html>"),
+            includeNav = false,
+            includeNcx = true,
         )
 
         var clockMs = 1_700_000_000_000L
@@ -327,19 +318,11 @@ class ReaderViewModelTest {
             writeText("<p>Short article body.</p>")
         }
         val epubFile = File(tempDir, "fin.epub")
-        ReaderTestFixtures.writeZip(
-            epubFile,
-            mapOf(
-                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                "content.opf" to """
-                    <package version="3.0">
-                      <metadata><dc:title>Done Book</dc:title></metadata>
-                      <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
-                      <spine><itemref idref="c1"/></spine>
-                    </package>
-                """.trimIndent().toByteArray(),
-                "ch1.xhtml" to """<html><body><p>End of book.</p></body></html>""".toByteArray(),
-            ),
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Done Book",
+            chapters = listOf("Chapter 1" to "<html><body><p>End of book.</p></body></html>"),
+            includeNav = false,
         )
 
         val article = ReaderDocumentEntity(
@@ -450,39 +433,15 @@ class ReaderViewModelTest {
     fun tocJumpAndScreenLockLifecycle_jumpsToExactChapterHighlightsActiveTocAndPreservesLockedSession() = runTest(testDispatcher) {
         val epubFile = File(tempDir, "multi_ch.epub")
         val chBody = (1..80).joinToString(" ") { "ParagraphWord$it" }
-        ReaderTestFixtures.writeZip(
-            epubFile,
-            mapOf(
-                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                "content.opf" to """
-                    <package version="3.0">
-                      <metadata><dc:title>Systems Book</dc:title></metadata>
-                      <manifest>
-                        <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-                        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
-                        <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
-                        <item id="c3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
-                      </manifest>
-                      <spine>
-                        <itemref idref="c1"/>
-                        <itemref idref="c2"/>
-                        <itemref idref="c3"/>
-                      </spine>
-                    </package>
-                """.trimIndent().toByteArray(),
-                "nav.xhtml" to """
-                    <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
-                      <nav epub:type="toc"><ol>
-                        <li><a href="ch1.xhtml">Chapter 1</a></li>
-                        <li><a href="ch2.xhtml">Chapter 2</a></li>
-                        <li><a href="ch3.xhtml">Chapter 3</a></li>
-                      </ol></nav>
-                    </body></html>
-                """.trimIndent().toByteArray(),
-                "ch1.xhtml" to "<html><body><h1>Chapter 1</h1><p>$chBody</p></body></html>".toByteArray(),
-                "ch2.xhtml" to "<html><body><h1>Chapter 2</h1><p>$chBody</p></body></html>".toByteArray(),
-                "ch3.xhtml" to "<html><body><h1>Chapter 3</h1><p>$chBody</p></body></html>".toByteArray(),
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Systems Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$chBody</p></body></html>",
+                "Chapter 2" to "<html><body><h1>Chapter 2</h1><p>$chBody</p></body></html>",
+                "Chapter 3" to "<html><body><h1>Chapter 3</h1><p>$chBody</p></body></html>",
             ),
+            includeNav = true,
         )
 
         var clockMs = 1_750_000_000_000L
@@ -747,32 +706,14 @@ class ReaderViewModelTest {
         val epubFile = File(tempDir, "pace_book.epub")
         val ch1Body = List(35) { "ChapterOneToken$it for book pace tracking." }.joinToString(" ")
         val ch2Body = List(35) { "ChapterTwoToken$it for sequential page turn tracking." }.joinToString(" ")
-        ReaderTestFixtures.writeZip(
-            epubFile,
-            mapOf(
-                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                "content.opf" to """
-                    <package version="3.0">
-                      <metadata><dc:title>Pace Book</dc:title></metadata>
-                      <manifest>
-                        <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-                        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
-                        <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
-                      </manifest>
-                      <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
-                    </package>
-                """.trimIndent().toByteArray(),
-                "nav.xhtml" to """
-                    <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
-                      <nav epub:type="toc"><ol>
-                        <li><a href="ch1.xhtml">Chapter 1</a></li>
-                        <li><a href="ch2.xhtml">Chapter 2</a></li>
-                      </ol></nav>
-                    </body></html>
-                """.trimIndent().toByteArray(),
-                "ch1.xhtml" to "<html><body><h1>Chapter 1</h1><p>$ch1Body</p></body></html>".toByteArray(),
-                "ch2.xhtml" to "<html><body><h1>Chapter 2</h1><p>$ch2Body</p></body></html>".toByteArray(),
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Pace Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$ch1Body</p></body></html>",
+                "Chapter 2" to "<html><body><h1>Chapter 2</h1><p>$ch2Body</p></body></html>",
             ),
+            includeNav = true,
         )
         val book = ReaderDocumentEntity(
             id = "book_pace",
@@ -929,19 +870,11 @@ class ReaderViewModelTest {
     fun nighttimeScreenLockStandby_autoFlushesSessionWithoutReopen() = runTest(testDispatcher) {
         val epubFile = File(tempDir, "night_standby.epub")
         val longBody = (1..240).joinToString(" ") { "NightParagraphWord$it" }
-        ReaderTestFixtures.writeZip(
-            epubFile,
-            mapOf(
-                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                "content.opf" to """
-                    <package version="3.0">
-                      <metadata><dc:title>Night Book</dc:title></metadata>
-                      <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
-                      <spine><itemref idref="c1"/></spine>
-                    </package>
-                """.trimIndent().toByteArray(),
-                "ch1.xhtml" to "<html><body><h1>Chapter 1</h1><p>$longBody</p></body></html>".toByteArray(),
-            ),
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Night Book",
+            chapters = listOf("Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$longBody</p></body></html>"),
+            includeNav = false,
         )
 
         val baseEpochMs = 1_763_530_000_000L
@@ -1080,15 +1013,8 @@ class ReaderViewModelTest {
 
     @Test
     fun articleRowLayout_enforcesMaxTwoLineTitlesWithoutOverflowAcrossKompaktViewports() {
-        val viewports = listOf(
-            650f,     // tall phone
-            437.33f,  // KompaktPreview (533dp - header/footer)
-            413.33f,  // Mudita Kompakt with status bar
-            374.33f,  // Mudita Kompakt with sync banner
-            365.33f,  // 3-button nav
-        )
-        for (availableHeightDp in viewports) {
-            val spec = computeArticleRowLayout(availableHeightDp = availableHeightDp)
+        for (availableHeightDp in KOMPAKT_TEST_VIEWPORTS) {
+            val spec = computeSavedArticleRowLayout(availableHeightDp = availableHeightDp)
             assertEquals("Expected 2-line title for height $availableHeightDp", 2, spec.titleMaxLines)
             assertTrue(
                 "Expected no overflow for height $availableHeightDp (spec=$spec)",
@@ -1096,7 +1022,7 @@ class ReaderViewModelTest {
             )
         }
 
-        val largeScaleSpec = computeArticleRowLayout(
+        val largeScaleSpec = computeSavedArticleRowLayout(
             availableHeightDp = 413.33f,
             fontScale = 1.4f,
         )
@@ -1482,14 +1408,7 @@ class ReaderViewModelTest {
 
     @Test
     fun feedRowLayout_fitsFourRowsWithTwoLineSnippetsOnKompaktViewports() {
-        val viewports = listOf(
-            650f,     // tall phone
-            437.33f,  // KompaktPreview (533dp - header/footer)
-            413.33f,  // Mudita Kompakt with status bar
-            374.33f,  // Mudita Kompakt with sync banner
-            365.33f,  // 3-button nav
-        )
-        for (availableHeightDp in viewports) {
+        for (availableHeightDp in KOMPAKT_TEST_VIEWPORTS) {
             val spec = computeFeedRowLayout(availableHeightDp = availableHeightDp)
             assertEquals("Expected 2-line snippet for height $availableHeightDp", 2, spec.snippetMaxLines)
             assertTrue(
@@ -1776,24 +1695,121 @@ class ReaderViewModelTest {
         assertNotNull(midLoadState.parsedDocument)
     }
 
-    private fun buildMinimalEpubBytes(): ByteArray {
-        val f = File(tempDir, "tmp_dl.epub")
-        ReaderTestFixtures.writeZip(
-            f,
-            mapOf(
-                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                "content.opf" to """
-                    <package version="3.0">
-                      <metadata><dc:title>Offline Book</dc:title></metadata>
-                      <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
-                      <spine><itemref idref="c1"/></spine>
-                    </package>
-                """.trimIndent().toByteArray(),
-                "ch1.xhtml" to """<html><body><p>Downloaded cleanly.</p></body></html>""".toByteArray(),
-            ),
+    @Test
+    fun feedBackgroundStopFlushesPendingSeenUpdatesAndReFlipsEmitZeroDuplicates() = runTest(testDispatcher) {
+        val feedDocs = (1..10).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_bg_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Bg $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok")
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = feedDocs,
         )
-        return f.readBytes()
+        advanceUntilIdle()
+
+        // 1. Flip 0 -> 1 starts 1,500ms debounce; onBackgroundStop() must flush immediately without waiting 1,500ms
+        harness.viewModel.setFeedUnseenPage(1)
+        advanceTimeBy(200L)
+        assertTrue(api.bulkUpdateCalls.isEmpty())
+
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        assertEquals(1, api.bulkUpdateCalls.size)
+        assertEquals(listOf("feed_bg_1", "feed_bg_2", "feed_bg_3", "feed_bg_4"), api.bulkUpdateCalls[0].map { it.id })
+
+        // 2. Flip 1 -> 2, wait for debounce flush, then Volume Up back (2 -> 1) and forward (1 -> 2):
+        //    page-2 items (9..10) must stay unseen and re-flipping 1 -> 2 must emit zero duplicate bulkUpdateCalls!
+        harness.viewModel.setFeedUnseenPage(2)
+        advanceTimeBy(1_500L)
+        advanceUntilIdle()
+        assertEquals(2, api.bulkUpdateCalls.size)
+        assertEquals(listOf("feed_bg_5", "feed_bg_6", "feed_bg_7", "feed_bg_8"), api.bulkUpdateCalls[1].map { it.id })
+        assertFalse(harness.documentDao.getById("feed_bg_9")!!.isSeen)
+        assertFalse(harness.documentDao.getById("feed_bg_10")!!.isSeen)
+
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.feedUnseenPage)
+        assertFalse(harness.documentDao.getById("feed_bg_9")!!.isSeen)
+        assertFalse(harness.documentDao.getById("feed_bg_10")!!.isSeen)
+
+        harness.viewModel.setFeedUnseenPage(2)
+        advanceTimeBy(2_000L)
+        advanceUntilIdle()
+        assertEquals("Re-flipping already-seen page 1->2 must not duplicate bulkUpdateCalls", 2, api.bulkUpdateCalls.size)
+        assertFalse(harness.documentDao.getById("feed_bg_9")!!.isSeen)
+        assertFalse(harness.documentDao.getById("feed_bg_10")!!.isSeen)
     }
+
+    @Test
+    fun feedFilterSeen_supportsSelectionPageChangesAndVolumeKeyPaging() = runTest(testDispatcher) {
+        val unseenDoc = ReaderDocumentEntity(
+            id = "u_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Unseen 1",
+            isSeen = false,
+            feedPublishedAtMs = 1_000L,
+        )
+        val seenDocs = (1..7).map { idx ->
+            ReaderDocumentEntity(
+                id = "s_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Seen $idx",
+                isSeen = true,
+                feedPublishedAtMs = (10 + idx) * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok")
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = listOf(unseenDoc) + seenDocs,
+        )
+        advanceUntilIdle()
+
+        assertEquals(FeedFilter.UNSEEN, harness.viewModel.uiState.value.feedFilter)
+        assertEquals(7, harness.viewModel.uiState.value.feedSeenArticles.size)
+        assertEquals(0, harness.viewModel.uiState.value.feedSeenPage)
+
+        // Switching to FeedFilter.SEEN shows newest-first across 2 pages (4 + 3)
+        harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        assertEquals(FeedFilter.SEEN, harness.viewModel.uiState.value.feedFilter)
+        assertEquals("s_7", harness.viewModel.uiState.value.feedSeenArticles.first().id)
+
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
+        // Clamped at final page
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
+
+        // Volume Up pages backward cleanly
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertEquals(0, harness.viewModel.uiState.value.feedSeenPage)
+
+        // Direct setFeedSeenPage clamps within valid bounds
+        harness.viewModel.setFeedSeenPage(99)
+        assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
+        harness.viewModel.resetCurrentHomePageToZero()
+        assertEquals(0, harness.viewModel.uiState.value.feedSeenPage)
+        assertTrue(api.bulkUpdateCalls.isEmpty())
+    }
+
+    private fun buildMinimalEpubBytes(): ByteArray =
+        ReaderTestFixtures.minimalEpubBytes(
+            title = "Offline Book",
+            chapters = listOf("Chapter 1" to "<html><body><p>Downloaded cleanly.</p></body></html>"),
+            includeNav = false,
+        )
 
     private data class Harness(
         val viewModel: ReaderViewModel,
@@ -1807,46 +1823,25 @@ class ReaderViewModelTest {
         readerApi: com.epod.reader.api.ReaderApi = FakeReaderApi(validToken = "tok"),
         mcpApi: FakeBooksMcpApi = FakeBooksMcpApi(),
         initialDocs: List<ReaderDocumentEntity> = emptyList(),
-        sessionTracker: ReadingSessionTracker = ReadingSessionTracker(),
+        nowMs: () -> Long = { DEFAULT_TEST_NOW_MS },
+        sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
         preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
         networkOnline: Boolean = true,
-        nowMs: () -> Long = System::currentTimeMillis,
     ): Harness {
-        val filesDir = File(tempDir, "files").apply { mkdirs() }
-        val cacheDir = File(tempDir, "cache").apply { mkdirs() }
-        val coversDir = File(filesDir, "covers").apply { mkdirs() }
-
-        val documentDao = InMemoryReaderDocumentDao(initialDocs)
-        val outboxDao = InMemoryOutboxDao()
-        val networkMonitor = FakeNetworkMonitor(
-            NetworkState(isConnected = networkOnline, isUnmeteredWifi = networkOnline),
-        )
-        val artworkRepo = MonochromeArtworkRepository(
-            coversDir = coversDir,
-            readerApi = readerApi,
+        val syncHarness = TestSyncHarness(
+            tempDir = tempDir,
             ioDispatcher = testDispatcher,
-        )
-        val downloadManager = ContentDownloadManager(
-            filesRootDir = filesDir,
-            cacheRootDir = cacheDir,
-            readerApi = readerApi,
-            documentDao = documentDao,
-            artworkRepository = artworkRepo,
-            ioDispatcher = testDispatcher,
-        )
-        val syncCoordinator = SyncCoordinator(
             authStore = authStore,
-            readerApi = readerApi,
-            booksMcpApi = mcpApi,
-            documentDao = documentDao,
-            outboxDao = outboxDao,
-            downloadManager = downloadManager,
-            artworkRepository = artworkRepo,
+            documentDao = InMemoryReaderDocumentDao(initialDocs),
+            outboxDao = InMemoryOutboxDao(),
             preferences = preferences,
-            networkMonitor = networkMonitor,
-            sessionTracker = sessionTracker,
-            ioDispatcher = testDispatcher,
+            networkMonitor = FakeNetworkMonitor(
+                NetworkState(isConnected = networkOnline, isUnmeteredWifi = networkOnline),
+            ),
+            readerApi = readerApi,
+            mcpApi = mcpApi,
             nowMs = nowMs,
+            sessionTracker = sessionTracker,
         )
         val pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
 
@@ -1854,16 +1849,16 @@ class ReaderViewModelTest {
             authStore = authStore,
             readerApi = readerApi,
             preferences = preferences,
-            documentDao = documentDao,
-            syncCoordinator = syncCoordinator,
-            downloadManager = downloadManager,
-            artworkRepository = artworkRepo,
+            documentDao = syncHarness.documentDao,
+            syncCoordinator = syncHarness.syncCoordinator,
+            downloadManager = syncHarness.downloadManager,
+            artworkRepository = syncHarness.artworkRepository,
             sessionTracker = sessionTracker,
             pageLayoutEngine = pageLayoutEngine,
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher,
             nowMs = nowMs,
         )
-        return Harness(vm, documentDao, outboxDao, preferences)
+        return Harness(vm, syncHarness.documentDao, syncHarness.outboxDao, preferences)
     }
 }

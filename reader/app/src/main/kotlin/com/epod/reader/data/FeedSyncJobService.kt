@@ -8,9 +8,39 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.NetworkCapabilities
 import com.epod.reader.ReaderApplication
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+internal data class PendingFeedJobSpec(
+    val jobId: Int,
+    val serviceComponent: String,
+    val isPeriodic: Boolean,
+    val intervalMillis: Long,
+    val requiresUnmeteredNetwork: Boolean,
+    val requiresBatteryNotLow: Boolean,
+    val isPersisted: Boolean,
+)
+
+internal interface JobSchedulerOps {
+    fun getPendingJob(jobId: Int): PendingFeedJobSpec?
+    fun schedulePeriodicJob(spec: PendingFeedJobSpec): Int
+    fun cancel(jobId: Int)
+}
+
+internal suspend fun runFeedSyncJob(
+    hasToken: Boolean,
+    cancelJob: () -> Unit,
+    syncFn: suspend () -> Boolean,
+) {
+    if (!hasToken) {
+        cancelJob()
+    } else {
+        syncFn()
+    }
+}
 
 object FeedSyncScheduler {
     const val JOB_ID = 4101
@@ -21,32 +51,75 @@ object FeedSyncScheduler {
             val appContext = context.applicationContext
             val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
             val component = ComponentName(appContext, FeedSyncJobService::class.java)
-            val existing = scheduler.getPendingJob(JOB_ID)
-            if (existing != null &&
-                existing.service == component &&
-                existing.isPeriodic &&
-                existing.intervalMillis == INTERVAL_MS &&
-                existing.requiredNetwork?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true &&
-                existing.isRequireBatteryNotLow &&
-                existing.isPersisted
-            ) {
-                return
-            }
-
-            val jobInfo = JobInfo.Builder(JOB_ID, component)
-                .setPeriodic(INTERVAL_MS)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-                .setRequiresBatteryNotLow(true)
-                .setPersisted(true)
-                .build()
-            scheduler.schedule(jobInfo)
+            ensureScheduled(
+                serviceComponent = component.flattenToString(),
+                ops = AndroidJobSchedulerOps(scheduler, component),
+            )
         }
+    }
+
+    internal fun ensureScheduled(
+        serviceComponent: String,
+        ops: JobSchedulerOps,
+    ) {
+        val target = PendingFeedJobSpec(
+            jobId = JOB_ID,
+            serviceComponent = serviceComponent,
+            isPeriodic = true,
+            intervalMillis = INTERVAL_MS,
+            requiresUnmeteredNetwork = true,
+            requiresBatteryNotLow = true,
+            isPersisted = true,
+        )
+        val existing = ops.getPendingJob(JOB_ID)
+        if (existing == target) {
+            return
+        }
+        ops.schedulePeriodicJob(target)
     }
 
     fun cancel(context: Context) {
         runCatching {
             val appContext = context.applicationContext
-            appContext.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID)
+            val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
+            cancel(AndroidJobSchedulerOps(scheduler, ComponentName(appContext, FeedSyncJobService::class.java)))
+        }
+    }
+
+    internal fun cancel(ops: JobSchedulerOps) {
+        ops.cancel(JOB_ID)
+    }
+
+    private class AndroidJobSchedulerOps(
+        private val scheduler: JobScheduler,
+        private val component: ComponentName,
+    ) : JobSchedulerOps {
+        override fun getPendingJob(jobId: Int): PendingFeedJobSpec? {
+            val existing = scheduler.getPendingJob(jobId) ?: return null
+            return PendingFeedJobSpec(
+                jobId = existing.id,
+                serviceComponent = existing.service.flattenToString(),
+                isPeriodic = existing.isPeriodic,
+                intervalMillis = existing.intervalMillis,
+                requiresUnmeteredNetwork =
+                    existing.requiredNetwork?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true,
+                requiresBatteryNotLow = existing.isRequireBatteryNotLow,
+                isPersisted = existing.isPersisted,
+            )
+        }
+
+        override fun schedulePeriodicJob(spec: PendingFeedJobSpec): Int {
+            val jobInfo = JobInfo.Builder(spec.jobId, component)
+                .setPeriodic(spec.intervalMillis)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                .setRequiresBatteryNotLow(spec.requiresBatteryNotLow)
+                .setPersisted(spec.isPersisted)
+                .build()
+            return scheduler.schedule(jobInfo)
+        }
+
+        override fun cancel(jobId: Int) {
+            scheduler.cancel(jobId)
         }
     }
 }
@@ -57,19 +130,39 @@ class FeedSyncJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val jobParams = params ?: return false
         val container = (application as? ReaderApplication)?.container ?: return false
+        launchSyncJob(
+            scope = container.appScope,
+            dispatcher = Dispatchers.IO,
+            hasToken = { container.authStore.hasToken },
+            cancelJob = { FeedSyncScheduler.cancel(applicationContext) },
+            syncFn = { container.syncCoordinator.syncAll(forceFullSync = false) },
+            onFinished = { runCatching { jobFinished(jobParams, false) } },
+        )
+        return true
+    }
+
+    internal fun launchSyncJob(
+        scope: CoroutineScope,
+        dispatcher: CoroutineDispatcher,
+        hasToken: () -> Boolean,
+        cancelJob: () -> Unit,
+        syncFn: suspend () -> Boolean,
+        onFinished: () -> Unit,
+    ): Job {
         activeSyncJob?.cancel()
-        activeSyncJob = container.appScope.launch(Dispatchers.IO) {
+        val job = scope.launch(dispatcher) {
             try {
-                if (!container.authStore.hasToken) {
-                    FeedSyncScheduler.cancel(applicationContext)
-                } else {
-                    container.syncCoordinator.syncAll(forceFullSync = false)
-                }
+                runFeedSyncJob(
+                    hasToken = hasToken(),
+                    cancelJob = cancelJob,
+                    syncFn = syncFn,
+                )
             } finally {
-                runCatching { jobFinished(jobParams, false) }
+                onFinished()
             }
         }
-        return true
+        activeSyncJob = job
+        return job
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {

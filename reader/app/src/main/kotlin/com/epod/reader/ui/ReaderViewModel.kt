@@ -1531,7 +1531,8 @@ class ReaderViewModel(
 
     companion object {
         const val FEED_ITEMS_PER_PAGE = HomePaginationHelper.FEED_ITEMS_PER_PAGE
-        const val ARTICLES_PER_PAGE = HomePaginationHelper.ARTICLES_PER_PAGE
+        const val SAVED_ARTICLES_PER_PAGE = HomePaginationHelper.SAVED_ARTICLES_PER_PAGE
+        const val ARTICLES_PER_PAGE = SAVED_ARTICLES_PER_PAGE
         const val BOOKS_PER_PAGE = HomePaginationHelper.BOOKS_PER_PAGE
         private const val PROGRESS_PERSIST_DEBOUNCE_MS = 400L
         private const val FEED_SEEN_FLUSH_DEBOUNCE_MS = 1_500L

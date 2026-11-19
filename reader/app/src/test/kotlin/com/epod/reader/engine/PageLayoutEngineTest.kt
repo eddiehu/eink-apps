@@ -4,7 +4,9 @@ import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.testutil.RecordingParagraphMeasurer
 import com.epod.reader.ui.components.EInkFormatters
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -208,14 +210,7 @@ class PageLayoutEngineTest {
 
     @Test
     fun lruCache_enforcesCharacterBudgetKeepsAtLeastOneEntryAndEvictsExceptActiveDoc() {
-        var measureCalls = 0
-        val countingMeasurer = object : ParagraphMeasurer {
-            private val delegate = DeterministicTestMeasurer()
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
-                measureCalls++
-                return delegate.measure(request)
-            }
-        }
+        val countingMeasurer = RecordingParagraphMeasurer()
         val boundedEngine = PageLayoutEngine(
             measurer = countingMeasurer,
             maxCachedLayouts = 8,
@@ -228,16 +223,16 @@ class PageLayoutEngineTest {
         val bigDocB = ParsedDocument.create("big_b", "B", null, listOf(DocBlock.Paragraph(RichText.plain("b".repeat(800)))))
 
         val layoutA1 = boundedEngine.paginate(bigDocA, 480, 800, fmt)
-        val callsAfterA1 = measureCalls
+        val callsAfterA1 = countingMeasurer.callCount
         val layoutA2 = boundedEngine.paginate(bigDocA, 480, 800, fmt)
         assertSame(layoutA1, layoutA2)
-        assertEquals(callsAfterA1, measureCalls)
+        assertEquals(callsAfterA1, countingMeasurer.callCount)
 
         // Paginating big_b pushes total chars to 1600 > 500 -> evicts big_a while keeping big_b
         val layoutB1 = boundedEngine.paginate(bigDocB, 480, 800, fmt)
-        val callsAfterB1 = measureCalls
+        val callsAfterB1 = countingMeasurer.callCount
         assertSame(layoutB1, boundedEngine.paginate(bigDocB, 480, 800, fmt))
-        assertEquals(callsAfterB1, measureCalls)
+        assertEquals(callsAfterB1, countingMeasurer.callCount)
 
         val recomputedA = boundedEngine.paginate(bigDocA, 480, 800, fmt)
         assertFalse(recomputedA === layoutA1)
@@ -530,14 +525,8 @@ class PageLayoutEngineTest {
 
     @Test
     fun paginate_flushLeftParagraphsWithExpandedGapAndPreservesCharOffsets() {
-        val capturedRequests = ArrayList<MeasureRequest>()
-        val recordingMeasurer = object : ParagraphMeasurer {
-            private val delegate = DeterministicTestMeasurer()
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
-                capturedRequests.add(request)
-                return delegate.measure(request)
-            }
-        }
+        val recordingMeasurer = RecordingParagraphMeasurer()
+        val capturedRequests = recordingMeasurer.capturedRequests
         val localEngine = PageLayoutEngine(recordingMeasurer)
 
         val fmt = ReaderFormatting(
@@ -601,14 +590,8 @@ class PageLayoutEngineTest {
 
     @Test
     fun paginate_scalesContentImagesToColumnWidthCapsTinyIconsAndCentersCaptions() {
-        val capturedRequests = ArrayList<MeasureRequest>()
-        val recordingMeasurer = object : ParagraphMeasurer {
-            private val delegate = DeterministicTestMeasurer()
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
-                capturedRequests.add(request)
-                return delegate.measure(request)
-            }
-        }
+        val recordingMeasurer = RecordingParagraphMeasurer()
+        val capturedRequests = recordingMeasurer.capturedRequests
         val localEngine = PageLayoutEngine(recordingMeasurer)
 
         val fmt = ReaderFormatting(
@@ -708,14 +691,8 @@ class PageLayoutEngineTest {
 
     @Test
     fun paginate_lineHeight1_0IsDenserThan1_2And2_0AndHeadingHonorsMinFloor() {
-        val capturedRequests = ArrayList<MeasureRequest>()
-        val recordingMeasurer = object : ParagraphMeasurer {
-            private val delegate = DeterministicTestMeasurer()
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
-                capturedRequests.add(request)
-                return delegate.measure(request)
-            }
-        }
+        val recordingMeasurer = RecordingParagraphMeasurer()
+        val capturedRequests = recordingMeasurer.capturedRequests
         val localEngine = PageLayoutEngine(recordingMeasurer)
 
         val blocks = buildList {
@@ -834,6 +811,42 @@ class PageLayoutEngineTest {
             "Stratechery · 5 min",
             EInkFormatters.formatFeedMeta(
                 doc = noDateFeed,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms,
+            ),
+        )
+
+        val dec31UtcMs = Instant.parse("2025-12-31T23:59:59Z").toEpochMilli()
+        val jan1UtcMs = Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()
+        val dec31Feed = sameYearFeed.copy(feedPublishedAtMs = dec31UtcMs)
+        assertEquals(
+            "Stratechery · Dec 31 · 5 min",
+            EInkFormatters.formatFeedMeta(
+                doc = dec31Feed,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = dec31UtcMs,
+            ),
+        )
+        assertEquals(
+            "Stratechery · Dec 31, 2025 · 5 min",
+            EInkFormatters.formatFeedMeta(
+                doc = dec31Feed,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = jan1UtcMs,
+            ),
+        )
+
+        val addedAtFallbackFeed = sameYearFeed.copy(
+            feedPublishedAtMs = 0L,
+            addedAtMs = Instant.parse("2026-06-15T12:00:00Z").toEpochMilli(),
+        )
+        assertEquals(
+            "Stratechery · Jun 15 · 5 min",
+            EInkFormatters.formatFeedMeta(
+                doc = addedAtFallbackFeed,
                 isDownloading = false,
                 charsPerMinute = 1_280f,
                 nowEpochMs = nov18_2026Ms,

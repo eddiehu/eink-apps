@@ -13,7 +13,8 @@ internal enum class HomeSlice {
 
 internal object HomePaginationHelper {
     const val FEED_ITEMS_PER_PAGE = 4
-    const val ARTICLES_PER_PAGE = 6
+    const val SAVED_ARTICLES_PER_PAGE = 6
+    const val ARTICLES_PER_PAGE = SAVED_ARTICLES_PER_PAGE
     const val BOOKS_PER_PAGE = 4
 
     fun homePageCount(itemCount: Int, pageSize: Int): Int =
@@ -52,7 +53,7 @@ internal object HomePaginationHelper {
 
     fun pageSize(slice: HomeSlice): Int = when (slice) {
         HomeSlice.FEED_UNSEEN, HomeSlice.FEED_SEEN -> FEED_ITEMS_PER_PAGE
-        HomeSlice.LATER, HomeSlice.ARCHIVE -> ARTICLES_PER_PAGE
+        HomeSlice.LATER, HomeSlice.ARCHIVE -> SAVED_ARTICLES_PER_PAGE
         HomeSlice.BOOKS -> BOOKS_PER_PAGE
     }
 
@@ -77,8 +78,8 @@ internal object HomePaginationHelper {
     ): ReaderUiState = state.copy(
         feedUnseenPage = clampPage(state.feedUnseenPage, feedUnseenCount, FEED_ITEMS_PER_PAGE),
         feedSeenPage = clampPage(state.feedSeenPage, feedSeenCount, FEED_ITEMS_PER_PAGE),
-        laterPage = clampPage(state.laterPage, laterCount, ARTICLES_PER_PAGE),
-        archivePage = clampPage(state.archivePage, archiveCount, ARTICLES_PER_PAGE),
+        laterPage = clampPage(state.laterPage, laterCount, SAVED_ARTICLES_PER_PAGE),
+        archivePage = clampPage(state.archivePage, archiveCount, SAVED_ARTICLES_PER_PAGE),
         booksPage = clampPage(state.booksPage, booksCount, BOOKS_PER_PAGE),
     )
 

@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -548,7 +549,7 @@ fun ReaderScreen(
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
                                     .height(52.dp)
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                             )
                         }
                     }
@@ -714,6 +715,8 @@ private fun FinalPageInlineActionBar(
     }
     val promptLabel = confirmPromptLabel(doc, confirmAction)
 
+    val feedButtonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
+
     Box(
         modifier = modifier.background(colors.background),
         contentAlignment = Alignment.Center,
@@ -722,14 +725,15 @@ private fun FinalPageInlineActionBar(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 EInkButton(
                     text = "Save to Later",
                     onClick = onSaveFeedToLater,
                     filled = true,
                     minHeight = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    textStyle = feedButtonTextStyle,
                     modifier = Modifier.weight(1f),
                 )
                 EInkButton(
@@ -737,7 +741,8 @@ private fun FinalPageInlineActionBar(
                     onClick = onMarkFeedUnseen,
                     filled = false,
                     minHeight = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    textStyle = feedButtonTextStyle,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -750,35 +755,17 @@ private fun FinalPageInlineActionBar(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
             )
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            ConfirmActionPromptRow(
+                promptText = promptLabel,
+                promptStyle = EInkTypography.button.copy(color = colors.ink),
+                buttonMinHeight = 38.dp,
+                buttonMinWidth = 60.dp,
+                buttonContentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            ) {
-                BasicText(
-                    text = promptLabel,
-                    style = EInkTypography.button.copy(color = colors.ink),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                EInkButton(
-                    text = "Yes",
-                    onClick = onConfirm,
-                    filled = true,
-                    minHeight = 38.dp,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    modifier = Modifier.defaultMinSize(minWidth = 60.dp),
-                )
-                EInkButton(
-                    text = "No",
-                    onClick = onCancel,
-                    filled = false,
-                    minHeight = 38.dp,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    modifier = Modifier.defaultMinSize(minWidth = 60.dp),
-                )
-            }
+                fillPromptWeight = false,
+                onConfirm = onConfirm,
+                onCancel = onCancel,
+            )
         }
     }
 }
@@ -803,45 +790,22 @@ private fun ReaderTopOverlayBar(
     val isFeedDoc = doc?.isFeed == true
 
     if (!isFeedDoc && confirmAction != ConfirmAction.NONE && doc != null) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
+        ConfirmActionPromptRow(
+            promptText = confirmPromptLabel(doc, confirmAction),
+            promptStyle = EInkTypography.headerTitle.copy(color = colors.ink),
+            buttonMinHeight = 32.dp,
+            buttonMinWidth = 56.dp,
+            buttonContentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            buttonTextStyle = compactLabelStyle,
+            fillPromptWeight = true,
+            promptModifier = Modifier.padding(start = 2.dp),
+            rowModifier = Modifier
                 .defaultMinSize(minHeight = 46.dp)
                 .background(colors.background)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            BasicText(
-                text = confirmPromptLabel(doc, confirmAction),
-                style = EInkTypography.headerTitle.copy(color = colors.ink),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 2.dp),
-            )
-            EInkButton(
-                text = "Yes",
-                onClick = onConfirm,
-                filled = true,
-                minHeight = 32.dp,
-                borderWidth = 2.dp,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                textStyle = compactLabelStyle,
-                modifier = Modifier.defaultMinSize(minWidth = 56.dp),
-            )
-            EInkButton(
-                text = "No",
-                onClick = onCancel,
-                filled = false,
-                minHeight = 32.dp,
-                borderWidth = 2.dp,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                textStyle = compactLabelStyle,
-                modifier = Modifier.defaultMinSize(minWidth = 56.dp),
-            )
-        }
+            onConfirm = onConfirm,
+            onCancel = onCancel,
+        )
         EInkDivider(thickness = 2.dp)
     } else {
         val compactHorizPad = if (isFeedDoc) 8.dp else 10.dp
@@ -1358,6 +1322,54 @@ private fun queryViewActivities(context: Context, intent: Intent): List<ResolveI
     } else {
         @Suppress("DEPRECATION")
         pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+    }
+}
+
+@Composable
+private fun ConfirmActionPromptRow(
+    promptText: String,
+    promptStyle: TextStyle,
+    buttonMinHeight: Dp,
+    buttonMinWidth: Dp,
+    buttonContentPadding: PaddingValues,
+    buttonTextStyle: TextStyle = EInkTypography.button,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp),
+    fillPromptWeight: Boolean = true,
+    promptModifier: Modifier = Modifier,
+    rowModifier: Modifier = Modifier,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Row(
+        modifier = rowModifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = horizontalArrangement,
+    ) {
+        BasicText(
+            text = promptText,
+            style = promptStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = promptModifier.weight(1f, fill = fillPromptWeight),
+        )
+        EInkButton(
+            text = "Yes",
+            onClick = onConfirm,
+            filled = true,
+            minHeight = buttonMinHeight,
+            contentPadding = buttonContentPadding,
+            textStyle = buttonTextStyle,
+            modifier = Modifier.defaultMinSize(minWidth = buttonMinWidth),
+        )
+        EInkButton(
+            text = "No",
+            onClick = onCancel,
+            filled = false,
+            minHeight = buttonMinHeight,
+            contentPadding = buttonContentPadding,
+            textStyle = buttonTextStyle,
+            modifier = Modifier.defaultMinSize(minWidth = buttonMinWidth),
+        )
     }
 }
 

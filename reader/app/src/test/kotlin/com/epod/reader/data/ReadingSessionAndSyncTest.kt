@@ -13,6 +13,7 @@ import com.epod.reader.testutil.InMemoryAuthStore
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.ReaderTestFixtures
+import com.epod.reader.testutil.TestSyncHarness
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -133,26 +134,12 @@ class ReadingSessionAndSyncTest {
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true, postSessionsToFeed = true)
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
 
-            val sampleEpubFile = File(tempDir, "fixture.epub")
-            ReaderTestFixtures.writeZip(
-                sampleEpubFile,
-                mapOf(
-                    "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                    "content.opf" to """
-                        <package version="3.0">
-                          <metadata><dc:title>Book Started</dc:title></metadata>
-                          <manifest>
-                            <item id="cov" href="cover.png" media-type="image/png" properties="cover-image"/>
-                            <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
-                          </manifest>
-                          <spine><itemref idref="c1"/></spine>
-                        </package>
-                    """.trimIndent().toByteArray(),
-                    "cover.png" to ReaderTestFixtures.makeValidPngHeader(240, 360),
-                    "ch1.xhtml" to "<html><body><h1>Ch 1</h1><p>Body text.</p></body></html>".toByteArray(),
-                ),
+            val sampleEpubBytes = ReaderTestFixtures.minimalEpubBytes(
+                title = "Book Started",
+                chapters = listOf("Ch 1" to "<html><body><h1>Ch 1</h1><p>Body text.</p></body></html>"),
+                includeNav = false,
+                coverBytes = ReaderTestFixtures.makeValidPngHeader(240, 360),
             )
-            val sampleEpubBytes = sampleEpubFile.readBytes()
             val inlinePngBytes = ReaderTestFixtures.makeValidPngHeader(200, 120)
 
             val fakeReaderApi = FakeReaderApi(
@@ -250,36 +237,22 @@ class ReadingSessionAndSyncTest {
                 ),
             )
 
-            val artworkRepo = MonochromeArtworkRepository(
-                coversDir = File(tempDir, "covers"),
-                readerApi = fakeReaderApi,
-                ioDispatcher = ioDispatcher,
-            )
-            val downloadManager = ContentDownloadManager(
-                filesRootDir = File(tempDir, "files"),
-                cacheRootDir = File(tempDir, "cache"),
-                readerApi = fakeReaderApi,
-                documentDao = docDao,
-                artworkRepository = artworkRepo,
-                ioDispatcher = ioDispatcher,
-            )
-
-            lateinit var coordinator: SyncCoordinator
             val sessionTracker = ReadingSessionTracker(nowMs = { now })
-            coordinator = SyncCoordinator(
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
                 authStore = authStore,
-                readerApi = fakeReaderApi,
-                booksMcpApi = fakeMcp,
                 documentDao = docDao,
                 outboxDao = outboxDao,
-                downloadManager = downloadManager,
-                artworkRepository = artworkRepo,
                 preferences = prefs,
                 networkMonitor = network,
-                sessionTracker = sessionTracker,
-                ioDispatcher = ioDispatcher,
+                readerApi = fakeReaderApi,
+                mcpApi = fakeMcp,
                 nowMs = { now },
+                sessionTracker = sessionTracker,
             )
+            val downloadManager = harness.downloadManager
+            val coordinator = harness.syncCoordinator
 
             assertTrue(coordinator.syncAll())
 
@@ -375,26 +348,14 @@ class ReadingSessionAndSyncTest {
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
 
-            val epubFixture = File(tempDir, "book.epub")
-            ReaderTestFixtures.writeZip(
-                epubFixture,
-                mapOf(
-                    "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                    "content.opf" to """
-                        <package version="3.0">
-                          <metadata><dc:title>Active Book</dc:title></metadata>
-                          <manifest>
-                            <item id="fig" href="fig.png" media-type="image/png"/>
-                            <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
-                          </manifest>
-                          <spine><itemref idref="c1"/></spine>
-                        </package>
-                    """.trimIndent().toByteArray(),
-                    "fig.png" to ReaderTestFixtures.makeValidPngHeader(120, 120),
-                    "ch1.xhtml" to "<html><body><p>Body</p><img src=\"fig.png\"/></body></html>".toByteArray(),
+            val epubBytes = ReaderTestFixtures.minimalEpubBytes(
+                title = "Active Book",
+                chapters = listOf("Ch 1" to "<html><body><p>Body</p><img src=\"fig.png\"/></body></html>"),
+                includeNav = false,
+                extraAssets = mapOf(
+                    "fig.png" to ("image/png" to ReaderTestFixtures.makeValidPngHeader(120, 120)),
                 ),
             )
-            val epubBytes = epubFixture.readBytes()
 
             val api = FakeReaderApi(
                 laterDocs = listOf(
@@ -452,33 +413,20 @@ class ReadingSessionAndSyncTest {
                 binaryAssets = mutableMapOf("https://s3.example.com/active.epub" to epubBytes),
             )
             val mcp = FakeBooksMcpApi()
-            val artworkRepo = MonochromeArtworkRepository(
-                coversDir = File(tempDir, "covers"),
-                readerApi = api,
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-            )
-            val downloadManager = ContentDownloadManager(
-                filesRootDir = File(tempDir, "files"),
-                cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
-                documentDao = docDao,
-                artworkRepository = artworkRepo,
-                ioDispatcher = ioDispatcher,
-            )
-            val coordinator = SyncCoordinator(
                 authStore = authStore,
-                readerApi = api,
-                booksMcpApi = mcp,
                 documentDao = docDao,
                 outboxDao = outboxDao,
-                downloadManager = downloadManager,
-                artworkRepository = artworkRepo,
                 preferences = prefs,
                 networkMonitor = network,
-                sessionTracker = ReadingSessionTracker(nowMs = { now }),
-                ioDispatcher = ioDispatcher,
+                readerApi = api,
+                mcpApi = mcp,
                 nowMs = { now },
             )
+            val downloadManager = harness.downloadManager
+            val coordinator = harness.syncCoordinator
 
             // 1. Initial full sync
             assertTrue(coordinator.syncAll())
@@ -666,16 +614,11 @@ class ReadingSessionAndSyncTest {
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
 
-            val validEpubFile = File(tempDir, "valid.epub")
-            ReaderTestFixtures.writeZip(
-                validEpubFile,
-                mapOf(
-                    "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
-                    "content.opf" to """<package version="3.0"><metadata><dc:title>Refreshed</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""".toByteArray(),
-                    "c1.xhtml" to "<html><body><p>OK</p></body></html>".toByteArray(),
-                ),
+            val validBytes = ReaderTestFixtures.minimalEpubBytes(
+                title = "Refreshed",
+                chapters = listOf("Chapter 1" to "<html><body><p>OK</p></body></html>"),
+                includeNav = false,
             )
-            val validBytes = validEpubFile.readBytes()
 
             val baseApi = FakeReaderApi(
                 laterDocs = listOf(
@@ -723,29 +666,19 @@ class ReadingSessionAndSyncTest {
                 }
             }
 
-            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), apiWithExpiredUrl, ioDispatcher = ioDispatcher)
-            val downloadManager = ContentDownloadManager(
-                filesRootDir = File(tempDir, "files"),
-                cacheRootDir = File(tempDir, "cache"),
-                readerApi = apiWithExpiredUrl,
-                documentDao = docDao,
-                artworkRepository = artworkRepo,
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-            )
-            val coordinator = SyncCoordinator(
                 authStore = authStore,
-                readerApi = apiWithExpiredUrl,
-                booksMcpApi = FakeBooksMcpApi(),
                 documentDao = docDao,
                 outboxDao = outboxDao,
-                downloadManager = downloadManager,
-                artworkRepository = artworkRepo,
                 preferences = prefs,
                 networkMonitor = network,
-                sessionTracker = ReadingSessionTracker(nowMs = { now }),
-                ioDispatcher = ioDispatcher,
+                readerApi = apiWithExpiredUrl,
                 nowMs = { now },
             )
+            val downloadManager = harness.downloadManager
+            val coordinator = harness.syncCoordinator
 
             // 1. wifiOnlyDownloads=true on metered connection skips auto-download
             assertTrue(coordinator.syncAll())
@@ -861,33 +794,24 @@ class ReadingSessionAndSyncTest {
                 ),
             )
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
-            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), fakeApi, ioDispatcher = ioDispatcher)
-            val downloadManager = ContentDownloadManager(
-                filesRootDir = File(tempDir, "files"),
-                cacheRootDir = File(tempDir, "cache"),
-                readerApi = fakeApi,
-                documentDao = docDao,
-                artworkRepository = artworkRepo,
-                ioDispatcher = ioDispatcher,
-            )
             val trackerProcess2 = ReadingSessionTracker(
                 nowMs = { now },
                 checkpointStore = SessionCheckpointStore.fromPreferences(sharedPrefs),
             )
-            val coordinatorProcess2 = SyncCoordinator(
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
                 authStore = authStore,
-                readerApi = fakeApi,
-                booksMcpApi = fakeMcp,
                 documentDao = docDao,
                 outboxDao = sharedOutbox,
-                downloadManager = downloadManager,
-                artworkRepository = artworkRepo,
                 preferences = sharedPrefs,
                 networkMonitor = network,
-                sessionTracker = trackerProcess2,
-                ioDispatcher = ioDispatcher,
+                readerApi = fakeApi,
+                mcpApi = fakeMcp,
                 nowMs = { now },
+                sessionTracker = trackerProcess2,
             )
+            val coordinatorProcess2 = harness.syncCoordinator
 
             // Simulate 12 transient IOExceptions (> MAX_OUTBOX_ATTEMPTS = 10): session MUST NOT be dropped!
             fakeMcp.failCreateSessionException = java.io.IOException("DNS temporary failure")
@@ -1038,30 +962,20 @@ class ReadingSessionAndSyncTest {
             )
 
             var signOutCancelledSchedule = false
-            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), api, ioDispatcher = ioDispatcher)
-            val downloadManager = ContentDownloadManager(
-                filesRootDir = File(tempDir, "files"),
-                cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
-                documentDao = docDao,
-                artworkRepository = artworkRepo,
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-            )
-            val coordinator = SyncCoordinator(
                 authStore = authStore,
-                readerApi = api,
-                booksMcpApi = FakeBooksMcpApi(),
                 documentDao = docDao,
                 outboxDao = outboxDao,
-                downloadManager = downloadManager,
-                artworkRepository = artworkRepo,
                 preferences = prefs,
                 networkMonitor = network,
-                sessionTracker = ReadingSessionTracker(nowMs = { now }),
-                ioDispatcher = ioDispatcher,
+                readerApi = api,
                 nowMs = { now },
                 onSignOutCallback = { signOutCancelledSchedule = true },
             )
+            val downloadManager = harness.downloadManager
+            val coordinator = harness.syncCoordinator
 
             // 1. Full sync fetches Feed metadata-only with 90-day updatedAfter window
             assertTrue(coordinator.syncAll())
@@ -1626,16 +1540,18 @@ class ReadingSessionAndSyncTest {
                     ),
                 ),
             )
-            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), api, ioDispatcher)
-            val downloadManager = ContentDownloadManager(
-                filesRootDir = File(tempDir, "files"),
-                cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
-                documentDao = docDao,
-                artworkRepository = artworkRepo,
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                networkMonitor = network,
+                readerApi = api,
                 nowMs = { now },
             )
+            val downloadManager = harness.downloadManager
             com.epod.eink.storage.SafeKey.writeTextAtomically(
                 downloadManager.articleHtmlFile("later_v2_existing"),
                 "<p>Pinned later body</p>",
@@ -1644,20 +1560,7 @@ class ReadingSessionAndSyncTest {
                 existingLater.copy(localContentPath = downloadManager.articleHtmlFile("later_v2_existing").absolutePath),
             )
 
-            val coordinator = SyncCoordinator(
-                authStore = authStore,
-                readerApi = api,
-                booksMcpApi = FakeBooksMcpApi(),
-                documentDao = docDao,
-                outboxDao = outboxDao,
-                downloadManager = downloadManager,
-                artworkRepository = artworkRepo,
-                preferences = prefs,
-                networkMonitor = network,
-                sessionTracker = ReadingSessionTracker(nowMs = { now }),
-                ioDispatcher = ioDispatcher,
-                nowMs = { now },
-            )
+            val coordinator = harness.syncCoordinator
 
             // #1 + #5: Even with recent lastFullSyncEpochMs and forceFullSync = false, !hasCompletedFeedBackfill forces full sync & sanitizes fields!
             assertTrue(coordinator.syncAll(forceFullSync = false))
@@ -1686,7 +1589,7 @@ class ReadingSessionAndSyncTest {
                 ),
             )
             val unstartedBookEpub = downloadManager.bookEpubFile("book_0pct_stale")
-            val unstartedBookCover = artworkRepo.cachedCoverFileFor("book_0pct_stale")
+            val unstartedBookCover = harness.artworkRepository.cachedCoverFileFor("book_0pct_stale")
             com.epod.eink.storage.SafeKey.writeTextAtomically(unstartedBookEpub, "epub_bytes")
             com.epod.eink.storage.SafeKey.writeBytesAtomically(unstartedBookCover, ReaderTestFixtures.makeValidPngHeader(80, 120))
             docDao.upsert(
@@ -1822,30 +1725,19 @@ class ReadingSessionAndSyncTest {
                     ),
                 ),
             )
-            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), api, ioDispatcher)
-            val downloadManager = ContentDownloadManager(
-                filesRootDir = File(tempDir, "files"),
-                cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
-                documentDao = docDao,
-                artworkRepository = artworkRepo,
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-                nowMs = { now },
-            )
-            val coordinator = SyncCoordinator(
                 authStore = authStore,
-                readerApi = api,
-                booksMcpApi = FakeBooksMcpApi(),
                 documentDao = docDao,
                 outboxDao = outboxDao,
-                downloadManager = downloadManager,
-                artworkRepository = artworkRepo,
                 preferences = prefs,
                 networkMonitor = network,
-                sessionTracker = ReadingSessionTracker(nowMs = { now }),
-                ioDispatcher = ioDispatcher,
+                readerApi = api,
                 nowMs = { now },
             )
+            val downloadManager = harness.downloadManager
+            val coordinator = harness.syncCoordinator
 
             // 1. #2: Partial BulkUpdateOutcome deletes succeeded + permanentFailedIds and increments ONLY transientFailedIds
             coordinator.markArticlesSeen(listOf("f_ok", "f_perm", "f_tran"), flushImmediately = false)
