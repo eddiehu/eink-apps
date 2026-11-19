@@ -160,12 +160,21 @@ class ReaderViewModel(
     private var loadDocumentJob: Job? = null
     private var paginateJob: Job? = null
     private var progressPersistJob: Job? = null
+    private var lockedSessionSplitJob: Job? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
 
     init {
         observeAuthState()
         observeDocumentsAndSync()
         observePreferences()
+        if (initialLoggedIn) {
+            val recovered = sessionTracker.drainRestoredOrExpiredSession()
+            if (recovered != null) {
+                viewModelScope.launch {
+                    syncCoordinator.recordCompletedSession(recovered)
+                }
+            }
+        }
     }
 
     private fun observeAuthState() {
@@ -393,6 +402,7 @@ class ReaderViewModel(
     }
 
     fun openDocument(doc: ReaderDocumentEntity) {
+        cancelLockedSessionSplitTimer()
         loadDocumentJob?.cancel()
         paginateJob?.cancel()
         progressPersistJob?.cancel()
@@ -532,8 +542,8 @@ class ReaderViewModel(
                 )
             }
             val doc = updatedState.activeDoc
-            if (doc != null && doc.id == parsed.docId && doc.isBook && doc.pageCount <= 0) {
-                sessionTracker.updateBookMetadata(doc.readwiseBookId, paginated.pageCount)
+            if (doc != null && doc.id == parsed.docId && doc.isBook && !doc.readwiseBookId.isNullOrBlank()) {
+                sessionTracker.updateBookMetadata(doc.readwiseBookId, doc.pageCount.takeIf { it > 0 })
             }
             if (doc != null && doc.id == parsed.docId && doc.charCount != paginated.totalChars && paginated.totalChars > 0) {
                 viewModelScope.launch(ioDispatcher) {
@@ -670,6 +680,7 @@ class ReaderViewModel(
         val state = _uiState.value
         val doc = state.activeDoc ?: return
         val action = state.confirmAction.takeIf { it != ConfirmAction.NONE } ?: defaultConfirmActionFor(doc)
+        cancelLockedSessionSplitTimer()
         loadDocumentJob?.cancel()
         paginateJob?.cancel()
         progressPersistJob?.cancel()
@@ -707,6 +718,7 @@ class ReaderViewModel(
     }
 
     fun closeReaderToHome() {
+        cancelLockedSessionSplitTimer()
         loadDocumentJob?.cancel()
         paginateJob?.cancel()
         progressPersistJob?.cancel()
@@ -891,9 +903,23 @@ class ReaderViewModel(
     fun onScreenInteractiveChanged(interactive: Boolean) {
         isScreenInteractive = interactive
         readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
+        if (interactive) {
+            cancelLockedSessionSplitTimer()
+        }
         val session = sessionTracker.onScreenInteractive(interactive)
         if (session != null) {
             viewModelScope.launch { syncCoordinator.recordCompletedSession(session) }
+        }
+        if (interactive) {
+            if (isAppInForeground) {
+                val curState = _uiState.value
+                if (curState.route.isDocumentSessionRoute()) {
+                    ensureBookSessionActive(curState)
+                }
+            }
+        } else if (sessionTracker.hasPausedSession) {
+            sessionTracker.updateCurrentProgress(_uiState.value.anchoredProgress)
+            scheduleLockedSessionSplitTimer()
         }
     }
 
@@ -925,8 +951,13 @@ class ReaderViewModel(
         val state = _uiState.value
         val doc = state.activeDoc
         val closedSession = if (isScreenInteractive) {
+            cancelLockedSessionSplitTimer()
             sessionTracker.closeSession(state.anchoredProgress)
         } else {
+            if (sessionTracker.hasPausedSession) {
+                sessionTracker.updateCurrentProgress(state.anchoredProgress)
+                scheduleLockedSessionSplitTimer()
+            }
             null
         }
         if (state.route.isDocumentSessionRoute() && doc != null) {
@@ -971,6 +1002,7 @@ class ReaderViewModel(
     }
 
     fun signOut() {
+        cancelLockedSessionSplitTimer()
         loadDocumentJob?.cancel()
         paginateJob?.cancel()
         progressPersistJob?.cancel()
@@ -1013,6 +1045,7 @@ class ReaderViewModel(
         artworkRepository.decodeLocalFileBitmap(localPath)
 
     override fun onCleared() {
+        cancelLockedSessionSplitTimer()
         progressPersistJob?.cancel()
         progressPersistJob = null
         readingPaceTracker.clearSession()
@@ -1025,6 +1058,27 @@ class ReaderViewModel(
         super.onCleared()
     }
 
+    private fun scheduleLockedSessionSplitTimer() {
+        lockedSessionSplitJob?.cancel()
+        if (!sessionTracker.hasPausedSession) {
+            lockedSessionSplitJob = null
+            return
+        }
+        lockedSessionSplitJob = viewModelScope.launch {
+            delay(ReadingSessionTracker.SESSION_SPLIT_GAP_MS + 1_000L)
+            val expired = sessionTracker.drainRestoredOrExpiredSession()
+            if (expired != null) {
+                syncCoordinator.recordCompletedSession(expired)
+                syncCoordinator.flushOutbox()
+            }
+        }
+    }
+
+    private fun cancelLockedSessionSplitTimer() {
+        lockedSessionSplitJob?.cancel()
+        lockedSessionSplitJob = null
+    }
+
     private fun ensureBookSessionActive(state: ReaderUiState) {
         val doc = state.activeDoc ?: return
         if (doc.isBook && sessionTracker.activeDocId != doc.id) {
@@ -1032,7 +1086,7 @@ class ReaderViewModel(
                 docId = doc.id,
                 readwiseBookId = doc.readwiseBookId,
                 initialProgress = state.anchoredProgress,
-                pageCount = doc.pageCount.takeIf { it > 0 } ?: state.paginatedDocument?.pageCount,
+                pageCount = doc.pageCount.takeIf { it > 0 },
                 isScreenInteractive = isScreenInteractive,
             )
             if (closedPrev != null) {

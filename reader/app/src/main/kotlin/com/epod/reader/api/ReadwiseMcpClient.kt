@@ -1,5 +1,6 @@
 package com.epod.reader.api
 
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Request
@@ -39,6 +40,7 @@ interface BooksMcpApi {
         bookId: String,
         shelf: String? = null,
         pageCount: Int? = null,
+        finishedReadingAt: String? = null,
     ): ReadwiseBook?
 
     suspend fun createSession(session: BookSessionPayload)
@@ -49,6 +51,8 @@ class ReadwiseMcpClient(
     private val authStore: TokenStorage,
     private val endpointUrl: String = DEFAULT_MCP_ENDPOINT,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val deviceModel: String? = defaultDeviceModel(),
+    private val deviceVendor: String? = defaultDeviceVendor(),
 ) : BooksMcpApi {
 
     private val sessionMutex = Mutex()
@@ -64,12 +68,38 @@ class ReadwiseMcpClient(
         shelf: String?,
         updatedAfter: String?,
     ): List<ReadwiseBook> = withContext(ioDispatcher) {
-        val args = buildJsonObject {
-            if (!shelf.isNullOrBlank()) put("shelf", shelf)
-            if (!updatedAfter.isNullOrBlank()) put("updated_after", updatedAfter)
+        val normalizedStatus = normalizeListBookStatus(shelf)
+        val cleanUpdatedAfter = updatedAfter?.trim()?.takeIf { it.isNotEmpty() }
+        val allBooks = ArrayList<ReadwiseBook>()
+        val seenIds = HashSet<String>()
+        var cursor: String? = null
+
+        for (page in 0 until MAX_LIST_BOOK_PAGES) {
+            val args = buildJsonObject {
+                if (normalizedStatus != null) put("status", normalizedStatus)
+                if (cleanUpdatedAfter != null) put("updated_after", cleanUpdatedAfter)
+                put("limit", LIST_BOOKS_PAGE_LIMIT)
+                if (!cursor.isNullOrBlank()) put("cursor", cursor)
+            }
+            val payload = callTool(TOOL_LIST_BOOKS, args)
+            for (book in ReadwiseBook.listFromJsonElement(payload)) {
+                if (seenIds.add(book.id)) {
+                    allBooks.add(book)
+                }
+            }
+            val nextCursor = (payload as? JsonObject)
+                ?.get("next_cursor")
+                ?.let { it as? JsonPrimitive }
+                ?.takeUnless { it is JsonNull }
+                ?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it != "null" }
+            if (nextCursor == null || nextCursor == cursor) {
+                break
+            }
+            cursor = nextCursor
         }
-        val payload = callTool(TOOL_LIST_BOOKS, args)
-        ReadwiseBook.listFromJsonElement(payload)
+        allBooks
     }
 
     override suspend fun createBook(
@@ -77,83 +107,158 @@ class ReadwiseMcpClient(
         author: String?,
         isbn: String?,
     ): ReadwiseBook = withContext(ioDispatcher) {
+        val cleanTitle = title.trim().ifEmpty { "Untitled Book" }
+        val cleanAuthor = author?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanIsbn = isbn?.trim()?.takeIf { it.isNotEmpty() }
         val itemObj = buildJsonObject {
-            put("title", title)
-            if (!author.isNullOrBlank()) put("author", author)
-            if (!isbn.isNullOrBlank()) put("isbn", isbn)
+            put(
+                "product",
+                buildJsonObject {
+                    put("title", cleanTitle)
+                    if (cleanAuthor != null) put("author", cleanAuthor)
+                    if (cleanIsbn != null) put("isbn", cleanIsbn)
+                },
+            )
+            put("status", "currently_reading")
         }
-        val batchArgs = buildJsonObject {
-            put("books", buildJsonArray { add(itemObj) })
+        val args = buildJsonObject {
+            put("items", buildJsonArray { add(itemObj) })
         }
-        val payload = callToolWithSchemaFallback(
-            toolName = TOOL_CREATE_BOOKS,
-            primaryArgs = batchArgs,
-            fallbackArgs = itemObj,
-        )
+        val payload = callTool(TOOL_CREATE_BOOKS, args)
+        val firstResult = firstResultItem(payload)
+        if (firstResult != null) {
+            throwIfItemResultError(TOOL_CREATE_BOOKS, firstResult)
+            val bookId = extractResultBookId(firstResult)
+            if (bookId != null) {
+                return@withContext ReadwiseBook(
+                    id = bookId,
+                    title = cleanTitle,
+                    author = cleanAuthor,
+                    isbn = cleanIsbn,
+                    shelf = "currently_reading",
+                )
+            }
+        }
         ReadwiseBook.listFromJsonElement(payload).firstOrNull()
-            ?: throw ReadwiseMcpException(-1, "books_create_books returned no book record")
+            ?: throw ReadwiseMcpException(ITEM_RESULT_ERROR_CODE, "books_create_books returned no book record")
     }
 
     override suspend fun updateBook(
         bookId: String,
         shelf: String?,
         pageCount: Int?,
+        finishedReadingAt: String?,
     ): ReadwiseBook? = withContext(ioDispatcher) {
+        val numericBookId = bookId.trim().toLongOrNull()
+            ?: throw ReadwiseMcpException(
+                INVALID_BOOK_ID_CODE,
+                "books_update_books requires numeric book id, got '${bookId.trim()}'",
+            )
+        val normalizedStatus = normalizeUpdateBookStatus(shelf)
+        val cleanFinishedAt = finishedReadingAt?.trim()?.takeIf { it.isNotEmpty() }
+        val validManualPages = pageCount?.takeIf { it > 0 }
+
         val itemObj = buildJsonObject {
-            put("book_id", bookId)
-            put("id", bookId)
-            if (!shelf.isNullOrBlank()) put("shelf", shelf)
-            if (pageCount != null && pageCount > 0) put("num_pages", pageCount)
+            put("id", numericBookId)
+            if (normalizedStatus != null) {
+                put("status", normalizedStatus)
+                if (normalizedStatus == "finished" && cleanFinishedAt != null) {
+                    put("finished_reading_at", cleanFinishedAt)
+                }
+            } else if (cleanFinishedAt != null) {
+                put("finished_reading_at", cleanFinishedAt)
+            }
+            if (validManualPages != null) {
+                put("manual_total_pages", validManualPages)
+            }
         }
-        val batchArgs = buildJsonObject {
-            put("books", buildJsonArray { add(itemObj) })
+        val args = buildJsonObject {
+            put("items", buildJsonArray { add(itemObj) })
         }
-        val payload = callToolWithSchemaFallback(
-            toolName = TOOL_UPDATE_BOOKS,
-            primaryArgs = batchArgs,
-            fallbackArgs = itemObj,
-        )
+        val payload = callTool(TOOL_UPDATE_BOOKS, args)
+        val firstResult = firstResultItem(payload)
+        if (firstResult != null) {
+            throwIfItemResultError(TOOL_UPDATE_BOOKS, firstResult)
+            val resolvedId = extractResultBookId(firstResult) ?: numericBookId.toString()
+            val resultTitle = (firstResult["title"] as? JsonPrimitive)
+                ?.takeUnless { it is JsonNull }
+                ?.contentOrNull
+                ?.trim()
+                .orEmpty()
+            return@withContext ReadwiseBook(
+                id = resolvedId,
+                title = resultTitle,
+                shelf = normalizedStatus,
+                pageCount = validManualPages,
+            )
+        }
         ReadwiseBook.listFromJsonElement(payload).firstOrNull()
+            ?: ReadwiseBook(
+                id = numericBookId.toString(),
+                title = "",
+                shelf = normalizedStatus,
+                pageCount = validManualPages,
+            )
     }
 
     override suspend fun createSession(session: BookSessionPayload) = withContext(ioDispatcher) {
-        val sessionObj = buildJsonObject {
-            put("book_id", session.bookId)
-            put("start_time", session.startTimeIso)
-            put("end_time", session.endTimeIso)
-            put("duration_seconds", session.durationSeconds)
-            put("progress_start", session.startProgress.coerceIn(0f, 1f))
-            put("progress_end", session.endProgress.coerceIn(0f, 1f))
-            session.startPage?.let { put("start_page", it) }
-            session.endPage?.let { put("end_page", it) }
-            session.pageCount?.let { put("num_pages", it) }
-            put("post_to_feed", session.postToFeed)
+        val numericBookId = session.bookId.trim().toLongOrNull()
+            ?: throw ReadwiseMcpException(
+                INVALID_BOOK_ID_CODE,
+                "books_create_sessions requires numeric book_id, got '${session.bookId.trim()}'",
+            )
+        val durationSec = session.durationSeconds.coerceIn(1, MAX_SESSION_SPAN_SECONDS)
+        val startMs = ReadwiseTimestamps.parseEpochMs(session.startTimeIso)
+        val rawEndMs = ReadwiseTimestamps.parseEpochMs(session.endTimeIso)
+        val (startedAtIso, endedAtIso, pausedSeconds) = if (startMs > 0L) {
+            val minEndMs = startMs + durationSec * 1_000L
+            val effectiveEndMs = maxOf(rawEndMs, minEndMs)
+            val effectiveStartMs = maxOf(startMs, effectiveEndMs - MAX_SESSION_SPAN_SECONDS * 1_000L)
+            val spanSeconds = ((effectiveEndMs - effectiveStartMs) / 1_000L).toInt().coerceAtLeast(durationSec)
+            val paused = (spanSeconds - durationSec).coerceAtLeast(0)
+            Triple(
+                ReadwiseTimestamps.formatIsoInstant(effectiveStartMs),
+                ReadwiseTimestamps.formatIsoInstant(effectiveEndMs),
+                paused,
+            )
+        } else {
+            Triple(session.startTimeIso, session.endTimeIso, 0)
         }
-        val batchArgs = buildJsonObject {
-            put("sessions", buildJsonArray { add(sessionObj) })
-        }
-        callToolWithSchemaFallback(
-            toolName = TOOL_CREATE_SESSIONS,
-            primaryArgs = batchArgs,
-            fallbackArgs = sessionObj,
-        )
-        Unit
-    }
 
-    private suspend fun callToolWithSchemaFallback(
-        toolName: String,
-        primaryArgs: JsonObject,
-        fallbackArgs: JsonObject,
-    ): JsonElement? {
-        return try {
-            callTool(toolName, primaryArgs)
-        } catch (err: ReadwiseMcpException) {
-            if (err.code == -32602 || err.code == TOOL_RESULT_ERROR_CODE) {
-                callTool(toolName, fallbackArgs)
-            } else {
-                throw err
+        val resolvedTimezone = session.timezone?.trim()?.takeIf { it.isNotEmpty() }
+            ?: TimeZone.getDefault().id?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanModel = deviceModel?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanVendor = deviceVendor?.trim()?.takeIf { it.isNotEmpty() }
+
+        val sessionObj = buildJsonObject {
+            put("book_id", numericBookId)
+            put("started_at", startedAtIso)
+            put("ended_at", endedAtIso)
+            put("paused_seconds", pausedSeconds)
+            put("format", "ebook")
+            put("percent_at_start", session.startProgress.coerceIn(0f, 1f))
+            put("percent_at_end", session.endProgress.coerceIn(0f, 1f))
+            if (resolvedTimezone != null) {
+                put("timezone", resolvedTimezone)
             }
+            if (cleanModel != null) {
+                put(
+                    "device",
+                    buildJsonObject {
+                        put("model", cleanModel)
+                        put("type", "E-Reader")
+                        if (cleanVendor != null) put("vendor", cleanVendor)
+                    },
+                )
+            }
+            put("publish_to_feed", session.postToFeed)
         }
+        val args = buildJsonObject {
+            put("items", buildJsonArray { add(sessionObj) })
+        }
+        val payload = callTool(TOOL_CREATE_SESSIONS, args)
+        firstResultItem(payload)?.let { throwIfItemResultError(TOOL_CREATE_SESSIONS, it) }
+        Unit
     }
 
     suspend fun callTool(
@@ -397,6 +502,94 @@ class ReadwiseMcpClient(
         return null
     }
 
+    private fun firstResultItem(payload: JsonElement?): JsonObject? {
+        val obj = payload as? JsonObject ?: return null
+        val results = obj["results"] as? JsonArray ?: return null
+        return results.firstOrNull() as? JsonObject
+    }
+
+    private fun extractResultBookId(resultItem: JsonObject): String? {
+        for (key in listOf("book_id", "id")) {
+            val prim = resultItem[key] as? JsonPrimitive ?: continue
+            if (prim is JsonNull) continue
+            prim.longOrNull?.let { return it.toString() }
+            val text = prim.contentOrNull?.trim()
+            if (!text.isNullOrEmpty() && text != "null") {
+                return text
+            }
+        }
+        return null
+    }
+
+    private fun throwIfItemResultError(toolName: String, itemResult: JsonObject) {
+        val status = (itemResult["status"] as? JsonPrimitive)
+            ?.takeUnless { it is JsonNull }
+            ?.contentOrNull
+            ?.trim()
+            ?.lowercase()
+        val errObj = itemResult["error"] as? JsonObject
+        val errPrim = (itemResult["error"] as? JsonPrimitive)
+            ?.takeUnless { it is JsonNull }
+            ?.contentOrNull
+            ?.trim()
+        if (status == "error" || errObj != null || !errPrim.isNullOrEmpty()) {
+            val code = (errObj?.get("code") as? JsonPrimitive)
+                ?.takeUnless { it is JsonNull }
+                ?.contentOrNull
+                ?.trim()
+            val msg = (errObj?.get("message") as? JsonPrimitive)
+                ?.takeUnless { it is JsonNull }
+                ?.contentOrNull
+                ?.trim()
+                ?: errPrim
+                ?: (itemResult["message"] as? JsonPrimitive)
+                    ?.takeUnless { it is JsonNull }
+                    ?.contentOrNull
+                    ?.trim()
+                ?: "$toolName item failed"
+            val details = errObj?.get("details")
+                ?.takeUnless { it is JsonNull }
+                ?.toString()
+            val formatted = buildString {
+                if (!code.isNullOrEmpty()) {
+                    append('[').append(code).append("] ")
+                }
+                append(msg)
+                if (!details.isNullOrEmpty() && details != "{}" && details != "[]") {
+                    append(" (").append(details).append(')')
+                }
+            }
+            throw ReadwiseMcpException(ITEM_RESULT_ERROR_CODE, formatted)
+        }
+    }
+
+    private fun normalizeListBookStatus(raw: String?): String? {
+        val norm = normalizeStatusToken(raw) ?: return null
+        val mapped = when (norm) {
+            "read", "completed" -> "finished"
+            "reading", "in_progress" -> "currently_reading"
+            "to_read" -> "want_to_read"
+            "dnf", "abandoned" -> "did_not_finish"
+            else -> norm
+        }
+        return mapped.takeIf { it in VALID_LIST_BOOK_STATUSES }
+    }
+
+    private fun normalizeUpdateBookStatus(raw: String?): String? {
+        val norm = normalizeStatusToken(raw) ?: return null
+        val mapped = when (norm) {
+            "read", "completed" -> "finished"
+            "reading", "in_progress" -> "currently_reading"
+            "to_read" -> "want_to_read"
+            "dnf", "abandoned" -> "did_not_finish"
+            else -> norm
+        }
+        return mapped.takeIf { it in VALID_UPDATE_BOOK_STATUSES }
+    }
+
+    private fun normalizeStatusToken(raw: String?): String? =
+        raw?.trim()?.lowercase()?.replace('-', '_')?.replace(' ', '_')?.takeIf { it.isNotEmpty() }
+
     private class McpSessionExpiredException(message: String) : Exception(message)
 
     companion object {
@@ -404,11 +597,39 @@ class ReadwiseMcpClient(
         const val HEADER_MCP_SESSION_ID = "Mcp-Session-Id"
         private const val ACCEPT_STREAMABLE_HTTP = "application/json, text/event-stream"
         private const val MCP_PROTOCOL_VERSION = "2025-03-26"
-        private const val TOOL_RESULT_ERROR_CODE = -32001
+        const val TOOL_RESULT_ERROR_CODE = -32001
+        const val ITEM_RESULT_ERROR_CODE = -32002
+        const val INVALID_BOOK_ID_CODE = -32602
+
+        private const val LIST_BOOKS_PAGE_LIMIT = 200
+        private const val MAX_LIST_BOOK_PAGES = 20
+        private const val MAX_SESSION_SPAN_SECONDS = 86_400
+
+        private val VALID_LIST_BOOK_STATUSES = setOf(
+            "unsorted",
+            "want_to_read",
+            "currently_reading",
+            "finished",
+            "did_not_finish",
+            "deleted",
+        )
+        private val VALID_UPDATE_BOOK_STATUSES = setOf(
+            "want_to_read",
+            "currently_reading",
+            "finished",
+            "did_not_finish",
+            "deleted",
+        )
 
         const val TOOL_LIST_BOOKS = "books_list_books"
         const val TOOL_CREATE_BOOKS = "books_create_books"
         const val TOOL_UPDATE_BOOKS = "books_update_books"
         const val TOOL_CREATE_SESSIONS = "books_create_sessions"
+
+        private fun defaultDeviceModel(): String? =
+            runCatching { android.os.Build.MODEL }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+
+        private fun defaultDeviceVendor(): String? =
+            runCatching { android.os.Build.MANUFACTURER }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
     }
 }

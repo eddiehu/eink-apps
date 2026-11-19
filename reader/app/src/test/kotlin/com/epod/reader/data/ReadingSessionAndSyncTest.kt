@@ -350,6 +350,10 @@ class ReadingSessionAndSyncTest {
             assertEquals(90, fakeMcp.recordedSessions[0].durationSeconds)
             assertTrue(fakeMcp.recordedSessions[0].postToFeed)
             assertTrue(fakeMcp.updatedShelves.any { it.second == "finished" })
+            assertTrue(
+                "Finishing an ebook must not overwrite manual_total_pages",
+                fakeMcp.updatedPageCounts.all { it.second == null },
+            )
         } finally {
             tempDir.deleteRecursively()
         }
@@ -751,6 +755,160 @@ class ReadingSessionAndSyncTest {
             }.exceptionOrNull()
             assertTrue(corruptErr is IllegalStateException)
             assertFalse(downloadManager.bookEpubFile("book_corrupt").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun persistedSessionRecovery_survivesProcessKillTransientNetworkOutagesAndSyncsBookProgress() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("session_recovery_test").toFile()
+        try {
+            var now = 1_763_533_753_000L // 2025-11-19T06:29:13Z
+            val sharedPrefs = InMemoryAppPreferences(wifiOnlyDownloads = true, postSessionsToFeed = true)
+            val sharedOutbox = InMemoryOutboxDao()
+            val docDao = InMemoryReaderDocumentDao(
+                initial = listOf(
+                    ReaderDocumentEntity(
+                        id = "epub_night_book",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        readwiseBookId = "5518534",
+                        title = "Night Reading Book",
+                        author = "Author Night",
+                        pageCount = 320,
+                        readingProgress = 0.7021822f,
+                    ),
+                ),
+            )
+
+            // Process 1: user opens book, turns pages over 10 minutes, locks screen for the night, then OS/Obtainium kills process
+            val trackerProcess1 = ReadingSessionTracker(
+                nowMs = { now },
+                checkpointStore = SessionCheckpointStore.fromPreferences(sharedPrefs),
+            )
+            trackerProcess1.onBookOpened(
+                docId = "epub_night_book",
+                readwiseBookId = "5518534",
+                initialProgress = 0.7021822f,
+                pageCount = 320,
+                isScreenInteractive = true,
+            )
+            repeat(5) { step ->
+                now += 120_000L // 5 x 2m = 10m (600s) active reading
+                val nextProg = 0.7021822f + (step + 1) * 0.00545372f
+                assertNull(trackerProcess1.onPageTurn(nextProg))
+            }
+            trackerProcess1.onScreenInteractive(false)
+            assertNotNull("Paused session must be checkpointed to preferences", sharedPrefs.persistedBookSessionJson)
+
+            // 8 hours pass overnight while device is asleep and process is killed/updated
+            now += 8 * 3_600_000L
+
+            // Process 2: new ReadingSessionTracker + SyncCoordinator boot against persisted preferences & outbox
+            val authStore = InMemoryAuthStore("valid_tok")
+            val fakeApi = FakeReaderApi(
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "epub_night_book",
+                        title = "Night Reading Book",
+                        author = "Author Night",
+                        category = "epub",
+                        location = "later",
+                        readingProgress = 0.7021822f,
+                        updatedAt = "2025-11-18T10:00:00Z",
+                    ),
+                ),
+            )
+            val fakeMcp = FakeBooksMcpApi(
+                initialBooks = mutableListOf(
+                    ReadwiseBook(
+                        id = "5518534",
+                        title = "Night Reading Book",
+                        author = "Author Night",
+                        shelf = "currently_reading",
+                        progress = 0.85f,
+                        updatedAt = "2025-11-19T15:00:00Z",
+                    ),
+                ),
+            )
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
+            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), fakeApi, ioDispatcher = ioDispatcher)
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = fakeApi,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+            val trackerProcess2 = ReadingSessionTracker(
+                nowMs = { now },
+                checkpointStore = SessionCheckpointStore.fromPreferences(sharedPrefs),
+            )
+            val coordinatorProcess2 = SyncCoordinator(
+                authStore = authStore,
+                readerApi = fakeApi,
+                booksMcpApi = fakeMcp,
+                documentDao = docDao,
+                outboxDao = sharedOutbox,
+                downloadManager = downloadManager,
+                artworkRepository = artworkRepo,
+                preferences = sharedPrefs,
+                networkMonitor = network,
+                sessionTracker = trackerProcess2,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+            )
+
+            // Simulate 12 transient IOExceptions (> MAX_OUTBOX_ATTEMPTS = 10): session MUST NOT be dropped!
+            fakeMcp.failCreateSessionException = java.io.IOException("DNS temporary failure")
+            assertTrue(coordinatorProcess2.syncAll())
+            assertNull("Persisted session checkpoint must be drained into outbox", sharedPrefs.persistedBookSessionJson)
+            repeat(12) {
+                assertFalse(coordinatorProcess2.flushOutbox())
+            }
+            val queuedAfterTransient = sharedOutbox.getAllOrdered()
+            assertEquals("Transient IOException must never drop CREATE_BOOK_SESSION", 1, queuedAfterTransient.size)
+            assertTrue(queuedAfterTransient[0].attemptCount >= 12)
+            assertEquals("DNS temporary failure", coordinatorProcess2.lastSyncErrorFlow.value)
+
+            // Network recovers -> session flushes cleanly with exact 600s duration (no 8h phantom sleep time!) and postToFeed=true
+            fakeMcp.failCreateSessionException = null
+            assertTrue(coordinatorProcess2.flushOutbox())
+            assertTrue(sharedOutbox.getAllOrdered().isEmpty())
+            assertNull(coordinatorProcess2.lastSyncErrorFlow.value)
+            assertEquals(1, fakeMcp.recordedSessions.size)
+            val syncedSession = fakeMcp.recordedSessions[0]
+            assertEquals("5518534", syncedSession.bookId)
+            assertEquals(600, syncedSession.durationSeconds)
+            assertEquals(0.7021822f, syncedSession.startProgress, 0.0001f)
+            assertEquals(0.7294508f, syncedSession.endProgress, 0.0001f)
+            assertTrue(syncedSession.postToFeed)
+
+            // Remote ReadwiseBook.progress (0.85f with newer updated timestamp) synced onto local entity
+            assertEquals(0.85f, docDao.getById("epub_night_book")!!.readingProgress, 0.001f)
+
+            // Non-transient MCP error surfaces lastSyncErrorFlow and drops after MAX_OUTBOX_ATTEMPTS (10)
+            fakeMcp.failCreateSessionException = com.epod.reader.api.ReadwiseMcpException(-32002, "[invalid_book] Book deleted")
+            coordinatorProcess2.recordCompletedSession(
+                CompletedBookSession(
+                    docId = "epub_night_book",
+                    readwiseBookId = "5518534",
+                    startTimeIso = "2025-11-19T16:00:00Z",
+                    endTimeIso = "2025-11-19T16:05:00Z",
+                    durationSeconds = 300,
+                    startProgress = 0.85f,
+                    endProgress = 0.88f,
+                ),
+            )
+            assertEquals("[invalid_book] Book deleted", coordinatorProcess2.lastSyncErrorFlow.value)
+            repeat(9) {
+                assertFalse(coordinatorProcess2.flushOutbox())
+            }
+            assertTrue("Permanent MCP item error must drop after MAX_OUTBOX_ATTEMPTS", sharedOutbox.getAllOrdered().isEmpty())
         } finally {
             tempDir.deleteRecursively()
         }

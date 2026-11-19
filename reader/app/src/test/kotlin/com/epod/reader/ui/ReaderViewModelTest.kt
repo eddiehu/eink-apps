@@ -10,6 +10,7 @@ import com.epod.reader.data.NetworkState
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.ui.screens.SETTINGS_MAX_SECTION_SPACING_DP
@@ -876,6 +877,159 @@ class ReaderViewModelTest {
         assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, largeFont.sectionSpacingDp, 0.001f)
     }
 
+    @Test
+    fun nighttimeScreenLockStandby_autoFlushesSessionWithoutReopen() = runTest(testDispatcher) {
+        val epubFile = File(tempDir, "night_standby.epub")
+        val longBody = (1..240).joinToString(" ") { "NightParagraphWord$it" }
+        ReaderTestFixtures.writeZip(
+            epubFile,
+            mapOf(
+                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
+                "content.opf" to """
+                    <package version="3.0">
+                      <metadata><dc:title>Night Book</dc:title></metadata>
+                      <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                      <spine><itemref idref="c1"/></spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "ch1.xhtml" to "<html><body><h1>Chapter 1</h1><p>$longBody</p></body></html>".toByteArray(),
+            ),
+        )
+
+        val baseEpochMs = 1_763_530_000_000L
+        val clock: () -> Long = { baseEpochMs + testScheduler.currentTime }
+        val prefs = InMemoryAppPreferences(postSessionsToFeed = true)
+        val mcp = FakeBooksMcpApi()
+        val tracker = ReadingSessionTracker(
+            nowMs = clock,
+            checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_night",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "5518534",
+            title = "Night Book",
+            pageCount = 0, // Ebook without physical page count: E-Ink paginated pageCount must NOT leak into session
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            mcpApi = mcp,
+            initialDocs = listOf(book),
+            sessionTracker = tracker,
+            preferences = prefs,
+            nowMs = clock,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
+
+        repeat(2) {
+            advanceTimeBy(120_000L) // +2m
+            harness.viewModel.nextReaderPage()
+        }
+        advanceTimeBy(120_000L) // +2m (total 6m = 360s active)
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+
+        // Before 10m split threshold (at 5 minutes locked), session is still paused, not prematurely flushed
+        advanceTimeBy(5 * 60_000L)
+        assertTrue("Session must remain paused at 5m lock", mcp.recordedSessions.isEmpty())
+        assertTrue(tracker.hasPausedSession)
+
+        // Advance past 10m + 2s while still locked -> standby timer automatically finalizes & flushes to Readwise!
+        advanceTimeBy(5 * 60_000L + 2_000L)
+        advanceUntilIdle()
+        assertEquals(1, mcp.recordedSessions.size)
+        assertEquals("5518534", mcp.recordedSessions[0].bookId)
+        assertEquals(360, mcp.recordedSessions[0].durationSeconds)
+        assertTrue(mcp.recordedSessions[0].postToFeed)
+        assertNull("E-Ink screen pageCount must never be sent on ebook session", mcp.recordedSessions[0].pageCount)
+        assertFalse(tracker.hasPausedSession)
+    }
+
+    @Test
+    fun nighttimeProcessKillRecovery_recoversAndFlushesPersistedSessionOnColdBoot() = runTest(testDispatcher) {
+        val baseEpochMs = 1_763_540_000_000L
+        var clockMs = baseEpochMs
+        val prefs = InMemoryAppPreferences(postSessionsToFeed = true)
+        val mcp = FakeBooksMcpApi()
+        val book = ReaderDocumentEntity(
+            id = "book_kill_recover",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "5518534",
+            title = "Update Recovery Book",
+            readingProgress = 0.25f,
+        )
+
+        // Process 1: user reads 10 minutes (600s), locks screen, then OS / Obtainium kills process before 10m timer
+        val trackerProcess1 = ReadingSessionTracker(
+            nowMs = { clockMs },
+            checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
+        )
+        trackerProcess1.onBookOpened(
+            docId = book.id,
+            readwiseBookId = book.readwiseBookId,
+            initialProgress = 0.25f,
+            pageCount = null,
+            isScreenInteractive = true,
+        )
+        clockMs += 300_000L // capped to 180s? Use realistic 2m page turns x 5 = 600s!
+        clockMs = baseEpochMs
+        trackerProcess1.clearAndDiscard()
+        trackerProcess1.onBookOpened(
+            docId = book.id,
+            readwiseBookId = book.readwiseBookId,
+            initialProgress = 0.25f,
+            pageCount = null,
+            isScreenInteractive = true,
+        )
+        repeat(5) { step ->
+            clockMs += 120_000L
+            trackerProcess1.onPageTurn(0.25f + (step + 1) * 0.02f)
+        }
+        trackerProcess1.onScreenInteractive(false)
+        assertNotNull(prefs.persistedBookSessionJson)
+
+        // Process dies while locked (say 2 minutes after screen lock during Obtainium update)
+        clockMs += 120_000L
+
+        // Process 2 cold boots onto HomeScreen
+        val trackerProcess2 = ReadingSessionTracker(
+            nowMs = { clockMs },
+            checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
+        )
+        val harness2 = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            mcpApi = mcp,
+            initialDocs = listOf(book),
+            sessionTracker = trackerProcess2,
+            preferences = prefs,
+            nowMs = { clockMs },
+        )
+        assertEquals(AppRoute.Home, harness2.viewModel.uiState.value.route)
+        // Simulate MainActivity ON_START calling onScreenInteractiveChanged(true) + onForegroundStart()
+        harness2.viewModel.onScreenInteractiveChanged(true)
+        harness2.viewModel.onForegroundStart()
+        advanceUntilIdle()
+
+        assertEquals("Recovered session must flush once on cold boot", 1, mcp.recordedSessions.size)
+        assertEquals("5518534", mcp.recordedSessions[0].bookId)
+        assertEquals(600, mcp.recordedSessions[0].durationSeconds)
+        assertEquals(0.25f, mcp.recordedSessions[0].startProgress, 0.0001f)
+        assertEquals(0.35f, mcp.recordedSessions[0].endProgress, 0.0001f)
+        assertTrue(mcp.recordedSessions[0].postToFeed)
+        assertNull(prefs.persistedBookSessionJson)
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray {
         val f = File(tempDir, "tmp_dl.epub")
         ReaderTestFixtures.writeZip(
@@ -908,6 +1062,7 @@ class ReaderViewModelTest {
         mcpApi: FakeBooksMcpApi = FakeBooksMcpApi(),
         initialDocs: List<ReaderDocumentEntity> = emptyList(),
         sessionTracker: ReadingSessionTracker = ReadingSessionTracker(),
+        preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
         networkOnline: Boolean = true,
         nowMs: () -> Long = System::currentTimeMillis,
     ): Harness {
@@ -917,7 +1072,6 @@ class ReaderViewModelTest {
 
         val documentDao = InMemoryReaderDocumentDao(initialDocs)
         val outboxDao = InMemoryOutboxDao()
-        val preferences = InMemoryAppPreferences()
         val networkMonitor = FakeNetworkMonitor(
             NetworkState(isConnected = networkOnline, isUnmeteredWifi = networkOnline),
         )

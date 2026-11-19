@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -99,6 +100,7 @@ data class ReadwiseBook(
     val isbn: String? = null,
     val asin: String? = null,
     val readerDocId: String? = null,
+    val progress: Float? = null,
     val updatedAt: String? = null,
 ) {
     val normalizedShelf: String?
@@ -119,15 +121,32 @@ data class ReadwiseBook(
     companion object {
         fun fromJsonObject(obj: JsonObject): ReadwiseBook? {
             val id = obj.firstString("id", "book_id", "user_book_id") ?: return null
-            val title = obj.firstString("title", "book_title") ?: "Untitled Book"
+            val productObj = obj["product"] as? JsonObject
+            val title = obj.firstString("title", "book_title")
+                ?: productObj?.firstString("title")
+                ?: "Untitled Book"
             val author = obj.firstAuthor("author", "authors", "author_name")
-            val shelf = obj.firstString("shelf", "status", "reading_status")
-            val pageCount = obj.firstInt("num_pages", "page_count", "pages")
+                ?: productObj?.firstAuthor("author", "authors")
+            val shelf = obj.firstString("status", "shelf", "reading_status")
+            val pageCount = obj.firstInt("manual_total_pages", "num_pages", "page_count", "pages")
+                ?: productObj?.firstInt("page_count", "num_pages", "pages")
             val coverUrl = obj.firstString("cover_image_url", "image_url", "cover_url")
+                ?: productObj?.firstString("cover_url", "cover_thumbnail_url")
             val isbn = obj.firstString("isbn", "isbn13", "isbn_13", "isbn10")
-            val asin = obj.firstString("asin")
+                ?: productObj?.firstString("isbn")
+            val asin = obj.firstString("asin") ?: productObj?.firstString("asin")
             val readerDocId = obj.firstString("reader_doc_id", "document_id", "reader_document_id")
-            val updatedAt = obj.firstString("updated_at", "last_read_at", "modified_at", "created_at")
+                ?: productObj?.firstString("reader_doc_id", "document_id")
+            val progress = obj.firstFloat("progress")?.takeIf { it in 0f..1f }
+            val updatedAt = obj.firstString(
+                "updated",
+                "updated_at",
+                "status_changed_at",
+                "last_read_at",
+                "modified_at",
+                "created",
+                "created_at",
+            )
             return ReadwiseBook(
                 id = id,
                 title = title,
@@ -138,6 +157,7 @@ data class ReadwiseBook(
                 isbn = isbn,
                 asin = asin,
                 readerDocId = readerDocId,
+                progress = progress,
                 updatedAt = updatedAt,
             )
         }
@@ -179,6 +199,7 @@ data class BookSessionPayload(
     @SerialName("start_page") val startPage: Int? = null,
     @SerialName("end_page") val endPage: Int? = null,
     @SerialName("page_count") val pageCount: Int? = null,
+    @SerialName("timezone") val timezone: String? = null,
     @SerialName("post_to_feed") val postToFeed: Boolean = false,
 )
 
@@ -258,6 +279,20 @@ private fun JsonObject.firstInt(vararg keys: String): Int? {
         prim.intOrNull?.let { return it }
         prim.longOrNull?.toInt()?.let { return it }
         prim.contentOrNull?.trim()?.toIntOrNull()?.let { return it }
+    }
+    return null
+}
+
+private fun JsonObject.firstFloat(vararg keys: String): Float? {
+    for (key in keys) {
+        val el = this[key] ?: continue
+        if (el is JsonNull) continue
+        val prim = el as? JsonPrimitive ?: continue
+        val value = prim.doubleOrNull?.toFloat()
+            ?: prim.contentOrNull?.trim()?.toFloatOrNull()
+        if (value != null && value.isFinite()) {
+            return value
+        }
     }
     return null
 }

@@ -206,7 +206,7 @@ class ReadwiseApiAndMcpTest {
     }
 
     @Test
-    fun mcpClient_handlesSessionHandshakeSseSessionExpiryAndSchemaFallback() = runTest {
+    fun mcpClient_handlesSessionHandshakeSsePaginationSessionExpiryAndCreateBook() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val auth = InMemoryAuthStore("mcp_secret")
         val mcp = ReadwiseMcpClient(
@@ -214,9 +214,11 @@ class ReadwiseApiAndMcpTest {
             authStore = auth,
             endpointUrl = server.url("/mcp").toString(),
             ioDispatcher = ioDispatcher,
+            deviceModel = "Mudita Kompakt",
+            deviceVendor = "Mudita",
         )
 
-        // 1. Initialize + notifications/initialized + SSE listBooks
+        // 1. Initialize + notifications/initialized + multi-page SSE/JSON listBooks with nested product & progress
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -232,87 +234,237 @@ class ReadwiseApiAndMcpTest {
                 .setBody(
                     """
                     event: message
-                    data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"books\":[{\"book_id\":42,\"title\":\"Meditations\",\"author\":\"Marcus Aurelius\",\"shelf\":\"currently-reading\",\"num_pages\":254,\"reader_doc_id\":\"epub_doc_42\"}]}"}]}}
+                    data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"items\":[{\"id\":42,\"status\":\"currently_reading\",\"progress\":0.725,\"updated\":\"2026-11-19T06:00:00Z\",\"reader_doc_id\":\"epub_doc_42\",\"product\":{\"id\":900,\"title\":\"Meditations\",\"author\":\"Marcus Aurelius\",\"isbn\":\"9780812968255\",\"asin\":\"B000FC1JAI\",\"page_count\":254,\"cover_url\":\"https://covers.example.com/med.jpg\"}}],\"next_cursor\":\"cur_p2\"}"}]}}
 
                     """.trimIndent(),
                 ),
         )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody(
+                    """
+                    {
+                      "jsonrpc": "2.0",
+                      "id": 3,
+                      "result": {
+                        "structuredContent": {
+                          "items": [
+                            {
+                              "id": 43,
+                              "title": "Dune",
+                              "author": "Frank Herbert",
+                              "status": "finished",
+                              "manual_total_pages": 688,
+                              "progress": 1.0,
+                              "updated": "2026-11-19T07:00:00Z",
+                              "product": {
+                                "page_count": 412,
+                                "cover_thumbnail_url": "https://covers.example.com/dune_thumb.jpg"
+                              }
+                            }
+                          ],
+                          "next_cursor": null
+                        }
+                      }
+                    }
+                    """.trimIndent(),
+                ),
+        )
 
-        val books = mcp.listBooks()
-        assertEquals(1, books.size)
+        val books = mcp.listBooks(shelf = "currently-reading", updatedAfter = "2026-11-18T00:00:00Z")
+        assertEquals(2, books.size)
         assertEquals("42", books[0].id)
         assertEquals("Meditations", books[0].title)
+        assertEquals("Marcus Aurelius", books[0].author)
         assertTrue(books[0].isCurrentlyReading)
         assertEquals(254, books[0].pageCount)
+        assertEquals("https://covers.example.com/med.jpg", books[0].coverUrl)
+        assertEquals("9780812968255", books[0].isbn)
+        assertEquals("B000FC1JAI", books[0].asin)
+        assertEquals(0.725f, books[0].progress!!, 0.0001f)
+        assertEquals("2026-11-19T06:00:00Z", books[0].updatedAt)
         assertEquals("epub_doc_42", books[0].readerDocId)
+
+        assertEquals("43", books[1].id)
+        assertTrue(books[1].isFinished)
+        assertEquals(688, books[1].pageCount)
+        assertEquals("https://covers.example.com/dune_thumb.jpg", books[1].coverUrl)
+        assertEquals(1.0f, books[1].progress!!, 0.0001f)
 
         val initReq = server.takeRequest()
         assertEquals("Token mcp_secret", initReq.getHeader("Authorization"))
         assertTrue(initReq.getHeader("Accept")!!.contains("text/event-stream"))
         val notifReq = server.takeRequest()
         assertEquals("sess_1", notifReq.getHeader("Mcp-Session-Id"))
-        val listReq = server.takeRequest()
-        assertEquals("sess_1", listReq.getHeader("Mcp-Session-Id"))
+        val listReqPage1 = server.takeRequest()
+        assertEquals("sess_1", listReqPage1.getHeader("Mcp-Session-Id"))
+        val listPage1Body = listReqPage1.body.readUtf8()
+        assertTrue(listPage1Body.contains("\"status\":\"currently_reading\""))
+        assertFalse(listPage1Body.contains("\"shelf\""))
+        assertTrue(listPage1Body.contains("\"updated_after\":\"2026-11-18T00:00:00Z\""))
+        assertTrue(listPage1Body.contains("\"limit\":200"))
 
-        // 2. Simulate HTTP 404 session expiry -> automatic re-init -> schema fallback on createBook
+        val listReqPage2 = server.takeRequest()
+        val listPage2Body = listReqPage2.body.readUtf8()
+        assertTrue(listPage2Body.contains("\"cursor\":\"cur_p2\""))
+
+        // 2. Simulate HTTP 404 session expiry -> automatic re-init -> FastMCP items/product createBook
         server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .addHeader("Mcp-Session-Id", "sess_2")
-                .setBody("""{"jsonrpc":"2.0","id":4,"result":{"protocolVersion":"2025-03-26"}}"""),
+                .setBody("""{"jsonrpc":"2.0","id":5,"result":{"protocolVersion":"2025-03-26"}}"""),
         )
         server.enqueue(MockResponse().setResponseCode(202))
-        // Reject primary batch schema with -32602 Invalid params, succeed on flat schema fallback
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"Expected title string"}}"""),
-        )
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"jsonrpc":"2.0","id":6,"result":{"structuredContent":{"id":"99","title":"Dune","author":"Frank Herbert"}}}"""),
+                .setBody(
+                    """{"jsonrpc":"2.0","id":6,"result":{"structuredContent":{"results":[{"status":"created","matched_by":"isbn","book_id":99,"error":null}]}}}""",
+                ),
         )
 
-        val created = mcp.createBook(title = "Dune", author = "Frank Herbert")
+        val created = mcp.createBook(title = "Dune", author = "Frank Herbert", isbn = "9780441172719")
         assertEquals("99", created.id)
         assertEquals("Dune", created.title)
+        assertEquals("Frank Herbert", created.author)
+        assertEquals("9780441172719", created.isbn)
+        assertEquals("currently_reading", created.shelf)
 
         server.takeRequest() // 404 expired
         server.takeRequest() // re-init
         server.takeRequest() // re-notif
-        val batchAttempt = server.takeRequest()
-        assertEquals("sess_2", batchAttempt.getHeader("Mcp-Session-Id"))
-        assertTrue(batchAttempt.body.readUtf8().contains("\"books\""))
-        val flatFallback = server.takeRequest()
-        val flatBody = flatFallback.body.readUtf8()
-        assertTrue(flatBody.contains("\"title\":\"Dune\""))
+        val createReq = server.takeRequest()
+        assertEquals("sess_2", createReq.getHeader("Mcp-Session-Id"))
+        val createJson = ReadwiseJson.parseToJsonElement(createReq.body.readUtf8())
+            as kotlinx.serialization.json.JsonObject
+        val createArgs = (createJson["params"] as kotlinx.serialization.json.JsonObject)["arguments"]
+            as kotlinx.serialization.json.JsonObject
+        val createItem = (createArgs["items"] as kotlinx.serialization.json.JsonArray)[0]
+            as kotlinx.serialization.json.JsonObject
+        assertEquals("currently_reading", (createItem["status"] as kotlinx.serialization.json.JsonPrimitive).content)
+        val createProduct = createItem["product"] as kotlinx.serialization.json.JsonObject
+        assertEquals("Dune", (createProduct["title"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("Frank Herbert", (createProduct["author"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("9780441172719", (createProduct["isbn"] as kotlinx.serialization.json.JsonPrimitive).content)
 
-        // 3. createSession succeeds
+        // createBook item error throws ReadwiseMcpException
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"jsonrpc":"2.0","id":7,"result":{"structuredContent":{"ok":true}}}"""),
+                .setBody(
+                    """{"jsonrpc":"2.0","id":7,"result":{"structuredContent":{"results":[{"status":"error","error":{"code":"validation_error","message":"Title cannot be blank"}}]}}}""",
+                ),
+        )
+        val createErr = runCatching { mcp.createBook(title = "Bad", author = null) }.exceptionOrNull() as? ReadwiseMcpException
+        assertNotNull(createErr)
+        assertTrue(createErr!!.message.orEmpty().contains("Title cannot be blank"))
+        server.takeRequest()
+
+        // 3. createSession sends exact FastMCP ebook schema, computes paused_seconds, clamps >24h span, and rejects errors
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"jsonrpc":"2.0","id":8,"result":{"structuredContent":{"results":[{"status":"created","session_id":777}]}}}""",
+                ),
         )
         mcp.createSession(
             BookSessionPayload(
-                bookId = "42",
-                startTimeIso = "2026-11-18T10:00:00Z",
-                endTimeIso = "2026-11-18T10:15:00Z",
-                durationSeconds = 900,
-                startProgress = 0.1f,
-                endProgress = 0.2f,
-                startPage = 25,
-                endPage = 51,
-                pageCount = 254,
-                postToFeed = false,
+                bookId = "5518534",
+                startTimeIso = "2026-11-19T06:00:00Z",
+                endTimeIso = "2026-11-19T06:20:00Z", // 1200s wall span, 600s active -> 600s paused
+                durationSeconds = 600,
+                startProgress = 0.7021822f,
+                endProgress = 0.7294508f,
+                startPage = 140,
+                endPage = 146,
+                pageCount = 200,
+                timezone = "America/Los_Angeles",
+                postToFeed = true,
             ),
         )
         val sessionReq = server.takeRequest()
-        val sessionBody = sessionReq.body.readUtf8()
-        assertTrue(sessionBody.contains("books_create_sessions"))
-        assertTrue(sessionBody.contains("\"duration_seconds\":900"))
+        val sessionEnvelope = ReadwiseJson.parseToJsonElement(sessionReq.body.readUtf8())
+            as kotlinx.serialization.json.JsonObject
+        val sessionParams = sessionEnvelope["params"] as kotlinx.serialization.json.JsonObject
+        assertEquals("books_create_sessions", (sessionParams["name"] as kotlinx.serialization.json.JsonPrimitive).content)
+        val sessionArgs = sessionParams["arguments"] as kotlinx.serialization.json.JsonObject
+        val sessionItem = (sessionArgs["items"] as kotlinx.serialization.json.JsonArray)[0]
+            as kotlinx.serialization.json.JsonObject
+        assertEquals("5518534", (sessionItem["book_id"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertFalse((sessionItem["book_id"] as kotlinx.serialization.json.JsonPrimitive).isString)
+        assertEquals("2026-11-19T06:00:00Z", (sessionItem["started_at"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("2026-11-19T06:20:00Z", (sessionItem["ended_at"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("600", (sessionItem["paused_seconds"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("ebook", (sessionItem["format"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("America/Los_Angeles", (sessionItem["timezone"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("true", (sessionItem["publish_to_feed"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertFalse("ebook sessions must not send page_at_start", "page_at_start" in sessionItem)
+        assertFalse("ebook sessions must not send page_at_end", "page_at_end" in sessionItem)
+        assertFalse("ebook sessions must not send start_page", "start_page" in sessionItem)
+        assertFalse("ebook sessions must not send num_pages", "num_pages" in sessionItem)
+        val deviceObj = sessionItem["device"] as kotlinx.serialization.json.JsonObject
+        assertEquals("Mudita Kompakt", (deviceObj["model"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("E-Reader", (deviceObj["type"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("Mudita", (deviceObj["vendor"] as kotlinx.serialization.json.JsonPrimitive).content)
+
+        // >24h wall span clamps started_at to ended_at - 24h while preserving active duration via paused_seconds
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"jsonrpc":"2.0","id":9,"result":{"structuredContent":{"results":[{"status":"existing","session_id":778}]}}}""",
+                ),
+        )
+        mcp.createSession(
+            BookSessionPayload(
+                bookId = "5518534",
+                startTimeIso = "2026-11-17T00:00:00Z",
+                endTimeIso = "2026-11-19T00:00:00Z", // 48h span -> clamped to 24h
+                durationSeconds = 900,
+                startProgress = 0.1f,
+                endProgress = 0.2f,
+                postToFeed = false,
+            ),
+        )
+        val clampedReq = server.takeRequest()
+        val clampedEnvelope = ReadwiseJson.parseToJsonElement(clampedReq.body.readUtf8())
+            as kotlinx.serialization.json.JsonObject
+        val clampedItem = (((clampedEnvelope["params"] as kotlinx.serialization.json.JsonObject)["arguments"]
+            as kotlinx.serialization.json.JsonObject)["items"] as kotlinx.serialization.json.JsonArray)[0]
+            as kotlinx.serialization.json.JsonObject
+        assertEquals("2026-11-18T00:00:00Z", (clampedItem["started_at"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("2026-11-19T00:00:00Z", (clampedItem["ended_at"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("${86_400 - 900}", (clampedItem["paused_seconds"] as kotlinx.serialization.json.JsonPrimitive).content)
+
+        // Item-level error in books_create_sessions throws ReadwiseMcpException
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"jsonrpc":"2.0","id":10,"result":{"structuredContent":{"results":[{"status":"error","error":{"code":"invalid_span","message":"Session exceeds 24 hours","details":{"max_hours":24}}}]}}}""",
+                ),
+        )
+        val sessErr = runCatching {
+            mcp.createSession(
+                BookSessionPayload(
+                    bookId = "5518534",
+                    startTimeIso = "2026-11-19T06:00:00Z",
+                    endTimeIso = "2026-11-19T06:05:00Z",
+                    durationSeconds = 300,
+                    startProgress = 0.2f,
+                    endProgress = 0.25f,
+                ),
+            )
+        }.exceptionOrNull() as? ReadwiseMcpException
+        assertNotNull(sessErr)
+        assertTrue(sessErr!!.message.orEmpty().contains("invalid_span"))
+        assertTrue(sessErr.message.orEmpty().contains("Session exceeds 24 hours"))
+        server.takeRequest()
     }
 
     @Test
@@ -439,7 +591,7 @@ class ReadwiseApiAndMcpTest {
     }
 
     @Test
-    fun mcpClient_updateBookUsesSchemaFallbackAndPropagatesPersistentIsError() = runTest {
+    fun mcpClient_updateBookSendsFastMcpItemsIntegerIdAndPropagatesErrors() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val auth = InMemoryAuthStore("mcp_tok")
         val mcp = ReadwiseMcpClient(
@@ -448,6 +600,14 @@ class ReadwiseApiAndMcpTest {
             endpointUrl = server.url("/mcp").toString(),
             ioDispatcher = ioDispatcher,
         )
+
+        // Non-numeric bookId fails immediately without hitting network
+        val invalidIdErr = runCatching {
+            mcp.updateBook(bookId = "non_numeric_id", shelf = "finished")
+        }.exceptionOrNull() as? ReadwiseMcpException
+        assertNotNull(invalidIdErr)
+        assertEquals(ReadwiseMcpClient.INVALID_BOOK_ID_CODE, invalidIdErr!!.code)
+        assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
 
         // Init + notification
         server.enqueue(
@@ -458,48 +618,61 @@ class ReadwiseApiAndMcpTest {
         )
         server.enqueue(MockResponse().setResponseCode(202))
 
-        // Primary batch updateBook returns isError=true -> falls back to flat itemObj and succeeds
+        // FastMCP items updateBook with integer id, status="finished", omits manual_total_pages when null
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"books array not expected"}]}}"""),
-        )
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"id":"42","title":"Dune","shelf":"finished","num_pages":412}}}"""),
+                .setBody("""{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"results":[{"id":42,"status":"updated"}]}}}"""),
         )
 
-        val updated = mcp.updateBook(bookId = "42", shelf = "finished", pageCount = 412)
+        val updated = mcp.updateBook(
+            bookId = "42",
+            shelf = "finished",
+            pageCount = null,
+            finishedReadingAt = "2026-11-19T08:00:00Z",
+        )
         assertNotNull(updated)
-        assertEquals("finished", updated!!.shelf)
-        assertEquals(412, updated.pageCount)
+        assertEquals("42", updated!!.id)
+        assertEquals("finished", updated.shelf)
+        assertNull(updated.pageCount)
 
         server.takeRequest() // init
         server.takeRequest() // notif
-        val primaryReq = server.takeRequest()
-        assertTrue(primaryReq.body.readUtf8().contains("books_update_books"))
-        val fallbackReq = server.takeRequest()
-        val fallbackBody = fallbackReq.body.readUtf8()
-        assertTrue(fallbackBody.contains("\"shelf\":\"finished\""))
-        assertFalse(fallbackBody.contains("\"books\":["))
+        val updReq = server.takeRequest()
+        val updEnvelope = ReadwiseJson.parseToJsonElement(updReq.body.readUtf8())
+            as kotlinx.serialization.json.JsonObject
+        val updItem = (((updEnvelope["params"] as kotlinx.serialization.json.JsonObject)["arguments"]
+            as kotlinx.serialization.json.JsonObject)["items"] as kotlinx.serialization.json.JsonArray)[0]
+            as kotlinx.serialization.json.JsonObject
+        assertEquals("42", (updItem["id"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertFalse((updItem["id"] as kotlinx.serialization.json.JsonPrimitive).isString)
+        assertEquals("finished", (updItem["status"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("2026-11-19T08:00:00Z", (updItem["finished_reading_at"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertFalse("manual_total_pages must be omitted when pageCount is null", "manual_total_pages" in updItem)
+        assertFalse("legacy shelf key must not be sent", "shelf" in updItem)
 
-        // Persistent isError=true on both primary and fallback throws ReadwiseMcpException
+        // Item status="error" throws ReadwiseMcpException
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"jsonrpc":"2.0","id":4,"result":{"isError":true,"content":[{"type":"text","text":"Book not found"}]}}"""),
+                .setBody("""{"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"results":[{"id":999,"status":"error","error":{"code":"not_found","message":"Book not found"}}]}}}"""),
         )
+        val itemErr = runCatching { mcp.updateBook(bookId = "999", shelf = "finished") }.exceptionOrNull() as? ReadwiseMcpException
+        assertNotNull(itemErr)
+        assertTrue(itemErr!!.message.orEmpty().contains("Book not found"))
+        server.takeRequest()
+
+        // Tool-level isError=true throws ReadwiseMcpException
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"jsonrpc":"2.0","id":5,"result":{"isError":true,"content":[{"type":"text","text":"Book not found"}]}}"""),
+                .setBody("""{"jsonrpc":"2.0","id":4,"result":{"isError":true,"content":[{"type":"text","text":"MCP internal error"}]}}"""),
         )
-        val mcpErr = runCatching { mcp.updateBook(bookId = "missing", shelf = "finished") }.exceptionOrNull() as? ReadwiseMcpException
+        val mcpErr = runCatching { mcp.updateBook(bookId = "42", shelf = "finished", pageCount = 412) }.exceptionOrNull() as? ReadwiseMcpException
         assertNotNull(mcpErr)
-        assertTrue(mcpErr!!.message.orEmpty().contains("Book not found"))
-        server.takeRequest()
-        server.takeRequest()
+        assertTrue(mcpErr!!.message.orEmpty().contains("MCP internal error"))
+        val manualPagesReq = server.takeRequest()
+        assertTrue(manualPagesReq.body.readUtf8().contains("\"manual_total_pages\":412"))
     }
 
     companion object {

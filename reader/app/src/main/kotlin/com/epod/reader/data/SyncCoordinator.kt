@@ -97,7 +97,7 @@ class SyncCoordinator(
                 )
 
                 // 1. Flush pending local mutations in FIFO order first
-                flushOutboxInternal()
+                val preSyncOutbox = flushOutboxInternal()
                 if (!authStore.isLoggedIn) {
                     return@withLock false
                 }
@@ -390,7 +390,6 @@ class SyncCoordinator(
                 if (isFullSync) {
                     preferences.lastFullSyncEpochMs = syncStartedMs
                 }
-                _lastSyncErrorFlow.value = null
 
                 if (!authStore.isLoggedIn) {
                     return@withLock false
@@ -445,8 +444,15 @@ class SyncCoordinator(
                     )
                 }
 
+                var postSyncOutbox: OutboxFlushOutcome? = null
                 if (authStore.isLoggedIn && networkMonitor.isOnline) {
-                    flushOutboxInternal()
+                    postSyncOutbox = flushOutboxInternal()
+                }
+                _lastSyncErrorFlow.value = when {
+                    postSyncOutbox != null && !postSyncOutbox.allSucceeded -> postSyncOutbox.lastErrorMessage
+                    postSyncOutbox == null && !preSyncOutbox.allSucceeded -> preSyncOutbox.lastErrorMessage
+                    preSyncOutbox.hadDroppedFailure -> preSyncOutbox.lastErrorMessage
+                    else -> null
                 }
 
                 true
@@ -465,12 +471,39 @@ class SyncCoordinator(
         if (!authStore.isLoggedIn || !networkMonitor.isOnline || syncMutex.isLocked) {
             return@withContext false
         }
-        flushOutboxInternal()
+        val outcome = flushOutboxInternal()
+        _lastSyncErrorFlow.value = if (outcome.allSucceeded) null else outcome.lastErrorMessage
+        outcome.allSucceeded
     }
 
-    private suspend fun flushOutboxInternal(): Boolean = outboxMutex.withLock {
+    private suspend fun flushOutboxIfIdle() {
+        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
+            runCatching {
+                val outcome = flushOutboxInternal()
+                if (!outcome.allSucceeded) {
+                    _lastSyncErrorFlow.value = outcome.lastErrorMessage
+                } else if (_lastSyncErrorFlow.value != null) {
+                    _lastSyncErrorFlow.value = null
+                }
+            }
+        }
+    }
+
+    private suspend fun flushOutboxInternal(): OutboxFlushOutcome = outboxMutex.withLock {
+        val drainedSession = sessionTracker.drainRestoredOrExpiredSession()
+        if (drainedSession != null) {
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = drainedSession.docId,
+                    mutationType = MutationTypes.CREATE_BOOK_SESSION,
+                    payloadJson = ReadwiseJson.encodeToString(CompletedBookSession.serializer(), drainedSession),
+                    createdAtMs = nowMs(),
+                ),
+            )
+        }
+
         val rawQueue = outboxDao.getAllOrdered()
-        if (rawQueue.isEmpty()) return@withLock true
+        if (rawQueue.isEmpty()) return@withLock OutboxFlushOutcome(allSucceeded = true, lastErrorMessage = null)
 
         // Deduplicate superseded UPDATE_PROGRESS rows per docId before sending
         val latestProgressIdByDoc = HashMap<String, Long>()
@@ -510,6 +543,8 @@ class SyncCoordinator(
         }
 
         var allSucceeded = true
+        var lastOutboxErrorMessage: String? = null
+        var hadDroppedFailure = false
         for (item in activeQueue) {
             try {
                 when (item.mutationType) {
@@ -565,7 +600,7 @@ class SyncCoordinator(
                         booksMcpApi.updateBook(
                             bookId = resolvedBookId,
                             shelf = "finished",
-                            pageCount = payload.pageCount.takeIf { it > 0 } ?: localDoc?.pageCount?.takeIf { it > 0 },
+                            pageCount = null,
                         )
                     }
 
@@ -583,15 +618,6 @@ class SyncCoordinator(
                             mcpBooksLoader = ::getOrLoadMcpBooks,
                         ) ?: throw IllegalStateException("Could not resolve Readwise Book ID for ${session.docId}")
 
-                        val totalPages = session.pageCount?.takeIf { it > 0 }
-                            ?: localDoc?.pageCount?.takeIf { it > 0 }
-                        val startPage = totalPages?.let {
-                            (session.startProgress.coerceIn(0f, 1f) * it).roundToInt().coerceIn(0, it)
-                        }
-                        val endPage = totalPages?.let {
-                            (session.endProgress.coerceIn(0f, 1f) * it).roundToInt().coerceIn(0, it)
-                        }
-
                         booksMcpApi.createSession(
                             BookSessionPayload(
                                 bookId = resolvedBookId,
@@ -600,9 +626,6 @@ class SyncCoordinator(
                                 durationSeconds = session.durationSeconds,
                                 startProgress = session.startProgress,
                                 endProgress = session.endProgress,
-                                startPage = startPage,
-                                endPage = endPage,
-                                pageCount = totalPages,
                                 postToFeed = preferences.postSessionsToFeedFlow.value,
                             ),
                         )
@@ -610,16 +633,31 @@ class SyncCoordinator(
                 }
                 outboxDao.deleteByIds(listOf(item.id))
             } catch (err: Exception) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                val errMsg = err.message ?: "Outbox sync failed"
+                lastOutboxErrorMessage = errMsg
+                runCatching {
+                    android.util.Log.w("SyncCoordinator", "Outbox ${item.mutationType} failed: $errMsg")
+                }
                 val isPermanentHttpError = (err as? ReadwiseApiException)?.statusCode in PERMANENT_HTTP_CODES
-                if (isPermanentHttpError || item.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS) {
+                val isTransientError = err is java.io.IOException ||
+                    ((err as? ReadwiseApiException)?.statusCode?.let { it == 429 || it >= 500 } == true)
+                val shouldDrop = isPermanentHttpError ||
+                    (!isTransientError && item.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS)
+                if (shouldDrop) {
                     outboxDao.deleteByIds(listOf(item.id))
+                    hadDroppedFailure = true
                 } else {
                     outboxDao.incrementAttemptCount(item.id)
-                    allSucceeded = false
                 }
+                allSucceeded = false
             }
         }
-        allSucceeded
+        OutboxFlushOutcome(
+            allSucceeded = allSucceeded,
+            lastErrorMessage = lastOutboxErrorMessage,
+            hadDroppedFailure = hadDroppedFailure,
+        )
     }
 
     private suspend fun resolveOrCreateReadwiseBookId(
@@ -691,9 +729,7 @@ class SyncCoordinator(
                 ),
             )
         }
-        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
-            runCatching { flushOutboxInternal() }
-        }
+        flushOutboxIfIdle()
     }
 
     suspend fun archiveArticle(docId: String) = withContext(ioDispatcher) {
@@ -726,9 +762,7 @@ class SyncCoordinator(
         }
         if (!hadDoc) return@withContext
         downloadManager.pruneDocumentContent(docId, clearCover = false)
-        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
-            runCatching { flushOutboxInternal() }
-        }
+        flushOutboxIfIdle()
     }
 
     suspend fun moveArticleToLater(docId: String) = withContext(ioDispatcher) {
@@ -758,9 +792,7 @@ class SyncCoordinator(
         if (networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
             runCatching { downloadManager.downloadArticle(updated) }
         }
-        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
-            runCatching { flushOutboxInternal() }
-        }
+        flushOutboxIfIdle()
     }
 
     suspend fun markBookFinished(docId: String) = withContext(ioDispatcher) {
@@ -819,9 +851,7 @@ class SyncCoordinator(
 
         downloadManager.pruneDocumentContent(docId, clearCover = true)
         artworkRepository.removeCover(docId)
-        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
-            runCatching { flushOutboxInternal() }
-        }
+        flushOutboxIfIdle()
     }
 
     suspend fun downloadDocumentNow(docId: String): ReaderDocumentEntity? = withContext(ioDispatcher) {
@@ -845,7 +875,7 @@ class SyncCoordinator(
     }
 
     suspend fun signOutAndClearLocalData() = withContext(ioDispatcher) {
-        sessionTracker.closeSession()
+        sessionTracker.clearAndDiscard()
         authStore.clear()
         syncMutex.withLock {
             outboxMutex.withLock {
@@ -1057,18 +1087,26 @@ class SyncCoordinator(
             else -> DocumentLocations.LATER
         }
 
-        val remoteUpdatedMs = maxOf(
-            ReadwiseTimestamps.parseEpochMs(remote.updatedAt),
-            ReadwiseTimestamps.parseEpochMs(matchedBook?.updatedAt),
-        )
+        val epubUpdatedMs = ReadwiseTimestamps.parseEpochMs(remote.updatedAt)
+        val bookUpdatedMs = ReadwiseTimestamps.parseEpochMs(matchedBook?.updatedAt)
+        val remoteUpdatedMs = maxOf(epubUpdatedMs, bookUpdatedMs)
         val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes || isPendingFinish
+
+        val remoteProgress = run {
+            val epubProgress = remote.readingProgress.coerceIn(0f, 1f)
+            val mcpProgress = matchedBook?.progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+            when {
+                mcpProgress == null -> epubProgress
+                bookUpdatedMs > 0L && bookUpdatedMs >= epubUpdatedMs -> mcpProgress
+                epubUpdatedMs > bookUpdatedMs -> epubProgress
+                else -> maxOf(epubProgress, mcpProgress)
+            }
+        }
 
         val resolvedProgress = when {
             isPendingFinish -> 1f
             hasPendingProgress && local != null -> local.readingProgress
-            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> {
-                remote.readingProgress.coerceIn(0f, 1f)
-            }
+            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remoteProgress
             else -> local.readingProgress
         }
 
@@ -1206,6 +1244,12 @@ class SyncCoordinator(
         if (na.isEmpty() || nb.isEmpty()) return true
         return na == nb || na.contains(nb) || nb.contains(na)
     }
+
+    private data class OutboxFlushOutcome(
+        val allSucceeded: Boolean,
+        val lastErrorMessage: String?,
+        val hadDroppedFailure: Boolean = false,
+    )
 
     private data class ReconcileOutcome(
         val existingById: Map<String, ReaderDocumentEntity>,

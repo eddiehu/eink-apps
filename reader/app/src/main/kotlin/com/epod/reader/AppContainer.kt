@@ -18,6 +18,7 @@ import com.epod.reader.data.ReaderDatabase
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
@@ -100,7 +101,9 @@ class AppContainer(context: Context) {
     }
 
     val sessionTracker: ReadingSessionTracker by lazy {
-        ReadingSessionTracker()
+        ReadingSessionTracker(
+            checkpointStore = SessionCheckpointStore.fromPreferences(appPreferences),
+        )
     }
 
     val readingPaceTracker: ReadingPaceTracker by lazy {

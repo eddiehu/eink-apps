@@ -90,6 +90,7 @@ class InMemoryAppPreferences(
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     override var lastReaderSyncIso: String? = null,
     override var lastFullSyncEpochMs: Long = 0L,
+    override var persistedBookSessionJson: String? = null,
 ) : AppPreferences {
 
     private val clampedSize = fontSizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
@@ -198,6 +199,7 @@ class InMemoryAppPreferences(
     override fun resetSyncState() {
         lastReaderSyncIso = null
         lastFullSyncEpochMs = 0L
+        persistedBookSessionJson = null
         _lastSyncEpochMsFlow.value = null
     }
 
@@ -579,10 +581,12 @@ class FakeBooksMcpApi(
 ) : BooksMcpApi {
     val createdBooks = ArrayList<ReadwiseBook>()
     val updatedShelves = ArrayList<Pair<String, String?>>()
+    val updatedPageCounts = ArrayList<Pair<String, Int?>>()
     val updatedShelvesByBookId = HashMap<String, String>()
     val recordedSessions = ArrayList<BookSessionPayload>()
     var failListBooksException: Exception? = null
     var failCreateBookException: Exception? = null
+    var failCreateSessionException: Exception? = null
     private var nextId = 500
 
     override suspend fun listBooks(shelf: String?, updatedAfter: String?): List<ReadwiseBook> {
@@ -593,7 +597,7 @@ class FakeBooksMcpApi(
     override suspend fun createBook(title: String, author: String?, isbn: String?): ReadwiseBook {
         failCreateBookException?.let { throw it }
         val created = ReadwiseBook(
-            id = "created_${nextId++}",
+            id = "${nextId++}",
             title = title,
             author = author,
             isbn = isbn,
@@ -604,8 +608,14 @@ class FakeBooksMcpApi(
         return created
     }
 
-    override suspend fun updateBook(bookId: String, shelf: String?, pageCount: Int?): ReadwiseBook? {
+    override suspend fun updateBook(
+        bookId: String,
+        shelf: String?,
+        pageCount: Int?,
+        finishedReadingAt: String?,
+    ): ReadwiseBook? {
         updatedShelves.add(bookId to shelf)
+        updatedPageCounts.add(bookId to pageCount)
         if (shelf != null) updatedShelvesByBookId[bookId] = shelf
         val idx = initialBooks.indexOfFirst { it.id == bookId }
         if (idx >= 0) {
@@ -620,6 +630,7 @@ class FakeBooksMcpApi(
     }
 
     override suspend fun createSession(session: BookSessionPayload) {
+        failCreateSessionException?.let { throw it }
         recordedSessions.add(session)
     }
 }
