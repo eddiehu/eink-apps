@@ -1,6 +1,16 @@
 package com.epod.reader.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.AnimatedImageDrawable
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.view.View
+import android.widget.ImageView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -15,19 +25,26 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -42,6 +59,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
@@ -65,6 +86,7 @@ import com.epod.reader.ui.components.eInkHorizontalSwipe
 import com.epod.reader.ui.components.eInkVerticalSwipe
 import com.epod.reader.ui.theme.EInkTheme
 import com.epod.reader.ui.theme.EInkTypography
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -78,6 +100,8 @@ fun ReaderScreen(
     footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     nightMode: Boolean,
+    animateGifs: Boolean = false,
+    isScreenInteractive: Boolean = true,
     isDownloading: Boolean,
     isLoading: Boolean,
     loadError: String?,
@@ -109,14 +133,35 @@ fun ReaderScreen(
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightMode: (Boolean) -> Unit,
+    onSetAnimateGifs: (Boolean) -> Unit = {},
     onCycleFooterMetricMode: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    loadAnimatedMediaFile: suspend (String, String?) -> File? = { _, _ -> null },
     modifier: Modifier = Modifier,
     overlayTopInset: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
     val density = LocalDensity.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY,
+                -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val shouldPlayAnimation = animateGifs && isLifecycleResumed && isScreenInteractive
     val currentPageData = paginatedDocument?.pages?.getOrNull(
         currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0)),
     )
@@ -256,6 +301,20 @@ fun ReaderScreen(
                             },
                     ) {
                         val inkArgb = colors.ink.toArgb()
+                        val badgeTextPaint = remember(inkArgb, density.density) {
+                            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = inkArgb
+                                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                                textSize = with(density) { 10.sp.toPx() }
+                            }
+                        }
+                        val fallbackTextPaint = remember(inkArgb, density.density) {
+                            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = inkArgb
+                                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                                textSize = with(density) { 12.sp.toPx() }
+                            }
+                        }
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -290,8 +349,91 @@ fun ReaderScreen(
                                                 dstOffset = IntOffset(slice.xPx, slice.yPx),
                                                 dstSize = IntSize(slice.widthPx, slice.heightPx),
                                             )
+                                            if (slice.isAnimated && !animateGifs && slice.widthPx >= 64 && slice.heightPx >= 40) {
+                                                val insetPx = 6.dp.toPx()
+                                                val borderPx = 1.dp.toPx()
+                                                val hPadPx = 5.dp.toPx()
+                                                val vPadPx = 3.dp.toPx()
+                                                val textWidth = badgeTextPaint.measureText("GIF")
+                                                val fm = badgeTextPaint.fontMetrics
+                                                val textHeight = fm.descent - fm.ascent
+                                                val badgeW = (textWidth + hPadPx * 2f)
+                                                    .coerceAtMost((slice.widthPx - insetPx * 2f).coerceAtLeast(1f))
+                                                val badgeH = (textHeight + vPadPx * 2f)
+                                                    .coerceAtMost((slice.heightPx - insetPx * 2f).coerceAtLeast(1f))
+                                                val left = slice.xPx + slice.widthPx - insetPx - badgeW
+                                                val top = slice.yPx + slice.heightPx - insetPx - badgeH
+                                                drawRect(
+                                                    color = colors.background,
+                                                    topLeft = Offset(left, top),
+                                                    size = Size(badgeW, badgeH),
+                                                )
+                                                drawRect(
+                                                    color = colors.ink,
+                                                    topLeft = Offset(left, top),
+                                                    size = Size(badgeW, badgeH),
+                                                    style = Stroke(width = borderPx),
+                                                )
+                                                val textX = left + (badgeW - textWidth) * 0.5f
+                                                val textY = top + (badgeH - textHeight) * 0.5f - fm.ascent
+                                                nativeCanvas.drawText("GIF", textX, textY, badgeTextPaint)
+                                            }
+                                        } else {
+                                            val strokePx = 1.dp.toPx()
+                                            val halfStroke = strokePx * 0.5f
+                                            val rectW = (slice.widthPx.toFloat() - strokePx).coerceAtLeast(1f)
+                                            val rectH = (slice.heightPx.toFloat() - strokePx).coerceAtLeast(1f)
+                                            drawRect(
+                                                color = colors.ink,
+                                                topLeft = Offset(slice.xPx + halfStroke, slice.yPx + halfStroke),
+                                                size = Size(rectW, rectH),
+                                                style = Stroke(width = strokePx),
+                                            )
+                                            val label = slice.alt?.trim()?.takeIf { it.isNotEmpty() }
+                                                ?: if (slice.isAnimated) "GIF unavailable offline" else "Image unavailable offline"
+                                            val padPx = 8.dp.toPx().toInt()
+                                            val availW = (slice.widthPx - padPx * 2).coerceAtLeast(0)
+                                            val availH = (slice.heightPx - padPx * 2).coerceAtLeast(0)
+                                            if (availW >= 16 && availH >= 14) {
+                                                val lineHeight = (fallbackTextPaint.fontMetrics.descent - fallbackTextPaint.fontMetrics.ascent)
+                                                    .coerceAtLeast(1f)
+                                                val maxLines = (availH / lineHeight).toInt().coerceIn(1, 4)
+                                                val layout = StaticLayout.Builder
+                                                    .obtain(label, 0, label.length, fallbackTextPaint, availW)
+                                                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                                                    .setMaxLines(maxLines)
+                                                    .setEllipsize(TextUtils.TruncateAt.END)
+                                                    .build()
+                                                val textTop = slice.yPx + ((slice.heightPx - layout.height) * 0.5f)
+                                                    .coerceAtLeast(padPx.toFloat())
+                                                nativeCanvas.save()
+                                                nativeCanvas.clipRect(
+                                                    slice.xPx + padPx,
+                                                    slice.yPx + padPx,
+                                                    slice.xPx + slice.widthPx - padPx,
+                                                    slice.yPx + slice.heightPx - padPx,
+                                                )
+                                                nativeCanvas.translate((slice.xPx + padPx).toFloat(), textTop)
+                                                layout.draw(nativeCanvas)
+                                                nativeCanvas.restore()
+                                            }
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        if (animateGifs) {
+                            val animatedSlices = currentPageData.items
+                                .filterIsInstance<PageSlice.ImageSlice>()
+                                .filter { it.isAnimated }
+                            for (slice in animatedSlices) {
+                                key(slice.blockIndex, slice.src) {
+                                    AnimatedGifSliceOverlay(
+                                        slice = slice,
+                                        shouldPlay = shouldPlayAnimation,
+                                        loadAnimatedMediaFile = loadAnimatedMediaFile,
+                                    )
                                 }
                             }
                         }
@@ -354,12 +496,14 @@ fun ReaderScreen(
                         FormattingSheet(
                             formatting = formatting,
                             nightMode = nightMode,
+                            animateGifs = animateGifs,
                             onSetFontFamily = onSetFontFamily,
                             onSetFontSizeSp = onSetFontSizeSp,
                             onSetLineHeightMultiplier = onSetLineHeightMultiplier,
                             onSetMarginPreset = onSetMarginPreset,
                             onSetJustified = onSetJustified,
                             onSetNightMode = onSetNightMode,
+                            onSetAnimateGifs = onSetAnimateGifs,
                         )
                     }
                 }
@@ -736,6 +880,91 @@ private fun ReaderBottomStatusStrip(
                 fontFeatureSettings = "tnum",
             ),
             maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AnimatedGifSliceOverlay(
+    slice: PageSlice.ImageSlice,
+    shouldPlay: Boolean,
+    loadAnimatedMediaFile: suspend (String, String?) -> File?,
+) {
+    val density = LocalDensity.current
+    val drawable by produceState<AnimatedImageDrawable?>(
+        initialValue = null,
+        slice.src,
+        slice.localPath,
+        slice.widthPx,
+        slice.heightPx,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val file = loadAnimatedMediaFile(slice.src, slice.localPath) ?: return@withContext null
+            runCatching {
+                val source = ImageDecoder.createSource(file)
+                val decoded = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                    val targetW = slice.widthPx.coerceAtLeast(1)
+                    val targetH = slice.heightPx.coerceAtLeast(1)
+                    if (info.size.width > targetW * 2 || info.size.height > targetH * 2) {
+                        decoder.setTargetSize(targetW, targetH)
+                    }
+                }
+                (decoded as? AnimatedImageDrawable)?.apply {
+                    repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                }
+            }.getOrNull()
+        }
+    }
+
+    DisposableEffect(drawable) {
+        onDispose {
+            drawable?.stop()
+        }
+    }
+
+    DisposableEffect(drawable, shouldPlay) {
+        val current = drawable
+        if (current != null) {
+            if (shouldPlay) {
+                current.start()
+            } else {
+                current.stop()
+            }
+        }
+        onDispose {
+            current?.stop()
+        }
+    }
+
+    val activeDrawable = drawable
+    if (activeDrawable != null) {
+        AndroidView(
+            factory = { ctx ->
+                ImageView(ctx).apply {
+                    isClickable = false
+                    isLongClickable = false
+                    isFocusable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    scaleType = ImageView.ScaleType.FIT_XY
+                    setImageDrawable(activeDrawable)
+                }
+            },
+            update = { view ->
+                if (view.drawable !== activeDrawable) {
+                    view.setImageDrawable(activeDrawable)
+                }
+                if (shouldPlay) {
+                    activeDrawable.start()
+                } else {
+                    activeDrawable.stop()
+                }
+            },
+            modifier = Modifier
+                .offset { IntOffset(slice.xPx, slice.yPx) }
+                .size(
+                    width = with(density) { slice.widthPx.toDp() },
+                    height = with(density) { slice.heightPx.toDp() },
+                ),
         )
     }
 }

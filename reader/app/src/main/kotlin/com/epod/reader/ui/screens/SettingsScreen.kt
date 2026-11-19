@@ -40,11 +40,13 @@ fun SettingsScreen(
     wifiOnlyDownloads: Boolean,
     postSessionsToFeed: Boolean,
     feedMarkSeenOnFlip: Boolean = true,
+    animateGifs: Boolean = false,
     onBack: () -> Unit,
     onSetNightMode: (Boolean) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetPostSessionsToFeed: (Boolean) -> Unit,
     onSetFeedMarkSeenOnFlip: (Boolean) -> Unit = {},
+    onSetAnimateGifs: (Boolean) -> Unit = {},
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -146,14 +148,35 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingSection(title = "FEED MARK SEEN ON FLIP") {
-                    EInkSegmentedToggle(
-                        options = listOf("Off", "On"),
-                        selectedIndex = if (feedMarkSeenOnFlip) 1 else 0,
-                        onSelect = { idx -> onSetFeedMarkSeenOnFlip(idx == 1) },
-                        minHeight = 36.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SettingSection(
+                        title = "MARK SEEN ON FLIP",
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        EInkSegmentedToggle(
+                            options = listOf("Off", "On"),
+                            selectedIndex = if (feedMarkSeenOnFlip) 1 else 0,
+                            onSelect = { idx -> onSetFeedMarkSeenOnFlip(idx == 1) },
+                            minHeight = 36.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    SettingSection(
+                        title = "GIF PLAYBACK",
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        EInkSegmentedToggle(
+                            options = listOf("Static", "Play"),
+                            selectedIndex = if (animateGifs) 1 else 0,
+                            onSelect = { idx -> onSetAnimateGifs(idx == 1) },
+                            minHeight = 36.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
                 SettingSection(title = "ACCOUNT") {
                     if (!confirmSignOut) {
@@ -256,6 +279,8 @@ internal fun SettingSection(
         BasicText(
             text = title,
             style = EInkTypography.sectionLabel.copy(color = colors.ink),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(4.dp))
         content()

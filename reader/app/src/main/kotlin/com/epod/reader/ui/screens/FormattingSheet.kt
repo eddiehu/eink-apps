@@ -31,12 +31,14 @@ import com.epod.reader.ui.theme.EInkTypography
 fun FormattingSheet(
     formatting: ReaderFormatting,
     nightMode: Boolean,
+    animateGifs: Boolean = false,
     onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightMode: (Boolean) -> Unit,
+    onSetAnimateGifs: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -53,7 +55,7 @@ fun FormattingSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             // Font family
             FormattingRow(label = "FONT") {
@@ -73,7 +75,7 @@ fun FormattingSheet(
                             },
                         )
                     },
-                    minHeight = 34.dp,
+                    minHeight = 32.dp,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -91,7 +93,7 @@ fun FormattingSheet(
                         contentDescription = "Decrease font size",
                         onClick = { onSetFontSizeSp(formatting.fontSizeSp - 2) },
                         enabled = formatting.fontSizeSp > AppPreferences.MIN_FONT_SIZE_SP,
-                        minHeight = 34.dp,
+                        minHeight = 32.dp,
                         borderWidth = 2.dp,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp),
@@ -110,7 +112,7 @@ fun FormattingSheet(
                         contentDescription = "Increase font size",
                         onClick = { onSetFontSizeSp(formatting.fontSizeSp + 2) },
                         enabled = formatting.fontSizeSp < AppPreferences.MAX_FONT_SIZE_SP,
-                        minHeight = 34.dp,
+                        minHeight = 32.dp,
                         borderWidth = 2.dp,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp),
@@ -134,7 +136,7 @@ fun FormattingSheet(
                             )
                         },
                         enabled = formatting.lineHeightMultiplier > AppPreferences.MIN_LINE_HEIGHT + 0.01f,
-                        minHeight = 34.dp,
+                        minHeight = 32.dp,
                         borderWidth = 2.dp,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp),
@@ -157,7 +159,7 @@ fun FormattingSheet(
                             )
                         },
                         enabled = formatting.lineHeightMultiplier < AppPreferences.MAX_LINE_HEIGHT - 0.01f,
-                        minHeight = 34.dp,
+                        minHeight = 32.dp,
                         borderWidth = 2.dp,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp),
@@ -183,7 +185,7 @@ fun FormattingSheet(
                             },
                         )
                     },
-                    minHeight = 34.dp,
+                    minHeight = 32.dp,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -195,7 +197,7 @@ fun FormattingSheet(
                     options = listOf("Justified", "Left"),
                     selectedIndex = if (formatting.justified) 0 else 1,
                     onSelect = { idx -> onSetJustified(idx == 0) },
-                    minHeight = 34.dp,
+                    minHeight = 32.dp,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -207,7 +209,19 @@ fun FormattingSheet(
                     options = listOf("Day", "Night"),
                     selectedIndex = if (nightMode) 1 else 0,
                     onSelect = { idx -> onSetNightMode(idx == 1) },
-                    minHeight = 34.dp,
+                    minHeight = 32.dp,
+                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // GIF playback
+            FormattingRow(label = "GIFS") {
+                EInkSegmentedToggle(
+                    options = listOf("Static", "Play"),
+                    selectedIndex = if (animateGifs) 1 else 0,
+                    onSelect = { idx -> onSetAnimateGifs(idx == 1) },
+                    minHeight = 32.dp,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )

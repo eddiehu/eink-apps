@@ -11,9 +11,9 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
   - Shows a 5-second sync/download progress banner on Home (`0 Hz` when idle) and batches Feed seen/unseen updates via `PATCH /api/v3/bulk_update/`.
 - **Native `StaticLayout` Reflow & Pagination**: Tokenizes HTML/EPUB into unified blocks (`MarkupTokenizer`, `HtmlBlockParser`, `EpubParser`) and paginates off the main thread using Android's C++ Minikin `StaticLayout` (`Noto Serif`, `Noto Sans`, `Hack` mono).
   - Applies a `0.9em` first-line indent to body paragraphs; left-aligned by default with optional inter-word justification and hyphenation when `Justify` is enabled.
-  - Renders full-width dithered inline images with centered captions, EPUB spine chapter breaks, normalized character-offset anchoring across reflows, and reserved final-page footer space for completion or Feed triage actions.
+  - Renders full-width dithered inline images (including monochrome Frame-0 extraction for animated GIFs with a corner `GIF` badge when static, bordered offline placeholders, and optional live playback via the `GIFS` `Static | Play` toggle in `Aa` or `Settings`) with centered captions, EPUB spine chapter breaks, normalized character-offset anchoring across reflows, and reserved final-page footer space for completion or Feed triage actions.
 - **Reading Pace & Session Telemetry**: Adaptive character-based pace (`ReadingPaceTracker`) powers tappable `page x / y` and chapter/book time-left footer counters; `ReadingSessionTracker` records active awake screen time (`3m` idle cap, `>10m` session split, `<60s` discard).
-- **Carta 1300 E-Ink UI & Settings**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`), zero animations/ripples/overscroll, Rec. 601 + smoothstep S-curve monochrome `.v2.png` `RGB_565` artwork (lazy per-page EPUB inline transcoding, non-inverted in Night Mode), adaptive & fallback mipmap launcher icons with a White/Black toggle, and one-screen **Settings (`⚙`)** (Night Mode, Launcher Icon White/Black, Auto-Download network, Readwise Books Feed, Feed Mark Seen on Flip, Sign Out, `Dev Settings`). **Dev Settings** houses `Small Screen Preview (480×800)`, `Storage` breakdown, and `Performance` diagnostics.
+- **Carta 1300 E-Ink UI & Settings**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`), zero animations/ripples/overscroll, Rec. 601 + smoothstep S-curve monochrome `.v2.png` `RGB_565` artwork (lazy per-page EPUB inline transcoding, non-inverted in Night Mode), adaptive & fallback mipmap launcher icons with a White/Black toggle, and one-screen **Settings (`⚙`)** (Night Mode, Launcher Icon White/Black, Auto-Download network, Readwise Books Feed, Mark Seen on Flip, GIF Playback `Static | Play`, Sign Out, `Dev Settings`). **Dev Settings** houses `Small Screen Preview (480×800)`, `Storage` breakdown, and `Performance` diagnostics.
 
 ## Controls & Reading Experience
 
@@ -36,8 +36,8 @@ reader/
 │       ├── data/              # ReaderDatabase (+ sync_outbox), SyncCoordinator, ContentDownloadManager,
 │       │                      # ReadingPaceTracker, ReadingSessionTracker, MonochromeArtworkRepository,
 │       │                      # AppPreferences, LauncherIconManager, NetworkMonitor, FeedSyncJobService
-│       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EpubParser, PageLayoutEngine,
-│       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels, SafeKey
+│       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EpubParser, GifFirstFrameExtractor,
+│       │                      # PageLayoutEngine, AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels, SafeKey
 │       └── ui/                # ReaderViewModel, theme/EInkTheme,
 │                              # components/ (EInkPrimitives, EInkIcons, EInkFormatters, KompaktPreview),
 │                              # screens/ (LoginScreen, HomeScreen, ReaderScreen, TocScreen,

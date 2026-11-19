@@ -19,6 +19,7 @@
 
 ## Pagination & Typography Engine Invariants
 - **Parsing**: `MarkupTokenizer` → `HtmlBlockParser` / `EpubParser` (`XmlLite` depth cap 256, SVG `<image>` unwrapping, `DocBlock.PageBreak` between EPUB spine files). Extract raw EPUB assets on open; transcode monochrome `.v2.png` lazily per rendered page.
+- **GIFs & Inline Media (`GifFirstFrameExtractor` + `MonochromeArtworkRepository`)**: Stream remote GIFs via `GifFirstFrameExtractor` so Frame 0 cuts off multi-frame streams early; decode Frame 0 via `ImageDecoder` (`ALLOCATOR_SOFTWARE`) + `BitmapFactory` fallback, backfill missing inline images on open, and gate live `AnimatedImageDrawable` playback (`128 MB` on-demand `animated_media` cache) strictly on `animateGifs && Lifecycle.State.RESUMED && isScreenInteractive` (`0 Hz` when paused/screen-off/static).
 - **Layout (`PageLayoutEngine` + `AndroidStaticLayoutMeasurer`)**:
   - Run off-main-thread on `Dispatchers.Default`; use bundled fonts with `fontFeatureSettings = "kern, liga"` and `HINTING_OFF`.
   - Apply `0.9em` first-line indent on body paragraphs; keep `justified = false` by default (enable `JUSTIFICATION_MODE_INTER_WORD` + `HYPHENATION_FREQUENCY_NORMAL` only when `FormattingState.justified` is toggled on).

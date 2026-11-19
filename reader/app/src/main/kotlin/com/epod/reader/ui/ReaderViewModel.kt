@@ -29,6 +29,7 @@ import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
+import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +107,8 @@ data class ReaderUiState(
     val wifiOnlyDownloads: Boolean = true,
     val postSessionsToFeed: Boolean = false,
     val feedMarkSeenOnFlip: Boolean = true,
+    val animateGifs: Boolean = false,
+    val isScreenInteractive: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val formatting: ReaderFormatting = ReaderFormatting(),
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
@@ -164,6 +167,7 @@ class ReaderViewModel(
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
             feedMarkSeenOnFlip = preferences.feedMarkSeenOnFlipFlow.value,
+            animateGifs = preferences.animateGifsFlow.value,
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             formatting = preferences.formattingFlow.value,
             footerMetricMode = preferences.footerMetricModeFlow.value,
@@ -337,6 +341,11 @@ class ReaderViewModel(
         viewModelScope.launch {
             preferences.readingCharsPerMinuteFlow.collect { cpm ->
                 _uiState.update { it.copy(readingCharsPerMinute = cpm) }
+            }
+        }
+        viewModelScope.launch {
+            preferences.animateGifsFlow.collect { enabled ->
+                _uiState.update { it.copy(animateGifs = enabled) }
             }
         }
     }
@@ -1121,6 +1130,7 @@ class ReaderViewModel(
 
     fun onScreenInteractiveChanged(interactive: Boolean) {
         isScreenInteractive = interactive
+        _uiState.update { it.copy(isScreenInteractive = interactive) }
         readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
         if (interactive) {
             cancelLockedSessionSplitTimer()
@@ -1213,6 +1223,7 @@ class ReaderViewModel(
     fun setLineHeightMultiplier(multiplier: Float) = preferences.setLineHeightMultiplier(multiplier)
     fun setMarginPreset(preset: MarginPreset) = preferences.setMarginPreset(preset)
     fun setJustified(justified: Boolean) = preferences.setJustified(justified)
+    fun setAnimateGifs(enabled: Boolean) = preferences.setAnimateGifs(enabled)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
 
     fun refreshStorageStats() {
@@ -1253,6 +1264,8 @@ class ReaderViewModel(
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
                     postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
                     feedMarkSeenOnFlip = preferences.feedMarkSeenOnFlipFlow.value,
+                    animateGifs = preferences.animateGifsFlow.value,
+                    isScreenInteractive = isScreenInteractive,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     formatting = preferences.formattingFlow.value,
                     footerMetricMode = preferences.footerMetricModeFlow.value,
@@ -1277,6 +1290,9 @@ class ReaderViewModel(
 
     suspend fun loadInlineImageBitmap(localPath: String): Bitmap? =
         artworkRepository.decodeLocalFileBitmap(localPath)
+
+    suspend fun loadAnimatedMediaFile(src: String, localPath: String?): File? =
+        downloadManager.getOrFetchAnimatedMediaFile(src, localPath)
 
     override fun onCleared() {
         cancelLockedSessionSplitTimer()

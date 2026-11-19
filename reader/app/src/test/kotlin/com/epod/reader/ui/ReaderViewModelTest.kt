@@ -1489,6 +1489,32 @@ class ReaderViewModelTest {
         )
     }
 
+    @Test
+    fun animateGifsAndScreenInteractive_updatesUiStateAndPersistsPreference() = runTest(testDispatcher) {
+        val harness = createHarness()
+        advanceUntilIdle()
+
+        assertFalse(harness.viewModel.uiState.value.animateGifs)
+        assertFalse(harness.preferences.animateGifsFlow.value)
+        assertTrue(harness.viewModel.uiState.value.isScreenInteractive)
+
+        harness.viewModel.setAnimateGifs(true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.animateGifs)
+        assertTrue(harness.preferences.animateGifsFlow.value)
+
+        harness.viewModel.onScreenInteractiveChanged(false)
+        assertFalse(harness.viewModel.uiState.value.isScreenInteractive)
+
+        harness.viewModel.onScreenInteractiveChanged(true)
+        assertTrue(harness.viewModel.uiState.value.isScreenInteractive)
+
+        harness.viewModel.setAnimateGifs(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.animateGifs)
+        assertFalse(harness.preferences.animateGifsFlow.value)
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray {
         val f = File(tempDir, "tmp_dl.epub")
         ReaderTestFixtures.writeZip(
