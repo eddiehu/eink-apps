@@ -316,6 +316,17 @@ class SyncCoordinator(
                         val syncCompletedMs = nowMs()
                         preferences.setLastSyncEpochMs(syncCompletedMs)
                         preferences.lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(syncStartedMs)
+                        if (preferences.feedHistoryExhausted && (
+                            outcome.hasExpiredFeedItems ||
+                                (isFullSync && lastSyncMs > 0L && syncStartedMs - lastSyncMs > FEED_SYNC_WINDOW_MS)
+                            )
+                        ) {
+                            preferences.updateFeedPaginationState(
+                                nextPageCursor = null,
+                                initialized = false,
+                                exhausted = false,
+                            )
+                        }
                         if (isFullSync) {
                             preferences.lastFullSyncEpochMs = syncStartedMs
                             preferences.hasCompletedFeedBackfill = true
@@ -328,6 +339,20 @@ class SyncCoordinator(
                                         exhausted = true,
                                     )
                                 } else if (!preferences.archivePaginationInitialized) {
+                                    val preservedOlderLocalArchive = outcome.existingById.values.any { local ->
+                                        local.isArticle &&
+                                            local.location == DocumentLocations.ARCHIVE &&
+                                            local.id !in mergedRemoteArticles &&
+                                            local.id !in outcome.removedIds
+                                    }
+                                    if (!preservedOlderLocalArchive) {
+                                        preferences.updateArchivePaginationState(
+                                            nextPageCursor = fetchedArchive.nextPageCursor,
+                                            initialized = true,
+                                            exhausted = false,
+                                        )
+                                    }
+                                } else if (preferences.archiveHistoryExhausted || preferences.archiveNextPageCursor == null) {
                                     preferences.updateArchivePaginationState(
                                         nextPageCursor = fetchedArchive.nextPageCursor,
                                         initialized = true,
@@ -521,12 +546,11 @@ class SyncCoordinator(
                 _isLoadingMoreArchiveFlow.value = true
                 try {
                     val batch = if (!wasInitialized) {
-                        readerApi.listDocumentsBatch(
+                        rewalkStaleCursorBatch(
                             location = DocumentLocations.ARCHIVE,
-                            withHtmlContent = false,
-                            startCursor = null,
-                            maxPages = INITIAL_ARCHIVE_SYNC_PAGES,
-                        )
+                            callerEpoch = callerEpoch,
+                            minInitialPages = INITIAL_ARCHIVE_SYNC_PAGES,
+                        ) ?: return@withLock 0
                     } else {
                         try {
                             readerApi.listDocumentsBatch(
@@ -647,8 +671,23 @@ class SyncCoordinator(
                             exhausted = true,
                         )
                     }
-                    val knownIds = if (!init && !exhausted) {
-                        documentDao.getAll().mapTo(HashSet()) { it.id }
+                    val allLocal = if (!init && !exhausted) {
+                        documentDao.getAll()
+                    } else {
+                        emptyList()
+                    }
+                    val knownIds = allLocal.mapTo(HashSet()) { it.id }
+                    val localFeedArticleCount = allLocal.count {
+                        it.isArticle && it.location == DocumentLocations.FEED
+                    }
+                    val excludedOutboxIds = if (!init && !exhausted) {
+                        outboxDao.getAllOrdered()
+                            .asSequence()
+                            .filter {
+                                it.mutationType == MutationTypes.MOVE_TO_LATER ||
+                                    it.mutationType == MutationTypes.ARCHIVE_ARTICLE
+                            }
+                            .mapTo(HashSet()) { it.docId }
                     } else {
                         emptySet()
                     }
@@ -656,7 +695,8 @@ class SyncCoordinator(
                         wasInitialized = init,
                         startCursor = cursor,
                         alreadyExhausted = exhausted,
-                        knownDocIds = knownIds,
+                        knownDocIds = knownIds + excludedOutboxIds,
+                        localFeedArticleCount = localFeedArticleCount,
                     )
                 } ?: return@withLock 0
 
@@ -667,11 +707,16 @@ class SyncCoordinator(
                 _isLoadingMoreFeedFlow.value = true
                 try {
                     val (collectedDocs, resolvedNextCursor) = if (!snapshot.wasInitialized) {
+                        val catchupPageCap = maxOf(
+                            MAX_FEED_CATCHUP_PAGES,
+                            ((snapshot.localFeedArticleCount / ReaderApi.READWISE_PAGE_SIZE) + 2)
+                                .coerceAtMost(MAX_CURSOR_REWALK_PAGES),
+                        )
                         val collected = ArrayList<ReaderApiDocument>()
                         val seenCursors = HashSet<String>()
                         var cursor: String? = null
                         var pagesFetched = 0
-                        while (pagesFetched < MAX_FEED_CATCHUP_PAGES) {
+                        while (pagesFetched < catchupPageCap) {
                             if (!isSessionValid(callerEpoch)) return@withLock 0
                             val pageBatch = readerApi.listDocumentsBatch(
                                 location = DocumentLocations.FEED,
@@ -801,13 +846,37 @@ class SyncCoordinator(
     private suspend fun rewalkStaleCursorBatch(
         location: String,
         callerEpoch: Long,
+        minInitialPages: Int = 1,
     ): ReaderPageBatch? {
-        val existingTargetIds = documentDao.getAll()
-            .asSequence()
-            .filter { it.isArticle && it.location == location }
-            .mapTo(HashSet()) { it.id }
-        val initialPages = ((existingTargetIds.size / ReaderApi.READWISE_PAGE_SIZE) + 1)
-            .coerceIn(1, MAX_CURSOR_REWALK_PAGES)
+        val (existingById, pendingByDoc) = outboxMutex.withLock {
+            if (!isSessionValid(callerEpoch)) return@withLock null
+            documentDao.getAll().associateBy { it.id } to outboxDao.getAllOrdered().groupBy { it.docId }
+        } ?: return null
+
+        val localTargetCount = existingById.values.count { it.isArticle && it.location == location }
+        val initialPages = maxOf(
+            minInitialPages,
+            (localTargetCount / ReaderApi.READWISE_PAGE_SIZE) + 1,
+        ).coerceIn(1, MAX_CURSOR_REWALK_PAGES)
+
+        fun wouldYieldNewTargetArticle(doc: ReaderApiDocument): Boolean {
+            if (!reconciler.isArticleCandidate(doc)) return false
+            val local = existingById[doc.id]
+            if (local?.location == location) return false
+            val pending = pendingByDoc[doc.id].orEmpty()
+            val normalizedRemote = doc.copy(location = location)
+            if (!shouldApplyLazyLocationBatchDoc(normalizedRemote, location, local, pending)) {
+                return false
+            }
+            val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
+            val resolvedLocation = when {
+                MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> DocumentLocations.ARCHIVE
+                MutationTypes.MOVE_TO_LATER in pendingTypes -> DocumentLocations.LATER
+                else -> location
+            }
+            return resolvedLocation == location
+        }
+
         val firstPass = readerApi.listDocumentsBatch(
             location = location,
             updatedAfter = null,
@@ -823,13 +892,13 @@ class SyncCoordinator(
             seenCursors.add(nextCursor)
         }
 
-        // If non-article items (e.g. finished EPUBs in archive) diluted the page count so 0 new articles
-        // were reached yet, advance up to MAX_STALE_CURSOR_EXTRA_PAGES additional pages to surface new items.
+        // If non-article items (e.g. finished EPUBs in archive) or locally relocated items diluted
+        // the page count so 0 new target articles were reached yet, advance up to MAX_STALE_CURSOR_EXTRA_PAGES.
         var extraPages = 0
         while (nextCursor != null &&
             totalPagesFetched < MAX_CURSOR_REWALK_PAGES &&
             extraPages < MAX_STALE_CURSOR_EXTRA_PAGES &&
-            combined.none { doc -> reconciler.isArticleCandidate(doc) && doc.id !in existingTargetIds }
+            combined.none(::wouldYieldNewTargetArticle)
         ) {
             if (!isSessionValid(callerEpoch)) return null
             val extra = readerApi.listDocumentsBatch(
@@ -862,11 +931,15 @@ class SyncCoordinator(
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity>,
     ): Boolean {
-        if (local == null || local.location == targetLocation || pending.isNotEmpty()) {
+        val hasPendingLocation = pending.any {
+            it.mutationType == MutationTypes.ARCHIVE_ARTICLE ||
+                it.mutationType == MutationTypes.MOVE_TO_LATER
+        }
+        if (local == null || local.location == targetLocation || hasPendingLocation) {
             return true
         }
         val remoteUpdatedMs = ReadwiseTimestamps.parseEpochMs(remoteDoc.updatedAt)
-        val localBaselineMs = maxOf(local.remoteUpdatedAtMs, local.lastReadAtMs)
+        val localBaselineMs = maxOf(local.remoteUpdatedAtMs, local.lastReadAtMs, local.sortTimestampMs)
         return if (localBaselineMs <= 0L) remoteUpdatedMs > 0L else remoteUpdatedMs > localBaselineMs
     }
 
@@ -882,6 +955,7 @@ class SyncCoordinator(
         val startCursor: String?,
         val alreadyExhausted: Boolean,
         val knownDocIds: Set<String>,
+        val localFeedArticleCount: Int,
     )
 
     suspend fun flushOutbox(): Boolean {

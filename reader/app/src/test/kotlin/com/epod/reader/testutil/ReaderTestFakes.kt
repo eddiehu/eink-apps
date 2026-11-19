@@ -103,8 +103,8 @@ class InMemoryAppPreferences(
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     lastSyncEpochMs: Long? = null,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
-    override var lastReaderSyncIso: String? = null,
-    override var lastFullSyncEpochMs: Long = 0L,
+    lastReaderSyncIso: String? = null,
+    lastFullSyncEpochMs: Long = 0L,
     override var hasCompletedFeedBackfill: Boolean = true,
     override var persistedBookSessionJson: String? = null,
     archiveNextPageCursor: String? = null,
@@ -116,6 +116,8 @@ class InMemoryAppPreferences(
     oldestLoadedFeedCutoffMs: Long = 0L,
 ) : AppPreferences {
 
+    private var _lastReaderSyncIso: String? = lastReaderSyncIso?.takeIf { it.isNotBlank() }
+    private var _lastFullSyncEpochMs: Long = lastFullSyncEpochMs.coerceAtLeast(0L)
     private var _archiveNextPageCursor: String? = archiveNextPageCursor?.trim()?.takeIf { it.isNotEmpty() }
     private var _archivePaginationInitialized: Boolean = archivePaginationInitialized
     private var _archiveHistoryExhausted: Boolean = archiveHistoryExhausted
@@ -156,7 +158,11 @@ class InMemoryAppPreferences(
             .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE),
     )
     private val _canLoadMoreArchiveFlow = MutableStateFlow(
-        _archivePaginationInitialized && !_archiveHistoryExhausted,
+        (
+            _archivePaginationInitialized ||
+                !_lastReaderSyncIso.isNullOrBlank() ||
+                _lastFullSyncEpochMs > 0L
+            ) && !_archiveHistoryExhausted,
     )
     private val _canLoadMoreFeedFlow = MutableStateFlow(!_feedHistoryExhausted)
 
@@ -179,6 +185,20 @@ class InMemoryAppPreferences(
     override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
     override val canLoadMoreArchiveFlow: StateFlow<Boolean> = _canLoadMoreArchiveFlow.asStateFlow()
     override val canLoadMoreFeedFlow: StateFlow<Boolean> = _canLoadMoreFeedFlow.asStateFlow()
+
+    override var lastReaderSyncIso: String?
+        get() = _lastReaderSyncIso
+        set(value) {
+            _lastReaderSyncIso = value?.takeIf { it.isNotBlank() }
+            refreshPaginationFlows()
+        }
+
+    override var lastFullSyncEpochMs: Long
+        get() = _lastFullSyncEpochMs
+        set(value) {
+            _lastFullSyncEpochMs = value.coerceAtLeast(0L)
+            refreshPaginationFlows()
+        }
 
     override var archiveNextPageCursor: String?
         get() = _archiveNextPageCursor
@@ -300,8 +320,8 @@ class InMemoryAppPreferences(
     }
 
     override fun resetSyncState() {
-        lastReaderSyncIso = null
-        lastFullSyncEpochMs = 0L
+        _lastReaderSyncIso = null
+        _lastFullSyncEpochMs = 0L
         hasCompletedFeedBackfill = false
         persistedBookSessionJson = null
         _archiveNextPageCursor = null
@@ -316,7 +336,11 @@ class InMemoryAppPreferences(
     }
 
     private fun refreshPaginationFlows() {
-        _canLoadMoreArchiveFlow.value = _archivePaginationInitialized && !_archiveHistoryExhausted
+        _canLoadMoreArchiveFlow.value = (
+            _archivePaginationInitialized ||
+                !_lastReaderSyncIso.isNullOrBlank() ||
+                _lastFullSyncEpochMs > 0L
+            ) && !_archiveHistoryExhausted
         _canLoadMoreFeedFlow.value = !_feedHistoryExhausted
     }
 

@@ -180,8 +180,11 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE),
     )
     private val _canLoadMoreArchiveFlow = MutableStateFlow(
-        prefs.getBoolean(KEY_ARCHIVE_PAGINATION_INITIALIZED, false) &&
-            !prefs.getBoolean(KEY_ARCHIVE_HISTORY_EXHAUSTED, false),
+        (
+            prefs.getBoolean(KEY_ARCHIVE_PAGINATION_INITIALIZED, false) ||
+                !prefs.getString(KEY_LAST_READER_SYNC_ISO, null).isNullOrBlank() ||
+                prefs.getLong(KEY_LAST_FULL_SYNC_MS, 0L) > 0L
+            ) && !prefs.getBoolean(KEY_ARCHIVE_HISTORY_EXHAUSTED, false),
     )
     private val _canLoadMoreFeedFlow = MutableStateFlow(
         !prefs.getBoolean(KEY_FEED_HISTORY_EXHAUSTED, false),
@@ -215,6 +218,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             } else {
                 prefs.edit().putString(KEY_LAST_READER_SYNC_ISO, value).apply()
             }
+            refreshPaginationFlows()
         }
 
     override var lastFullSyncEpochMs: Long
@@ -225,6 +229,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             } else {
                 prefs.edit().putLong(KEY_LAST_FULL_SYNC_MS, value).apply()
             }
+            refreshPaginationFlows()
         }
 
     override var hasCompletedFeedBackfill: Boolean
@@ -451,7 +456,11 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     }
 
     private fun refreshPaginationFlows() {
-        _canLoadMoreArchiveFlow.value = archivePaginationInitialized && !archiveHistoryExhausted
+        _canLoadMoreArchiveFlow.value = (
+            archivePaginationInitialized ||
+                !lastReaderSyncIso.isNullOrBlank() ||
+                lastFullSyncEpochMs > 0L
+            ) && !archiveHistoryExhausted
         _canLoadMoreFeedFlow.value = !feedHistoryExhausted
     }
 

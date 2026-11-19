@@ -21,6 +21,7 @@ internal class CatalogReconciler(
         val existingById: Map<String, ReaderDocumentEntity>,
         val upserts: List<ReaderDocumentEntity>,
         val removedIds: List<String>,
+        val hasExpiredFeedItems: Boolean = false,
     )
 
     fun isEpubCandidate(doc: ReaderApiDocument): Boolean =
@@ -154,11 +155,17 @@ internal class CatalogReconciler(
                     local.location == DocumentLocations.ARCHIVE &&
                     id !in expiredFeedIds &&
                     id !in movedOutArticleIds
-                val preserveOlderFeedHistory = fullSyncFeedQueryCutoffMs != null &&
+                val outsideFullSyncFeedWindow = fullSyncFeedQueryCutoffMs != null && (
+                    if (local.remoteUpdatedAtMs > 0L) {
+                        local.remoteUpdatedAtMs < fullSyncFeedQueryCutoffMs
+                    } else {
+                        local.feedPublishedAtMs < fullSyncFeedQueryCutoffMs &&
+                            local.addedAtMs < fullSyncFeedQueryCutoffMs
+                    }
+                    )
+                val preserveOlderFeedHistory = outsideFullSyncFeedWindow &&
                     local.isArticle &&
                     local.location == DocumentLocations.FEED &&
-                    local.remoteUpdatedAtMs < fullSyncFeedQueryCutoffMs &&
-                    local.addedAtMs < fullSyncFeedQueryCutoffMs &&
                     !isExpiredFeedArticle(local, feedCutoffMs) &&
                     id !in expiredFeedIds &&
                     id !in movedOutArticleIds
@@ -195,6 +202,7 @@ internal class CatalogReconciler(
             existingById = existingById,
             upserts = upserts,
             removedIds = removedIds,
+            hasExpiredFeedItems = expiredFeedIds.isNotEmpty(),
         )
     }
 
