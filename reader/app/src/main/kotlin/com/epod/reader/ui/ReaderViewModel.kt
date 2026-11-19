@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -179,6 +181,8 @@ class ReaderViewModel(
     private var isScreenInteractive: Boolean = true
     @Volatile
     private var isAppInForeground: Boolean = true
+    @Volatile
+    private var suppressFeedUnseenUntilCleared: Boolean = false
     private var loadDocumentJob: Job? = null
     private var paginateJob: Job? = null
     private var progressPersistJob: Job? = null
@@ -227,12 +231,29 @@ class ReaderViewModel(
 
     private fun observeDocumentsAndSync() {
         viewModelScope.launch {
-            val feedFlow = combine(
-                documentDao.observeFeedArticles(),
+            val rawFeedFlow = documentDao.observeFeedArticles().distinctUntilChanged()
+            val laterFlow = documentDao.observeArticles(DocumentLocations.LATER).distinctUntilChanged()
+            val archiveFlow = documentDao.observeArticles(DocumentLocations.ARCHIVE).distinctUntilChanged()
+            val booksFlow = documentDao.observeActiveBooks().distinctUntilChanged()
+
+            val feedPartitionFlow = combine(
+                rawFeedFlow,
                 _sessionSeenIds,
             ) { feedDocs, sessionSeen ->
-                feedDocs to sessionSeen
+                val (feedUnseen, feedSeen) = HomePaginationHelper.partitionFeedArticles(
+                    feedDocs = feedDocs,
+                    sessionSeenIds = sessionSeen,
+                )
+                FeedPartitionSnapshot(
+                    feedDocs = feedDocs,
+                    feedUnseen = feedUnseen,
+                    feedSeen = feedSeen,
+                    sessionSeenIds = sessionSeen,
+                )
             }
+                .flowOn(defaultDispatcher)
+                .distinctUntilChanged()
+
             val statusFlow = combine(
                 downloadManager.activeDownloadsFlow,
                 syncCoordinator.isSyncingFlow,
@@ -240,25 +261,36 @@ class ReaderViewModel(
                 downloads to syncing
             }
             combine(
-                feedFlow,
-                documentDao.observeArticles(DocumentLocations.LATER),
-                documentDao.observeArticles(DocumentLocations.ARCHIVE),
-                documentDao.observeActiveBooks(),
+                feedPartitionFlow,
+                laterFlow,
+                archiveFlow,
+                booksFlow,
                 statusFlow,
-            ) { (feedDocs, sessionSeen), later, archive, books, (downloads, syncing) ->
-                LibrarySnapshot(feedDocs, sessionSeen, later, archive, books, downloads, syncing)
+            ) { feedPartition, later, archive, books, (downloads, syncing) ->
+                LibrarySnapshot(
+                    feedPartition = feedPartition,
+                    later = later,
+                    archive = archive,
+                    books = books,
+                    downloads = downloads,
+                    syncing = syncing,
+                )
             }.collect { snap ->
                 _uiState.update { cur ->
-                    val (feedUnseen, feedSeen) = HomePaginationHelper.partitionFeedArticles(
-                        snap.feedDocs,
-                        snap.sessionSeenIds,
-                    )
-                    val candidateActiveDoc = cur.activeDoc?.let { active ->
-                        snap.feedDocs.firstOrNull { it.id == active.id }
-                            ?: snap.later.firstOrNull { it.id == active.id }
+                    val suppressUnseen = suppressFeedUnseenUntilCleared
+                    val feedUnseen = if (suppressUnseen) emptyList() else snap.feedPartition.feedUnseen
+                    val feedSeen = snap.feedPartition.feedSeen
+                    val effectiveSessionSeen = if (suppressUnseen) emptySet() else snap.feedPartition.sessionSeenIds
+
+                    val rawCandidateActiveDoc = cur.activeDoc?.let { active ->
+                        snap.later.firstOrNull { it.id == active.id }
+                            ?: snap.feedPartition.feedDocs.firstOrNull { it.id == active.id }
                             ?: snap.archive.firstOrNull { it.id == active.id }
                             ?: snap.books.firstOrNull { it.id == active.id }
                             ?: active
+                    }
+                    val candidateActiveDoc = rawCandidateActiveDoc?.let {
+                        mergeLoadedActiveDoc(cur.activeDoc, it)
                     }
                     val updatedActiveDoc = if (
                         cur.route.isDocumentSessionRoute() &&
@@ -274,7 +306,7 @@ class ReaderViewModel(
                         state = cur.copy(
                             feedUnseenArticles = feedUnseen,
                             feedSeenArticles = feedSeen,
-                            sessionSeenIds = snap.sessionSeenIds,
+                            sessionSeenIds = effectiveSessionSeen,
                             laterArticles = snap.later,
                             archiveArticles = snap.archive,
                             activeBooks = snap.books,
@@ -470,16 +502,22 @@ class ReaderViewModel(
         val finalPageIds = HomePaginationHelper.finalFeedUnseenPageIds(state)
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
-        _sessionSeenIds.value = emptySet()
+        suppressFeedUnseenUntilCleared = true
         _uiState.update {
             it.copy(
+                feedUnseenArticles = emptyList(),
                 feedUnseenPage = 0,
                 sessionSeenIds = emptySet(),
             )
         }
         viewModelScope.launch {
-            if (finalPageIds.isNotEmpty()) {
-                syncCoordinator.markArticlesSeen(finalPageIds, flushImmediately = true)
+            try {
+                if (finalPageIds.isNotEmpty()) {
+                    syncCoordinator.markArticlesSeen(finalPageIds, flushImmediately = false)
+                }
+            } finally {
+                suppressFeedUnseenUntilCleared = false
+                _sessionSeenIds.value = emptySet()
             }
             syncCoordinator.flushOutbox()
         }
@@ -567,7 +605,7 @@ class ReaderViewModel(
             viewModelScope.launch { syncCoordinator.recordCompletedSession(closedPrevSession) }
         }
 
-        if (doc.isFeed) {
+        if (doc.isFeed && !doc.isSeen) {
             _sessionSeenIds.update { it + doc.id }
             viewModelScope.launch {
                 syncCoordinator.markArticlesSeen(listOf(doc.id), flushImmediately = true)
@@ -600,13 +638,31 @@ class ReaderViewModel(
                     loaded to downloadManager.hasValidLocalContent(loaded)
                 }
                 val readyDoc = if (hasLocal) {
-                    _uiState.update { it.copy(activeDoc = freshDoc, isDownloadingDocument = false) }
+                    _uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) cur
+                        else cur.copy(
+                            activeDoc = mergeLoadedActiveDoc(cur.activeDoc, freshDoc),
+                            isDownloadingDocument = false,
+                        )
+                    }
                     freshDoc
                 } else {
-                    _uiState.update { it.copy(activeDoc = freshDoc, isDownloadingDocument = true) }
+                    _uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) cur
+                        else cur.copy(
+                            activeDoc = mergeLoadedActiveDoc(cur.activeDoc, freshDoc),
+                            isDownloadingDocument = true,
+                        )
+                    }
                     val downloaded = syncCoordinator.downloadDocumentNow(doc.id)
                         ?: throw IllegalStateException("Download failed for ${freshDoc.title}")
-                    _uiState.update { it.copy(activeDoc = downloaded, isDownloadingDocument = false) }
+                    _uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) cur
+                        else cur.copy(
+                            activeDoc = mergeLoadedActiveDoc(cur.activeDoc, downloaded),
+                            isDownloadingDocument = false,
+                        )
+                    }
                     downloaded
                 }
 
@@ -615,7 +671,7 @@ class ReaderViewModel(
                 _uiState.update { cur ->
                     if (cur.activeDoc?.id != doc.id) cur
                     else cur.copy(
-                        activeDoc = latestEntity,
+                        activeDoc = mergeLoadedActiveDoc(cur.activeDoc, latestEntity),
                         parsedDocument = parsed,
                         isDownloadingDocument = false,
                         isLoadingDocument = false,
@@ -766,10 +822,15 @@ class ReaderViewModel(
         val previousPage = state.currentReaderPage
         val newProgress = paginated.progressForPage(clamped)
 
-        _uiState.update {
-            it.copy(
+        _uiState.update { cur ->
+            cur.copy(
                 currentReaderPage = clamped,
                 anchoredProgress = newProgress,
+                confirmAction = if (!cur.showOverlay && clamped != cur.currentReaderPage) {
+                    ConfirmAction.NONE
+                } else {
+                    cur.confirmAction
+                },
             )
         }
 
@@ -1352,6 +1413,20 @@ class ReaderViewModel(
     private fun AppRoute.isDocumentSessionRoute(): Boolean =
         this is AppRoute.Reader || this is AppRoute.Toc
 
+    private fun mergeLoadedActiveDoc(
+        currentActive: ReaderDocumentEntity?,
+        loaded: ReaderDocumentEntity,
+    ): ReaderDocumentEntity {
+        if (currentActive != null &&
+            currentActive.id == loaded.id &&
+            currentActive.location == DocumentLocations.LATER &&
+            loaded.isFeed
+        ) {
+            return loaded.copy(location = DocumentLocations.LATER, isSeen = true)
+        }
+        return loaded
+    }
+
     private fun isOnlyProgressTimestampChange(
         a: ReaderDocumentEntity,
         b: ReaderDocumentEntity,
@@ -1397,9 +1472,15 @@ class ReaderViewModel(
         }
     }
 
-    private data class LibrarySnapshot(
+    private data class FeedPartitionSnapshot(
         val feedDocs: List<ReaderDocumentEntity>,
+        val feedUnseen: List<ReaderDocumentEntity>,
+        val feedSeen: List<ReaderDocumentEntity>,
         val sessionSeenIds: Set<String>,
+    )
+
+    private data class LibrarySnapshot(
+        val feedPartition: FeedPartitionSnapshot,
         val later: List<ReaderDocumentEntity>,
         val archive: List<ReaderDocumentEntity>,
         val books: List<ReaderDocumentEntity>,

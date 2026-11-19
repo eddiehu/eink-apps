@@ -15,7 +15,7 @@
 - **Books MCP (`ReadwiseMcpClient` → `https://mcp2.readwise.io/mcp`)**: Streamable HTTP JSON-RPC 2.0 + SSE (`protocolVersion = "2025-03-26"`). Cache `Mcp-Session-Id` and auto-reinitialize once on HTTP 400/404. Tools `books_update_books` and `books_create_sessions` require **numeric `Long` `book_id`**.
 - **Outbox & Offline Policy (`SyncCoordinator` + `ContentDownloadManager` + `FeedSyncJobService`)**:
   - Guard all Room + `sync_outbox` mutations with `outboxMutex`. Deduplicate `UPDATE_PROGRESS` and `MARK_SEEN`/`MARK_UNSEEN` per `docId`; `ARCHIVE_ARTICLE` and `FINISH_BOOK` supersede prior pending `UPDATE_PROGRESS` rows.
-  - Sync `feed` metadata (`withHtmlContent = false`, rolling 90-day window + GC) and keep incremental sync metadata-only (`withHtmlContent = false`). Auto-download 100% of `Later` articles, started Books (`readingProgress > 0` or `currently_reading`), and covers for all active Books; fetch `Feed` items, `Archive` bodies, and `0%` `.epub`s on tap (`Feed` HTML/images stay unpinned).
+  - Sync `feed` metadata (`withHtmlContent = false`, rolling 90-day window + one-time `v3` backfill) and keep incremental sync metadata-only (`withHtmlContent = false`). Auto-download 100% of `Later` articles, started Books (`readingProgress > 0` or `currently_reading`), and covers for all active Books; fetch `Feed` items, `Archive` bodies, and `0%` `.epub`s on tap (unpinned cache auto-evicts `>7d` or `>25` docs on sync).
   - Schedule 4-hour Wi-Fi + battery-not-low `JobScheduler` background sync (`FeedSyncJobService`) via `FeedSyncScheduler` when signed in. Refresh expired 1-hour S3 `raw_source_url` once on HTTP 400/403 during EPUB download; prune local files on archive/finish.
 
 ## Pagination & Typography Engine Invariants

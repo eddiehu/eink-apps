@@ -36,6 +36,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -1620,6 +1621,159 @@ class ReaderViewModelTest {
             .filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
         assertEquals(refreshedImgBlock.localPath, refreshedSlice.localPath)
         assertFalse("3:1 backfilled aspect ratio must update paginated slice height from 4:3 placeholder", initialSlice.heightPx == refreshedSlice.heightPx)
+    }
+
+    @Test
+    fun feedFinalPageAtomicTransitionMidLoadSaveToLaterSeenOpenAndConfirmReset() = runTest(testDispatcher) {
+        val feed1 = ReaderDocumentEntity(
+            id = "f_atomic_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Atomic Feed 1",
+            isSeen = false,
+            feedPublishedAtMs = 1_000L,
+        )
+        val feed2 = ReaderDocumentEntity(
+            id = "f_atomic_2",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Atomic Feed 2",
+            isSeen = false,
+            feedPublishedAtMs = 2_000L,
+        )
+        val alreadySeen = ReaderDocumentEntity(
+            id = "f_already_seen",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Already Seen Feed",
+            isSeen = true,
+            feedPublishedAtMs = 3_000L,
+        )
+        val longBody = (1..25).joinToString("") { "<p>Paragraph $it with enough words to span multiple pages cleanly.</p>" }
+        val api = FakeReaderApi(
+            validToken = "tok",
+            docById = mutableMapOf(
+                "f_atomic_1" to ReaderApiDocument(
+                    id = "f_atomic_1",
+                    title = "Atomic Feed 1",
+                    location = "feed",
+                    category = "article",
+                    htmlContent = longBody,
+                ),
+                "f_already_seen" to ReaderApiDocument(
+                    id = "f_already_seen",
+                    title = "Already Seen Feed",
+                    location = "feed",
+                    category = "article",
+                    htmlContent = longBody,
+                ),
+            ),
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = listOf(feed1, feed2, alreadySeen),
+        )
+        advanceUntilIdle()
+
+        // 1. #18 (C-07): Opening an already-seen Feed article does NOT add to sessionSeenIds or emit bulk_update!
+        harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        harness.viewModel.openDocument(alreadySeen)
+        advanceUntilIdle()
+        assertFalse("Already-seen Feed article must not leak into sessionSeenIds", "f_already_seen" in harness.viewModel.uiState.value.sessionSeenIds)
+        assertEquals(listOf("f_atomic_1", "f_atomic_2"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+        assertTrue("Already-seen Feed article must not send redundant markArticlesSeen", api.bulkUpdateCalls.isEmpty())
+
+        // 2. #18 (C-09): Inline confirmAction (showOverlay == false) clears automatically on page turn
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.pageCount >= 2)
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        harness.viewModel.nextReaderPage()
+        assertEquals("Page turn while overlay hidden must clear confirmAction", ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        api.updates.clear()
+
+        // 3. #10: advancePastFinalFeedUnseenPage emits ZERO intermediate non-empty feedUnseenArticles and flushes outbox ONCE
+        harness.viewModel.selectFeedFilter(FeedFilter.UNSEEN)
+        val observedUnseenSizes = ArrayList<Int>()
+        val collectJob = backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            harness.viewModel.uiState.collect { state ->
+                observedUnseenSizes.add(state.feedUnseenArticles.size)
+            }
+        }
+        assertEquals(listOf(2), observedUnseenSizes)
+        api.failBulkUpdateException = com.epod.reader.api.ReadwiseApiException(503, "Temp offline")
+        harness.viewModel.advancePastFinalFeedUnseenPage()
+        advanceUntilIdle()
+        collectJob.cancel()
+
+        val postClearIdx = observedUnseenSizes.indexOf(0)
+        assertTrue("feedUnseenArticles must clear immediately to 0", postClearIdx >= 0)
+        assertTrue(
+            "Zero non-empty feedUnseenArticles frames allowed after optimistic clear: $observedUnseenSizes",
+            observedUnseenSizes.subList(postClearIdx, observedUnseenSizes.size).all { it == 0 },
+        )
+        assertTrue(
+            "Outbox must be flushed ONCE (attemptCount == 1, not 2)",
+            harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.MARK_SEEN }.all { it.attemptCount == 1 },
+        )
+        api.failBulkUpdateException = null
+
+        // 4. #11: Dwelling >400ms on final page of Feed article then tapping Mark Unseen resets readingProgress = 0f with zero UPDATE_PROGRESS sent
+        harness.documentDao.upsert(feed1.copy(isSeen = false, readingProgress = 0f))
+        advanceUntilIdle()
+        harness.viewModel.openDocument(feed1)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        val lastPage = harness.viewModel.uiState.value.paginatedDocument!!.pageCount - 1
+        harness.viewModel.goToReaderPage(lastPage)
+        advanceTimeBy(500L)
+        advanceUntilIdle()
+        assertEquals(1f, harness.documentDao.getById("f_atomic_1")!!.readingProgress, 0.001f)
+
+        api.updates.clear()
+        harness.viewModel.markActiveFeedArticleUnseen()
+        advanceUntilIdle()
+        val unseenDoc = harness.documentDao.getById("f_atomic_1")!!
+        assertFalse(unseenDoc.isSeen)
+        assertEquals(0f, unseenDoc.readingProgress, 0.001f)
+        assertEquals(0, api.updates.count { it.first == "f_atomic_1" })
+
+        // 5. #9 (ViewModel): Tapping Save to Later mid-load (before openDocument finishes downloading/parsing) preserves location = LATER
+        val uncachedFeed = ReaderDocumentEntity(
+            id = "f_midload",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Mid-Load Save",
+            isSeen = false,
+            isDownloaded = false,
+            feedPublishedAtMs = 4_000L,
+        )
+        api.docById["f_midload"] = ReaderApiDocument(
+            id = "f_midload",
+            title = "Mid-Load Save",
+            location = "feed",
+            category = "article",
+            htmlContent = "<p>Loaded after save tap.</p>",
+        )
+        harness.documentDao.upsert(uncachedFeed)
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(uncachedFeed)
+        // Before advanceUntilIdle(), saveActiveFeedArticleToLater() runs while loadDocumentJob is still suspended!
+        harness.viewModel.saveActiveFeedArticleToLater()
+        advanceUntilIdle()
+
+        val midLoadState = harness.viewModel.uiState.value
+        assertEquals(DocumentLocations.LATER, midLoadState.activeDoc?.location)
+        assertTrue(midLoadState.activeDoc?.isSeen == true)
+        assertFalse(midLoadState.isLoadingDocument)
+        assertNotNull(midLoadState.parsedDocument)
     }
 
     private fun buildMinimalEpubBytes(): ByteArray {

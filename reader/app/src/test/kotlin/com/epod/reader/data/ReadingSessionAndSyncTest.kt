@@ -1571,4 +1571,353 @@ class ReadingSessionAndSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun syncCoordinator_v3FeedBackfillAutoEvictsUnpinnedCacheAndChunksOver999BindIds() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("backfill_evict_chunk_test").toFile()
+        try {
+            var now = 1_770_000_000_000L
+            val authStore = InMemoryAuthStore("tok_v3")
+            val existingLater = ReaderDocumentEntity(
+                id = "later_v2_existing",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Existing V2 Later",
+                isDownloaded = true,
+                addedAtMs = now - 86_400_000L,
+                sortTimestampMs = now - 86_400_000L,
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(existingLater))
+            val outboxDao = InMemoryOutboxDao()
+            // Simulate upgraded v2 user: recent lastReaderSyncIso + recent lastFullSyncEpochMs, but hasCompletedFeedBackfill == false!
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 600_000L),
+                lastFullSyncEpochMs = now - 600_000L,
+                hasCompletedFeedBackfill = false,
+            )
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakeReaderApi(
+                feedDocs = listOf(
+                    ReaderApiDocument(
+                        id = "feed_backfilled",
+                        title = "<b>Backfilled</b> &amp; Clean\u202E",
+                        author = "Ada\u0007 Lovelace",
+                        siteName = "Tech\u202ESpoof",
+                        summary = "<p>Hello &#8217;world&#8217;<br/>from RSS</p>",
+                        imageUrl = "javascript:evil()",
+                        category = "rss",
+                        location = "feed",
+                        savedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
+                        updatedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
+                    ),
+                ),
+                laterDocs = listOf(
+                    ReaderApiDocument(
+                        id = "later_v2_existing",
+                        title = "Existing V2 Later",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Pinned later body</p>",
+                        savedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 86_400_000L),
+                        updatedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 86_400_000L),
+                    ),
+                ),
+            )
+            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), api, ioDispatcher)
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+            )
+            com.epod.eink.storage.SafeKey.writeTextAtomically(
+                downloadManager.articleHtmlFile("later_v2_existing"),
+                "<p>Pinned later body</p>",
+            )
+            docDao.upsert(
+                existingLater.copy(localContentPath = downloadManager.articleHtmlFile("later_v2_existing").absolutePath),
+            )
+
+            val coordinator = SyncCoordinator(
+                authStore = authStore,
+                readerApi = api,
+                booksMcpApi = FakeBooksMcpApi(),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                downloadManager = downloadManager,
+                artworkRepository = artworkRepo,
+                preferences = prefs,
+                networkMonitor = network,
+                sessionTracker = ReadingSessionTracker(nowMs = { now }),
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+            )
+
+            // #1 + #5: Even with recent lastFullSyncEpochMs and forceFullSync = false, !hasCompletedFeedBackfill forces full sync & sanitizes fields!
+            assertTrue(coordinator.syncAll(forceFullSync = false))
+            assertTrue("hasCompletedFeedBackfill must flip true after full sync succeeds", prefs.hasCompletedFeedBackfill)
+            assertTrue(api.listCalls.any { it.location == DocumentLocations.FEED })
+            val backfilled = docDao.getById("feed_backfilled")!!
+            assertEquals("Backfilled & Clean", backfilled.title)
+            assertEquals("Ada Lovelace", backfilled.author)
+            assertEquals("TechSpoof", backfilled.sourceName)
+            assertEquals("Hello ’world’ from RSS", backfilled.summary)
+            assertNull("Non-http(s) imageUrl must be stripped to null", backfilled.coverUrl)
+
+            // #4: Seed 28 recent unpinned Feed cached docs + 1 >7d stale unpinned Archive doc + 1 >7d 0% Book (with cover!) + 1 >30d Later pinned doc
+            val staleArchiveHtml = downloadManager.articleHtmlFile("arch_stale_8d")
+            com.epod.eink.storage.SafeKey.writeTextAtomically(staleArchiveHtml, "<p>Stale archive</p>")
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = "arch_stale_8d",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.ARCHIVE,
+                    title = "Stale Archive",
+                    isDownloaded = true,
+                    localContentPath = staleArchiveHtml.absolutePath,
+                    addedAtMs = now - 8L * 24L * 3_600_000L,
+                    lastReadAtMs = now - 8L * 24L * 3_600_000L,
+                ),
+            )
+            val unstartedBookEpub = downloadManager.bookEpubFile("book_0pct_stale")
+            val unstartedBookCover = artworkRepo.cachedCoverFileFor("book_0pct_stale")
+            com.epod.eink.storage.SafeKey.writeTextAtomically(unstartedBookEpub, "epub_bytes")
+            com.epod.eink.storage.SafeKey.writeBytesAtomically(unstartedBookCover, ReaderTestFixtures.makeValidPngHeader(80, 120))
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = "book_0pct_stale",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "later",
+                    title = "Unstarted 0% Book",
+                    readingProgress = 0f,
+                    isDownloaded = true,
+                    localContentPath = unstartedBookEpub.absolutePath,
+                    localCoverPath = unstartedBookCover.absolutePath,
+                    addedAtMs = now - 10L * 24L * 3_600_000L,
+                ),
+            )
+            val oldPinnedLaterHtml = downloadManager.articleHtmlFile("later_old_pinned")
+            com.epod.eink.storage.SafeKey.writeTextAtomically(oldPinnedLaterHtml, "<p>Old pinned</p>")
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = "later_old_pinned",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Old Pinned Later",
+                    isDownloaded = true,
+                    localContentPath = oldPinnedLaterHtml.absolutePath,
+                    addedAtMs = now - 30L * 24L * 3_600_000L,
+                ),
+            )
+            for (idx in 1..28) {
+                val id = "feed_cached_$idx"
+                val htmlFile = downloadManager.articleHtmlFile(id)
+                com.epod.eink.storage.SafeKey.writeTextAtomically(htmlFile, "<p>Cached $idx</p>")
+                docDao.upsert(
+                    ReaderDocumentEntity(
+                        id = id,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Cached Feed $idx",
+                        isDownloaded = true,
+                        localContentPath = htmlFile.absolutePath,
+                        addedAtMs = now - (29 - idx) * 60_000L, // idx=28 newest, idx=1 oldest (all within 1 hour < 7d)
+                        feedPublishedAtMs = now - (29 - idx) * 60_000L,
+                    ),
+                )
+            }
+
+            api.listCalls.clear()
+            now += 60_000L
+            assertTrue(coordinator.syncAll(forceFullSync = false))
+            assertEquals("Subsequent sync must be incremental once backfill completed", 1, api.listCalls.size)
+
+            // Verify >7d Archive & >7d 0% Book EPUB evicted (while 0% Book cover & old Later article remain!)
+            assertFalse(staleArchiveHtml.exists())
+            assertFalse(docDao.getById("arch_stale_8d")!!.isDownloaded)
+            assertFalse(unstartedBookEpub.exists())
+            assertFalse(docDao.getById("book_0pct_stale")!!.isDownloaded)
+            assertEquals("Active 0% book cover must survive unpinned EPUB eviction", unstartedBookCover.absolutePath, docDao.getById("book_0pct_stale")!!.localCoverPath)
+            assertTrue("Old Later article is pinned and must never be evicted", oldPinnedLaterHtml.exists())
+
+            // Verify newest 25 unpinned Feed docs (idx 4..28) remain cached while oldest 3 beyond cap (idx 1..3) are evicted!
+            for (idx in 1..3) {
+                assertFalse("Feed doc $idx beyond MAX_UNPINNED_CACHED_DOCS=25 must be evicted", downloadManager.articleHtmlFile("feed_cached_$idx").exists())
+                assertFalse(docDao.getById("feed_cached_$idx")!!.isDownloaded)
+            }
+            for (idx in 4..28) {
+                assertTrue("Newest 25 unpinned Feed doc $idx must remain cached", downloadManager.articleHtmlFile("feed_cached_$idx").exists())
+                assertTrue(docDao.getById("feed_cached_$idx")!!.isDownloaded)
+            }
+
+            // #8: 1,250 Feed rows (> 999 SQLite bind limit) batch-marked seen, transiently retried, flushed, and >90d expired cleanly!
+            val largeFeedBatch = (1..1_250).map { idx ->
+                ReaderDocumentEntity(
+                    id = "bulk_999_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Bulk $idx",
+                    isSeen = false,
+                    addedAtMs = now - 10_000L,
+                    feedPublishedAtMs = now - 10_000L,
+                )
+            }
+            docDao.upsertAll(largeFeedBatch)
+            val largeIds = largeFeedBatch.map { it.id }
+
+            api.failBulkUpdateException = ReadwiseApiException(503, "Temp 503")
+            coordinator.markArticlesSeen(largeIds, flushImmediately = true)
+            assertEquals(1_250, outboxDao.getAllOrdered().size)
+            assertTrue(outboxDao.getAllOrdered().all { it.attemptCount == 1 })
+
+            api.failBulkUpdateException = null
+            assertTrue(coordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+
+            // Advance >95d -> incremental sync expires all >90d Feed rows (>1,250 IDs) in <=500-ID batches
+            now += 95L * 24L * 3_600_000L
+            prefs.lastFullSyncEpochMs = now - 60_000L
+            assertTrue(coordinator.syncAll(forceFullSync = false))
+            assertNull(docDao.getById("bulk_999_1"))
+            assertNull(docDao.getById("bulk_999_1250"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun syncCoordinator_isolatesBulkUpdateOutcomesDecouplesFlushMutexResetsUnseenProgressAndGuardsSignOutRaces() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("concurrency_epoch_test").toFile()
+        try {
+            var now = 1_775_000_000_000L
+            val authStore = InMemoryAuthStore("tok_race")
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(id = "f_ok", kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "OK", isSeen = false),
+                    ReaderDocumentEntity(id = "f_perm", kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "Perm 404", isSeen = false),
+                    ReaderDocumentEntity(id = "f_tran", kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "Tran 503", isSeen = false),
+                    ReaderDocumentEntity(id = "f_race", kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "Race Doc", isSeen = false),
+                ),
+            )
+            val outboxDao = InMemoryOutboxDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakeReaderApi(
+                docById = mutableMapOf(
+                    "f_race" to ReaderApiDocument(
+                        id = "f_race",
+                        title = "Race Doc",
+                        category = "article",
+                        location = "feed",
+                        htmlContent = "<p>Downloaded body</p>",
+                    ),
+                ),
+            )
+            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), api, ioDispatcher)
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+            )
+            val coordinator = SyncCoordinator(
+                authStore = authStore,
+                readerApi = api,
+                booksMcpApi = FakeBooksMcpApi(),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                downloadManager = downloadManager,
+                artworkRepository = artworkRepo,
+                preferences = prefs,
+                networkMonitor = network,
+                sessionTracker = ReadingSessionTracker(nowMs = { now }),
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+            )
+
+            // 1. #2: Partial BulkUpdateOutcome deletes succeeded + permanentFailedIds and increments ONLY transientFailedIds
+            coordinator.markArticlesSeen(listOf("f_ok", "f_perm", "f_tran"), flushImmediately = false)
+            api.bulkUpdateHandler = {
+                com.epod.reader.api.BulkUpdateOutcome(
+                    succeededIds = setOf("f_ok"),
+                    permanentFailedIds = setOf("f_perm"),
+                    transientFailedIds = setOf("f_tran"),
+                )
+            }
+            assertFalse(coordinator.flushOutbox())
+            val remainingAfterPartial = outboxDao.getAllOrdered()
+            assertEquals(listOf("f_tran"), remainingAfterPartial.map { it.docId })
+            assertEquals(1, remainingAfterPartial.single().attemptCount)
+            api.bulkUpdateHandler = null
+            assertTrue(coordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+
+            // 2. #11 + #9: markArticleUnseen resets readingProgress = 0f, purges pending UPDATE_PROGRESS, and survives concurrent MARK_SEEN flush!
+            network.setState(isConnected = false)
+            coordinator.markArticlesSeen(listOf("f_race"), flushImmediately = false)
+            coordinator.recordReadingProgress("f_race", 1.0f, enqueueSync = true)
+            assertEquals(1.0f, docDao.getById("f_race")!!.readingProgress, 0.001f)
+            assertTrue(outboxDao.getAllOrdered().any { it.docId == "f_race" && it.mutationType == MutationTypes.UPDATE_PROGRESS })
+
+            coordinator.markArticleUnseen("f_race")
+            val resetDoc = docDao.getById("f_race")!!
+            assertFalse(resetDoc.isSeen)
+            assertEquals("markArticleUnseen must reset local readingProgress to 0f", 0f, resetDoc.readingProgress, 0.001f)
+            val pendingForRace = outboxDao.getAllOrdered().filter { it.docId == "f_race" }
+            assertEquals(listOf(MutationTypes.MARK_UNSEEN), pendingForRace.map { it.mutationType })
+
+            // Now test #9 flushMutex decoupling: while bulkUpdateDocuments is mid-flight, markArticlesSeen("f_race") runs WITHOUT blocking on outboxMutex
+            // and its newly assigned higher OutboxMutationEntity.id is NOT deleted when the older MARK_UNSEEN flush finishes!
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            var mutatedDuringInFlightFlush = false
+            api.bulkUpdateHandler = { batch ->
+                if (!mutatedDuringInFlightFlush) {
+                    mutatedDuringInFlightFlush = true
+                    coordinator.markArticlesSeen(listOf("f_race"), flushImmediately = false)
+                }
+                com.epod.reader.api.BulkUpdateOutcome(succeededIds = batch.mapTo(LinkedHashSet()) { it.id })
+            }
+            assertTrue(coordinator.flushOutbox())
+            api.bulkUpdateHandler = null
+            val postRaceOutbox = outboxDao.getAllOrdered()
+            assertEquals("Newer MARK_SEEN enqueued during in-flight flush must survive with higher ID", 1, postRaceOutbox.size)
+            assertEquals(MutationTypes.MARK_SEEN, postRaceOutbox.single().mutationType)
+            assertTrue(coordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertEquals("No UPDATE_PROGRESS call should ever have been sent", 0, api.updates.count { it.first == "f_race" })
+
+            // 3. #6: Deleted doc progress is ignored; concurrent downloadArticle + recordReadingProgress raced with signOutAndClearLocalData writes zero rows/files!
+            coordinator.recordReadingProgress("non_existent_doc", 0.5f, enqueueSync = true)
+            assertTrue("recordReadingProgress for missing docId must not insert outbox row", outboxDao.getAllOrdered().isEmpty())
+
+            var signOutTriggeredMidDownload = false
+            api.onFetchDocumentHook = { docId ->
+                if (docId == "f_race" && !signOutTriggeredMidDownload) {
+                    signOutTriggeredMidDownload = true
+                    coordinator.signOutAndClearLocalData()
+                }
+            }
+            val racedDownload = downloadManager.downloadArticle(docDao.getById("f_race")!!)
+            assertNull("Download raced with signOutAndClearLocalData must abort cleanly", racedDownload)
+            coordinator.recordReadingProgress("f_race", 0.75f, enqueueSync = true)
+            assertFalse("Zero .html files may remain on disk after signOut race", downloadManager.articleHtmlFile("f_race").exists())
+            assertTrue("Room must stay empty after signOut race", docDao.getAll().isEmpty())
+            assertTrue("Outbox must stay empty after signOut race", outboxDao.getAllOrdered().isEmpty())
+            assertFalse("hasCompletedFeedBackfill must reset to false on signOut", prefs.hasCompletedFeedBackfill)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

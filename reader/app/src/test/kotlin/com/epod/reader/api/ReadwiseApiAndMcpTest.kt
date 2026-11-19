@@ -860,6 +860,196 @@ class ReadwiseApiAndMcpTest {
         assertTrue(manualPagesReq.body.readUtf8().contains("\"manual_total_pages\":412"))
     }
 
+    @Test
+    fun bulkUpdateDocuments_isolates207MultiStatus405FallbackPerItem404AndMultiChunkFailures() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("rw_bulk_tok")
+        val client = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = auth,
+            baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            maxRateLimitRetries = 0,
+            sleepFn = {},
+        )
+
+        // 1. Blank IDs and empty patch items are sanitized without network call
+        val emptyOutcome = client.bulkUpdateDocuments(
+            listOf(
+                ReaderBulkUpdateItem(id = "   ", seen = true),
+                ReaderBulkUpdateItem(id = "noop_id", seen = null, location = "  ", readingProgress = Float.NaN),
+            ),
+        )
+        assertTrue(emptyOutcome.succeededIds.isEmpty())
+        assertTrue(emptyOutcome.permanentFailedIds.isEmpty())
+        assertTrue(emptyOutcome.transientFailedIds.isEmpty())
+        assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+
+        // 2. HTTP 207 Multi-Status classifies succeeded, permanent (404/422), transient (503), and unmentioned IDs
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(207)
+                .setBody(
+                    """
+                    {
+                      "results": [
+                        {"id": "m_ok", "success": true, "status": 200},
+                        {"id": "m_404", "success": false, "status": 404, "error": "Not found"},
+                        {"id": "m_422", "success": false, "status": 422, "error": "Unprocessable"},
+                        {"id": "m_503", "success": false, "status": 503, "error": "Unavailable"}
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+        val multiOutcome = client.bulkUpdateDocuments(
+            listOf(
+                ReaderBulkUpdateItem(id = "m_ok", seen = true),
+                ReaderBulkUpdateItem(id = "m_404", seen = true),
+                ReaderBulkUpdateItem(id = "m_422", seen = false),
+                ReaderBulkUpdateItem(id = "m_503", seen = true),
+                ReaderBulkUpdateItem(id = "m_unmentioned", seen = true),
+            ),
+        )
+        assertEquals(setOf("m_ok"), multiOutcome.succeededIds)
+        assertEquals(setOf("m_404", "m_422"), multiOutcome.permanentFailedIds)
+        assertEquals(setOf("m_503", "m_unmentioned"), multiOutcome.transientFailedIds)
+        server.takeRequest()
+
+        // Unparseable 207 body treats all chunk IDs as transient failures (never silently drops)
+        server.enqueue(MockResponse().setResponseCode(207).setBody("not-json"))
+        val unparseable207 = client.bulkUpdateDocuments(listOf(ReaderBulkUpdateItem(id = "m_bad_body", seen = true)))
+        assertTrue(unparseable207.succeededIds.isEmpty())
+        assertEquals(setOf("m_bad_body"), unparseable207.transientFailedIds)
+        server.takeRequest()
+
+        // 3. HTTP 405 fallback isolates per-item 404 & 503 while still executing healthy siblings
+        server.enqueue(MockResponse().setResponseCode(405))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        server.enqueue(MockResponse().setResponseCode(404).setBody("Deleted"))
+        server.enqueue(MockResponse().setResponseCode(503).setBody("Down"))
+        server.enqueue(MockResponse().setResponseCode(204))
+
+        val fbOutcome = client.bulkUpdateDocuments(
+            listOf(
+                ReaderBulkUpdateItem(id = "fb_ok_1", seen = true),
+                ReaderBulkUpdateItem(id = "fb_gone", seen = true),
+                ReaderBulkUpdateItem(id = "fb_temp", seen = false),
+                ReaderBulkUpdateItem(id = "fb_ok_2", seen = true),
+            ),
+        )
+        assertEquals(setOf("fb_ok_1", "fb_ok_2"), fbOutcome.succeededIds)
+        assertEquals(setOf("fb_gone"), fbOutcome.permanentFailedIds)
+        assertEquals(setOf("fb_temp"), fbOutcome.transientFailedIds)
+        assertEquals("/api/v3/bulk_update/", server.takeRequest().path)
+        assertEquals("/api/v3/update/fb_ok_1/", server.takeRequest().path)
+        assertEquals("/api/v3/update/fb_gone/", server.takeRequest().path)
+        assertEquals("/api/v3/update/fb_temp/", server.takeRequest().path)
+        assertEquals("/api/v3/update/fb_ok_2/", server.takeRequest().path)
+
+        // 4. Multi-chunk (55 items -> 50 + 5): chunk 1 succeeds (200), chunk 2 fails (503) -> preserves chunk 1 succeededIds!
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        server.enqueue(MockResponse().setResponseCode(503).setBody("Gateway timeout"))
+        val multiChunkItems = (1..55).map { idx -> ReaderBulkUpdateItem(id = "mc_$idx", seen = true) }
+        val chunkedOutcome = client.bulkUpdateDocuments(multiChunkItems)
+        assertEquals((1..50).mapTo(LinkedHashSet()) { "mc_$it" }, chunkedOutcome.succeededIds)
+        assertTrue(chunkedOutcome.permanentFailedIds.isEmpty())
+        assertEquals((51..55).mapTo(LinkedHashSet()) { "mc_$it" }, chunkedOutcome.transientFailedIds)
+        server.takeRequest()
+        server.takeRequest()
+    }
+
+    @Test
+    fun plainTextSanitizerTimestampsRetryAfterAndBoundedJsonGuards() = runTest {
+        // #5: HTML tags/entities, Bidi/control chars, surrogate-pair safe truncation, and >10 KB pre-cap
+        val dirtySummary = "<p>Don&#8217;t &amp; won&#39;t<br/>stop\u0000\u0007\u202E</p><div>Next\n\t<b>bold</b> &lt;T&gt;</div>"
+        assertEquals("Don’t & won't stop Next bold <T>", ReaderApiDocument.normalizeSummary(dirtySummary))
+
+        val bidiSite = "Evil\u202EgnifoopS\u202C\u0085 News"
+        assertEquals("EvilgnifoopS News", PlainTextSanitizer.sanitizeSourceName(bidiSite))
+
+        // Emoji surrogate-pair boundary right at char 280 (index 279 high surrogate + index 280 low surrogate)
+        val prefix279 = "a".repeat(279)
+        val boundaryEmoji = prefix279 + "\uD83D\uDE80trailing"
+        val truncatedSummary = PlainTextSanitizer.sanitizeSummary(boundaryEmoji)
+        assertEquals(279, truncatedSummary.length)
+        assertFalse("Must never split UTF-16 surrogate pair at truncation boundary", Character.isHighSurrogate(truncatedSummary.last()))
+
+        // >10 KB raw strings pre-capped and truncated to field bounds
+        val huge12k = "x".repeat(12_000)
+        assertEquals(280, PlainTextSanitizer.sanitizeSummary(huge12k).length)
+        assertEquals(512, PlainTextSanitizer.sanitizeTitle(huge12k).length)
+        assertEquals(256, PlainTextSanitizer.sanitizeAuthor(huge12k).length)
+        assertEquals(128, PlainTextSanitizer.sanitizeSourceName(huge12k).length)
+        assertNull(PlainTextSanitizer.sanitizeHttpUrl("javascript:alert(1)"))
+        assertNull(PlainTextSanitizer.sanitizeHttpUrl("data:image/png;base64,AAAA"))
+        val cappedCover = PlainTextSanitizer.sanitizeHttpUrl("https://cdn.example.com/" + "p".repeat(5_000))
+        assertNotNull(cappedCover)
+        assertEquals(2048, cappedCover!!.length)
+
+        // #18 (C-08): 4-digit YYYY, 8-digit YYYYMMDD, <100_000_000 epoch rejection, and offset-less LocalDateTime
+        assertEquals(
+            ReadwiseTimestamps.parseEpochMs("2024-01-01T00:00:00Z"),
+            ReadwiseTimestamps.parseEpochMs("2024"),
+        )
+        assertEquals(
+            ReadwiseTimestamps.parseEpochMs("2024-11-19T00:00:00Z"),
+            ReadwiseTimestamps.parseEpochMs("20241119"),
+        )
+        assertEquals(0L, ReadwiseTimestamps.parseEpochMs("20249999"))
+        assertEquals(0L, ReadwiseTimestamps.parseEpochMs("42"))
+        assertEquals(0L, ReadwiseTimestamps.parseEpochMs("99999999"))
+        assertEquals(100_000_000_000L, ReadwiseTimestamps.parseEpochMs("100000000"))
+        assertEquals(
+            ReadwiseTimestamps.parseEpochMs("2026-03-14T10:30:00Z"),
+            ReadwiseTimestamps.parseEpochMs("2026-03-14T10:30:00"),
+        )
+        assertEquals(
+            ReadwiseTimestamps.parseEpochMs("2026-03-14T10:30:00Z"),
+            ReadwiseTimestamps.parseEpochMs("2026-03-14 10:30:00"),
+        )
+
+        // #20: Retry-After up to 120s + widened missing-header 429 exponential backoff (5s, 10s, 20s)
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val delays = ArrayList<Long>()
+        val boundedClient = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = InMemoryAuthStore("rw_tok"),
+            baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            maxRateLimitRetries = 3,
+            maxJsonResponseBytes = 512,
+            sleepFn = { ms -> delays.add(ms) },
+        )
+
+        server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "90"))
+        server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "180"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"count":0,"results":[]}"""))
+        assertTrue(boundedClient.listDocuments().results.isEmpty())
+        assertEquals(listOf(90_000L, 120_000L), delays)
+        repeat(3) { server.takeRequest() }
+
+        delays.clear()
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(429)) }
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"count":0,"results":[]}"""))
+        assertTrue(boundedClient.listDocuments().results.isEmpty())
+        assertEquals(listOf(5_000L, 10_000L, 20_000L), delays)
+        repeat(4) { server.takeRequest() }
+
+        // #7: Oversized JSON response (> maxJsonResponseBytes) throws IOException; oversized error body still throws ReadwiseApiException
+        val hugeJson = """{"count":1,"results":[{"id":"x","title":"${"a".repeat(1_024)}"}]}"""
+        server.enqueue(MockResponse().setResponseCode(200).setBody(hugeJson))
+        val jsonOverflow = runCatching { boundedClient.listDocuments() }.exceptionOrNull()
+        assertTrue("Expected IOException on oversized JSON body, got $jsonOverflow", jsonOverflow is java.io.IOException)
+        server.takeRequest()
+
+        server.enqueue(MockResponse().setResponseCode(502).setBody("E".repeat(20_000)))
+        val truncErr = runCatching { boundedClient.listDocuments() }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(truncErr)
+        assertEquals(502, truncErr!!.statusCode)
+        server.takeRequest()
+    }
+
     companion object {
         private lateinit var server: MockWebServer
         private lateinit var okHttp: OkHttpClient

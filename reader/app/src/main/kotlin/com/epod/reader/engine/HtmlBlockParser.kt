@@ -521,7 +521,7 @@ object HtmlBlockParser {
                             }
                             "img", "image" -> {
                                 val decodedSrc = extractBestImageUrl(token.attrs)
-                                if (decodedSrc != null) {
+                                if (decodedSrc != null && !decodedSrc.startsWith("data:", ignoreCase = true)) {
                                     if (!inTableCell && preDepth == 0) {
                                         flushActiveBlock()
                                     }
@@ -554,7 +554,7 @@ object HtmlBlockParser {
                                     flushActiveBlock()
                                 }
                                 val posterSrc = decodeUsableAttr(token.attrs["poster"])
-                                if (posterSrc != null) {
+                                if (posterSrc != null && !posterSrc.startsWith("data:", ignoreCase = true)) {
                                     val resolved = imageResolver?.invoke(posterSrc)
                                     val finalSrc = resolved?.resolvedSrc ?: posterSrc
                                     val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
@@ -820,6 +820,9 @@ object HtmlBlockParser {
 
     private fun decodeUsableAttr(rawValue: String?): String? {
         if (rawValue.isNullOrBlank()) return null
+        val start = rawValue.indexOfFirst { !it.isWhitespace() }
+        if (start < 0) return null
+        if (rawValue.regionMatches(start, "data:", 0, 5, ignoreCase = true)) return null
         val decoded = HtmlEntities.decode(rawValue).trim()
         return decoded.takeIf(::isUsableImageCandidate)
     }
@@ -827,13 +830,7 @@ object HtmlBlockParser {
     private fun isUsableImageCandidate(url: String): Boolean {
         if (url.isBlank()) return false
         if (url.equals("about:blank", ignoreCase = true)) return false
-        for (spacerPrefix in SPACER_DATA_URI_PREFIXES) {
-            if (url.startsWith(spacerPrefix, ignoreCase = false) ||
-                url.startsWith(spacerPrefix, ignoreCase = true) && spacerPrefix.endsWith(",")
-            ) {
-                return false
-            }
-        }
+        if (url.startsWith("data:", ignoreCase = true)) return false
         return true
     }
 
@@ -991,13 +988,6 @@ object HtmlBlockParser {
     private val BLOCK_LEVEL_TAGS = setOf(
         "p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6",
         "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "video", "audio", "iframe", "table", "tr",
-    )
-
-    private val SPACER_DATA_URI_PREFIXES = listOf(
-        "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMSI",
-        "data:image/gif;base64,R0lGODlhAQAB",
-        "data:image/gif;base64,R0lGODdhAQAB",
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
     )
 
     private val CAPTION_CLASS_TOKENS = setOf(

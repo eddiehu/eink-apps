@@ -48,6 +48,7 @@ interface AppPreferences {
 
     var lastReaderSyncIso: String?
     var lastFullSyncEpochMs: Long
+    var hasCompletedFeedBackfill: Boolean
     var persistedBookSessionJson: String?
 
     fun setNightMode(enabled: Boolean)
@@ -188,6 +189,12 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             }
         }
 
+    override var hasCompletedFeedBackfill: Boolean
+        get() = prefs.getBoolean(KEY_FEED_BACKFILL_V3, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_FEED_BACKFILL_V3, value).apply()
+        }
+
     override var persistedBookSessionJson: String?
         get() = prefs.getString(KEY_PERSISTED_BOOK_SESSION_JSON, null)?.takeIf { it.isNotBlank() }
         set(value) {
@@ -292,6 +299,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         prefs.edit()
             .remove(KEY_LAST_READER_SYNC_ISO)
             .remove(KEY_LAST_FULL_SYNC_MS)
+            .remove(KEY_FEED_BACKFILL_V3)
             .remove(KEY_LAST_SYNC_MS)
             .remove(KEY_PERSISTED_BOOK_SESSION_JSON)
             .apply()
@@ -328,6 +336,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"
         private const val KEY_LAST_FULL_SYNC_MS = "last_full_sync_epoch_ms"
+        private const val KEY_FEED_BACKFILL_V3 = "feed_backfill_v3_done"
         private const val KEY_READING_CHARS_PER_MINUTE = "reading_chars_per_minute"
         private const val KEY_PERSISTED_BOOK_SESSION_JSON = "persisted_active_book_session_json"
     }

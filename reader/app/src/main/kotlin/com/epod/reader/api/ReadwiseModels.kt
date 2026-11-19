@@ -1,7 +1,9 @@
 package com.epod.reader.api
 
+import com.epod.reader.engine.HtmlEntities
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import kotlin.math.roundToInt
@@ -92,18 +94,166 @@ data class ReaderApiDocument(
         normalizeSummary(summary, maxChars)
 
     companion object {
-        const val MAX_SUMMARY_CHARS = 280
+        const val MAX_SUMMARY_CHARS = PlainTextSanitizer.MAX_SUMMARY_CHARS
         private val FIRST_INT_REGEX = Regex("\\d+")
-        private val WHITESPACE_REGEX = Regex("\\s+")
 
-        fun normalizeSummary(raw: String?, maxChars: Int = MAX_SUMMARY_CHARS): String {
-            if (raw.isNullOrBlank() || maxChars <= 0) return ""
-            val collapsed = raw.trim().replace(WHITESPACE_REGEX, " ")
-            if (collapsed.length <= maxChars) return collapsed
-            return collapsed.substring(0, maxChars).trimEnd()
-        }
+        fun normalizeSummary(raw: String?, maxChars: Int = MAX_SUMMARY_CHARS): String =
+            PlainTextSanitizer.sanitizeSummary(raw, maxChars)
     }
 }
+
+object PlainTextSanitizer {
+    const val MAX_SUMMARY_PRECAP_CHARS = 4096
+    const val MAX_FIELD_PRECAP_CHARS = 2048
+    const val MAX_SUMMARY_CHARS = 280
+    const val MAX_TITLE_CHARS = 512
+    const val MAX_AUTHOR_CHARS = 256
+    const val MAX_SOURCE_NAME_CHARS = 128
+    const val MAX_URL_CHARS = 2048
+
+    private val BLOCK_SPACE_TAGS = setOf(
+        "br", "p", "div", "li", "ul", "ol", "tr", "td", "th",
+        "blockquote", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+        "section", "article", "header", "footer",
+    )
+
+    fun sanitizeSummary(raw: String?, maxChars: Int = MAX_SUMMARY_CHARS): String =
+        sanitizePlainText(raw, maxChars = maxChars, preCapChars = MAX_SUMMARY_PRECAP_CHARS)
+
+    fun sanitizeTitle(raw: String?, maxChars: Int = MAX_TITLE_CHARS): String =
+        sanitizePlainText(raw, maxChars = maxChars, preCapChars = MAX_FIELD_PRECAP_CHARS)
+
+    fun sanitizeAuthor(raw: String?, maxChars: Int = MAX_AUTHOR_CHARS): String =
+        sanitizePlainText(raw, maxChars = maxChars, preCapChars = MAX_FIELD_PRECAP_CHARS)
+
+    fun sanitizeSourceName(raw: String?, maxChars: Int = MAX_SOURCE_NAME_CHARS): String =
+        sanitizePlainText(raw, maxChars = maxChars, preCapChars = MAX_FIELD_PRECAP_CHARS)
+
+    fun sanitizeHttpUrl(raw: String?, maxChars: Int = MAX_URL_CHARS): String? {
+        if (raw.isNullOrBlank() || maxChars <= 0) return null
+        val start = raw.indexOfFirst { !it.isWhitespace() }
+        if (start < 0) return null
+        val sliceEnd = minOf(raw.length, start + maxChars + 64)
+        val capped = truncateUtf16Safe(raw.substring(start, sliceEnd), maxChars + 64)
+        val out = StringBuilder(minOf(capped.length, maxChars))
+        for (ch in capped) {
+            if (ch.isWhitespace() || ch == '\u00A0' || isControlOrBidiChar(ch)) continue
+            out.append(ch)
+        }
+        val cleaned = truncateUtf16Safe(out.toString(), maxChars)
+        val validHttp = (cleaned.startsWith("http://", ignoreCase = true) && cleaned.length > 7) ||
+            (cleaned.startsWith("https://", ignoreCase = true) && cleaned.length > 8)
+        return if (validHttp) cleaned else null
+    }
+
+    fun sanitizePlainText(
+        raw: String?,
+        maxChars: Int,
+        preCapChars: Int = MAX_FIELD_PRECAP_CHARS,
+    ): String {
+        if (raw.isNullOrBlank() || maxChars <= 0 || preCapChars <= 0) return ""
+        val wasPreCapped = raw.length > preCapChars
+        val capped = truncateUtf16Safe(raw, preCapChars)
+        val tagStripped = stripHtmlTags(capped, dropUnclosedTrailingTag = wasPreCapped)
+        val decoded = HtmlEntities.decode(tagStripped)
+        val cleaned = stripControlBidiAndCollapseSpaces(decoded)
+        if (cleaned.length <= maxChars) return cleaned
+        return truncateUtf16Safe(cleaned, maxChars).trimEnd()
+    }
+
+    fun truncateUtf16Safe(text: String, maxChars: Int): String {
+        if (maxChars <= 0 || text.isEmpty()) return ""
+        if (text.length <= maxChars) return text
+        var end = maxChars
+        if (Character.isHighSurrogate(text[end - 1])) {
+            end--
+        }
+        return if (end <= 0) "" else text.substring(0, end)
+    }
+
+    private fun stripHtmlTags(input: String, dropUnclosedTrailingTag: Boolean): String {
+        val firstLt = input.indexOf('<')
+        if (firstLt < 0) return input
+        val len = input.length
+        val out = StringBuilder(len)
+        out.append(input, 0, firstLt)
+        var i = firstLt
+        while (i < len) {
+            val ch = input[i]
+            if (ch == '<' && i + 1 < len) {
+                val c1 = input[i + 1]
+                val looksLikeTag = c1.isAsciiLetter() ||
+                    c1 == '!' ||
+                    c1 == '?' ||
+                    (c1 == '/' && i + 2 < len && input[i + 2].isAsciiLetter())
+                if (looksLikeTag) {
+                    val closeIdx = input.indexOf('>', i + 1)
+                    if (closeIdx > i) {
+                        val nameStart = if (c1 == '/') i + 2 else i + 1
+                        var nameEnd = nameStart
+                        while (nameEnd < closeIdx && input[nameEnd].isAsciiAlnum()) {
+                            nameEnd++
+                        }
+                        if (nameEnd > nameStart) {
+                            val tagName = input.substring(nameStart, nameEnd).lowercase()
+                            if (tagName in BLOCK_SPACE_TAGS) {
+                                out.append(' ')
+                            }
+                        }
+                        i = closeIdx + 1
+                        continue
+                    } else if (dropUnclosedTrailingTag) {
+                        break
+                    }
+                }
+            }
+            out.append(ch)
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun stripControlBidiAndCollapseSpaces(input: String): String {
+        if (input.isEmpty()) return ""
+        val out = StringBuilder(input.length)
+        for (ch in input) {
+            if (ch.isWhitespace() || ch == '\u00A0') {
+                if (out.isNotEmpty() && out[out.length - 1] != ' ') {
+                    out.append(' ')
+                }
+            } else if (!isControlOrBidiChar(ch)) {
+                out.append(ch)
+            }
+        }
+        if (out.isNotEmpty() && out[out.length - 1] == ' ') {
+            out.setLength(out.length - 1)
+        }
+        return out.toString()
+    }
+
+    private fun isControlOrBidiChar(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x0000..0x001F ||
+            code in 0x007F..0x009F ||
+            ch == '\u200E' ||
+            ch == '\u200F' ||
+            ch in '\u202A'..'\u202E' ||
+            ch in '\u2066'..'\u2069' ||
+            ch == '\u061C'
+    }
+
+    private fun Char.isAsciiLetter(): Boolean =
+        this in 'a'..'z' || this in 'A'..'Z'
+
+    private fun Char.isAsciiAlnum(): Boolean =
+        isAsciiLetter() || this in '0'..'9'
+}
+
+data class BulkUpdateOutcome(
+    val succeededIds: Set<String> = emptySet(),
+    val permanentFailedIds: Set<String> = emptySet(),
+    val transientFailedIds: Set<String> = emptySet(),
+)
 
 @Serializable
 data class ReaderUpdateRequest(
@@ -158,16 +308,18 @@ data class ReadwiseBook(
         fun fromJsonObject(obj: JsonObject): ReadwiseBook? {
             val id = obj.firstString("id", "book_id", "user_book_id") ?: return null
             val productObj = obj["product"] as? JsonObject
-            val title = obj.firstString("title", "book_title")
+            val rawTitle = obj.firstString("title", "book_title")
                 ?: productObj?.firstString("title")
-                ?: "Untitled Book"
-            val author = obj.firstAuthor("author", "authors", "author_name")
+            val title = PlainTextSanitizer.sanitizeTitle(rawTitle).ifEmpty { "Untitled Book" }
+            val rawAuthor = obj.firstAuthor("author", "authors", "author_name")
                 ?: productObj?.firstAuthor("author", "authors")
+            val author = PlainTextSanitizer.sanitizeAuthor(rawAuthor).takeIf { it.isNotEmpty() }
             val shelf = obj.firstString("status", "shelf", "reading_status")
             val pageCount = obj.firstInt("manual_total_pages", "num_pages", "page_count", "pages")
                 ?: productObj?.firstInt("page_count", "num_pages", "pages")
-            val coverUrl = obj.firstString("cover_image_url", "image_url", "cover_url")
+            val rawCoverUrl = obj.firstString("cover_image_url", "image_url", "cover_url")
                 ?: productObj?.firstString("cover_url", "cover_thumbnail_url")
+            val coverUrl = PlainTextSanitizer.sanitizeHttpUrl(rawCoverUrl)
             val isbn = obj.firstString("isbn", "isbn13", "isbn_13", "isbn10")
                 ?: productObj?.firstString("isbn")
             val asin = obj.firstString("asin") ?: productObj?.firstString("asin")
@@ -250,27 +402,51 @@ class ReadwiseMcpException(
 ) : Exception(message)
 
 object ReadwiseTimestamps {
+    private const val MIN_EPOCH_SECONDS = 100_000_000L
     private const val EPOCH_SECONDS_CUTOFF = 100_000_000_000L
 
     fun parseEpochMs(raw: String?): Long {
-        val text = raw?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return 0L
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: return 0L
+        if (text.length == 4 && text.all(Char::isDigit)) {
+            val year = text.toIntOrNull()
+            if (year != null && year in 1000..9999) {
+                return runCatching {
+                    LocalDate.of(year, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                }.getOrDefault(0L)
+            }
+            return 0L
+        }
+        if (text.length == 8 && text.all(Char::isDigit)) {
+            val year = text.substring(0, 4).toIntOrNull()
+            val month = text.substring(4, 6).toIntOrNull()
+            val day = text.substring(6, 8).toIntOrNull()
+            if (year != null && month != null && day != null && year in 1000..9999) {
+                return runCatching {
+                    LocalDate.of(year, month, day).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                }.getOrDefault(0L)
+            }
+            return 0L
+        }
         text.toLongOrNull()?.let { numeric ->
-            if (numeric <= 0L) return 0L
+            if (numeric < MIN_EPOCH_SECONDS) return 0L
             return if (numeric < EPOCH_SECONDS_CUTOFF) numeric * 1000L else numeric
         }
         text.toDoubleOrNull()?.let { dbl ->
-            if (dbl.isFinite() && dbl > 0.0) {
-                return if (dbl < EPOCH_SECONDS_CUTOFF.toDouble()) {
-                    (dbl * 1000.0).roundToLong()
-                } else {
-                    dbl.roundToLong()
-                }
+            if (!dbl.isFinite() || dbl < MIN_EPOCH_SECONDS.toDouble()) return 0L
+            return if (dbl < EPOCH_SECONDS_CUTOFF.toDouble()) {
+                (dbl * 1000.0).roundToLong()
+            } else {
+                dbl.roundToLong()
             }
         }
+        val normalized = if (' ' in text && 'T' !in text) text.replaceFirst(' ', 'T') else text
         runCatching { return Instant.parse(text).toEpochMilli() }
-        runCatching { return OffsetDateTime.parse(text).toInstant().toEpochMilli() }
+        runCatching { return OffsetDateTime.parse(normalized).toInstant().toEpochMilli() }
         runCatching {
             return LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        runCatching {
+            return LocalDateTime.parse(normalized).toInstant(ZoneOffset.UTC).toEpochMilli()
         }
         return 0L
     }
@@ -278,20 +454,6 @@ object ReadwiseTimestamps {
     fun parseJsonEpochMs(element: JsonElement?): Long {
         if (element == null || element is JsonNull) return 0L
         val prim = element as? JsonPrimitive ?: return 0L
-        if (!prim.isString) {
-            prim.longOrNull?.let { numeric ->
-                if (numeric <= 0L) return 0L
-                return if (numeric < EPOCH_SECONDS_CUTOFF) numeric * 1000L else numeric
-            }
-            prim.doubleOrNull?.let { dbl ->
-                if (!dbl.isFinite() || dbl <= 0.0) return 0L
-                return if (dbl < EPOCH_SECONDS_CUTOFF.toDouble()) {
-                    (dbl * 1000.0).roundToLong()
-                } else {
-                    dbl.roundToLong()
-                }
-            }
-        }
         return parseEpochMs(prim.contentOrNull)
     }
 

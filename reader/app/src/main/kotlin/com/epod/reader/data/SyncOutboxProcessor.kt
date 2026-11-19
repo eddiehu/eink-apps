@@ -41,6 +41,9 @@ internal class SyncOutboxProcessor(
     private val preferences: AppPreferences,
     private val sessionTracker: ReadingSessionTracker,
     private val outboxMutex: Mutex,
+    private val flushMutex: Mutex,
+    private val currentSessionEpoch: () -> Long,
+    private val isSessionValid: (Long) -> Boolean,
     private val nowMs: () -> Long,
 ) {
     suspend fun enqueueMutationLocked(
@@ -63,57 +66,71 @@ internal class SyncOutboxProcessor(
         )
     }
 
-    suspend fun flushOutbox(): OutboxFlushOutcome = outboxMutex.withLock {
-        val drainedSession = sessionTracker.drainRestoredOrExpiredSession()
-        if (drainedSession != null) {
-            enqueueMutationLocked(
-                docId = drainedSession.docId,
-                replaceTypes = emptyList(),
-                mutationType = MutationTypes.CREATE_BOOK_SESSION,
-                payloadJson = ReadwiseJson.encodeToString(CompletedBookSession.serializer(), drainedSession),
-            )
+    suspend fun flushOutbox(): OutboxFlushOutcome = flushMutex.withLock {
+        val callerEpoch = currentSessionEpoch()
+        if (!isSessionValid(callerEpoch)) {
+            return@withLock OutboxFlushOutcome(allSucceeded = false, lastErrorMessage = null)
         }
 
-        val rawQueue = outboxDao.getAllOrdered()
-        if (rawQueue.isEmpty()) return@withLock OutboxFlushOutcome(allSucceeded = true, lastErrorMessage = null)
+        // Phase 1: Snapshot & deduplicate pending outbox rows briefly under outboxMutex
+        val activeQueue = outboxMutex.withLock {
+            if (!isSessionValid(callerEpoch)) return@withLock emptyList()
 
-        // Deduplicate superseded UPDATE_PROGRESS and MARK_SEEN/MARK_UNSEEN rows per docId before sending
-        val latestProgressIdByDoc = HashMap<String, Long>()
-        val latestSeenIdByDoc = HashMap<String, Long>()
-        val docsWithTerminalStatusChange = HashSet<String>()
-        for (item in rawQueue) {
-            when (item.mutationType) {
-                MutationTypes.UPDATE_PROGRESS -> latestProgressIdByDoc[item.docId] = item.id
-                MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> latestSeenIdByDoc[item.docId] = item.id
-                MutationTypes.ARCHIVE_ARTICLE, MutationTypes.FINISH_BOOK -> {
-                    docsWithTerminalStatusChange.add(item.docId)
-                }
+            val drainedSession = sessionTracker.drainRestoredOrExpiredSession()
+            if (drainedSession != null) {
+                enqueueMutationLocked(
+                    docId = drainedSession.docId,
+                    replaceTypes = emptyList(),
+                    mutationType = MutationTypes.CREATE_BOOK_SESSION,
+                    payloadJson = ReadwiseJson.encodeToString(CompletedBookSession.serializer(), drainedSession),
+                )
             }
-        }
 
-        val supersededIds = ArrayList<Long>()
-        val activeQueue = ArrayList<OutboxMutationEntity>(rawQueue.size)
-        for (item in rawQueue) {
-            when (item.mutationType) {
-                MutationTypes.UPDATE_PROGRESS -> {
-                    val supersededByNewerProgress = latestProgressIdByDoc[item.docId] != item.id
-                    val supersededByArchiveOrFinish = item.docId in docsWithTerminalStatusChange
-                    if (supersededByNewerProgress || supersededByArchiveOrFinish) {
-                        supersededIds.add(item.id)
-                        continue
-                    }
-                }
-                MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> {
-                    if (latestSeenIdByDoc[item.docId] != item.id) {
-                        supersededIds.add(item.id)
-                        continue
+            val rawQueue = outboxDao.getAllOrdered()
+            if (rawQueue.isEmpty()) return@withLock emptyList()
+
+            val latestProgressIdByDoc = HashMap<String, Long>()
+            val latestSeenIdByDoc = HashMap<String, Long>()
+            val docsWithTerminalStatusChange = HashSet<String>()
+            for (item in rawQueue) {
+                when (item.mutationType) {
+                    MutationTypes.UPDATE_PROGRESS -> latestProgressIdByDoc[item.docId] = item.id
+                    MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> latestSeenIdByDoc[item.docId] = item.id
+                    MutationTypes.ARCHIVE_ARTICLE, MutationTypes.FINISH_BOOK -> {
+                        docsWithTerminalStatusChange.add(item.docId)
                     }
                 }
             }
-            activeQueue.add(item)
+
+            val supersededIds = ArrayList<Long>()
+            val snapshot = ArrayList<OutboxMutationEntity>(rawQueue.size)
+            for (item in rawQueue) {
+                when (item.mutationType) {
+                    MutationTypes.UPDATE_PROGRESS -> {
+                        val supersededByNewerProgress = latestProgressIdByDoc[item.docId] != item.id
+                        val supersededByArchiveOrFinish = item.docId in docsWithTerminalStatusChange
+                        if (supersededByNewerProgress || supersededByArchiveOrFinish) {
+                            supersededIds.add(item.id)
+                            continue
+                        }
+                    }
+                    MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> {
+                        if (latestSeenIdByDoc[item.docId] != item.id) {
+                            supersededIds.add(item.id)
+                            continue
+                        }
+                    }
+                }
+                snapshot.add(item)
+            }
+            if (supersededIds.isNotEmpty()) {
+                outboxDao.deleteByIds(supersededIds)
+            }
+            snapshot
         }
-        if (supersededIds.isNotEmpty()) {
-            outboxDao.deleteByIds(supersededIds)
+
+        if (activeQueue.isEmpty()) {
+            return@withLock OutboxFlushOutcome(allSucceeded = true, lastErrorMessage = null)
         }
 
         var cachedMcpBooks: List<ReadwiseBook>? = null
@@ -135,7 +152,8 @@ internal class SyncOutboxProcessor(
             it.mutationType == MutationTypes.MARK_SEEN || it.mutationType == MutationTypes.MARK_UNSEEN
         }
 
-        if (seenMutations.isNotEmpty()) {
+        // Phase 2a: Send seen/unseen batch OUTSIDE outboxMutex, then apply outcomes by exact row ID
+        if (seenMutations.isNotEmpty() && isSessionValid(callerEpoch)) {
             try {
                 val bulkUpdates = seenMutations.map { m ->
                     ReaderBulkUpdateItem(
@@ -143,22 +161,86 @@ internal class SyncOutboxProcessor(
                         seen = m.mutationType == MutationTypes.MARK_SEEN,
                     )
                 }
-                readerApi.bulkUpdateDocuments(bulkUpdates)
-                outboxDao.deleteByIds(seenMutations.map { it.id })
+                val outcome = readerApi.bulkUpdateDocuments(bulkUpdates)
+                val idsToDelete = ArrayList<Long>()
+                val idsToIncrement = ArrayList<Long>()
+
+                if (outcome.permanentFailedIds.isNotEmpty()) {
+                    hadDroppedFailure = true
+                    allSucceeded = false
+                    lastOutboxErrorMessage =
+                        "Outbox bulk_update dropped ${outcome.permanentFailedIds.size} permanently failed item(s)"
+                }
+                if (outcome.transientFailedIds.isNotEmpty()) {
+                    allSucceeded = false
+                    lastOutboxErrorMessage =
+                        "Outbox bulk_update failed transiently for ${outcome.transientFailedIds.size} item(s)"
+                }
+
+                for (m in seenMutations) {
+                    val cleanDocId = m.docId.trim()
+                    when {
+                        cleanDocId.isEmpty() || cleanDocId in outcome.succeededIds || cleanDocId in outcome.permanentFailedIds -> {
+                            idsToDelete.add(m.id)
+                        }
+                        else -> {
+                            allSucceeded = false
+                            if (lastOutboxErrorMessage == null) {
+                                lastOutboxErrorMessage = "Outbox bulk seen sync failed"
+                            }
+                            if (m.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS) {
+                                idsToDelete.add(m.id)
+                                hadDroppedFailure = true
+                            } else {
+                                idsToIncrement.add(m.id)
+                            }
+                        }
+                    }
+                }
+
+                outboxMutex.withLock {
+                    if (isSessionValid(callerEpoch)) {
+                        if (idsToDelete.isNotEmpty()) {
+                            outboxDao.deleteByIds(idsToDelete)
+                        }
+                        if (idsToIncrement.isNotEmpty()) {
+                            outboxDao.incrementAttemptCountByIds(idsToIncrement)
+                        }
+                    }
+                }
             } catch (err: Exception) {
-                val failure = handleOutboxFailure(
-                    mutations = seenMutations,
-                    err = err,
-                    logLabel = "Outbox bulk_update",
-                    defaultMessage = "Outbox bulk seen sync failed",
-                )
-                lastOutboxErrorMessage = failure.errorMessage
-                if (failure.hadDroppedFailure) hadDroppedFailure = true
-                allSucceeded = false
+                if (err is CancellationException) throw err
+                val failure = outboxMutex.withLock {
+                    if (!isSessionValid(callerEpoch)) {
+                        null
+                    } else {
+                        handleOutboxFailureLocked(
+                            mutations = seenMutations,
+                            err = err,
+                            logLabel = "Outbox bulk_update",
+                            defaultMessage = "Outbox bulk seen sync failed",
+                        )
+                    }
+                }
+                if (failure != null) {
+                    lastOutboxErrorMessage = failure.errorMessage
+                    if (failure.hadDroppedFailure) hadDroppedFailure = true
+                    allSucceeded = false
+                }
             }
         }
 
-        for (item in otherMutations) {
+        // Phase 2b: Send non-seen mutations OUTSIDE outboxMutex, re-checking row liveness by exact ID
+        for (snapshotItem in otherMutations) {
+            if (!isSessionValid(callerEpoch)) break
+            val item = outboxMutex.withLock {
+                if (!isSessionValid(callerEpoch)) {
+                    null
+                } else {
+                    outboxDao.getAllOrdered().firstOrNull { it.id == snapshotItem.id }
+                }
+            } ?: continue
+
             try {
                 when (item.mutationType) {
                     MutationTypes.UPDATE_PROGRESS -> {
@@ -199,12 +281,13 @@ internal class SyncOutboxProcessor(
                                 item.payloadJson,
                             )
                         }.getOrDefault(FinishBookMutationPayload())
-                        val localDoc = documentDao.getById(item.docId)
+                        val localDoc = outboxMutex.withLock { documentDao.getById(item.docId) }
                         val resolvedBookId = resolveOrCreateReadwiseBookId(
                             docId = item.docId,
                             explicitBookId = payload.readwiseBookId ?: localDoc?.readwiseBookId,
                             title = payload.title.ifBlank { localDoc?.title.orEmpty() },
                             author = payload.author.ifBlank { localDoc?.author.orEmpty() },
+                            callerEpoch = callerEpoch,
                             mcpBooksLoader = ::getOrLoadMcpBooks,
                         )
                         if (resolvedBookId.isNullOrBlank()) {
@@ -222,12 +305,13 @@ internal class SyncOutboxProcessor(
                             CompletedBookSession.serializer(),
                             item.payloadJson,
                         )
-                        val localDoc = documentDao.getById(session.docId)
+                        val localDoc = outboxMutex.withLock { documentDao.getById(session.docId) }
                         val resolvedBookId = resolveOrCreateReadwiseBookId(
                             docId = session.docId,
                             explicitBookId = session.readwiseBookId ?: localDoc?.readwiseBookId,
                             title = localDoc?.title ?: "Untitled Book",
                             author = localDoc?.author,
+                            callerEpoch = callerEpoch,
                             mcpBooksLoader = ::getOrLoadMcpBooks,
                         ) ?: throw IllegalStateException("Could not resolve Readwise Book ID for ${session.docId}")
 
@@ -244,17 +328,30 @@ internal class SyncOutboxProcessor(
                         )
                     }
                 }
-                outboxDao.deleteByIds(listOf(item.id))
+                outboxMutex.withLock {
+                    if (isSessionValid(callerEpoch)) {
+                        outboxDao.deleteByIds(listOf(item.id))
+                    }
+                }
             } catch (err: Exception) {
-                val failure = handleOutboxFailure(
-                    mutations = listOf(item),
-                    err = err,
-                    logLabel = "Outbox ${item.mutationType}",
-                    defaultMessage = "Outbox sync failed",
-                )
-                lastOutboxErrorMessage = failure.errorMessage
-                if (failure.hadDroppedFailure) hadDroppedFailure = true
-                allSucceeded = false
+                if (err is CancellationException) throw err
+                val failure = outboxMutex.withLock {
+                    if (!isSessionValid(callerEpoch)) {
+                        null
+                    } else {
+                        handleOutboxFailureLocked(
+                            mutations = listOf(item),
+                            err = err,
+                            logLabel = "Outbox ${item.mutationType}",
+                            defaultMessage = "Outbox sync failed",
+                        )
+                    }
+                }
+                if (failure != null) {
+                    lastOutboxErrorMessage = failure.errorMessage
+                    if (failure.hadDroppedFailure) hadDroppedFailure = true
+                    allSucceeded = false
+                }
             }
         }
         OutboxFlushOutcome(
@@ -264,7 +361,7 @@ internal class SyncOutboxProcessor(
         )
     }
 
-    private suspend fun handleOutboxFailure(
+    private suspend fun handleOutboxFailureLocked(
         mutations: List<OutboxMutationEntity>,
         err: Exception,
         logLabel: String,
@@ -306,6 +403,7 @@ internal class SyncOutboxProcessor(
         explicitBookId: String?,
         title: String,
         author: String?,
+        callerEpoch: Long,
         mcpBooksLoader: suspend () -> List<ReadwiseBook>,
     ): String? {
         if (!explicitBookId.isNullOrBlank()) return explicitBookId
@@ -323,11 +421,15 @@ internal class SyncOutboxProcessor(
         ).id
 
         if (!resolvedId.isNullOrBlank()) {
-            documentDao.getById(docId)?.let { existing ->
-                documentDao.upsert(existing.copy(readwiseBookId = resolvedId))
-            }
-            if (sessionTracker.activeDocId == docId) {
-                sessionTracker.updateBookMetadata(resolvedId, null)
+            outboxMutex.withLock {
+                if (isSessionValid(callerEpoch)) {
+                    documentDao.getById(docId)?.let { existing ->
+                        documentDao.upsert(existing.copy(readwiseBookId = resolvedId))
+                    }
+                    if (sessionTracker.activeDocId == docId) {
+                        sessionTracker.updateBookMetadata(resolvedId, null)
+                    }
+                }
             }
         }
         return resolvedId

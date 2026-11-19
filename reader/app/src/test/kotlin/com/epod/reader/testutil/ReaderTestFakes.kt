@@ -3,6 +3,7 @@ package com.epod.reader.testutil
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.reader.api.BookSessionPayload
 import com.epod.reader.api.BooksMcpApi
+import com.epod.reader.api.BulkUpdateOutcome
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReaderBulkUpdateItem
@@ -96,6 +97,7 @@ class InMemoryAppPreferences(
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     override var lastReaderSyncIso: String? = null,
     override var lastFullSyncEpochMs: Long = 0L,
+    override var hasCompletedFeedBackfill: Boolean = true,
     override var persistedBookSessionJson: String? = null,
 ) : AppPreferences {
 
@@ -223,6 +225,7 @@ class InMemoryAppPreferences(
     override fun resetSyncState() {
         lastReaderSyncIso = null
         lastFullSyncEpochMs = 0L
+        hasCompletedFeedBackfill = false
         persistedBookSessionJson = null
         _lastSyncEpochMsFlow.value = null
     }
@@ -560,6 +563,8 @@ class FakeReaderApi(
     val streamProviders: MutableMap<String, () -> java.io.InputStream> = mutableMapOf(),
     val failFetchIds: MutableSet<String> = mutableSetOf(),
     var failBulkUpdateException: Exception? = null,
+    var bulkUpdateHandler: (suspend (List<ReaderBulkUpdateItem>) -> BulkUpdateOutcome)? = null,
+    var onFetchDocumentHook: (suspend (docId: String) -> Unit)? = null,
     var onListHook: (suspend (location: String?, category: String?, updatedAfter: String?) -> Unit)? = null,
 ) : ReaderApi {
     data class ListCall(
@@ -625,6 +630,7 @@ class FakeReaderApi(
         withHtmlContent: Boolean,
         withRawSourceUrl: Boolean,
     ): ReaderApiDocument? {
+        onFetchDocumentHook?.invoke(docId)
         if (docId in failFetchIds) {
             throw ReadwiseApiException(503, "Offline")
         }
@@ -644,15 +650,29 @@ class FakeReaderApi(
         seen?.let { updatedSeen[docId] = it }
     }
 
-    override suspend fun bulkUpdateDocuments(updates: List<ReaderBulkUpdateItem>) {
+    override suspend fun bulkUpdateDocuments(updates: List<ReaderBulkUpdateItem>): BulkUpdateOutcome {
         failBulkUpdateException?.let { throw it }
-        if (updates.isEmpty()) return
+        if (updates.isEmpty()) return BulkUpdateOutcome()
         bulkUpdateCalls.add(updates.toList())
+        bulkUpdateHandler?.let { handler ->
+            val outcome = handler(updates)
+            for (item in updates) {
+                if (item.id in outcome.succeededIds) {
+                    item.seen?.let { updatedSeen[item.id] = it }
+                    item.location?.let { updatedLocations[item.id] = it }
+                    item.readingProgress?.let { updatedProgress[item.id] = it }
+                }
+            }
+            return outcome
+        }
+        val succeeded = LinkedHashSet<String>(updates.size)
         for (item in updates) {
+            succeeded.add(item.id)
             item.seen?.let { updatedSeen[item.id] = it }
             item.location?.let { updatedLocations[item.id] = it }
             item.readingProgress?.let { updatedProgress[item.id] = it }
         }
+        return BulkUpdateOutcome(succeededIds = succeeded)
     }
 
     override suspend fun fetchRawBytes(url: String, maxBytes: Int, includeAuth: Boolean): ByteArray {

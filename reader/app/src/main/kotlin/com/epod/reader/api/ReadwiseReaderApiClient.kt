@@ -5,15 +5,24 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 
 interface ReaderApi {
     suspend fun verifyToken(token: String? = null): Boolean
@@ -52,7 +61,7 @@ interface ReaderApi {
 
     suspend fun bulkUpdateDocuments(
         updates: List<ReaderBulkUpdateItem>,
-    )
+    ): BulkUpdateOutcome
 
     suspend fun fetchRawBytes(
         url: String,
@@ -92,7 +101,9 @@ class ReadwiseReaderApiClient(
     baseUrl: String = DEFAULT_BASE_URL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxRateLimitRetries: Int = 3,
-    private val maxBackoffMs: Long = 30_000L,
+    private val maxBackoffMs: Long = DEFAULT_MAX_BACKOFF_MS,
+    private val maxRetryAfterMs: Long = DEFAULT_MAX_RETRY_AFTER_MS,
+    private val maxJsonResponseBytes: Int = MAX_JSON_RESPONSE_BYTES,
     private val sleepFn: suspend (Long) -> Unit = { ms -> delay(ms) },
 ) : ReaderApi {
 
@@ -225,8 +236,8 @@ class ReadwiseReaderApiClient(
             .build()
 
         executeJsonPatch(url, jsonBody, token) { response ->
-            val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                val body = readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
                 throw ReadwiseApiException(
                     statusCode = response.code,
                     message = "Reader update failed (HTTP ${response.code}): ${body.take(200)}",
@@ -237,7 +248,7 @@ class ReadwiseReaderApiClient(
 
     override suspend fun bulkUpdateDocuments(
         updates: List<ReaderBulkUpdateItem>,
-    ) = withContext(ioDispatcher) {
+    ): BulkUpdateOutcome = withContext(ioDispatcher) {
         val sanitized = updates.mapNotNull { item ->
             val cleanId = item.id.trim()
             if (cleanId.isEmpty()) return@mapNotNull null
@@ -252,36 +263,134 @@ class ReadwiseReaderApiClient(
                 readingProgress = clampedProgress,
             )
         }
-        if (sanitized.isEmpty()) return@withContext
+        if (sanitized.isEmpty()) return@withContext BulkUpdateOutcome()
 
         val token = authStore.requireToken()
         val url = "$normalizedBaseUrl/api/v3/bulk_update/".toHttpUrl()
+        val succeededIds = LinkedHashSet<String>()
+        val permanentFailedIds = LinkedHashSet<String>()
+        val transientFailedIds = LinkedHashSet<String>()
 
         for (chunk in sanitized.chunked(BULK_UPDATE_CHUNK_SIZE)) {
-            val payload = ReaderBulkUpdateRequest(updates = chunk)
-            val jsonBody = ReadwiseJson.encodeToString(payload)
-            val fallbackToSingleUpdates = executeJsonPatch(url, jsonBody, token) { response ->
-                when {
-                    response.isSuccessful -> false
-                    response.code == 404 || response.code == 405 -> true
-                    else -> {
-                        val body = response.body?.string().orEmpty()
-                        throw ReadwiseApiException(
-                            statusCode = response.code,
-                            message = "Reader bulk_update failed (HTTP ${response.code}): ${body.take(200)}",
-                        )
+            val chunkIds = chunk.mapTo(LinkedHashSet()) { it.id }
+            try {
+                val payload = ReaderBulkUpdateRequest(updates = chunk)
+                val jsonBody = ReadwiseJson.encodeToString(payload)
+                val fallbackToSingleUpdates = executeJsonPatch(url, jsonBody, token) { response ->
+                    when {
+                        response.code == 207 -> {
+                            val body = readBoundedUtf8(response.body, maxJsonResponseBytes)
+                            parseMultiStatusOutcome(
+                                body = body,
+                                chunkIds = chunkIds,
+                                succeededIds = succeededIds,
+                                permanentFailedIds = permanentFailedIds,
+                                transientFailedIds = transientFailedIds,
+                            )
+                            false
+                        }
+                        response.isSuccessful -> {
+                            succeededIds.addAll(chunkIds)
+                            false
+                        }
+                        response.code == 404 || response.code == 405 -> true
+                        else -> {
+                            val body = readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
+                            throw ReadwiseApiException(
+                                statusCode = response.code,
+                                message = "Reader bulk_update failed (HTTP ${response.code}): ${body.take(200)}",
+                            )
+                        }
+                    }
+                }
+                if (fallbackToSingleUpdates) {
+                    for (item in chunk) {
+                        try {
+                            updateDocument(
+                                docId = item.id,
+                                readingProgress = item.readingProgress,
+                                location = item.location,
+                                seen = item.seen,
+                            )
+                            succeededIds.add(item.id)
+                        } catch (err: CancellationException) {
+                            throw err
+                        } catch (err: ReadwiseApiException) {
+                            if (err.statusCode in PERMANENT_HTTP_CODES) {
+                                permanentFailedIds.add(item.id)
+                            } else {
+                                transientFailedIds.add(item.id)
+                            }
+                        } catch (_: IOException) {
+                            transientFailedIds.add(item.id)
+                        }
+                    }
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: ReadwiseApiException) {
+                for (id in chunkIds) {
+                    if (id !in succeededIds && id !in permanentFailedIds) {
+                        transientFailedIds.add(id)
+                    }
+                }
+            } catch (_: IOException) {
+                for (id in chunkIds) {
+                    if (id !in succeededIds && id !in permanentFailedIds) {
+                        transientFailedIds.add(id)
                     }
                 }
             }
-            if (fallbackToSingleUpdates) {
-                for (item in chunk) {
-                    updateDocument(
-                        docId = item.id,
-                        readingProgress = item.readingProgress,
-                        location = item.location,
-                        seen = item.seen,
-                    )
+        }
+
+        BulkUpdateOutcome(
+            succeededIds = succeededIds,
+            permanentFailedIds = permanentFailedIds,
+            transientFailedIds = transientFailedIds,
+        )
+    }
+
+    private fun parseMultiStatusOutcome(
+        body: String,
+        chunkIds: Set<String>,
+        succeededIds: MutableSet<String>,
+        permanentFailedIds: MutableSet<String>,
+        transientFailedIds: MutableSet<String>,
+    ) {
+        val handledInChunk = HashSet<String>()
+        if (body.isNotBlank()) {
+            val rootObj = runCatching { ReadwiseJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+            val resultsArray = (rootObj?.get("results") as? JsonArray)
+                ?: (rootObj?.get("items") as? JsonArray)
+            if (resultsArray != null) {
+                for (el in resultsArray) {
+                    val obj = el as? JsonObject ?: continue
+                    val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim() ?: continue
+                    if (id !in chunkIds) continue
+                    val success = (obj["success"] as? JsonPrimitive)?.booleanOrNull
+                        ?: (obj["ok"] as? JsonPrimitive)?.booleanOrNull
+                    val status = (obj["status"] as? JsonPrimitive)?.intOrNull
+                        ?: (obj["status_code"] as? JsonPrimitive)?.intOrNull
+                        ?: (obj["code"] as? JsonPrimitive)?.intOrNull
+                    val hasErrorField = obj["error"] != null && obj["error"] !is kotlinx.serialization.json.JsonNull
+                    handledInChunk.add(id)
+                    when {
+                        success == true || (success == null && status != null && status in 200..299 && !hasErrorField) -> {
+                            succeededIds.add(id)
+                        }
+                        status != null && status in PERMANENT_HTTP_CODES -> {
+                            permanentFailedIds.add(id)
+                        }
+                        else -> {
+                            transientFailedIds.add(id)
+                        }
+                    }
                 }
+            }
+        }
+        for (id in chunkIds) {
+            if (id !in handledInChunk) {
+                transientFailedIds.add(id)
             }
         }
     }
@@ -310,15 +419,59 @@ class ReadwiseReaderApiClient(
 
         return executeWithRateLimitRetry(request).use { response ->
             if (returnNullOn404 && response.code == 404) return@use null
-            val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                val errBody = readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
                 throw ReadwiseApiException(
                     statusCode = response.code,
-                    message = "$opName failed (HTTP ${response.code}): ${body.take(200)}",
+                    message = "$opName failed (HTTP ${response.code}): ${errBody.take(200)}",
                 )
             }
+            val body = readBoundedUtf8(response.body, maxJsonResponseBytes)
             ReadwiseJson.decodeFromString(ReaderListResponse.serializer(), body)
         }
+    }
+
+    private fun readBoundedUtf8(body: ResponseBody?, maxBytes: Int): String {
+        if (body == null) return ""
+        val contentLength = body.contentLength()
+        if (contentLength > maxBytes) {
+            throw IOException("JSON response exceeds max size ($contentLength > $maxBytes)")
+        }
+        return body.byteStream().use { input ->
+            val out = ByteArrayOutputStream(
+                if (contentLength in 1..262_144) contentLength.toInt() else 4_096,
+            )
+            val buf = ByteArray(8_192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("JSON response stream exceeded max size ($maxBytes)")
+                }
+                out.write(buf, 0, read)
+            }
+            out.toString(StandardCharsets.UTF_8.name())
+        }
+    }
+
+    private fun readTruncatedUtf8(body: ResponseBody?, maxBytes: Int): String {
+        if (body == null || maxBytes <= 0) return ""
+        return runCatching {
+            body.byteStream().use { input ->
+                val out = ByteArrayOutputStream(minOf(maxBytes, 1_024))
+                val buf = ByteArray(minOf(maxBytes, 4_096))
+                var remaining = maxBytes
+                while (remaining > 0) {
+                    val read = input.read(buf, 0, minOf(buf.size, remaining))
+                    if (read < 0) break
+                    out.write(buf, 0, read)
+                    remaining -= read
+                }
+                out.toString(StandardCharsets.UTF_8.name())
+            }
+        }.getOrDefault("")
     }
 
     private suspend fun <T> executeJsonPatch(
@@ -524,9 +677,9 @@ class ReadwiseReaderApiClient(
             response.close()
             val retrySeconds = retryAfterHeader?.toLongOrNull()
             val delayMs = if (retrySeconds != null && retrySeconds >= 0L) {
-                (retrySeconds * 1_000L).coerceIn(100L, maxBackoffMs)
+                (retrySeconds * 1_000L).coerceIn(100L, maxRetryAfterMs)
             } else {
-                (1_000L shl attempt).coerceAtMost(maxBackoffMs)
+                (5_000L shl attempt).coerceIn(100L, maxBackoffMs)
             }
             attempt++
             sleepFn(delayMs)
@@ -536,5 +689,10 @@ class ReadwiseReaderApiClient(
     companion object {
         const val DEFAULT_BASE_URL = "https://readwise.io"
         const val BULK_UPDATE_CHUNK_SIZE = 50
+        const val MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
+        const val MAX_ERROR_BODY_BYTES = 8 * 1024
+        const val DEFAULT_MAX_BACKOFF_MS = 65_000L
+        const val DEFAULT_MAX_RETRY_AFTER_MS = 120_000L
+        private val PERMANENT_HTTP_CODES = setOf(400, 404, 410, 422)
     }
 }

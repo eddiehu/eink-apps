@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import com.epod.reader.api.PlainTextSanitizer
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseTimestamps
@@ -224,7 +225,7 @@ internal class CatalogReconciler(
             ?: addedMs
 
         val resolvedSummary = remote.normalizedSummary()
-            .ifEmpty { local?.summary.orEmpty() }
+            .ifEmpty { PlainTextSanitizer.sanitizeSummary(local?.summary) }
 
         val lastMovedMs = ReadwiseTimestamps.parseEpochMs(remote.lastMovedAt)
         val lastReadMs = maxOf(
@@ -240,21 +241,27 @@ internal class CatalogReconciler(
             !transitionedToArchive &&
             downloadManager.hasValidLocalContent(local)
 
+        val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(remote.title)
+            .ifEmpty { PlainTextSanitizer.sanitizeTitle(local?.title) }
+            .ifEmpty { "Untitled Article" }
+        val sanitizedAuthor = PlainTextSanitizer.sanitizeAuthor(remote.author)
+        val sanitizedCoverUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.imageUrl)
+
         return ReaderDocumentEntity(
             id = remote.id,
             kind = DocumentKinds.ARTICLE,
             location = location,
             readwiseBookId = null,
             shelf = null,
-            title = remote.title?.trim()?.takeIf { it.isNotEmpty() } ?: local?.title ?: "Untitled Article",
-            author = remote.author?.trim().orEmpty(),
-            sourceName = extractSourceName(remote),
+            title = sanitizedTitle,
+            author = sanitizedAuthor,
+            sourceName = extractSourceName(remote, sanitizedAuthor),
             summary = resolvedSummary,
             wordCount = remote.wordCount ?: local?.wordCount ?: 0,
             readingMinutes = remote.estimatedReadingMinutes().takeIf { it > 0 } ?: local?.readingMinutes ?: 1,
             pageCount = 0,
             charCount = if (keepLocalContent) (local?.charCount ?: 0) else 0,
-            coverUrl = remote.imageUrl?.takeIf { it.isNotBlank() },
+            coverUrl = sanitizedCoverUrl,
             localCoverPath = local?.localCoverPath,
             localContentPath = if (keepLocalContent) local?.localContentPath else null,
             isDownloaded = keepLocalContent,
@@ -334,13 +341,21 @@ internal class CatalogReconciler(
         val lastReadMs = maxOf(local?.lastReadAtMs ?: 0L, remoteActivityMs)
         val sortTs = maxOf(lastReadMs, addedMs)
 
-        val coverUrl = matchedBook?.coverUrl?.takeIf { it.isNotBlank() }
-            ?: remote.imageUrl?.takeIf { it.isNotBlank() }
-            ?: local?.coverUrl
+        val coverUrl = PlainTextSanitizer.sanitizeHttpUrl(matchedBook?.coverUrl)
+            ?: PlainTextSanitizer.sanitizeHttpUrl(remote.imageUrl)
+            ?: PlainTextSanitizer.sanitizeHttpUrl(local?.coverUrl)
         val isActiveBook = location != DocumentLocations.ARCHIVE && normalizedBookShelf != "finished"
         val validLocalContent = local != null &&
             isActiveBook &&
             downloadManager.hasValidLocalContent(local)
+
+        val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(remote.title)
+            .ifEmpty { PlainTextSanitizer.sanitizeTitle(matchedBook?.title) }
+            .ifEmpty { PlainTextSanitizer.sanitizeTitle(local?.title) }
+            .ifEmpty { "Untitled Book" }
+        val sanitizedAuthor = PlainTextSanitizer.sanitizeAuthor(remote.author)
+            .ifEmpty { PlainTextSanitizer.sanitizeAuthor(matchedBook?.author) }
+            .ifEmpty { PlainTextSanitizer.sanitizeAuthor(local?.author) }
 
         return ReaderDocumentEntity(
             id = remote.id,
@@ -348,13 +363,8 @@ internal class CatalogReconciler(
             location = location,
             readwiseBookId = matchedBook?.id ?: local?.readwiseBookId,
             shelf = normalizedBookShelf,
-            title = remote.title?.trim()?.takeIf { it.isNotEmpty() }
-                ?: matchedBook?.title?.trim()?.takeIf { it.isNotEmpty() }
-                ?: local?.title
-                ?: "Untitled Book",
-            author = remote.author?.trim()?.takeIf { it.isNotEmpty() }
-                ?: matchedBook?.author?.trim()?.takeIf { it.isNotEmpty() }
-                ?: local?.author.orEmpty(),
+            title = sanitizedTitle,
+            author = sanitizedAuthor,
             sourceName = "Book",
             wordCount = remote.wordCount ?: local?.wordCount ?: 0,
             readingMinutes = remote.estimatedReadingMinutes(),
@@ -405,16 +415,16 @@ internal class CatalogReconciler(
         return null
     }
 
-    private fun extractSourceName(doc: ReaderApiDocument): String {
-        doc.siteName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    private fun extractSourceName(doc: ReaderApiDocument, sanitizedAuthor: String): String {
+        PlainTextSanitizer.sanitizeSourceName(doc.siteName).takeIf { it.isNotEmpty() }?.let { return it }
         val candidateUrl = doc.sourceUrl?.takeIf { it.isNotBlank() } ?: doc.url
         val host = runCatching { URI(candidateUrl).host }.getOrNull()
             ?.removePrefix("www.")
-            ?.trim()
+            ?.let(PlainTextSanitizer::sanitizeSourceName)
         if (!host.isNullOrEmpty() && !host.contains("readwise.io")) {
             return host
         }
-        doc.author?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        PlainTextSanitizer.sanitizeSourceName(sanitizedAuthor).takeIf { it.isNotEmpty() }?.let { return it }
         return "Article"
     }
 

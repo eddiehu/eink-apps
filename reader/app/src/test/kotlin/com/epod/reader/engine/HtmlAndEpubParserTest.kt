@@ -952,6 +952,63 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun htmlBlockParserAndDownloadManager_stripDataImageUrisAndCapHtmlUtf8Bytes() {
+        val base64Blob = "A".repeat(8_192)
+        val html = """
+            <html><body>
+              <p>Before inline data URI.</p>
+              <img src="data:image/png;base64,$base64Blob" alt="Embedded PNG"/>
+              <img src="  DATA:image/svg+xml;utf8,<svg></svg>"/>
+              <video poster="data:image/jpeg;base64,$base64Blob"></video>
+              <p>After inline data URI.</p>
+            </body></html>
+        """.trimIndent()
+
+        var resolverCalls = 0
+        val parsed = HtmlBlockParser.parseDocument(
+            docId = "doc_data_uri",
+            title = "Data URI Test",
+            author = null,
+            html = html,
+            imageResolver = {
+                resolverCalls++
+                null
+            },
+        )
+        val imageBlocks = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertTrue("All standalone data: image URIs must be skipped", imageBlocks.isEmpty())
+        assertEquals("imageResolver must never be called with data: URIs", 0, resolverCalls)
+        assertEquals(2, parsed.blocks.filterIsInstance<DocBlock.Paragraph>().size)
+
+        val tempDir = Files.createTempDirectory("cdm_bounds_test").toFile()
+        try {
+            val api = com.epod.reader.testutil.FakeReaderApi()
+            val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val dm = com.epod.reader.data.ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = dao,
+                artworkRepository = artwork,
+            )
+
+            assertNull(dm.resolveCachedArticleImage("doc_1", "data:image/png;base64,AAAA"))
+            assertNull(dm.resolveCachedArticleImage("doc_1", "relative/path.png"))
+            assertNull(dm.resolveCachedArticleImage("doc_1", "https://cdn.example.com/" + "x".repeat(2050)))
+
+            // Surrogate-pair-safe UTF-8 byte cap on HTML content
+            val emojiHtml = "<p>" + "\uD83D\uDE80".repeat(20) + "</p>" // each emoji is 4 UTF-8 bytes
+            val capped = dm.capHtmlUtf8Bytes(emojiHtml, maxBytes = 13) // "<p>" (3) + 2 emojis (8) = 11 bytes; 3rd emoji (15) won't fit
+            assertTrue(capped.toByteArray(StandardCharsets.UTF_8).size <= 13)
+            assertEquals("<p>\uD83D\uDE80\uD83D\uDE80", capped)
+            assertFalse(Character.isHighSurrogate(capped.last()))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)
