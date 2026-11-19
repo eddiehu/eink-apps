@@ -42,6 +42,17 @@ object EInkFormatters {
         else -> "${formatProgressPercent(doc.readingProgress)}%"
     }
 
+    fun formatCompactStorageSummary(stats: StorageStats): String {
+        val totalMb = stats.totalBytes / (1024f * 1024f)
+        return String.format(
+            Locale.US,
+            "%.1f MB (%d articles · %d books)",
+            totalMb,
+            stats.cachedArticleCount,
+            stats.cachedBookCount,
+        )
+    }
+
     fun formatStorageSummary(stats: StorageStats): String {
         val totalMb = stats.totalBytes / (1024f * 1024f)
         val articlesMb = stats.articleBytes / (1024f * 1024f)

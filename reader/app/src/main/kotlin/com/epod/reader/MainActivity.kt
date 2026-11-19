@@ -238,6 +238,7 @@ private fun ReaderAppShell(
                             booksPage = state.booksPage,
                             activeDownloads = state.activeDownloads,
                             isSyncing = state.isSyncing,
+                            syncProgress = state.syncProgress,
                             syncError = state.syncError,
                             onSelectTab = viewModel::selectHomeTab,
                             onSelectArticleFilter = viewModel::selectArticleFilter,

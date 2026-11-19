@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.SyncProgress
 import com.epod.reader.ui.ArticleFilter
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
@@ -66,6 +68,9 @@ import com.epod.reader.ui.theme.DayEInkColors
 import com.epod.reader.ui.theme.EInkTheme
 import com.epod.reader.ui.theme.EInkTypography
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+private const val SYNC_PROGRESS_POLL_INTERVAL_MS = 5_000L
 
 @Composable
 fun HomeScreen(
@@ -79,6 +84,7 @@ fun HomeScreen(
     booksPage: Int,
     activeDownloads: Set<String>,
     isSyncing: Boolean,
+    syncProgress: SyncProgress = SyncProgress(),
     syncError: String?,
     onSelectTab: (HomeTab) -> Unit,
     onSelectArticleFilter: (ArticleFilter) -> Unit,
@@ -96,6 +102,18 @@ fun HomeScreen(
     val colors = EInkTheme.colors
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
     var showRefreshingToast by remember { mutableStateOf(false) }
+
+    // 5-second E-Ink cadence for sync/download progress updates (instant on start & finish, 0 Hz when idle)
+    val latestSyncProgress by rememberUpdatedState(syncProgress)
+    var displayedSyncProgress by remember { mutableStateOf(syncProgress) }
+    LaunchedEffect(syncProgress.active) {
+        displayedSyncProgress = latestSyncProgress
+        if (!syncProgress.active) return@LaunchedEffect
+        while (isActive && latestSyncProgress.active) {
+            delay(SYNC_PROGRESS_POLL_INTERVAL_MS)
+            displayedSyncProgress = latestSyncProgress
+        }
+    }
 
     LaunchedEffect(refreshToastTrigger) {
         if (refreshToastTrigger == 0) return@LaunchedEffect
@@ -189,6 +207,19 @@ fun HomeScreen(
             },
         )
 
+        val currentListIsEmpty = when (selectedTab) {
+            HomeTab.ARTICLES -> activeArticles.isEmpty()
+            HomeTab.BOOKS -> activeBooks.isEmpty()
+        }
+        val showTopSyncBanner = !currentListIsEmpty &&
+            displayedSyncProgress.active &&
+            (displayedSyncProgress.isInitialSync || displayedSyncProgress.total > 0)
+
+        if (showTopSyncBanner) {
+            HomeSyncProgressBanner(progress = displayedSyncProgress)
+            EInkDivider(thickness = 1.dp)
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -214,14 +245,20 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         if (activeArticles.isEmpty()) {
-                            HomeEmptyState(
-                                message = when {
-                                    isSyncing -> "Syncing Readwise articles…"
-                                    !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
-                                    articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
-                                    else -> "Archive is empty.\nPull down to refresh."
-                                },
-                            )
+                            if (isSyncing || displayedSyncProgress.active) {
+                                HomeSyncEmptyState(
+                                    progress = displayedSyncProgress,
+                                    fallbackMessage = "Syncing Readwise articles…",
+                                )
+                            } else {
+                                HomeEmptyState(
+                                    message = when {
+                                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                                        articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
+                                        else -> "Archive is empty.\nPull down to refresh."
+                                    },
+                                )
+                            }
                         } else {
                             val startIdx = activePage * ReaderViewModel.ARTICLES_PER_PAGE
                             val pageItems = activeArticles.subList(
@@ -245,13 +282,19 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         if (activeBooks.isEmpty()) {
-                            HomeEmptyState(
-                                message = when {
-                                    isSyncing -> "Syncing Readwise books…"
-                                    !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
-                                    else -> "No active EPUB books.\nPull down to refresh."
-                                },
-                            )
+                            if (isSyncing || displayedSyncProgress.active) {
+                                HomeSyncEmptyState(
+                                    progress = displayedSyncProgress,
+                                    fallbackMessage = "Syncing Readwise books…",
+                                )
+                            } else {
+                                HomeEmptyState(
+                                    message = when {
+                                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                                        else -> "No active EPUB books.\nPull down to refresh."
+                                    },
+                                )
+                            }
                         } else {
                             val startIdx = activePage * ReaderViewModel.BOOKS_PER_PAGE
                             val pageItems = activeBooks.subList(
@@ -298,6 +341,134 @@ fun HomeScreen(
             onSelectTab = onSelectTab,
         )
     }
+}
+
+@Composable
+private fun HomeSyncProgressBanner(progress: SyncProgress) {
+    val colors = EInkTheme.colors
+    val label = progress.message.ifBlank { "Syncing with Readwise…" }
+    val countText = formatSyncCountLabel(progress)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.background)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            BasicText(
+                text = label,
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 8.dp),
+            )
+            if (countText.isNotEmpty()) {
+                BasicText(
+                    text = countText,
+                    style = EInkTypography.caption.copy(
+                        color = colors.ink,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+        EInkSyncProgressBar(
+            fraction = progress.fraction,
+            barHeight = 5.dp,
+        )
+    }
+}
+
+@Composable
+private fun HomeSyncEmptyState(
+    progress: SyncProgress,
+    fallbackMessage: String,
+) {
+    val colors = EInkTheme.colors
+    val title = progress.message.ifBlank { fallbackMessage }
+    val countText = formatSyncCountLabel(progress)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        BasicText(
+            text = title,
+            style = EInkTypography.rowTitle.copy(
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            ),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        EInkSyncProgressBar(
+            fraction = progress.fraction,
+            barHeight = 8.dp,
+        )
+        if (countText.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            BasicText(
+                text = countText,
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontFeatureSettings = "tnum",
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EInkSyncProgressBar(
+    fraction: Float?,
+    barHeight: Dp,
+) {
+    val colors = EInkTheme.colors
+    val fillFraction = fraction?.coerceIn(0f, 1f) ?: 0.22f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(barHeight)
+            .border(width = 1.5.dp, color = colors.ink),
+    ) {
+        if (fillFraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(fillFraction)
+                    .background(colors.ink),
+            )
+        }
+    }
+}
+
+private fun formatSyncCountLabel(progress: SyncProgress): String {
+    if (progress.total > 0) {
+        val pct = EInkFormatters.formatProgressPercent(
+            progress.completed.toFloat() / progress.total.toFloat(),
+        )
+        return "${progress.completed} / ${progress.total} · $pct%"
+    }
+    if (progress.completed > 0) {
+        return "${progress.completed} synced"
+    }
+    return ""
 }
 
 @Composable

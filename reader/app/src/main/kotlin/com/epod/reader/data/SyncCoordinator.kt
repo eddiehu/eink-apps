@@ -36,6 +36,21 @@ private data class FinishBookMutationPayload(
     val pageCount: Int = 0,
 )
 
+data class SyncProgress(
+    val active: Boolean = false,
+    val isInitialSync: Boolean = false,
+    val message: String = "",
+    val completed: Int = 0,
+    val total: Int = 0,
+) {
+    val fraction: Float?
+        get() = if (total > 0) {
+            (completed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+}
+
 class SyncCoordinator(
     private val authStore: TokenStorage,
     private val readerApi: ReaderApi,
@@ -56,6 +71,9 @@ class SyncCoordinator(
     private val _isSyncingFlow = MutableStateFlow(false)
     val isSyncingFlow: StateFlow<Boolean> = _isSyncingFlow.asStateFlow()
 
+    private val _syncProgressFlow = MutableStateFlow(SyncProgress())
+    val syncProgressFlow: StateFlow<SyncProgress> = _syncProgressFlow.asStateFlow()
+
     private val _lastSyncErrorFlow = MutableStateFlow<String?>(null)
     val lastSyncErrorFlow: StateFlow<String?> = _lastSyncErrorFlow.asStateFlow()
 
@@ -70,6 +88,14 @@ class SyncCoordinator(
             }
             _isSyncingFlow.value = true
             try {
+                val preFetchLocalDocs = documentDao.getAll()
+                val isInitialBootstrap = preFetchLocalDocs.isEmpty()
+                _syncProgressFlow.value = SyncProgress(
+                    active = true,
+                    isInitialSync = isInitialBootstrap,
+                    message = "Syncing with Readwise…",
+                )
+
                 // 1. Flush pending local mutations in FIFO order first
                 flushOutboxInternal()
                 if (!authStore.isLoggedIn) {
@@ -80,11 +106,10 @@ class SyncCoordinator(
                 val lastSyncIso = preferences.lastReaderSyncIso
                 val lastSyncMs = ReadwiseTimestamps.parseEpochMs(lastSyncIso)
                 val lastFullSyncMs = preferences.lastFullSyncEpochMs
-                val preFetchLocalDocs = documentDao.getAll()
                 val isFullSync = forceFullSync ||
                     lastSyncIso == null ||
                     lastSyncMs <= 0L ||
-                    preFetchLocalDocs.isEmpty() ||
+                    isInitialBootstrap ||
                     lastFullSyncMs <= 0L ||
                     (syncStartedMs - lastFullSyncMs >= FULL_SYNC_INTERVAL_MS)
 
@@ -108,18 +133,43 @@ class SyncCoordinator(
                             localLaterDocs.any { !downloadManager.hasValidLocalContent(it) }
                         )
 
-                    // 2a. Full catalog sweep across Later, Archive, and EPUB categories
+                    // 2a. Full catalog sweep across Later, EPUBs/Books, and Archive
+                    _syncProgressFlow.value = SyncProgress(
+                        active = true,
+                        isInitialSync = isInitialBootstrap,
+                        message = "Syncing Later articles…",
+                    )
                     val laterDocs = readerApi.listAllDocuments(
                         location = DocumentLocations.LATER,
                         withHtmlContent = needLaterHtmlInList,
+                        onProgress = { loaded, total ->
+                            _syncProgressFlow.value = SyncProgress(
+                                active = true,
+                                isInitialSync = isInitialBootstrap,
+                                message = "Syncing Later articles…",
+                                completed = loaded,
+                                total = total,
+                            )
+                        },
                     )
-                    val archiveDocs = readerApi.listAllDocuments(
-                        location = DocumentLocations.ARCHIVE,
-                        withHtmlContent = false,
+
+                    _syncProgressFlow.value = SyncProgress(
+                        active = true,
+                        isInitialSync = isInitialBootstrap,
+                        message = "Syncing Readwise books…",
                     )
                     val epubDocs = readerApi.listAllDocuments(
                         category = "epub",
                         withRawSourceUrl = true,
+                        onProgress = { loaded, total ->
+                            _syncProgressFlow.value = SyncProgress(
+                                active = true,
+                                isInitialSync = isInitialBootstrap,
+                                message = "Syncing Readwise books…",
+                                completed = loaded,
+                                total = total,
+                            )
+                        },
                     )
 
                     // 3a. Full Readwise Books catalog via HTTP MCP (gracefully degrade if MCP fails)
@@ -127,11 +177,6 @@ class SyncCoordinator(
                         booksMcpApi.listBooks()
                     }.getOrNull()
 
-                    for (doc in archiveDocs) {
-                        if (isArticleCandidate(doc)) {
-                            mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
-                        }
-                    }
                     for (doc in laterDocs) {
                         if (isArticleCandidate(doc)) {
                             mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.LATER)
@@ -151,6 +196,56 @@ class SyncCoordinator(
                             mergedRemoteEpubs[doc.id] = doc
                         }
                     }
+
+                    // On first login, populate Later articles & Books immediately before paging Archive history
+                    if (isInitialBootstrap && authStore.isLoggedIn) {
+                        outboxMutex.withLock {
+                            if (authStore.isLoggedIn) {
+                                val earlyUpserts = ArrayList<ReaderDocumentEntity>(
+                                    mergedRemoteArticles.size + mergedRemoteEpubs.size,
+                                )
+                                for (remoteDoc in mergedRemoteArticles.values) {
+                                    earlyUpserts.add(reconcileArticleEntity(remoteDoc, null, emptyList()))
+                                }
+                                val earlyUsedBooks = HashSet<String>()
+                                for (remoteEpub in mergedRemoteEpubs.values) {
+                                    val matchedBook = mcpBooks?.let {
+                                        matchReadwiseBook(remoteEpub, null, it, earlyUsedBooks)
+                                    }
+                                    if (matchedBook != null) earlyUsedBooks.add(matchedBook.id)
+                                    earlyUpserts.add(reconcileBookEntity(remoteEpub, matchedBook, null, emptyList()))
+                                }
+                                if (earlyUpserts.isNotEmpty()) {
+                                    documentDao.upsertAll(earlyUpserts)
+                                }
+                            }
+                        }
+                    }
+
+                    _syncProgressFlow.value = SyncProgress(
+                        active = true,
+                        isInitialSync = isInitialBootstrap,
+                        message = "Syncing Archive…",
+                    )
+                    val archiveDocs = readerApi.listAllDocuments(
+                        location = DocumentLocations.ARCHIVE,
+                        withHtmlContent = false,
+                        onProgress = { loaded, total ->
+                            _syncProgressFlow.value = SyncProgress(
+                                active = true,
+                                isInitialSync = isInitialBootstrap,
+                                message = "Syncing Archive…",
+                                completed = loaded,
+                                total = total,
+                            )
+                        },
+                    )
+
+                    for (doc in archiveDocs) {
+                        if (isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
+                            mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
+                        }
+                    }
                 } else {
                     // 2b. Incremental delta sync with 2-minute clock-skew overlap
                     val updatedAfter = ReadwiseTimestamps.formatEpochMs(
@@ -160,6 +255,15 @@ class SyncCoordinator(
                         updatedAfter = updatedAfter,
                         withHtmlContent = canAutoDownload,
                         withRawSourceUrl = true,
+                        onProgress = { loaded, total ->
+                            _syncProgressFlow.value = SyncProgress(
+                                active = true,
+                                isInitialSync = false,
+                                message = "Syncing Readwise updates…",
+                                completed = loaded,
+                                total = total,
+                            )
+                        },
                     )
                     mcpBooks = runCatching {
                         booksMcpApi.listBooks(updatedAfter = updatedAfter)
@@ -337,6 +441,7 @@ class SyncCoordinator(
                         entities = autoDownloadCandidates,
                         preloadedHtmlById = preloadedHtmlById,
                         preloadedRawUrlById = preloadedRawUrlById,
+                        isInitialSync = isInitialBootstrap,
                     )
                 }
 
@@ -350,6 +455,7 @@ class SyncCoordinator(
                 _lastSyncErrorFlow.value = err.message ?: "Sync failed"
                 false
             } finally {
+                _syncProgressFlow.value = SyncProgress()
                 _isSyncingFlow.value = false
             }
         }
@@ -748,6 +854,7 @@ class SyncCoordinator(
                 documentDao.clearAll()
             }
             downloadManager.clearAllLocalFiles()
+            _syncProgressFlow.value = SyncProgress()
             _lastSyncErrorFlow.value = null
         }
     }
@@ -756,52 +863,102 @@ class SyncCoordinator(
         entities: List<ReaderDocumentEntity>,
         preloadedHtmlById: Map<String, String>,
         preloadedRawUrlById: Map<String, String>,
+        isInitialSync: Boolean,
     ) {
+        val pendingArticles = ArrayList<ReaderDocumentEntity>()
+        val pendingBooks = ArrayList<ReaderDocumentEntity>()
+
         for (entity in entities) {
-            if (!authStore.isLoggedIn || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
-                break
-            }
             when (entity.kind) {
                 DocumentKinds.ARTICLE -> {
                     if (entity.location == DocumentLocations.LATER && !downloadManager.hasValidLocalContent(entity)) {
-                        runCatching {
-                            downloadManager.downloadArticle(
-                                doc = entity,
-                                preloadedHtml = preloadedHtmlById[entity.id],
-                            )
-                        }
+                        pendingArticles.add(entity)
                     }
                 }
 
                 DocumentKinds.BOOK -> {
                     val isActiveBook = entity.location != DocumentLocations.ARCHIVE && entity.shelf != "finished"
                     if (!isActiveBook) continue
-
-                    // Pre-fetch monochrome cover art for active Books shelf (both started & unstarted)
-                    if (entity.localCoverPath == null && !entity.coverUrl.isNullOrBlank()) {
-                        runCatching {
-                            val coverFile = artworkRepository.getOrFetchCoverFile(
-                                cacheKey = entity.id,
-                                remoteUrl = entity.coverUrl,
-                            )
-                            if (coverFile != null) {
-                                documentDao.updateLocalCoverPath(entity.id, coverFile.absolutePath)
-                            }
-                        }
-                    }
-
-                    // Auto-download EPUB binary ONLY for started books (progress > 0 or shelf == currently_reading)
+                    val needsCover = entity.localCoverPath == null && !entity.coverUrl.isNullOrBlank()
                     val isStartedBook = entity.readingProgress > 0f || entity.shelf == "currently_reading"
-                    if (isStartedBook && !downloadManager.hasValidLocalContent(entity)) {
-                        runCatching {
-                            downloadManager.downloadBookEpub(
-                                doc = entity,
-                                preloadedRawSourceUrl = preloadedRawUrlById[entity.id],
-                            )
-                        }
+                    val needsEpub = isStartedBook && !downloadManager.hasValidLocalContent(entity)
+                    if (needsCover || needsEpub) {
+                        pendingBooks.add(entity)
                     }
                 }
             }
+        }
+
+        val totalWork = pendingArticles.size + pendingBooks.size
+        if (totalWork == 0) return
+
+        var completedWork = 0
+        val downloadLabel = when {
+            pendingArticles.isNotEmpty() && pendingBooks.isNotEmpty() -> "Downloading articles & books…"
+            pendingArticles.isNotEmpty() -> "Downloading Later articles…"
+            else -> "Downloading Readwise books…"
+        }
+
+        _syncProgressFlow.value = SyncProgress(
+            active = true,
+            isInitialSync = isInitialSync,
+            message = downloadLabel,
+            completed = 0,
+            total = totalWork,
+        )
+
+        for (article in pendingArticles) {
+            if (!authStore.isLoggedIn || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                return
+            }
+            runCatching {
+                downloadManager.downloadArticle(
+                    doc = article,
+                    preloadedHtml = preloadedHtmlById[article.id],
+                )
+            }
+            completedWork++
+            _syncProgressFlow.value = SyncProgress(
+                active = true,
+                isInitialSync = isInitialSync,
+                message = downloadLabel,
+                completed = completedWork,
+                total = totalWork,
+            )
+        }
+
+        for (book in pendingBooks) {
+            if (!authStore.isLoggedIn || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                return
+            }
+            if (book.localCoverPath == null && !book.coverUrl.isNullOrBlank()) {
+                runCatching {
+                    val coverFile = artworkRepository.getOrFetchCoverFile(
+                        cacheKey = book.id,
+                        remoteUrl = book.coverUrl,
+                    )
+                    if (coverFile != null) {
+                        documentDao.updateLocalCoverPath(book.id, coverFile.absolutePath)
+                    }
+                }
+            }
+            val isStartedBook = book.readingProgress > 0f || book.shelf == "currently_reading"
+            if (isStartedBook && !downloadManager.hasValidLocalContent(book)) {
+                runCatching {
+                    downloadManager.downloadBookEpub(
+                        doc = book,
+                        preloadedRawSourceUrl = preloadedRawUrlById[book.id],
+                    )
+                }
+            }
+            completedWork++
+            _syncProgressFlow.value = SyncProgress(
+                active = true,
+                isInitialSync = isInitialSync,
+                message = downloadLabel,
+                completed = completedWork,
+                total = totalWork,
+            )
         }
     }
 

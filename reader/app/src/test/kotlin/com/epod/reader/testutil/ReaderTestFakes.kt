@@ -492,8 +492,12 @@ class FakeReaderApi(
         withHtmlContent: Boolean,
         withRawSourceUrl: Boolean,
         maxPages: Int,
-    ): List<ReaderApiDocument> =
-        listDocuments(location, category, updatedAfter, withHtmlContent, withRawSourceUrl, null).results
+        onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
+    ): List<ReaderApiDocument> {
+        val page = listDocuments(location, category, updatedAfter, withHtmlContent, withRawSourceUrl, null)
+        onProgress?.invoke(page.results.size, maxOf(page.count, page.results.size))
+        return page.results
+    }
 
     override suspend fun fetchDocumentById(
         docId: String,

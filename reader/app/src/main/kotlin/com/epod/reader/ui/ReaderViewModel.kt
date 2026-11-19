@@ -18,6 +18,7 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.SyncProgress
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
@@ -83,6 +84,7 @@ data class ReaderUiState(
     val activeBooks: List<ReaderDocumentEntity> = emptyList(),
     val activeDownloads: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
+    val syncProgress: SyncProgress = SyncProgress(),
     val syncError: String? = null,
     val nightMode: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
@@ -213,6 +215,11 @@ class ReaderViewModel(
                         activeDoc = updatedActiveDoc,
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            syncCoordinator.syncProgressFlow.collect { progress ->
+                _uiState.update { it.copy(syncProgress = progress) }
             }
         }
         viewModelScope.launch {

@@ -33,6 +33,7 @@ interface ReaderApi {
         withHtmlContent: Boolean = false,
         withRawSourceUrl: Boolean = false,
         maxPages: Int = 50,
+        onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)? = null,
     ): List<ReaderApiDocument>
 
     suspend fun fetchDocumentById(
@@ -146,11 +147,13 @@ class ReadwiseReaderApiClient(
         withHtmlContent: Boolean,
         withRawSourceUrl: Boolean,
         maxPages: Int,
+        onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
     ): List<ReaderApiDocument> {
         val collected = ArrayList<ReaderApiDocument>()
         val seenCursors = HashSet<String>()
         var cursor: String? = null
         var pageCount = 0
+        var reportedTotal = 0
 
         while (pageCount < maxPages) {
             val page = listDocuments(
@@ -162,6 +165,10 @@ class ReadwiseReaderApiClient(
                 pageCursor = cursor,
             )
             collected.addAll(page.results)
+            if (page.count > reportedTotal) {
+                reportedTotal = page.count
+            }
+            onProgress?.invoke(collected.size, maxOf(reportedTotal, collected.size))
             pageCount++
             val next = page.nextPageCursor?.trim()?.takeIf { it.isNotEmpty() } ?: break
             if (!seenCursors.add(next)) break

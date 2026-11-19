@@ -3,6 +3,7 @@ package com.epod.reader.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -11,9 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.epod.reader.data.StorageStats
 import com.epod.reader.ui.components.ChevronGlyph
@@ -83,16 +83,15 @@ fun SettingsScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
             SettingSection(title = "NIGHT MODE") {
                 EInkSegmentedToggle(
                     options = listOf("Off", "On"),
                     selectedIndex = if (nightMode) 1 else 0,
                     onSelect = { idx -> onSetNightMode(idx == 1) },
-                    minHeight = 40.dp,
+                    minHeight = 36.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -104,7 +103,7 @@ fun SettingsScreen(
                     options = listOf("Wi-Fi Only", "Any Network"),
                     selectedIndex = if (wifiOnlyDownloads) 0 else 1,
                     onSelect = { idx -> onSetWifiOnlyDownloads(idx == 0) },
-                    minHeight = 40.dp,
+                    minHeight = 36.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -116,26 +115,41 @@ fun SettingsScreen(
                     options = listOf("Private", "Post to Feed"),
                     selectedIndex = if (postSessionsToFeed) 1 else 0,
                     onSelect = { idx -> onSetPostSessionsToFeed(idx == 1) },
-                    minHeight = 40.dp,
+                    minHeight = 36.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
             EInkDivider(thickness = 1.dp)
 
-            SettingSection(title = "STORAGE") {
-                BasicText(
-                    text = EInkFormatters.formatStorageSummary(storageStats),
-                    style = EInkTypography.caption.copy(
-                        color = colors.ink,
-                        fontFeatureSettings = "tnum",
-                    ),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    BasicText(
+                        text = "STORAGE",
+                        style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                        maxLines = 1,
+                    )
+                    BasicText(
+                        text = EInkFormatters.formatCompactStorageSummary(storageStats),
+                        style = EInkTypography.caption.copy(
+                            color = colors.ink,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 EInkButton(
                     text = "Clear Unpinned Cache",
                     onClick = onClearUnpinnedCache,
-                    minHeight = 40.dp,
+                    minHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -146,7 +160,8 @@ fun SettingsScreen(
                 text = "Dev Settings",
                 onClick = onOpenDevSettings,
                 filled = false,
-                minHeight = 40.dp,
+                minHeight = 36.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 trailingIcon = { fg ->
                     ChevronGlyph(
                         color = fg,
@@ -164,7 +179,8 @@ fun SettingsScreen(
                     EInkButton(
                         text = "Sign Out",
                         onClick = { confirmSignOut = true },
-                        minHeight = 40.dp,
+                        minHeight = 36.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
@@ -176,6 +192,8 @@ fun SettingsScreen(
                         BasicText(
                             text = "Sign Out?",
                             style = EInkTypography.button.copy(color = colors.ink),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         EInkButton(
@@ -185,15 +203,17 @@ fun SettingsScreen(
                                 onSignOut()
                             },
                             filled = true,
-                            minHeight = 40.dp,
-                            modifier = Modifier.defaultMinSize(minWidth = 68.dp),
+                            minHeight = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.defaultMinSize(minWidth = 64.dp),
                         )
                         EInkButton(
                             text = "No",
                             onClick = { confirmSignOut = false },
                             filled = false,
-                            minHeight = 40.dp,
-                            modifier = Modifier.defaultMinSize(minWidth = 68.dp),
+                            minHeight = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.defaultMinSize(minWidth = 64.dp),
                         )
                     }
                 }
@@ -213,7 +233,7 @@ internal fun SettingSection(
             text = title,
             style = EInkTypography.sectionLabel.copy(color = colors.ink),
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         content()
     }
 }
