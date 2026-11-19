@@ -1,0 +1,11 @@
+{
+  "doc-drift-guard": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/stop-doc-check.sh",
+        "timeout": 10
+      }
+    ]
+  }
+}

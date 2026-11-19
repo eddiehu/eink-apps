@@ -36,3 +36,7 @@
 ## Progressive Context Pointers
 - App-specific invariants: [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
 - Device deploy, `perf-check`, and Obtainium release runbooks: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
+
+## Documentation & Context Maintenance
+- **Same-Commit Sync**: Update `<app>/AGENTS.md` on `.kt`/`.sh` add/rename/remove, invariant changes, or new footguns. Update `<app>/README.md` *only* for user-facing feature, control, Settings, or build/release changes.
+- **Replace In Place & `< 6 KB` Cap**: Edit bullets in place—never append changelogs. Keep each `AGENTS.md` `< 6,000` bytes; run `./scripts/check-docs.sh` before committing.

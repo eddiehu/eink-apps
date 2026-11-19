@@ -1,0 +1,24 @@
+name: Docs & Context Check
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - '**.md'
+      - 'scripts/check-docs.sh'
+      - '.agents/**'
+      - '**/src/**/*.kt'
+      - '.github/workflows/docs-ci.yml'
+
+jobs:
+  check-docs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify documentation and AGENTS.md parity
+        run: ./scripts/check-docs.sh
