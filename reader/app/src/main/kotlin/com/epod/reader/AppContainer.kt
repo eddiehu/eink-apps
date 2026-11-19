@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
@@ -49,9 +50,13 @@ class AppContainer(context: Context) {
             .build()
     }
 
+    private val lazyCallFactory: Call.Factory = Call.Factory { request ->
+        okHttpClient.newCall(request)
+    }
+
     private val readerApiClient: ReadwiseReaderApiClient by lazy {
         ReadwiseReaderApiClient(
-            okHttpClient = okHttpClient,
+            callFactory = lazyCallFactory,
             authStore = authStore,
         )
     }
@@ -60,7 +65,7 @@ class AppContainer(context: Context) {
 
     private val mcpClient: ReadwiseMcpClient by lazy {
         ReadwiseMcpClient(
-            okHttpClient = okHttpClient,
+            callFactory = lazyCallFactory,
             authStore = authStore,
         )
     }
@@ -133,17 +138,20 @@ class AppContainer(context: Context) {
             booksMcpApi
             artworkRepository
             contentDownloadManager
+            runCatching {
+                File(appContext.filesDir, "covers").mkdirs()
+                contentDownloadManager.articlesDir.mkdirs()
+                contentDownloadManager.articleImagesRootDir.mkdirs()
+                contentDownloadManager.booksDir.mkdirs()
+                contentDownloadManager.epubAssetsCacheDir.mkdirs()
+            }
             layoutMeasurer
             pageLayoutEngine
             sessionTracker
             syncCoordinator
             // Pre-warm monochrome cover bitmaps for the first page of active books
             val topBookIds = runCatching {
-                documentDao.getAll()
-                    .filter { it.isBook && !it.isArchived && it.shelf != "finished" }
-                    .sortedByDescending { it.sortTimestampMs }
-                    .take(4)
-                    .map { it.id }
+                documentDao.getTopActiveBookIds(4)
             }.getOrDefault(emptyList())
             for (bookId in topBookIds) {
                 artworkRepository.warmDiskCachedBitmapIfPresent(bookId)

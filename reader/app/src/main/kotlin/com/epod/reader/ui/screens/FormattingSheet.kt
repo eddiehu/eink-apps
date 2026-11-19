@@ -18,9 +18,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.MarginPreset
-import com.epod.reader.data.ReaderFontFamily
-import com.epod.reader.data.ReaderFormatting
+import com.epod.reader.engine.MarginPreset
+import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.components.EInkButton
 import com.epod.reader.ui.components.EInkDivider
 import com.epod.reader.ui.components.EInkSegmentedToggle

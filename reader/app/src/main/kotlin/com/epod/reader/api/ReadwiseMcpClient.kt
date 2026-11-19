@@ -19,8 +19,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -46,7 +46,7 @@ interface BooksMcpApi {
 }
 
 class ReadwiseMcpClient(
-    private val okHttpClient: OkHttpClient,
+    private val callFactory: Call.Factory,
     private val authStore: TokenStorage,
     private val endpointUrl: String = DEFAULT_MCP_ENDPOINT,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -264,7 +264,7 @@ class ReadwiseMcpClient(
             .header("Accept", ACCEPT_STREAMABLE_HTTP)
         sessionId?.let { requestBuilder.header(HEADER_MCP_SESSION_ID, it) }
 
-        okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+        callFactory.newCall(requestBuilder.build()).execute().use { response ->
             response.header(HEADER_MCP_SESSION_ID)?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 sessionId = it
             }
@@ -288,7 +288,7 @@ class ReadwiseMcpClient(
             requestBuilder.header(HEADER_MCP_SESSION_ID, activeSession)
         }
 
-        okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+        callFactory.newCall(requestBuilder.build()).execute().use { response ->
             response.header(HEADER_MCP_SESSION_ID)?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 sessionId = it
             }

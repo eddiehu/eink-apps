@@ -144,6 +144,7 @@ private fun ReaderAppShell(
                 }
 
                 Lifecycle.Event.ON_STOP -> {
+                    viewModel.onScreenInteractiveChanged(queryPowerInteractive(context))
                     viewModel.onBackgroundStop()
                 }
 
@@ -240,7 +241,7 @@ private fun ReaderAppShell(
                             onArchivePageChange = viewModel::setArchivePage,
                             onBooksPageChange = viewModel::setBooksPage,
                             onResetPageToZero = viewModel::resetCurrentHomePageToZero,
-                            onSyncNow = viewModel::syncNow,
+                            onSyncNow = { viewModel.syncNow() },
                             onOpenSettings = viewModel::openSettings,
                             onOpenDocument = viewModel::openDocument,
                             peekCachedCover = viewModel::peekCachedCoverBitmap,
@@ -285,9 +286,12 @@ private fun ReaderAppShell(
 
                     is AppRoute.Toc -> {
                         val currentPageObj = state.paginatedDocument?.pages?.getOrNull(state.currentReaderPage)
-                        val currentCharOffset = currentPageObj?.startCharOffset ?: 0
+                        val currentCharOffset = currentPageObj?.let {
+                            (it.endCharOffset - 1).coerceAtLeast(it.startCharOffset)
+                        } ?: 0
                         TocScreen(
                             toc = state.parsedDocument?.toc.orEmpty(),
+                            parsedDocument = state.parsedDocument,
                             currentCharOffset = currentCharOffset,
                             tocPage = state.tocPage,
                             tocTotalPages = state.tocTotalPages,

@@ -5,7 +5,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.epod.reader.R
-import com.epod.reader.data.ReaderFontFamily
+import com.epod.reader.engine.ReaderFontFamily
 
 object ReaderFonts {
     val Serif: FontFamily = FontFamily(

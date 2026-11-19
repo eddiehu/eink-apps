@@ -1,34 +1,32 @@
 package com.epod.reader.ui
 
-import com.epod.reader.api.BookSessionPayload
-import com.epod.reader.api.BooksMcpApi
-import com.epod.reader.api.InMemoryAuthStore
-import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
-import com.epod.reader.api.ReaderListResponse
-import com.epod.reader.api.ReadwiseApiException
-import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.FakeNetworkMonitor
-import com.epod.reader.data.InMemoryAppPreferences
-import com.epod.reader.data.InMemoryOutboxDao
-import com.epod.reader.data.InMemoryReaderDocumentDao
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.MutationTypes
 import com.epod.reader.data.NetworkState
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SyncCoordinator
-import com.epod.reader.engine.DeterministicTestMeasurer
-import com.epod.reader.engine.HtmlAndEpubParserTest
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.ui.screens.resolveActiveTocIndex
+import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.testutil.FakeBooksMcpApi
+import com.epod.reader.testutil.FakeNetworkMonitor
+import com.epod.reader.testutil.FakeReaderApi
+import com.epod.reader.testutil.InMemoryAppPreferences
+import com.epod.reader.testutil.InMemoryAuthStore
+import com.epod.reader.testutil.InMemoryOutboxDao
+import com.epod.reader.testutil.InMemoryReaderDocumentDao
+import com.epod.reader.testutil.ReaderTestFixtures
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -175,7 +173,7 @@ class ReaderViewModelTest {
             .joinToString(" ")
         val api = FakeReaderApi(
             validToken = "tok",
-            docById = mapOf(
+            docById = mutableMapOf(
                 "arch_1" to ReaderApiDocument(
                     id = "arch_1",
                     title = "Deep Dive",
@@ -242,7 +240,7 @@ class ReaderViewModelTest {
     fun openBook_tracksSessionAcrossPageTurnsAndEmitsOutboxSessionOnClose() = runTest(testDispatcher) {
         val epubFile = File(tempDir, "book.epub")
         val longChapterBody = (1..60).joinToString(" ") { "Word$it" }
-        HtmlAndEpubParserTest.writeZip(
+        ReaderTestFixtures.writeZip(
             epubFile,
             mapOf(
                 "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
@@ -315,7 +313,7 @@ class ReaderViewModelTest {
             writeText("<p>Short article body.</p>")
         }
         val epubFile = File(tempDir, "fin.epub")
-        HtmlAndEpubParserTest.writeZip(
+        ReaderTestFixtures.writeZip(
             epubFile,
             mapOf(
                 "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
@@ -349,7 +347,7 @@ class ReaderViewModelTest {
         )
 
         val api = FakeReaderApi(validToken = "tok")
-        val mcp = FakeMcpApi()
+        val mcp = FakeBooksMcpApi()
         val harness = createHarness(
             authStore = InMemoryAuthStore("tok"),
             readerApi = api,
@@ -385,7 +383,7 @@ class ReaderViewModelTest {
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals("finished", harness.documentDao.getById("book_fin")?.shelf)
         assertTrue(harness.viewModel.uiState.value.activeBooks.isEmpty())
-        assertEquals("finished", mcp.updatedShelves["rw_fin"])
+        assertEquals("finished", mcp.updatedShelvesByBookId["rw_fin"])
     }
 
     @Test
@@ -393,8 +391,8 @@ class ReaderViewModelTest {
         val api = FakeReaderApi(
             validToken = "tok",
             failFetchIds = mutableSetOf("offline_book"),
-            rawEpubBytesByUrl = mapOf("https://example.com/book.epub" to buildMinimalEpubBytes()),
-            docById = mapOf(
+            binaryAssets = mutableMapOf("https://example.com/book.epub" to buildMinimalEpubBytes()),
+            docById = mutableMapOf(
                 "offline_book" to ReaderApiDocument(
                     id = "offline_book",
                     title = "Offline Book",
@@ -434,9 +432,137 @@ class ReaderViewModelTest {
         assertTrue(harness.viewModel.uiState.value.activeDoc?.isDownloaded == true)
     }
 
+    @Test
+    fun tocJumpAndScreenLockLifecycle_jumpsToExactChapterHighlightsActiveTocAndPreservesLockedSession() = runTest(testDispatcher) {
+        val epubFile = File(tempDir, "multi_ch.epub")
+        val chBody = (1..80).joinToString(" ") { "ParagraphWord$it" }
+        ReaderTestFixtures.writeZip(
+            epubFile,
+            mapOf(
+                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
+                "content.opf" to """
+                    <package version="3.0">
+                      <metadata><dc:title>Systems Book</dc:title></metadata>
+                      <manifest>
+                        <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="c3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine>
+                        <itemref idref="c1"/>
+                        <itemref idref="c2"/>
+                        <itemref idref="c3"/>
+                      </spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "nav.xhtml" to """
+                    <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                      <nav epub:type="toc"><ol>
+                        <li><a href="ch1.xhtml">Chapter 1</a></li>
+                        <li><a href="ch2.xhtml">Chapter 2</a></li>
+                        <li><a href="ch3.xhtml">Chapter 3</a></li>
+                      </ol></nav>
+                    </body></html>
+                """.trimIndent().toByteArray(),
+                "ch1.xhtml" to "<html><body><h1>Chapter 1</h1><p>$chBody</p></body></html>".toByteArray(),
+                "ch2.xhtml" to "<html><body><h1>Chapter 2</h1><p>$chBody</p></body></html>".toByteArray(),
+                "ch3.xhtml" to "<html><body><h1>Chapter 3</h1><p>$chBody</p></body></html>".toByteArray(),
+            ),
+        )
+
+        var clockMs = 1_750_000_000_000L
+        val sessionTracker = ReadingSessionTracker(nowMs = { clockMs })
+        val book = ReaderDocumentEntity(
+            id = "book_multi",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "rw_multi",
+            title = "Systems Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(book),
+            sessionTracker = sessionTracker,
+            networkOnline = false,
+            nowMs = { clockMs },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+
+        // Immersive reader stays invariant across overlay toggles (#14)
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+
+        val parsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertEquals(3, parsed.toc.size)
+
+        // Jump to Chapter 2 and Chapter 3 (#1): must land on page > 0 and resolve exact active TOC index!
+        harness.viewModel.openToc()
+        assertEquals(AppRoute.Toc("book_multi"), harness.viewModel.uiState.value.route)
+        harness.viewModel.jumpToTocEntry(parsed.toc[1])
+        val ch2PageIdx = harness.viewModel.uiState.value.currentReaderPage
+        assertTrue("Expected Chapter 2 to land past page 0, got $ch2PageIdx", ch2PageIdx > 0)
+        val ch2PageObj = harness.viewModel.uiState.value.paginatedDocument!!.pages[ch2PageIdx]
+        val ch2Probe = (ch2PageObj.endCharOffset - 1).coerceAtLeast(ch2PageObj.startCharOffset)
+        assertEquals(1, resolveActiveTocIndex(parsed.toc, parsed, ch2Probe))
+
+        // Rapid page turns debounce DB writes by 400ms (#17)
+        val dbProgressBeforeTurn = harness.documentDao.getById("book_multi")!!.readingProgress
+        harness.viewModel.nextReaderPage()
+        advanceTimeBy(200L)
+        assertEquals(dbProgressBeforeTurn, harness.documentDao.getById("book_multi")!!.readingProgress, 0.0001f)
+        advanceTimeBy(250L)
+        advanceUntilIdle()
+        assertTrue(harness.documentDao.getById("book_multi")!!.readingProgress > dbProgressBeforeTurn)
+
+        // Screen-lock ON_STOP after 40s + 2m lock + unlock + 30s read -> single 70s session (#2)!
+        clockMs += 40_000L
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        assertTrue(
+            "40s paused read must not be prematurely discarded on screen lock",
+            harness.outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION },
+        )
+
+        // Locked for 2 minutes (<10m split threshold), then unlocked
+        clockMs += 120_000L
+        harness.viewModel.onScreenInteractiveChanged(true)
+        harness.viewModel.onForegroundStart()
+        advanceUntilIdle()
+
+        // Open TOC, lock/unlock briefly on Toc route, return to Reader, read 30s, close
+        harness.viewModel.openToc()
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        clockMs += 10_000L
+        harness.viewModel.onScreenInteractiveChanged(true)
+        harness.viewModel.onForegroundStart()
+        harness.viewModel.navigateBack()
+        assertEquals(AppRoute.Reader("book_multi"), harness.viewModel.uiState.value.route)
+
+        clockMs += 30_000L
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        val sessions = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
+        assertEquals("Expected single continuous 70s session across screen lock", 1, sessions.size)
+        assertTrue(sessions[0].payloadJson.contains("\"durationSeconds\":70"))
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray {
         val f = File(tempDir, "tmp_dl.epub")
-        HtmlAndEpubParserTest.writeZip(
+        ReaderTestFixtures.writeZip(
             f,
             mapOf(
                 "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
@@ -462,10 +588,11 @@ class ReaderViewModelTest {
     private fun createHarness(
         authStore: InMemoryAuthStore = InMemoryAuthStore(),
         readerApi: FakeReaderApi = FakeReaderApi(validToken = "tok"),
-        mcpApi: FakeMcpApi = FakeMcpApi(),
+        mcpApi: FakeBooksMcpApi = FakeBooksMcpApi(),
         initialDocs: List<ReaderDocumentEntity> = emptyList(),
         sessionTracker: ReadingSessionTracker = ReadingSessionTracker(),
         networkOnline: Boolean = true,
+        nowMs: () -> Long = System::currentTimeMillis,
     ): Harness {
         val filesDir = File(tempDir, "files").apply { mkdirs() }
         val cacheDir = File(tempDir, "cache").apply { mkdirs() }
@@ -502,6 +629,7 @@ class ReaderViewModelTest {
             networkMonitor = networkMonitor,
             sessionTracker = sessionTracker,
             ioDispatcher = testDispatcher,
+            nowMs = nowMs,
         )
         val pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
 
@@ -517,92 +645,8 @@ class ReaderViewModelTest {
             pageLayoutEngine = pageLayoutEngine,
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher,
+            nowMs = nowMs,
         )
         return Harness(vm, documentDao, outboxDao)
-    }
-
-    private class FakeReaderApi(
-        private val validToken: String,
-        private val laterDocs: List<ReaderApiDocument> = emptyList(),
-        private val archiveDocs: List<ReaderApiDocument> = emptyList(),
-        private val epubDocs: List<ReaderApiDocument> = emptyList(),
-        private val docById: Map<String, ReaderApiDocument> = emptyMap(),
-        private val rawEpubBytesByUrl: Map<String, ByteArray> = emptyMap(),
-        val failFetchIds: MutableSet<String> = mutableSetOf(),
-    ) : ReaderApi {
-        val updatedLocations = HashMap<String, String>()
-        val updatedProgress = HashMap<String, Float>()
-
-        override suspend fun verifyToken(token: String?): Boolean = token == validToken
-
-        override suspend fun listDocuments(
-            location: String?,
-            category: String?,
-            updatedAfter: String?,
-            withHtmlContent: Boolean,
-            withRawSourceUrl: Boolean,
-            pageCursor: String?,
-        ): ReaderListResponse {
-            val results = when {
-                category == "epub" -> epubDocs
-                location == "later" -> laterDocs
-                location == "archive" -> archiveDocs
-                else -> emptyList()
-            }
-            return ReaderListResponse(count = results.size, nextPageCursor = null, results = results)
-        }
-
-        override suspend fun listAllDocuments(
-            location: String?,
-            category: String?,
-            updatedAfter: String?,
-            withHtmlContent: Boolean,
-            withRawSourceUrl: Boolean,
-            maxPages: Int,
-        ): List<ReaderApiDocument> = listDocuments(location, category, updatedAfter, withHtmlContent, withRawSourceUrl).results
-
-        override suspend fun fetchDocumentById(
-            docId: String,
-            withHtmlContent: Boolean,
-            withRawSourceUrl: Boolean,
-        ): ReaderApiDocument? {
-            if (docId in failFetchIds) {
-                throw ReadwiseApiException(503, "Offline")
-            }
-            return docById[docId]
-        }
-
-        override suspend fun updateDocument(docId: String, readingProgress: Float?, location: String?) {
-            readingProgress?.let { updatedProgress[docId] = it }
-            location?.let { updatedLocations[docId] = it }
-        }
-
-        override suspend fun fetchRawBytes(url: String, maxBytes: Int): ByteArray = ByteArray(0)
-
-        override suspend fun downloadToFile(url: String, destFile: File, resumePartFile: File): File {
-            val bytes = rawEpubBytesByUrl[url] ?: throw ReadwiseApiException(404, "Missing fixture")
-            destFile.parentFile?.mkdirs()
-            destFile.writeBytes(bytes)
-            return destFile
-        }
-    }
-
-    private class FakeMcpApi : BooksMcpApi {
-        val updatedShelves = HashMap<String, String>()
-        val createdSessions = ArrayList<BookSessionPayload>()
-
-        override suspend fun listBooks(shelf: String?, updatedAfter: String?): List<ReadwiseBook> = emptyList()
-
-        override suspend fun createBook(title: String, author: String?, isbn: String?): ReadwiseBook =
-            ReadwiseBook(id = "created_1", title = title, author = author)
-
-        override suspend fun updateBook(bookId: String, shelf: String?, pageCount: Int?): ReadwiseBook {
-            if (shelf != null) updatedShelves[bookId] = shelf
-            return ReadwiseBook(id = bookId, title = "Book", shelf = shelf)
-        }
-
-        override suspend fun createSession(session: BookSessionPayload) {
-            createdSessions.add(session)
-        }
     }
 }

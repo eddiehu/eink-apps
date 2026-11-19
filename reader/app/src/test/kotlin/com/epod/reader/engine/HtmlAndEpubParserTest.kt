@@ -1,13 +1,11 @@
 package com.epod.reader.engine
 
-import java.io.ByteArrayOutputStream
+import com.epod.reader.testutil.ReaderTestFixtures
 import java.io.File
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -287,40 +285,84 @@ class HtmlAndEpubParserTest {
         }
     }
 
-    companion object {
-        fun makeValidPngHeader(width: Int, height: Int): ByteArray {
-            val out = ByteArrayOutputStream()
-            // PNG signature
-            out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
-            // IHDR length (13) + "IHDR"
-            out.write(byteArrayOf(0x00, 0x00, 0x00, 0x0D))
-            out.write("IHDR".toByteArray(StandardCharsets.US_ASCII))
-            // Width & Height BE
-            out.write(
-                byteArrayOf(
-                    (width ushr 24).toByte(),
-                    (width ushr 16).toByte(),
-                    (width ushr 8).toByte(),
-                    width.toByte(),
-                    (height ushr 24).toByte(),
-                    (height ushr 16).toByte(),
-                    (height ushr 8).toByte(),
-                    height.toByte(),
+    @Test
+    fun unwrapSvgCoverImages_handlesLargePathDiagramsSelfClosingSvgAndEscapesQuotedAttributes() {
+        val manyPaths = (1..1_500).joinToString("\n") { idx ->
+            """<path d="M0,${idx % 100} L100,${(idx * 3) % 100} Z" fill="black"/>"""
+        }
+        val html = """
+            <html><body>
+              <svg class="spacer" width="10" height="10"/>
+              <svg viewBox="0 0 100 100">$manyPaths</svg>
+              <svg viewBox="0 0 300 450">
+                <g><image xlink:href="cover.png&quot; alt=&quot;injected"/></g>
+              </svg>
+              <p>Body paragraph after SVGs.</p>
+            </body></html>
+        """.trimIndent()
+
+        val startNs = System.nanoTime()
+        val unwrapped = EpubParser.unwrapSvgCoverImages(html)
+        val parsed = HtmlBlockParser.parseBlocks(unwrapped)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        assertTrue("Expected linear SVG unwrap (<250ms), took ${elapsedMs}ms", elapsedMs < 250L)
+        val images = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertEquals(1, images.size)
+        assertEquals("cover.png\" alt=\"injected", images[0].src)
+        assertNull(images[0].alt)
+        val paragraphs = parsed.blocks.filterIsInstance<DocBlock.Paragraph>()
+        assertEquals(1, paragraphs.size)
+        assertEquals("Body paragraph after SVGs.", paragraphs[0].text.plainText)
+    }
+
+    @Test
+    fun extractCoverOnly_sanitizesExtensionlessPathWithDotInFolderAndDeepXmlStaysBounded() {
+        val tempDir = Files.createTempDirectory("epub_bounds_test").toFile()
+        try {
+            val epubFile = File(tempDir, "dotted_cover.epub")
+            val deepOpen = "<div>".repeat(600)
+            val deepClose = "</div>".repeat(600)
+            writeZip(
+                epubFile,
+                mapOf(
+                    "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="OEBPS/v1.0/content.opf"/></rootfiles></container>""".toByteArray(),
+                    "OEBPS/v1.0/content.opf" to """
+                        <package version="3.0">
+                          <metadata><dc:title>Deep Nav Book</dc:title></metadata>
+                          <manifest>
+                            <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                            <item id="cov" href="cover" media-type="image/png" properties="cover-image"/>
+                            <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                          </manifest>
+                          <spine><itemref idref="c1"/></spine>
+                        </package>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/v1.0/cover" to makeValidPngHeader(240, 360),
+                    "OEBPS/v1.0/nav.xhtml" to """<html><body><nav epub:type="toc">$deepOpen<ol><li><a href="ch1.xhtml">Ch 1</a></li></ol>$deepClose</nav></body></html>""".toByteArray(),
+                    "OEBPS/v1.0/ch1.xhtml" to """<html><body><h1>Ch 1</h1><p>Content</p></body></html>""".toByteArray(),
                 ),
             )
-            // Bit depth, color type, compression, filter, interlace + dummy CRC + IEND
-            out.write(byteArrayOf(8, 2, 0, 0, 0, 0, 0, 0, 0))
-            return out.toByteArray()
-        }
 
-        fun writeZip(dest: File, entries: Map<String, ByteArray>) {
-            ZipOutputStream(dest.outputStream()).use { zos ->
-                for ((name, bytes) in entries) {
-                    zos.putNextEntry(ZipEntry(name))
-                    zos.write(bytes)
-                    zos.closeEntry()
-                }
-            }
+            val cacheRoot = File(tempDir, "cache")
+            val cover = EpubParser.extractCoverOnly("doc_dot", epubFile, cacheRoot)
+            assertNotNull(cover)
+            assertEquals("cover.img", cover!!.name)
+            assertTrue(cover.exists())
+
+            // Deeply nested nav XML (>256 levels) parses without StackOverflowError
+            val parsed = EpubParser.parse("doc_dot", epubFile, cacheRoot)
+            assertEquals("Deep Nav Book", parsed.document.title)
+        } finally {
+            tempDir.deleteRecursively()
         }
+    }
+
+    companion object {
+        fun makeValidPngHeader(width: Int, height: Int): ByteArray =
+            ReaderTestFixtures.makeValidPngHeader(width, height)
+
+        fun writeZip(dest: File, entries: Map<String, ByteArray>) =
+            ReaderTestFixtures.writeZip(dest, entries)
     }
 }

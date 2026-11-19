@@ -285,20 +285,27 @@ object HtmlBlockParser {
             }
         }
 
-        tokenizeHtml(html) { token ->
+        MarkupTokenizer.tokenize(
+            input = html,
+            rawTextTags = MarkupTokenizer.HTML_RAW_TEXT_TAGS,
+            voidTags = MarkupTokenizer.HTML_VOID_TAGS,
+            allowDotInTagName = false,
+            decodeEntities = false,
+            emitStrayLtAsText = true,
+        ) { token ->
             when (token) {
-                is HtmlToken.Text -> {
+                is MarkupToken.Text -> {
                     if (ignoredTagStack.isEmpty()) {
-                        appendDecodedText(HtmlEntities.decode(token.raw))
+                        appendDecodedText(HtmlEntities.decode(token.text))
                     }
                 }
-                is HtmlToken.CData -> {
+                is MarkupToken.CData -> {
                     if (ignoredTagStack.isEmpty()) {
                         appendDecodedText(token.content)
                     }
                 }
-                is HtmlToken.Tag -> {
-                    val tag = token.name
+                is MarkupToken.Tag -> {
+                    val tag = token.localName
                     if (ignoredTagStack.isNotEmpty()) {
                         if (token.isClosing) {
                             val matchIdx = ignoredTagStack.lastIndexOf(tag)
@@ -310,7 +317,7 @@ object HtmlBlockParser {
                         } else if (!token.isSelfClosing && tag in IGNORED_SUBTREE_TAGS) {
                             ignoredTagStack.add(tag)
                         }
-                        return@tokenizeHtml
+                        return@tokenize
                     }
 
                     if (!token.isClosing) {
@@ -319,7 +326,7 @@ object HtmlBlockParser {
                             if (!token.isSelfClosing) {
                                 ignoredTagStack.add(tag)
                             }
-                            return@tokenizeHtml
+                            return@tokenize
                         }
 
                         // Record anchor id/name on opening/self-closing element
@@ -576,184 +583,6 @@ object HtmlBlockParser {
             prefixConsumed = false
         }
     }
-
-    private sealed interface HtmlToken {
-        data class Text(val raw: String) : HtmlToken
-        data class CData(val content: String) : HtmlToken
-        data class Tag(
-            val name: String,
-            val isClosing: Boolean,
-            val isSelfClosing: Boolean,
-            val attrs: Map<String, String>,
-        ) : HtmlToken
-    }
-
-    private inline fun tokenizeHtml(html: String, onToken: (HtmlToken) -> Unit) {
-        val len = html.length
-        var i = 0
-        var activeRawTextTag: String? = null
-
-        while (i < len) {
-            if (activeRawTextTag != null) {
-                val closePattern = "</$activeRawTextTag"
-                val closeIdx = html.indexOf(closePattern, startIndex = i, ignoreCase = true)
-                if (closeIdx < 0) {
-                    onToken(HtmlToken.Text(html.substring(i)))
-                    return
-                }
-                if (closeIdx > i) {
-                    onToken(HtmlToken.Text(html.substring(i, closeIdx)))
-                }
-                val endBracket = html.indexOf('>', startIndex = closeIdx + closePattern.length)
-                val closedTag = activeRawTextTag
-                activeRawTextTag = null
-                if (endBracket < 0) return
-                onToken(HtmlToken.Tag(name = closedTag, isClosing = true, isSelfClosing = false, attrs = emptyMap()))
-                i = endBracket + 1
-                continue
-            }
-
-            val lt = html.indexOf('<', startIndex = i)
-            if (lt < 0) {
-                onToken(HtmlToken.Text(html.substring(i)))
-                break
-            }
-            if (lt > i) {
-                onToken(HtmlToken.Text(html.substring(i, lt)))
-            }
-
-            if (lt + 1 >= len) {
-                onToken(HtmlToken.Text("<"))
-                break
-            }
-
-            // Comments <!-- ... -->
-            if (html.startsWith("<!--", startIndex = lt)) {
-                val endComment = html.indexOf("-->", startIndex = lt + 4)
-                i = if (endComment >= 0) endComment + 3 else len
-                continue
-            }
-
-            // CDATA <![CDATA[ ... ]]>
-            if (html.startsWith("<![CDATA[", startIndex = lt, ignoreCase = true)) {
-                val endCdata = html.indexOf("]]>", startIndex = lt + 9)
-                if (endCdata >= 0) {
-                    onToken(HtmlToken.CData(html.substring(lt + 9, endCdata)))
-                    i = endCdata + 3
-                } else {
-                    onToken(HtmlToken.CData(html.substring(lt + 9)))
-                    i = len
-                }
-                continue
-            }
-
-            // Processing instruction <?...?> or <!DOCTYPE ...>
-            val nextCh = html[lt + 1]
-            if (nextCh == '?' || nextCh == '!') {
-                val gt = html.indexOf('>', startIndex = lt + 2)
-                i = if (gt >= 0) gt + 1 else len
-                continue
-            }
-
-            val isClosing = (nextCh == '/')
-            var cursor = if (isClosing) lt + 2 else lt + 1
-            while (cursor < len && html[cursor].isWhitespace()) cursor++
-
-            val nameStart = cursor
-            while (cursor < len && html[cursor].isTagNameChar()) cursor++
-            if (cursor == nameStart) {
-                onToken(HtmlToken.Text("<"))
-                i = lt + 1
-                continue
-            }
-
-            val rawName = html.substring(nameStart, cursor).lowercase()
-            val localName = rawName.substringAfterLast(':')
-
-            var isSelfClosing = false
-            val attrs = LinkedHashMap<String, String>()
-
-            while (cursor < len) {
-                while (cursor < len && html[cursor].isWhitespace()) cursor++
-                if (cursor >= len) break
-                val ch = html[cursor]
-                if (ch == '>') {
-                    cursor++
-                    break
-                }
-                if (ch == '/' && cursor + 1 < len && html[cursor + 1] == '>') {
-                    isSelfClosing = true
-                    cursor += 2
-                    break
-                }
-
-                val attrStart = cursor
-                while (cursor < len && !html[cursor].isWhitespace() && html[cursor] != '=' && html[cursor] != '>' &&
-                    !(html[cursor] == '/' && cursor + 1 < len && html[cursor + 1] == '>')
-                ) {
-                    cursor++
-                }
-                if (cursor == attrStart) {
-                    cursor++
-                    continue
-                }
-                val attrName = html.substring(attrStart, cursor).lowercase()
-                while (cursor < len && html[cursor].isWhitespace()) cursor++
-
-                var attrVal = ""
-                if (cursor < len && html[cursor] == '=') {
-                    cursor++
-                    while (cursor < len && html[cursor].isWhitespace()) cursor++
-                    if (cursor < len) {
-                        val q = html[cursor]
-                        if (q == '"' || q == '\'') {
-                            cursor++
-                            val valStart = cursor
-                            val closeQ = html.indexOf(q, startIndex = cursor)
-                            if (closeQ >= 0) {
-                                attrVal = html.substring(valStart, closeQ)
-                                cursor = closeQ + 1
-                            } else {
-                                attrVal = html.substring(valStart)
-                                cursor = len
-                            }
-                        } else {
-                            val valStart = cursor
-                            while (cursor < len && !html[cursor].isWhitespace() && html[cursor] != '>') {
-                                cursor++
-                            }
-                            attrVal = html.substring(valStart, cursor)
-                        }
-                    }
-                }
-                if (!isClosing && attrName.isNotEmpty()) {
-                    attrs[attrName] = attrVal
-                }
-            }
-
-            val effectiveSelfClosing = isSelfClosing || localName in VOID_HTML_TAGS
-            onToken(
-                HtmlToken.Tag(
-                    name = localName,
-                    isClosing = isClosing,
-                    isSelfClosing = effectiveSelfClosing,
-                    attrs = if (attrs.isEmpty()) emptyMap() else attrs,
-                ),
-            )
-            if (!isClosing && !effectiveSelfClosing && (localName == "script" || localName == "style")) {
-                activeRawTextTag = localName
-            }
-            i = cursor
-        }
-    }
-
-    private fun Char.isTagNameChar(): Boolean =
-        this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '-' || this == '_' || this == ':'
-
-    private val VOID_HTML_TAGS = setOf(
-        "area", "base", "br", "col", "embed", "hr", "img", "input",
-        "link", "meta", "param", "source", "track", "wbr",
-    )
 
     private val IGNORED_SUBTREE_TAGS = setOf(
         "script", "style", "head", "svg", "noscript", "nav", "aside", "footer",

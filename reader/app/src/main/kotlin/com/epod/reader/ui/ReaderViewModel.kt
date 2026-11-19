@@ -12,22 +12,24 @@ import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.KompaktPreviewMode
-import com.epod.reader.data.MarginPreset
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReaderFontFamily
-import com.epod.reader.data.ReaderFormatting
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -106,7 +108,7 @@ data class ReaderUiState(
         get() = route is AppRoute.Home || route is AppRoute.Reader || route is AppRoute.Toc
 
     val isImmersiveReader: Boolean
-        get() = route is AppRoute.Reader && !showOverlay
+        get() = route is AppRoute.Reader
 }
 
 class ReaderViewModel(
@@ -121,6 +123,8 @@ class ReaderViewModel(
     private val pageLayoutEngine: PageLayoutEngine,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val appScope: CoroutineScope? = null,
 ) : ViewModel() {
 
     private val initialLoggedIn = authStore.isLoggedIn
@@ -141,6 +145,8 @@ class ReaderViewModel(
     private var isScreenInteractive: Boolean = true
     private var loadDocumentJob: Job? = null
     private var paginateJob: Job? = null
+    private var progressPersistJob: Job? = null
+    private var lastForegroundSyncAttemptMs: Long = 0L
 
     init {
         observeAuthState()
@@ -179,11 +185,21 @@ class ReaderViewModel(
                     val laterTotal = homePageCount(snap.later.size, ARTICLES_PER_PAGE)
                     val archiveTotal = homePageCount(snap.archive.size, ARTICLES_PER_PAGE)
                     val booksTotal = homePageCount(snap.books.size, BOOKS_PER_PAGE)
-                    val updatedActiveDoc = cur.activeDoc?.let { active ->
+                    val candidateActiveDoc = cur.activeDoc?.let { active ->
                         snap.later.firstOrNull { it.id == active.id }
                             ?: snap.archive.firstOrNull { it.id == active.id }
                             ?: snap.books.firstOrNull { it.id == active.id }
                             ?: active
+                    }
+                    val updatedActiveDoc = if (
+                        cur.route.isDocumentSessionRoute() &&
+                        cur.activeDoc != null &&
+                        candidateActiveDoc != null &&
+                        isOnlyProgressTimestampChange(cur.activeDoc, candidateActiveDoc)
+                    ) {
+                        cur.activeDoc
+                    } else {
+                        candidateActiveDoc
                     }
                     cur.copy(
                         laterArticles = snap.later,
@@ -329,22 +345,30 @@ class ReaderViewModel(
         }
     }
 
-    fun syncNow() {
+    fun syncNow(forceFull: Boolean = false) {
         if (!authStore.isLoggedIn) return
+        lastForegroundSyncAttemptMs = nowMs()
         viewModelScope.launch {
-            syncCoordinator.syncAll()
-            refreshStorageStats()
+            syncCoordinator.syncAll(forceFullSync = forceFull)
+            val currentRoute = _uiState.value.route
+            if (currentRoute == AppRoute.Settings || currentRoute == AppRoute.DevSettings) {
+                refreshStorageStats()
+            }
         }
     }
 
     fun openDocument(doc: ReaderDocumentEntity) {
         loadDocumentJob?.cancel()
         paginateJob?.cancel()
+        progressPersistJob?.cancel()
+        progressPersistJob = null
 
-        val previousDoc = _uiState.value.activeDoc
-        if (previousDoc != null && previousDoc.id != doc.id && _uiState.value.route is AppRoute.Reader) {
-            flushActiveProgressToOutbox(previousDoc.id, _uiState.value.anchoredProgress)
+        val prevState = _uiState.value
+        val previousDoc = prevState.activeDoc
+        if (previousDoc != null && previousDoc.id != doc.id && prevState.route.isDocumentSessionRoute()) {
+            flushActiveProgressToOutbox(previousDoc.id, prevState.anchoredProgress)
         }
+        pageLayoutEngine.evictExcept(doc.id)
 
         val closedPrevSession = if (doc.kind == DocumentKinds.BOOK) {
             sessionTracker.onBookOpened(
@@ -381,8 +405,11 @@ class ReaderViewModel(
 
         loadDocumentJob = viewModelScope.launch {
             try {
-                val freshDoc = withContext(ioDispatcher) { documentDao.getById(doc.id) ?: doc }
-                val readyDoc = if (downloadManager.hasValidLocalContent(freshDoc)) {
+                val (freshDoc, hasLocal) = withContext(ioDispatcher) {
+                    val loaded = documentDao.getById(doc.id) ?: doc
+                    loaded to downloadManager.hasValidLocalContent(loaded)
+                }
+                val readyDoc = if (hasLocal) {
                     _uiState.update { it.copy(activeDoc = freshDoc, isDownloadingDocument = false) }
                     freshDoc
                 } else {
@@ -487,8 +514,11 @@ class ReaderViewModel(
                 viewModelScope.launch { syncCoordinator.recordCompletedSession(splitSession) }
             }
         }
-        viewModelScope.launch {
-            syncCoordinator.recordReadingProgress(doc.id, newProgress, enqueueSync = false)
+        progressPersistJob?.cancel()
+        val docId = doc.id
+        progressPersistJob = viewModelScope.launch {
+            delay(PROGRESS_PERSIST_DEBOUNCE_MS)
+            syncCoordinator.recordReadingProgress(docId, newProgress, enqueueSync = false)
         }
     }
 
@@ -560,6 +590,9 @@ class ReaderViewModel(
         val action = state.confirmAction.takeIf { it != ConfirmAction.NONE } ?: defaultConfirmActionFor(doc)
         loadDocumentJob?.cancel()
         paginateJob?.cancel()
+        progressPersistJob?.cancel()
+        progressPersistJob = null
+        pageLayoutEngine.clearCache()
 
         _uiState.update {
             it.copy(
@@ -583,18 +616,24 @@ class ReaderViewModel(
                 ConfirmAction.FINISH_BOOK -> syncCoordinator.markBookFinished(doc.id)
                 ConfirmAction.NONE -> Unit
             }
-            refreshStorageStats()
+            val currentRoute = _uiState.value.route
+            if (currentRoute == AppRoute.Settings || currentRoute == AppRoute.DevSettings) {
+                refreshStorageStats()
+            }
         }
     }
 
     fun closeReaderToHome() {
         loadDocumentJob?.cancel()
         paginateJob?.cancel()
+        progressPersistJob?.cancel()
+        progressPersistJob = null
+        pageLayoutEngine.clearCache()
 
         val state = _uiState.value
         val doc = state.activeDoc
         val progress = state.anchoredProgress
-        val closedSession = sessionTracker.closeSession()
+        val closedSession = sessionTracker.closeSession(progress)
 
         _uiState.update {
             it.copy(
@@ -657,7 +696,9 @@ class ReaderViewModel(
         val state = _uiState.value
         val docId = state.activeDoc?.id ?: return
         val paginated = state.paginatedDocument
-        val targetPage = paginated?.pageIndexForCharOffset(entry.charOffset) ?: 0
+        val globalOffset = state.parsedDocument?.globalCharOffset(entry.blockIndex, entry.charOffset)
+            ?: entry.charOffset
+        val targetPage = paginated?.pageIndexForCharOffset(globalOffset) ?: 0
         _uiState.update {
             it.copy(
                 route = AppRoute.Reader(docId),
@@ -666,6 +707,7 @@ class ReaderViewModel(
                 confirmAction = ConfirmAction.NONE,
             )
         }
+        ensureBookSessionActive(_uiState.value)
         if (paginated != null) {
             goToReaderPage(targetPage)
         }
@@ -687,12 +729,15 @@ class ReaderViewModel(
             AppRoute.Login, AppRoute.Home -> Unit
             AppRoute.Settings -> _uiState.update { it.copy(route = AppRoute.Home) }
             AppRoute.DevSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
-            is AppRoute.Toc -> _uiState.update {
-                it.copy(
-                    route = AppRoute.Reader(r.docId),
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                )
+            is AppRoute.Toc -> {
+                _uiState.update {
+                    it.copy(
+                        route = AppRoute.Reader(r.docId),
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                    )
+                }
+                ensureBookSessionActive(_uiState.value)
             }
             is AppRoute.Reader -> {
                 when {
@@ -765,28 +810,33 @@ class ReaderViewModel(
 
     fun onForegroundStart() {
         val state = _uiState.value
-        if (state.route is AppRoute.Reader) {
-            val doc = state.activeDoc
-            if (doc != null && doc.isBook && sessionTracker.activeDocId == null) {
-                sessionTracker.onBookOpened(
-                    docId = doc.id,
-                    readwiseBookId = doc.readwiseBookId,
-                    initialProgress = state.anchoredProgress,
-                    pageCount = doc.pageCount.takeIf { it > 0 },
-                    isScreenInteractive = isScreenInteractive,
-                )
-            }
+        if (state.route.isDocumentSessionRoute()) {
+            ensureBookSessionActive(state)
         }
         if (authStore.isLoggedIn) {
-            syncNow()
+            val now = nowMs()
+            if (lastForegroundSyncAttemptMs == 0L || now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS) {
+                syncNow(forceFull = false)
+            } else {
+                viewModelScope.launch {
+                    syncCoordinator.flushOutbox()
+                }
+            }
         }
     }
 
     fun onBackgroundStop() {
+        progressPersistJob?.cancel()
+        progressPersistJob = null
+
         val state = _uiState.value
         val doc = state.activeDoc
-        val closedSession = sessionTracker.closeSession()
-        if (state.route is AppRoute.Reader && doc != null) {
+        val closedSession = if (isScreenInteractive) {
+            sessionTracker.closeSession(state.anchoredProgress)
+        } else {
+            null
+        }
+        if (state.route.isDocumentSessionRoute() && doc != null) {
             val progress = state.anchoredProgress
             viewModelScope.launch {
                 syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = true)
@@ -798,6 +848,7 @@ class ReaderViewModel(
         } else if (closedSession != null) {
             viewModelScope.launch {
                 syncCoordinator.recordCompletedSession(closedSession)
+                syncCoordinator.flushOutbox()
             }
         }
     }
@@ -829,6 +880,9 @@ class ReaderViewModel(
     fun signOut() {
         loadDocumentJob?.cancel()
         paginateJob?.cancel()
+        progressPersistJob?.cancel()
+        progressPersistJob = null
+        lastForegroundSyncAttemptMs = 0L
         viewModelScope.launch {
             syncCoordinator.signOutAndClearLocalData()
             pageLayoutEngine.clearCache()
@@ -849,6 +903,9 @@ class ReaderViewModel(
     fun peekCachedCoverBitmap(docId: String): Bitmap? =
         artworkRepository.peekCachedBitmapOrNull(docId)
 
+    fun peekLocalFileBitmap(filePath: String): Bitmap? =
+        artworkRepository.peekLocalFileBitmap(filePath)
+
     suspend fun loadCoverBitmap(doc: ReaderDocumentEntity): Bitmap? =
         artworkRepository.getCoverBitmap(
             cacheKey = doc.id,
@@ -860,12 +917,44 @@ class ReaderViewModel(
         artworkRepository.decodeLocalFileBitmap(localPath)
 
     override fun onCleared() {
-        val closed = sessionTracker.closeSession()
+        progressPersistJob?.cancel()
+        progressPersistJob = null
+        val closed = sessionTracker.closeSession(_uiState.value.anchoredProgress)
         if (closed != null) {
-            // Best-effort non-blocking persist is handled on stop/close; nothing else to hold
+            appScope?.launch {
+                syncCoordinator.recordCompletedSession(closed)
+            }
         }
         super.onCleared()
     }
+
+    private fun ensureBookSessionActive(state: ReaderUiState) {
+        val doc = state.activeDoc ?: return
+        if (doc.isBook && sessionTracker.activeDocId != doc.id) {
+            val closedPrev = sessionTracker.onBookOpened(
+                docId = doc.id,
+                readwiseBookId = doc.readwiseBookId,
+                initialProgress = state.anchoredProgress,
+                pageCount = doc.pageCount.takeIf { it > 0 } ?: state.paginatedDocument?.pageCount,
+                isScreenInteractive = isScreenInteractive,
+            )
+            if (closedPrev != null) {
+                viewModelScope.launch { syncCoordinator.recordCompletedSession(closedPrev) }
+            }
+        }
+    }
+
+    private fun AppRoute.isDocumentSessionRoute(): Boolean =
+        this is AppRoute.Reader || this is AppRoute.Toc
+
+    private fun isOnlyProgressTimestampChange(
+        a: ReaderDocumentEntity,
+        b: ReaderDocumentEntity,
+    ): Boolean = a == b.copy(
+        readingProgress = a.readingProgress,
+        lastReadAtMs = a.lastReadAtMs,
+        sortTimestampMs = a.sortTimestampMs,
+    )
 
     private fun flushActiveProgressToOutbox(docId: String, progress: Float) {
         viewModelScope.launch {
@@ -910,6 +999,7 @@ class ReaderViewModel(
                 artworkRepository = container.artworkRepository,
                 sessionTracker = container.sessionTracker,
                 pageLayoutEngine = container.pageLayoutEngine,
+                appScope = container.appScope,
             ) as T
         }
 
@@ -921,6 +1011,8 @@ class ReaderViewModel(
     companion object {
         const val ARTICLES_PER_PAGE = 6
         const val BOOKS_PER_PAGE = 4
+        private const val PROGRESS_PERSIST_DEBOUNCE_MS = 400L
+        private const val FOREGROUND_SYNC_COOLDOWN_MS = 5 * 60_000L
 
         fun homePageCount(itemCount: Int, pageSize: Int): Int =
             if (itemCount <= 0) 1 else (itemCount + pageSize - 1) / pageSize

@@ -1,5 +1,6 @@
 package com.epod.reader.api
 
+import com.epod.reader.testutil.InMemoryAuthStore
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.test.runTest
@@ -52,7 +53,7 @@ class ReadwiseApiAndMcpTest {
         val auth = InMemoryAuthStore("rw_tok_abc")
         val recordedDelays = ArrayList<Long>()
         val client = ReadwiseReaderApiClient(
-            okHttpClient = okHttp,
+            callFactory = okHttp,
             authStore = auth,
             baseUrl = server.url("/").toString(),
             sleepFn = { ms -> recordedDelays.add(ms) },
@@ -154,7 +155,7 @@ class ReadwiseApiAndMcpTest {
         try {
             val auth = InMemoryAuthStore("secret_rw_token")
             val client = ReadwiseReaderApiClient(
-                okHttpClient = okHttp,
+                callFactory = okHttp,
                 authStore = auth,
                 baseUrl = server.url("/").toString(),
             )
@@ -192,7 +193,7 @@ class ReadwiseApiAndMcpTest {
     fun mcpClient_handlesSessionHandshakeSseSessionExpiryAndSchemaFallback() = runTest {
         val auth = InMemoryAuthStore("mcp_secret")
         val mcp = ReadwiseMcpClient(
-            okHttpClient = okHttp,
+            callFactory = okHttp,
             authStore = auth,
             endpointUrl = server.url("/mcp").toString(),
         )
@@ -294,5 +295,69 @@ class ReadwiseApiAndMcpTest {
         val sessionBody = sessionReq.body.readUtf8()
         assertTrue(sessionBody.contains("books_create_sessions"))
         assertTrue(sessionBody.contains("\"duration_seconds\":900"))
+    }
+
+    @Test
+    fun readerApiClient_enforcesIncludeAuthFalseHttps443DomainCheckAndDownloadMaxBytes() = runTest {
+        val auth = InMemoryAuthStore("rw_secret_token")
+        val seenAuthHeaders = ArrayList<Pair<String, String?>>()
+        val interceptingFactory = okhttp3.Call.Factory { request ->
+            seenAuthHeaders.add(request.url.toString() to request.header("Authorization"))
+            okHttp.newCall(request)
+        }
+        val client = ReadwiseReaderApiClient(
+            callFactory = interceptingFactory,
+            authStore = auth,
+            baseUrl = server.url("/").toString(),
+        )
+
+        // 1. includeAuth = false on same-origin URL must NOT attach Authorization
+        server.enqueue(MockResponse().setResponseCode(200).setBody("IMG"))
+        val raw = client.fetchRawBytes(
+            url = server.url("/img.png").toString(),
+            maxBytes = 1024,
+            includeAuth = false,
+        )
+        assertEquals("IMG", String(raw))
+        val imgReq = server.takeRequest()
+        assertNull(imgReq.getHeader("Authorization"))
+
+        // 2. Non-443 or plaintext http *.readwise.io URL must NOT receive Authorization
+        val recordedIntercept = ArrayList<String?>()
+        val probeClient = ReadwiseReaderApiClient(
+            callFactory = okhttp3.Call.Factory { req ->
+                recordedIntercept.add(req.header("Authorization"))
+                throw java.io.IOException("Blocked network in unit test")
+            },
+            authStore = auth,
+            baseUrl = "https://readwise.io",
+        )
+        runCatching { probeClient.fetchRawBytes("http://readwise.io/leak.png", includeAuth = true) }
+        runCatching { probeClient.fetchRawBytes("https://sub.readwise.io:8443/leak.png", includeAuth = true) }
+        runCatching { probeClient.fetchRawBytes("https://sub.readwise.io/ok.png", includeAuth = true) }
+        assertEquals(listOf(null, null, "Token rw_secret_token"), recordedIntercept)
+
+        // 3. downloadToFile enforces maxBytes and deletes partial .part file on overflow
+        val tempDir = Files.createTempDirectory("dl_cap_test").toFile()
+        try {
+            val destFile = File(tempDir, "huge.epub")
+            val partFile = File(tempDir, "huge.epub.part")
+            partFile.writeBytes("12345".toByteArray())
+            server.enqueue(MockResponse().setResponseCode(206).setBody("67890ABCDEF"))
+
+            val failed = runCatching {
+                client.downloadToFile(
+                    url = server.url("/huge.epub").toString(),
+                    destFile = destFile,
+                    resumePartFile = partFile,
+                    maxBytes = 10L,
+                )
+            }
+            assertTrue(failed.exceptionOrNull() is java.io.IOException)
+            assertFalse("Oversized .part file must be deleted on overflow", partFile.exists())
+            assertFalse(destFile.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

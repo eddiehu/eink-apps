@@ -9,9 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -48,21 +48,27 @@ interface ReaderApi {
         location: String? = null,
     )
 
-    suspend fun fetchRawBytes(url: String, maxBytes: Int = MAX_ASSET_BYTES): ByteArray
+    suspend fun fetchRawBytes(
+        url: String,
+        maxBytes: Int = MAX_ASSET_BYTES,
+        includeAuth: Boolean = true,
+    ): ByteArray
 
     suspend fun downloadToFile(
         url: String,
         destFile: File,
         resumePartFile: File = File(destFile.parentFile, "${destFile.name}.part"),
+        maxBytes: Long = MAX_EPUB_DOWNLOAD_BYTES,
     ): File
 
     companion object {
         const val MAX_ASSET_BYTES = 20 * 1024 * 1024
+        const val MAX_EPUB_DOWNLOAD_BYTES = 256L * 1024L * 1024L
     }
 }
 
 class ReadwiseReaderApiClient(
-    private val okHttpClient: OkHttpClient,
+    private val callFactory: Call.Factory,
     private val authStore: TokenStorage,
     baseUrl: String = DEFAULT_BASE_URL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -237,10 +243,16 @@ class ReadwiseReaderApiClient(
         }
     }
 
-    override suspend fun fetchRawBytes(url: String, maxBytes: Int): ByteArray = withContext(ioDispatcher) {
+    override suspend fun fetchRawBytes(
+        url: String,
+        maxBytes: Int,
+        includeAuth: Boolean,
+    ): ByteArray = withContext(ioDispatcher) {
         val parsedUrl = url.toHttpUrl()
         val builder = Request.Builder().url(parsedUrl).get()
-        maybeAttachReadwiseAuth(builder, parsedUrl)
+        if (includeAuth) {
+            maybeAttachReadwiseAuth(builder, parsedUrl)
+        }
 
         executeWithRateLimitRetry(builder.build()).use { response ->
             if (!response.isSuccessful) {
@@ -278,11 +290,16 @@ class ReadwiseReaderApiClient(
         url: String,
         destFile: File,
         resumePartFile: File,
+        maxBytes: Long,
     ): File = withContext(ioDispatcher) {
         destFile.parentFile?.mkdirs()
         resumePartFile.parentFile?.mkdirs()
 
         val existingBytes = if (resumePartFile.exists()) resumePartFile.length().coerceAtLeast(0L) else 0L
+        if (existingBytes > maxBytes) {
+            resumePartFile.delete()
+            throw IOException("Partial download exceeds max size ($existingBytes > $maxBytes)")
+        }
         val parsedUrl = url.toHttpUrl()
         val requestBuilder = Request.Builder().url(parsedUrl).get()
         maybeAttachReadwiseAuth(requestBuilder, parsedUrl)
@@ -294,7 +311,7 @@ class ReadwiseReaderApiClient(
             if (response.code == 416 && existingBytes > 0L) {
                 // Range not satisfiable: reset partial file and retry clean GET
                 resumePartFile.delete()
-                return@withContext downloadToFile(url, destFile, resumePartFile)
+                return@withContext downloadToFile(url, destFile, resumePartFile, maxBytes)
             }
             if (!response.isSuccessful) {
                 throw ReadwiseApiException(
@@ -303,18 +320,37 @@ class ReadwiseReaderApiClient(
                 )
             }
             val appendMode = response.code == 206 && existingBytes > 0L
+            val baseBytes = if (appendMode) existingBytes else 0L
             val body = response.body ?: throw IOException("Empty download body")
+            val contentLength = body.contentLength()
+            if (contentLength > 0L && baseBytes + contentLength > maxBytes) {
+                resumePartFile.delete()
+                throw IOException("Download exceeds max size (${baseBytes + contentLength} > $maxBytes)")
+            }
+            var overflowed = false
             body.byteStream().use { input ->
                 FileOutputStream(resumePartFile, appendMode).use { fos ->
                     val buffer = ByteArray(16_384)
+                    var written = 0L
                     while (true) {
                         val read = input.read(buffer)
                         if (read < 0) break
+                        written += read
+                        if (baseBytes + written > maxBytes) {
+                            overflowed = true
+                            break
+                        }
                         fos.write(buffer, 0, read)
                     }
-                    fos.flush()
-                    runCatching { fos.fd.sync() }
+                    if (!overflowed) {
+                        fos.flush()
+                        runCatching { fos.fd.sync() }
+                    }
                 }
+            }
+            if (overflowed) {
+                resumePartFile.delete()
+                throw IOException("Download stream exceeded max size ($maxBytes)")
             }
         }
 
@@ -333,7 +369,9 @@ class ReadwiseReaderApiClient(
         val isSameOrigin = lowerHost == baseHttpUrl.host.lowercase() &&
             targetUrl.port == baseHttpUrl.port &&
             targetUrl.scheme == baseHttpUrl.scheme
-        val isReadwiseDomain = lowerHost == "readwise.io" || lowerHost.endsWith(".readwise.io")
+        val isReadwiseDomain = targetUrl.scheme == "https" &&
+            targetUrl.port == 443 &&
+            (lowerHost == "readwise.io" || lowerHost.endsWith(".readwise.io"))
         if (isSameOrigin || isReadwiseDomain) {
             authStore.currentToken?.takeIf { it.isNotBlank() }?.let { token ->
                 builder.header("Authorization", TokenStorage.formatAuthHeader(token))
@@ -344,7 +382,7 @@ class ReadwiseReaderApiClient(
     private suspend fun executeWithRateLimitRetry(request: Request): okhttp3.Response {
         var attempt = 0
         while (true) {
-            val response = okHttpClient.newCall(request).execute()
+            val response = callFactory.newCall(request).execute()
             if (response.code != 429 || attempt >= maxRateLimitRetries) {
                 return response
             }

@@ -8,6 +8,7 @@ import com.epod.reader.engine.HtmlBlockParser
 import com.epod.reader.engine.ImageHeaderSniffer
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ResolvedImageAsset
+import com.epod.reader.engine.SafeKey
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
@@ -40,10 +41,10 @@ class ContentDownloadManager(
     private val artworkRepository: MonochromeArtworkRepository,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    val articlesDir: File = File(filesRootDir, "articles").apply { mkdirs() }
-    val articleImagesRootDir: File = File(filesRootDir, "article_images").apply { mkdirs() }
-    val booksDir: File = File(filesRootDir, "books").apply { mkdirs() }
-    val epubAssetsCacheDir: File = File(cacheRootDir, "epub_assets").apply { mkdirs() }
+    val articlesDir: File = File(filesRootDir, "articles")
+    val articleImagesRootDir: File = File(filesRootDir, "article_images")
+    val booksDir: File = File(filesRootDir, "books")
+    val epubAssetsCacheDir: File = File(cacheRootDir, "epub_assets")
 
     private val perDocLocks = HashMap<String, Mutex>()
     private val mapGuard = Any()
@@ -132,7 +133,11 @@ class ContentDownloadManager(
                         )
                         if (targetImgFile.exists() && targetImgFile.length() > 0L) continue
                         val rawBytes = runCatching {
-                            readerApi.fetchRawBytes(imgUrl, MonochromeArtworkRepository.MAX_IMAGE_DOWNLOAD_BYTES)
+                            readerApi.fetchRawBytes(
+                                url = imgUrl,
+                                maxBytes = MonochromeArtworkRepository.MAX_IMAGE_DOWNLOAD_BYTES,
+                                includeAuth = false,
+                            )
                         }.getOrNull() ?: continue
                         artworkRepository.transcodeBytesToMonochromeFile(
                             rawBytes = rawBytes,
@@ -287,13 +292,6 @@ class ContentDownloadManager(
                 assetCacheRootDir = epubAssetsCacheDir,
                 fallbackTitle = ensured.title,
                 fallbackAuthor = ensured.author.takeIf { it.isNotBlank() },
-                imagePostProcessor = { extractedImg ->
-                    artworkRepository.transcodeLocalImageInPlaceOrSibling(
-                        sourceFile = extractedImg,
-                        maxWidthPx = MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX,
-                        maxHeightPx = MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX,
-                    )
-                },
             )
             if (ensured.localCoverPath == null && result.extractedCoverFile != null) {
                 val monoCover = artworkRepository.getOrFetchCoverFile(
@@ -332,7 +330,7 @@ class ContentDownloadManager(
         )
     }
 
-    suspend fun pruneDocumentContent(docId: String) = withContext(ioDispatcher) {
+    suspend fun pruneDocumentContent(docId: String, clearCover: Boolean = false) = withContext(ioDispatcher) {
         mutexFor(docId).withLock {
             runCatching { articleHtmlFile(docId).delete() }
             runCatching { File(articlesDir, "${articleHtmlFile(docId).name}.tmp").delete() }
@@ -345,6 +343,7 @@ class ContentDownloadManager(
                 isDownloaded = false,
                 localContentPath = null,
                 localCoverPath = null,
+                clearCover = clearCover,
             )
         }
     }
@@ -353,7 +352,7 @@ class ContentDownloadManager(
         val allDocs = documentDao.getAll()
         for (doc in allDocs) {
             if (doc.id !in pinnedDocIds && doc.isDownloaded) {
-                pruneDocumentContent(doc.id)
+                pruneDocumentContent(doc.id, clearCover = false)
             }
         }
         val allowedStems = pinnedDocIds.mapTo(HashSet()) { SafeKey.toSafeFileStem(it) }
@@ -369,7 +368,7 @@ class ContentDownloadManager(
             if (stem !in allowedStems) file.delete()
         }
         epubAssetsCacheDir.listFiles()?.forEach { dir ->
-            dir.deleteRecursively()
+            if (dir.name !in allowedStems) dir.deleteRecursively()
         }
     }
 

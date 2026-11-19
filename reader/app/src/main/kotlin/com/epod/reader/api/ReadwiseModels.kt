@@ -204,6 +204,9 @@ object ReadwiseTimestamps {
 
     fun formatIsoInstant(epochMs: Long): String =
         Instant.ofEpochMilli(epochMs).toString()
+
+    fun formatEpochMs(epochMs: Long): String =
+        formatIsoInstant(epochMs)
 }
 
 private fun JsonObject.firstString(vararg keys: String): String? {

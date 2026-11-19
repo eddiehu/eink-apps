@@ -11,11 +11,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 
 object DocumentKinds {
     const val ARTICLE = "ARTICLE"
@@ -121,6 +117,18 @@ interface ReaderDocumentDao {
     @Query("SELECT * FROM reader_documents")
     suspend fun getAll(): List<ReaderDocumentEntity>
 
+    @Query(
+        """
+        SELECT id FROM reader_documents
+        WHERE kind = 'BOOK'
+          AND location != 'archive'
+          AND (shelf IS NULL OR shelf != 'finished')
+        ORDER BY sortTimestampMs DESC, id ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getTopActiveBookIds(limit: Int = 4): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ReaderDocumentEntity)
 
@@ -138,7 +146,7 @@ interface ReaderDocumentDao {
         UPDATE reader_documents
         SET isDownloaded = :isDownloaded,
             localContentPath = :localContentPath,
-            localCoverPath = COALESCE(:localCoverPath, localCoverPath)
+            localCoverPath = CASE WHEN :clearCover THEN NULL ELSE COALESCE(:localCoverPath, localCoverPath) END
         WHERE id = :id
         """,
     )
@@ -147,6 +155,7 @@ interface ReaderDocumentDao {
         isDownloaded: Boolean,
         localContentPath: String?,
         localCoverPath: String?,
+        clearCover: Boolean = false,
     )
 
     @Query(
@@ -163,7 +172,7 @@ interface ReaderDocumentDao {
         UPDATE reader_documents
         SET readingProgress = :readingProgress,
             lastReadAtMs = :lastReadAtMs,
-            sortTimestampMs = :sortTimestampMs
+            sortTimestampMs = MAX(:lastReadAtMs, addedAtMs)
         WHERE id = :id
         """,
     )
@@ -171,7 +180,6 @@ interface ReaderDocumentDao {
         id: String,
         readingProgress: Float,
         lastReadAtMs: Long,
-        sortTimestampMs: Long,
     )
 }
 
@@ -221,166 +229,5 @@ abstract class ReaderDatabase : RoomDatabase() {
                 .fallbackToDestructiveMigration()
                 .build()
         }
-    }
-}
-
-class InMemoryReaderDocumentDao(
-    initial: List<ReaderDocumentEntity> = emptyList(),
-) : ReaderDocumentDao {
-    private val state = MutableStateFlow(initial.associateBy { it.id })
-
-    override fun observeArticles(location: String): Flow<List<ReaderDocumentEntity>> =
-        state.map { map ->
-            map.values
-                .filter { it.kind == DocumentKinds.ARTICLE && it.location == location }
-                .sortedWith(
-                    compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
-                        .thenBy { it.id },
-                )
-        }
-
-    override fun observeActiveBooks(): Flow<List<ReaderDocumentEntity>> =
-        state.map { map ->
-            map.values
-                .filter {
-                    it.kind == DocumentKinds.BOOK &&
-                        it.location != DocumentLocations.ARCHIVE &&
-                        (it.shelf == null || it.shelf != "finished")
-                }
-                .sortedWith(
-                    compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
-                        .thenBy { it.id },
-                )
-        }
-
-    override fun observeById(id: String): Flow<ReaderDocumentEntity?> =
-        state.map { it[id] }
-
-    override suspend fun getById(id: String): ReaderDocumentEntity? = state.value[id]
-
-    override suspend fun getAll(): List<ReaderDocumentEntity> = state.value.values.toList()
-
-    override suspend fun upsert(entity: ReaderDocumentEntity) {
-        state.update { current ->
-            val next = LinkedHashMap(current)
-            next[entity.id] = entity
-            next
-        }
-    }
-
-    override suspend fun upsertAll(entities: List<ReaderDocumentEntity>) {
-        if (entities.isEmpty()) return
-        state.update { current ->
-            val next = LinkedHashMap(current)
-            for (e in entities) {
-                next[e.id] = e
-            }
-            next
-        }
-    }
-
-    override suspend fun deleteByIds(ids: List<String>) {
-        if (ids.isEmpty()) return
-        state.update { current ->
-            val next = LinkedHashMap(current)
-            for (id in ids) {
-                next.remove(id)
-            }
-            next
-        }
-    }
-
-    override suspend fun clearAll() {
-        state.value = emptyMap()
-    }
-
-    override suspend fun updateDownloadState(
-        id: String,
-        isDownloaded: Boolean,
-        localContentPath: String?,
-        localCoverPath: String?,
-    ) {
-        state.update { current ->
-            val cur = current[id] ?: return@update current
-            val next = LinkedHashMap(current)
-            next[id] = cur.copy(
-                isDownloaded = isDownloaded,
-                localContentPath = localContentPath,
-                localCoverPath = localCoverPath ?: cur.localCoverPath,
-            )
-            next
-        }
-    }
-
-    override suspend fun updateLocalCoverPath(id: String, localCoverPath: String?) {
-        state.update { current ->
-            val cur = current[id] ?: return@update current
-            val next = LinkedHashMap(current)
-            next[id] = cur.copy(localCoverPath = localCoverPath)
-            next
-        }
-    }
-
-    override suspend fun updateLocalProgress(
-        id: String,
-        readingProgress: Float,
-        lastReadAtMs: Long,
-        sortTimestampMs: Long,
-    ) {
-        state.update { current ->
-            val cur = current[id] ?: return@update current
-            val next = LinkedHashMap(current)
-            next[id] = cur.copy(
-                readingProgress = readingProgress,
-                lastReadAtMs = lastReadAtMs,
-                sortTimestampMs = sortTimestampMs,
-            )
-            next
-        }
-    }
-}
-
-class InMemoryOutboxDao : OutboxDao {
-    private val nextId = AtomicLong(1L)
-    private val state = MutableStateFlow<List<OutboxMutationEntity>>(emptyList())
-
-    override fun observePendingCount(): Flow<Int> = state.map { it.size }
-
-    override suspend fun getAllOrdered(): List<OutboxMutationEntity> =
-        state.value.sortedWith(compareBy<OutboxMutationEntity> { it.createdAtMs }.thenBy { it.id })
-
-    override suspend fun insert(mutation: OutboxMutationEntity): Long {
-        val assignedId = if (mutation.id > 0L) mutation.id else nextId.getAndIncrement()
-        val entry = mutation.copy(id = assignedId)
-        state.update { current ->
-            current.filterNot { it.id == assignedId } + entry
-        }
-        return assignedId
-    }
-
-    override suspend fun deleteByIds(ids: List<Long>) {
-        if (ids.isEmpty()) return
-        val set = ids.toHashSet()
-        state.update { current -> current.filterNot { it.id in set } }
-    }
-
-    override suspend fun deleteByDocAndTypes(docId: String, types: List<String>) {
-        if (types.isEmpty()) return
-        val typeSet = types.toHashSet()
-        state.update { current ->
-            current.filterNot { it.docId == docId && it.mutationType in typeSet }
-        }
-    }
-
-    override suspend fun incrementAttemptCount(id: Long) {
-        state.update { current ->
-            current.map { item ->
-                if (item.id == id) item.copy(attemptCount = item.attemptCount + 1) else item
-            }
-        }
-    }
-
-    override suspend fun clearAll() {
-        state.value = emptyList()
     }
 }

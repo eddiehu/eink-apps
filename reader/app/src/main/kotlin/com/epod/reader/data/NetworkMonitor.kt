@@ -26,20 +26,6 @@ interface NetworkMonitor {
     }
 }
 
-class FakeNetworkMonitor(
-    initialState: NetworkState = NetworkState(isConnected = true, isUnmeteredWifi = true),
-) : NetworkMonitor {
-    private val _networkStateFlow = MutableStateFlow(initialState)
-    override val networkStateFlow: StateFlow<NetworkState> = _networkStateFlow.asStateFlow()
-
-    fun setState(isConnected: Boolean, isUnmeteredWifi: Boolean = isConnected) {
-        _networkStateFlow.value = NetworkState(
-            isConnected = isConnected,
-            isUnmeteredWifi = isConnected && isUnmeteredWifi,
-        )
-    }
-}
-
 class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
     private val connectivityManager =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

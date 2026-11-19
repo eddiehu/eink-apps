@@ -1,8 +1,6 @@
 package com.epod.reader.engine
 
-import com.epod.reader.data.MarginPreset
-import com.epod.reader.data.ReaderFontFamily
-import com.epod.reader.data.ReaderFormatting
+import com.epod.reader.testutil.DeterministicTestMeasurer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -135,5 +133,118 @@ class PageLayoutEngineTest {
                 .filterIsInstance<PageSlice.TextSlice>()
                 .any { it.plainTextSlice.contains("Chapter Two") },
         )
+    }
+
+    @Test
+    fun rebalanceFinalPageForFooter_splitsFourSlicesIntoTwoPagesSlicesPlainTextAndHandlesTallImage() {
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.SMALL,
+            justified = false,
+        )
+        // 1. Four short paragraphs that fit on 1 full page without footer reserve, but overflow footer reserve:
+        //    must split into [s0, s1, s2] + [s3] (exact 2 pages, never 3 pages stranding s0!)
+        val fourBlocks = (0..3).map { idx ->
+            DocBlock.Paragraph(
+                RichText.plain("Block $idx text that wraps across two or three lines comfortably inside viewport."),
+            )
+        }
+        val fourSliceDoc = ParsedDocument.create("four_slice", "Four", null, fourBlocks)
+        val noFooter = engine.paginate(fourSliceDoc, 320, 390, fmt, finalPageFooterReservePx = 0)
+        assertEquals(1, noFooter.pageCount)
+        assertEquals(4, noFooter.pages[0].items.size)
+
+        val rebalanced = engine.paginate(fourSliceDoc, 320, 390, fmt, finalPageFooterReservePx = 140)
+        assertEquals("Expected exact 2-page split rather than 3-page s0 strand", 2, rebalanced.pageCount)
+        assertEquals(3, rebalanced.pages[0].items.size)
+        assertEquals(1, rebalanced.pages[1].items.size)
+        val maxFinalBottom = 390 - fmt.marginPreset.verticalDp - 140
+        assertTrue(rebalanced.pages[1].contentBottomPx <= maxFinalBottom)
+
+        // 2. Single multi-line paragraph overflowing footer reserve must slice plainTextSlice per page
+        val singleLong = ParsedDocument.create(
+            "single_long",
+            "Single",
+            null,
+            listOf(
+                DocBlock.Paragraph(
+                    RichText.plain(
+                        (1..20).joinToString(" ") { "LineToken$it" },
+                    ),
+                ),
+            ),
+        )
+        val fullSingle = engine.paginate(singleLong, 320, 300, fmt, finalPageFooterReservePx = 0)
+        assertEquals(1, fullSingle.pageCount)
+        val splitSingle = engine.paginate(singleLong, 320, 300, fmt, finalPageFooterReservePx = 110)
+        assertEquals(2, splitSingle.pageCount)
+        val headText = (splitSingle.pages[0].items.single() as PageSlice.TextSlice).plainTextSlice
+        val tailText = (splitSingle.pages[1].items.single() as PageSlice.TextSlice).plainTextSlice
+        assertTrue(headText.contains("LineToken1"))
+        assertFalse(headText.contains("LineToken20"))
+        assertTrue(tailText.contains("LineToken20"))
+        assertFalse(tailText.contains("LineToken1 "))
+
+        // 3. Tall image exceeding maxFinalBottomPx appends 1 clean completion footerPage (2 pages total)
+        val imgDoc = ParsedDocument.create(
+            "tall_img",
+            "Img",
+            null,
+            listOf(DocBlock.ImageBlock(src = "fig.png", intrinsicWidth = 400, intrinsicHeight = 700)),
+        )
+        val imgPaginated = engine.paginate(imgDoc, 320, 340, fmt, finalPageFooterReservePx = 120)
+        assertEquals(2, imgPaginated.pageCount)
+        assertEquals(1, imgPaginated.pages[0].items.size)
+        assertTrue(imgPaginated.pages[1].items.isEmpty())
+        assertTrue(imgPaginated.pages[1].isFinalPage)
+    }
+
+    @Test
+    fun lruCache_enforcesCharacterBudgetKeepsAtLeastOneEntryAndEvictsExceptActiveDoc() {
+        var measureCalls = 0
+        val countingMeasurer = object : ParagraphMeasurer {
+            private val delegate = DeterministicTestMeasurer()
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                measureCalls++
+                return delegate.measure(request)
+            }
+        }
+        val boundedEngine = PageLayoutEngine(
+            measurer = countingMeasurer,
+            maxCachedLayouts = 8,
+            maxCachedChars = 500,
+        )
+        val fmt = ReaderFormatting()
+
+        // Single 800-char doc (> maxCachedChars=500) must still be retained when it's the sole entry
+        val bigDocA = ParsedDocument.create("big_a", "A", null, listOf(DocBlock.Paragraph(RichText.plain("a".repeat(800)))))
+        val bigDocB = ParsedDocument.create("big_b", "B", null, listOf(DocBlock.Paragraph(RichText.plain("b".repeat(800)))))
+
+        val layoutA1 = boundedEngine.paginate(bigDocA, 480, 800, fmt)
+        val callsAfterA1 = measureCalls
+        val layoutA2 = boundedEngine.paginate(bigDocA, 480, 800, fmt)
+        assertSame(layoutA1, layoutA2)
+        assertEquals(callsAfterA1, measureCalls)
+
+        // Paginating big_b pushes total chars to 1600 > 500 -> evicts big_a while keeping big_b
+        val layoutB1 = boundedEngine.paginate(bigDocB, 480, 800, fmt)
+        val callsAfterB1 = measureCalls
+        assertSame(layoutB1, boundedEngine.paginate(bigDocB, 480, 800, fmt))
+        assertEquals(callsAfterB1, measureCalls)
+
+        val recomputedA = boundedEngine.paginate(bigDocA, 480, 800, fmt)
+        assertFalse(recomputedA === layoutA1)
+
+        // evictExcept retains matching docId and evicts others
+        val smallEngine = PageLayoutEngine(countingMeasurer, maxCachedLayouts = 8, maxCachedChars = 10_000)
+        val small1 = ParsedDocument.create("s1", "S1", null, listOf(DocBlock.Paragraph(RichText.plain("hello"))))
+        val small2 = ParsedDocument.create("s2", "S2", null, listOf(DocBlock.Paragraph(RichText.plain("world"))))
+        val s1Cached = smallEngine.paginate(small1, 480, 800, fmt)
+        val s2Cached = smallEngine.paginate(small2, 480, 800, fmt)
+        smallEngine.evictExcept("s2")
+        assertSame(s2Cached, smallEngine.paginate(small2, 480, 800, fmt))
+        assertFalse(s1Cached === smallEngine.paginate(small1, 480, 800, fmt))
     }
 }

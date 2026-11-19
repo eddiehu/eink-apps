@@ -35,27 +35,6 @@ interface TokenStorage {
 
 typealias AuthStore = TokenStorage
 
-class InMemoryAuthStore(initialToken: String? = null) : TokenStorage {
-    private val _tokenFlow = MutableStateFlow(
-        initialToken?.let(TokenStorage::sanitizeToken)?.takeIf { it.isNotBlank() },
-    )
-    override val tokenFlow: StateFlow<String?> = _tokenFlow.asStateFlow()
-
-    override val currentToken: String?
-        get() = _tokenFlow.value
-
-    @Synchronized
-    override fun saveToken(token: String) {
-        val cleaned = TokenStorage.sanitizeToken(token)
-        _tokenFlow.value = cleaned.takeIf { it.isNotBlank() }
-    }
-
-    @Synchronized
-    override fun clear() {
-        _tokenFlow.value = null
-    }
-}
-
 class EncryptedPrefsAuthStore(context: Context) : TokenStorage {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences

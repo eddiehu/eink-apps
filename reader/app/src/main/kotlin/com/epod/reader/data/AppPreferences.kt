@@ -2,65 +2,12 @@ package com.epod.reader.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.annotation.FontRes
-import com.epod.reader.R
+import com.epod.reader.engine.MarginPreset
+import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFormatting
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-
-enum class ReaderFontFamily(
-    val displayName: String,
-    @FontRes val familyResId: Int,
-    @FontRes val regularResId: Int,
-    @FontRes val boldResId: Int,
-    @FontRes val italicResId: Int,
-    @FontRes val boldItalicResId: Int,
-) {
-    SERIF(
-        displayName = "Serif",
-        familyResId = R.font.reader_serif,
-        regularResId = R.font.reader_serif_regular,
-        boldResId = R.font.reader_serif_bold,
-        italicResId = R.font.reader_serif_italic,
-        boldItalicResId = R.font.reader_serif_bold_italic,
-    ),
-    SANS(
-        displayName = "Sans",
-        familyResId = R.font.reader_sans,
-        regularResId = R.font.reader_sans_regular,
-        boldResId = R.font.reader_sans_regular,
-        italicResId = R.font.reader_sans_regular,
-        boldItalicResId = R.font.reader_sans_regular,
-    ),
-    MONO(
-        displayName = "Mono",
-        familyResId = R.font.reader_mono,
-        regularResId = R.font.reader_mono_regular,
-        boldResId = R.font.reader_mono_bold,
-        italicResId = R.font.reader_mono_italic,
-        boldItalicResId = R.font.reader_mono_bold_italic,
-    );
-
-    companion object {
-        fun fromStorageKey(value: String?): ReaderFontFamily =
-            entries.firstOrNull { it.name == value } ?: SERIF
-    }
-}
-
-enum class MarginPreset(
-    val shortLabel: String,
-    val horizontalDp: Int,
-    val verticalDp: Int,
-) {
-    SMALL(shortLabel = "S", horizontalDp = 14, verticalDp = 10),
-    MEDIUM(shortLabel = "M", horizontalDp = 24, verticalDp = 14),
-    LARGE(shortLabel = "L", horizontalDp = 36, verticalDp = 18);
-
-    companion object {
-        fun fromStorageKey(value: String?): MarginPreset =
-            entries.firstOrNull { it.name == value } ?: MEDIUM
-    }
-}
 
 enum class KompaktPreviewMode {
     OFF,
@@ -72,14 +19,6 @@ enum class KompaktPreviewMode {
             entries.firstOrNull { it.name == value } ?: OFF
     }
 }
-
-data class ReaderFormatting(
-    val fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
-    val fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
-    val lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
-    val marginPreset: MarginPreset = MarginPreset.MEDIUM,
-    val justified: Boolean = true,
-)
 
 interface AppPreferences {
     val nightModeFlow: StateFlow<Boolean>
@@ -95,6 +34,7 @@ interface AppPreferences {
     val lastSyncEpochMsFlow: StateFlow<Long?>
 
     var lastReaderSyncIso: String?
+    var lastFullSyncEpochMs: Long
 
     fun setNightMode(enabled: Boolean)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
@@ -109,132 +49,16 @@ interface AppPreferences {
     fun resetSyncState()
 
     companion object {
-        const val MIN_FONT_SIZE_SP = 14
-        const val MAX_FONT_SIZE_SP = 26
-        const val DEFAULT_FONT_SIZE_SP = 18
+        const val MIN_FONT_SIZE_SP = ReaderFormatting.MIN_FONT_SIZE_SP
+        const val MAX_FONT_SIZE_SP = ReaderFormatting.MAX_FONT_SIZE_SP
+        const val DEFAULT_FONT_SIZE_SP = ReaderFormatting.DEFAULT_FONT_SIZE_SP
 
-        const val MIN_LINE_HEIGHT = 1.2f
-        const val MAX_LINE_HEIGHT = 1.8f
-        const val DEFAULT_LINE_HEIGHT = 1.45f
+        const val MIN_LINE_HEIGHT = ReaderFormatting.MIN_LINE_HEIGHT
+        const val MAX_LINE_HEIGHT = ReaderFormatting.MAX_LINE_HEIGHT
+        const val DEFAULT_LINE_HEIGHT = ReaderFormatting.DEFAULT_LINE_HEIGHT
 
         val FONT_SIZE_PRESETS: List<Int> = listOf(14, 16, 18, 20, 22, 24, 26)
         val LINE_HEIGHT_PRESETS: List<Float> = listOf(1.2f, 1.35f, 1.45f, 1.6f, 1.8f)
-    }
-}
-
-class InMemoryAppPreferences(
-    nightMode: Boolean = false,
-    wifiOnlyDownloads: Boolean = true,
-    postSessionsToFeed: Boolean = false,
-    fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
-    fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
-    lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
-    marginPreset: MarginPreset = MarginPreset.MEDIUM,
-    justified: Boolean = true,
-    kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
-    lastSyncEpochMs: Long? = null,
-    override var lastReaderSyncIso: String? = null,
-) : AppPreferences {
-
-    private val clampedSize = fontSizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
-    private val clampedLineHeight = lineHeightMultiplier.coerceIn(
-        AppPreferences.MIN_LINE_HEIGHT,
-        AppPreferences.MAX_LINE_HEIGHT,
-    )
-
-    private val _nightModeFlow = MutableStateFlow(nightMode)
-    private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
-    private val _postSessionsToFeedFlow = MutableStateFlow(postSessionsToFeed)
-    private val _fontFamilyFlow = MutableStateFlow(fontFamily)
-    private val _fontSizeSpFlow = MutableStateFlow(clampedSize)
-    private val _lineHeightMultiplierFlow = MutableStateFlow(clampedLineHeight)
-    private val _marginPresetFlow = MutableStateFlow(marginPreset)
-    private val _justifiedFlow = MutableStateFlow(justified)
-    private val _formattingFlow = MutableStateFlow(
-        ReaderFormatting(
-            fontFamily = fontFamily,
-            fontSizeSp = clampedSize,
-            lineHeightMultiplier = clampedLineHeight,
-            marginPreset = marginPreset,
-            justified = justified,
-        ),
-    )
-    private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
-    private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
-
-    override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
-    override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
-    override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
-    override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
-    override val fontSizeSpFlow: StateFlow<Int> = _fontSizeSpFlow.asStateFlow()
-    override val lineHeightMultiplierFlow: StateFlow<Float> = _lineHeightMultiplierFlow.asStateFlow()
-    override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
-    override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
-    override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
-    override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
-    override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
-
-    override fun setNightMode(enabled: Boolean) {
-        _nightModeFlow.value = enabled
-    }
-
-    override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
-        _wifiOnlyDownloadsFlow.value = wifiOnly
-    }
-
-    override fun setPostSessionsToFeed(postToFeed: Boolean) {
-        _postSessionsToFeedFlow.value = postToFeed
-    }
-
-    override fun setFontFamily(family: ReaderFontFamily) {
-        _fontFamilyFlow.value = family
-        rebuildFormatting()
-    }
-
-    override fun setFontSizeSp(sizeSp: Int) {
-        _fontSizeSpFlow.value = sizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
-        rebuildFormatting()
-    }
-
-    override fun setLineHeightMultiplier(multiplier: Float) {
-        _lineHeightMultiplierFlow.value = multiplier.coerceIn(
-            AppPreferences.MIN_LINE_HEIGHT,
-            AppPreferences.MAX_LINE_HEIGHT,
-        )
-        rebuildFormatting()
-    }
-
-    override fun setMarginPreset(preset: MarginPreset) {
-        _marginPresetFlow.value = preset
-        rebuildFormatting()
-    }
-
-    override fun setJustified(justified: Boolean) {
-        _justifiedFlow.value = justified
-        rebuildFormatting()
-    }
-
-    override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
-        _kompaktPreviewModeFlow.value = mode
-    }
-
-    override fun setLastSyncEpochMs(epochMs: Long?) {
-        _lastSyncEpochMsFlow.value = epochMs
-    }
-
-    override fun resetSyncState() {
-        lastReaderSyncIso = null
-        _lastSyncEpochMsFlow.value = null
-    }
-
-    private fun rebuildFormatting() {
-        _formattingFlow.value = ReaderFormatting(
-            fontFamily = _fontFamilyFlow.value,
-            fontSizeSp = _fontSizeSpFlow.value,
-            lineHeightMultiplier = _lineHeightMultiplierFlow.value,
-            marginPreset = _marginPresetFlow.value,
-            justified = _justifiedFlow.value,
-        )
     }
 }
 
@@ -298,6 +122,16 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             }
         }
 
+    override var lastFullSyncEpochMs: Long
+        get() = prefs.getLong(KEY_LAST_FULL_SYNC_MS, 0L).coerceAtLeast(0L)
+        set(value) {
+            if (value <= 0L) {
+                prefs.edit().remove(KEY_LAST_FULL_SYNC_MS).apply()
+            } else {
+                prefs.edit().putLong(KEY_LAST_FULL_SYNC_MS, value).apply()
+            }
+        }
+
     override fun setNightMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
         _nightModeFlow.value = enabled
@@ -358,6 +192,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override fun resetSyncState() {
         prefs.edit()
             .remove(KEY_LAST_READER_SYNC_ISO)
+            .remove(KEY_LAST_FULL_SYNC_MS)
             .remove(KEY_LAST_SYNC_MS)
             .apply()
         _lastSyncEpochMsFlow.value = null
@@ -386,5 +221,6 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"
+        private const val KEY_LAST_FULL_SYNC_MS = "last_full_sync_epoch_ms"
     }
 }

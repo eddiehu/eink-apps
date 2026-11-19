@@ -1,6 +1,5 @@
 package com.epod.reader.engine
 
-import com.epod.reader.data.SafeKey
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -20,6 +19,9 @@ object EpubParser {
     private const val MAX_SINGLE_ASSET_BYTES = 16L * 1024L * 1024L
     private const val MAX_TOTAL_EXTRACTED_BYTES = 64L * 1024L * 1024L
     private const val MAX_XHTML_BYTES = 8 * 1024 * 1024
+    private const val MAX_SPINE_ITEMS = 2_000
+    private const val MAX_TOTAL_SPINE_XHTML_BYTES = 48L * 1024L * 1024L
+    private const val MONOCHROME_PNG_SUFFIX = ".v2.png"
 
     fun parse(
         docId: String,
@@ -77,31 +79,46 @@ object EpubParser {
                     throw SecurityException("Zip-slip path rejected: $zipPath")
                 }
 
-                if (!outFile.exists() || outFile.length() == 0L) {
-                    var copied = 0L
-                    zip.getInputStream(entry).use { input ->
-                        FileOutputStream(outFile).use { fos ->
-                            val buf = ByteArray(8_192)
-                            while (true) {
-                                val r = input.read(buf)
-                                if (r < 0) break
-                                copied += r
-                                if (copied > MAX_SINGLE_ASSET_BYTES ||
-                                    (totalExtractedBytes + copied) > MAX_TOTAL_EXTRACTED_BYTES
-                                ) {
-                                    fos.close()
-                                    outFile.delete()
-                                    return null
+                val siblingPng = File(outFile.parentFile, "${outFile.nameWithoutExtension}$MONOCHROME_PNG_SUFFIX")
+                val siblingCanonical = siblingPng.canonicalPath
+                val useExistingSibling = siblingCanonical.startsWith("$canonicalAssetRoot${File.separator}") &&
+                    siblingPng.exists() && siblingPng.length() > 0L
+
+                val finalFile = if (useExistingSibling) {
+                    siblingPng
+                } else {
+                    if (!outFile.exists() || outFile.length() == 0L) {
+                        var copied = 0L
+                        var overflowed = false
+                        zip.getInputStream(entry).use { input ->
+                            FileOutputStream(outFile).use { fos ->
+                                val buf = ByteArray(8_192)
+                                while (true) {
+                                    val r = input.read(buf)
+                                    if (r < 0) break
+                                    copied += r
+                                    if (copied > MAX_SINGLE_ASSET_BYTES ||
+                                        (totalExtractedBytes + copied) > MAX_TOTAL_EXTRACTED_BYTES
+                                    ) {
+                                        overflowed = true
+                                        break
+                                    }
+                                    fos.write(buf, 0, r)
                                 }
-                                fos.write(buf, 0, r)
+                                if (!overflowed) {
+                                    fos.flush()
+                                }
                             }
-                            fos.flush()
                         }
+                        if (overflowed) {
+                            outFile.delete()
+                            return null
+                        }
+                        totalExtractedBytes += copied
                     }
-                    totalExtractedBytes += copied
+                    imagePostProcessor?.invoke(outFile) ?: outFile
                 }
 
-                val finalFile = imagePostProcessor?.invoke(outFile) ?: outFile
                 val dims = ImageHeaderSniffer.sniffFile(finalFile)
                 val asset = ResolvedImageAsset(
                     resolvedSrc = normalized,
@@ -125,11 +142,24 @@ object EpubParser {
             val chapterAnchorMap = LinkedHashMap<String, AnchorPosition>()
             val fallbackHeadingToc = ArrayList<TocEntry>()
 
+            var processedSpineItems = 0
+            var totalSpineXhtmlBytes = 0L
+
             for (spineIdRef in opfData.spineIdRefs) {
+                if (processedSpineItems >= MAX_SPINE_ITEMS || totalSpineXhtmlBytes >= MAX_TOTAL_SPINE_XHTML_BYTES) {
+                    break
+                }
                 val item = opfData.manifestById[spineIdRef] ?: continue
                 if (!item.isHtmlLike()) continue
+                processedSpineItems++
                 val chapterPath = item.zipPath
-                val rawChapterHtml = entryIndex.readUtf8Text(chapterPath, MAX_XHTML_BYTES) ?: continue
+                val remainingBudget = (MAX_TOTAL_SPINE_XHTML_BYTES - totalSpineXhtmlBytes)
+                    .coerceAtMost(MAX_XHTML_BYTES.toLong())
+                    .toInt()
+                if (remainingBudget <= 0) break
+                val (rawChapterHtml, chapterBytes) = entryIndex.readUtf8TextAndSize(chapterPath, remainingBudget)
+                    ?: continue
+                totalSpineXhtmlBytes += chapterBytes
                 val chapterHtml = unwrapSvgCoverImages(rawChapterHtml)
                 val chapterDir = parentZipDir(chapterPath)
 
@@ -215,13 +245,37 @@ object EpubParser {
             val entry = entryIndex.find(coverPath) ?: return null
             if (entry.isDirectory || entry.size > MAX_SINGLE_ASSET_BYTES) return null
 
-            val ext = coverPath.substringAfterLast('.', "img").lowercase().take(5)
+            val ext = coverPath.substringAfterLast('/')
+                .substringAfterLast('.', "img")
+                .lowercase()
+                .filter { it in 'a'..'z' || it in '0'..'9' }
+                .take(5)
+                .ifEmpty { "img" }
             val outFile = File(docAssetDir, "cover.$ext")
             if (!outFile.canonicalPath.startsWith("$canonicalRoot${File.separator}")) return null
+            var copied = 0L
+            var overflowed = false
             zip.getInputStream(entry).use { input ->
                 FileOutputStream(outFile).use { fos ->
-                    input.copyTo(fos)
+                    val buf = ByteArray(8_192)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r < 0) break
+                        copied += r
+                        if (copied > MAX_SINGLE_ASSET_BYTES) {
+                            overflowed = true
+                            break
+                        }
+                        fos.write(buf, 0, r)
+                    }
+                    if (!overflowed) {
+                        fos.flush()
+                    }
                 }
+            }
+            if (overflowed || copied <= 0L) {
+                outFile.delete()
+                return null
             }
             imagePostProcessor?.invoke(outFile) ?: outFile
         }
@@ -588,12 +642,120 @@ object EpubParser {
         return chapterStart?.copy(blockIndex = chapterStart.blockIndex.coerceIn(0, maxBlockIndex))
     }
 
-    private fun unwrapSvgCoverImages(html: String): String {
-        if (!html.contains("<svg", ignoreCase = true)) return html
-        return SVG_IMAGE_WRAPPER_REGEX.replace(html) { match ->
-            val href = match.groupValues[1]
-            "<img src=\"$href\" />"
+    internal fun unwrapSvgCoverImages(html: String): String {
+        val firstSvg = findSvgTag(html, startIndex = 0, isClosing = false)
+        if (firstSvg < 0) return html
+
+        val len = html.length
+        val out = StringBuilder(len)
+        var cursor = 0
+        var svgStart = firstSvg
+
+        while (svgStart >= 0 && svgStart < len) {
+            if (svgStart > cursor) {
+                out.append(html, cursor, svgStart)
+            }
+            val openTagEndInfo = findTagEndRespectingQuotes(html, svgStart + 4)
+            if (openTagEndInfo == null) {
+                out.append(html, svgStart, len)
+                return out.toString()
+            }
+            val (openTagEnd, isSelfClosing) = openTagEndInfo
+            if (isSelfClosing) {
+                out.append(html, svgStart, openTagEnd)
+                cursor = openTagEnd
+                svgStart = findSvgTag(html, startIndex = cursor, isClosing = false)
+                continue
+            }
+
+            val closeSvgStart = findSvgTag(html, startIndex = openTagEnd, isClosing = true)
+            if (closeSvgStart < 0) {
+                out.append(html, svgStart, len)
+                return out.toString()
+            }
+            val closeTagEndInfo = findTagEndRespectingQuotes(html, closeSvgStart + 5)
+            if (closeTagEndInfo == null) {
+                out.append(html, svgStart, len)
+                return out.toString()
+            }
+            val closeTagEnd = closeTagEndInfo.first
+            val svgBlock = html.substring(svgStart, closeTagEnd)
+
+            val imageHref = if (svgBlock.contains("<image", ignoreCase = true)) {
+                XmlLite.parseElements(svgBlock).firstNotNullOfOrNull { el ->
+                    if (!el.isClosing && el.localName == "image") {
+                        (el.attr("href") ?: el.attr("xlink:href"))?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                }
+            } else {
+                null
+            }
+
+            if (imageHref != null) {
+                val escapedSrc = imageHref
+                    .replace("&", "&amp;")
+                    .replace("\"", "&quot;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+                out.append("<img src=\"").append(escapedSrc).append("\" />")
+            } else {
+                out.append(svgBlock)
+            }
+
+            cursor = closeTagEnd
+            svgStart = findSvgTag(html, startIndex = cursor, isClosing = false)
         }
+
+        if (cursor < len) {
+            out.append(html, cursor, len)
+        }
+        return out.toString()
+    }
+
+    private fun findSvgTag(html: String, startIndex: Int, isClosing: Boolean): Int {
+        val needle = if (isClosing) "</svg" else "<svg"
+        val needleLen = needle.length
+        var pos = startIndex
+        val len = html.length
+        while (pos < len) {
+            val idx = html.indexOf(needle, startIndex = pos, ignoreCase = true)
+            if (idx < 0) return -1
+            val after = idx + needleLen
+            if (after < len) {
+                val nextCh = html[after]
+                if (nextCh.isWhitespace() || nextCh == '>' || (!isClosing && nextCh == '/')) {
+                    return idx
+                }
+            }
+            pos = idx + 1
+        }
+        return -1
+    }
+
+    private fun findTagEndRespectingQuotes(html: String, startIndex: Int): Pair<Int, Boolean>? {
+        val len = html.length
+        var i = startIndex
+        var activeQuote: Char = '\u0000'
+        var lastNonWs: Char = '\u0000'
+        while (i < len) {
+            val ch = html[i]
+            if (activeQuote != '\u0000') {
+                if (ch == activeQuote) activeQuote = '\u0000'
+            } else {
+                when (ch) {
+                    '"', '\'' -> {
+                        activeQuote = ch
+                        lastNonWs = ch
+                    }
+                    '>' -> return (i + 1) to (lastNonWs == '/')
+                    else -> if (!ch.isWhitespace()) lastNonWs = ch
+                }
+            }
+            i++
+        }
+        return null
     }
 
     private fun extractIsbnCandidate(raw: String, attrs: Map<String, String>): String? {
@@ -661,10 +823,6 @@ object EpubParser {
 
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val UNSAFE_FILENAME_REGEX = Regex("[^A-Za-z0-9._-]")
-    private val SVG_IMAGE_WRAPPER_REGEX = Regex(
-        "<svg[^>]*>\\s*(?:<[^>]+>\\s*)*?<image[^>]+(?:xlink:href|href)\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>\\s*(?:</image>)?\\s*(?:</[^>]+>\\s*)*?</svg>",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    )
 
     private data class ManifestItem(
         val id: String,
@@ -722,13 +880,16 @@ object EpubParser {
             return exactMap[norm] ?: lowerMap[norm.lowercase()]
         }
 
-        fun readUtf8Text(path: String, maxBytes: Int): String? {
+        fun readUtf8Text(path: String, maxBytes: Int): String? =
+            readUtf8TextAndSize(path, maxBytes)?.first
+
+        fun readUtf8TextAndSize(path: String, maxBytes: Int): Pair<String, Int>? {
             val entry = find(path) ?: return null
             if (entry.isDirectory) return null
             return zip.getInputStream(entry).use { input ->
                 val bytes = readBoundedBytes(input, maxBytes) ?: return null
                 // Strip UTF-8 BOM if present
-                if (bytes.size >= 3 &&
+                val text = if (bytes.size >= 3 &&
                     (bytes[0].toInt() and 0xFF) == 0xEF &&
                     (bytes[1].toInt() and 0xFF) == 0xBB &&
                     (bytes[2].toInt() and 0xFF) == 0xBF
@@ -737,6 +898,7 @@ object EpubParser {
                 } else {
                     String(bytes, StandardCharsets.UTF_8)
                 }
+                text to bytes.size
             }
         }
 
@@ -757,20 +919,39 @@ object EpubParser {
 }
 
 internal object ImageHeaderSniffer {
+    private const val FAST_HEADER_BYTES = 4_096L
+    private const val JPEG_HEADER_BYTES = 65_536L
+
     fun sniffFile(file: File): Pair<Int, Int>? = runCatching {
-        if (!file.exists() || file.length() < 10L) return null
-        val maxHeaderRead = minOf(file.length(), 65_536L).toInt()
-        val header = ByteArray(maxHeaderRead)
+        val fileLen = file.length()
+        if (!file.exists() || fileLen < 10L) return null
         file.inputStream().use { input ->
-            var offset = 0
-            while (offset < maxHeaderRead) {
-                val r = input.read(header, offset, maxHeaderRead - offset)
-                if (r <= 0) break
-                offset += r
-            }
-            sniffBytes(header, offset)
+            val fastCap = minOf(fileLen, FAST_HEADER_BYTES).toInt()
+            val fastHeader = ByteArray(fastCap)
+            var readLen = readUpTo(input, fastHeader, offset = 0, maxCount = fastCap)
+            sniffBytes(fastHeader, readLen)?.let { return@use it }
+
+            val isJpeg = readLen >= 2 &&
+                (fastHeader[0].toInt() and 0xFF) == 0xFF &&
+                (fastHeader[1].toInt() and 0xFF) == 0xD8
+            if (!isJpeg || fileLen <= fastCap) return@use null
+
+            val fullCap = minOf(fileLen, JPEG_HEADER_BYTES).toInt()
+            val fullHeader = fastHeader.copyOf(fullCap)
+            readLen += readUpTo(input, fullHeader, offset = readLen, maxCount = fullCap - readLen)
+            sniffBytes(fullHeader, readLen)
         }
     }.getOrNull()
+
+    private fun readUpTo(input: InputStream, dst: ByteArray, offset: Int, maxCount: Int): Int {
+        var total = 0
+        while (total < maxCount) {
+            val r = input.read(dst, offset + total, maxCount - total)
+            if (r <= 0) break
+            total += r
+        }
+        return total
+    }
 
     fun sniffBytes(bytes: ByteArray, length: Int = bytes.size): Pair<Int, Int>? {
         if (length < 10) return null
@@ -918,10 +1099,8 @@ private class XmlNode(
 }
 
 private object XmlLite {
-    private val VOID_HTML_TAGS = setOf(
-        "area", "base", "br", "col", "embed", "hr", "img", "input",
-        "link", "param", "source", "track", "wbr",
-    )
+    private const val MAX_XML_DEPTH = 256
+    private const val MAX_OVERFLOW_TAG_STACK = 8_192
 
     fun parseElements(xml: String): List<XmlElementToken> {
         val out = ArrayList<XmlElementToken>()
@@ -932,13 +1111,40 @@ private object XmlLite {
     fun parseTree(xml: String): List<XmlNode> {
         val roots = ArrayList<XmlNode>()
         val stack = ArrayList<XmlNode>()
+        val overflowTags = ArrayList<String>()
+        var extraOverflowDepth = 0
+        var activeOverflowLeaf: XmlNode? = null
 
         tokenize(xml) { tok ->
             if (tok.text != null) {
-                stack.lastOrNull()?.ownText?.append(tok.text)
+                val target = if (overflowTags.isNotEmpty() || extraOverflowDepth > 0) {
+                    activeOverflowLeaf ?: stack.lastOrNull()
+                } else {
+                    stack.lastOrNull()
+                }
+                target?.ownText?.append(tok.text)
                 return@tokenize
             }
             if (!tok.isClosing) {
+                if (stack.size >= MAX_XML_DEPTH - 1) {
+                    val cappedParent = stack.last()
+                    val leaf = XmlNode(
+                        localName = tok.localName,
+                        parentLocalName = cappedParent.localName,
+                        attrs = tok.attrs,
+                    )
+                    cappedParent.children.add(leaf)
+                    if (!tok.isSelfClosing) {
+                        activeOverflowLeaf = leaf
+                        if (overflowTags.size < MAX_OVERFLOW_TAG_STACK) {
+                            overflowTags.add(tok.localName)
+                        } else {
+                            extraOverflowDepth++
+                        }
+                    }
+                    return@tokenize
+                }
+
                 val node = XmlNode(
                     localName = tok.localName,
                     parentLocalName = stack.lastOrNull()?.localName,
@@ -950,12 +1156,29 @@ private object XmlLite {
                 } else {
                     roots.add(node)
                 }
-                if (!tok.isSelfClosing && tok.localName !in VOID_HTML_TAGS) {
+                if (!tok.isSelfClosing) {
                     stack.add(node)
                 }
             } else {
+                if (extraOverflowDepth > 0) {
+                    extraOverflowDepth--
+                    return@tokenize
+                }
+                if (overflowTags.isNotEmpty()) {
+                    val ovIdx = overflowTags.indexOfLast { it == tok.localName }
+                    if (ovIdx >= 0) {
+                        while (overflowTags.size > ovIdx) {
+                            overflowTags.removeAt(overflowTags.lastIndex)
+                        }
+                        if (overflowTags.isEmpty()) activeOverflowLeaf = null
+                        return@tokenize
+                    }
+                }
                 val idx = stack.indexOfLast { it.localName == tok.localName }
                 if (idx >= 0) {
+                    overflowTags.clear()
+                    extraOverflowDepth = 0
+                    activeOverflowLeaf = null
                     while (stack.size > idx) {
                         stack.removeAt(stack.lastIndex)
                     }
@@ -966,123 +1189,33 @@ private object XmlLite {
     }
 
     private inline fun tokenize(xml: String, onToken: (XmlElementToken) -> Unit) {
-        val len = xml.length
-        var i = 0
-        while (i < len) {
-            val lt = xml.indexOf('<', startIndex = i)
-            if (lt < 0) {
-                val tail = HtmlEntities.decode(xml.substring(i))
-                if (tail.isNotEmpty()) {
-                    onToken(XmlElementToken("", "", false, false, emptyMap(), text = tail))
+        MarkupTokenizer.tokenize(
+            input = xml,
+            rawTextTags = emptySet(),
+            voidTags = MarkupTokenizer.XML_VOID_TAGS,
+            allowDotInTagName = true,
+            decodeEntities = true,
+            emitStrayLtAsText = false,
+        ) { token ->
+            when (token) {
+                is MarkupToken.Text -> {
+                    onToken(XmlElementToken("", "", false, false, emptyMap(), text = token.text))
                 }
-                break
-            }
-            if (lt > i) {
-                val txt = HtmlEntities.decode(xml.substring(i, lt))
-                if (txt.isNotEmpty()) {
-                    onToken(XmlElementToken("", "", false, false, emptyMap(), text = txt))
+                is MarkupToken.CData -> {
+                    onToken(XmlElementToken("", "", false, false, emptyMap(), text = token.content))
                 }
-            }
-            if (lt + 1 >= len) break
-
-            if (xml.startsWith("<!--", startIndex = lt)) {
-                val end = xml.indexOf("-->", startIndex = lt + 4)
-                i = if (end >= 0) end + 3 else len
-                continue
-            }
-            if (xml.startsWith("<![CDATA[", startIndex = lt, ignoreCase = true)) {
-                val end = xml.indexOf("]]>", startIndex = lt + 9)
-                val cdata = if (end >= 0) xml.substring(lt + 9, end) else xml.substring(lt + 9)
-                onToken(XmlElementToken("", "", false, false, emptyMap(), text = cdata))
-                i = if (end >= 0) end + 3 else len
-                continue
-            }
-            val next = xml[lt + 1]
-            if (next == '?' || next == '!') {
-                val gt = xml.indexOf('>', startIndex = lt + 2)
-                i = if (gt >= 0) gt + 1 else len
-                continue
-            }
-
-            val isClosing = (next == '/')
-            var c = if (isClosing) lt + 2 else lt + 1
-            while (c < len && xml[c].isWhitespace()) c++
-            val nameStart = c
-            while (c < len && (xml[c].isLetterOrDigit() || xml[c] == '-' || xml[c] == '_' || xml[c] == ':' || xml[c] == '.')) {
-                c++
-            }
-            if (c == nameStart) {
-                i = lt + 1
-                continue
-            }
-            val rawName = xml.substring(nameStart, c).lowercase()
-            val localName = rawName.substringAfterLast(':')
-
-            var isSelfClosing = false
-            val attrs = LinkedHashMap<String, String>()
-            while (c < len) {
-                while (c < len && xml[c].isWhitespace()) c++
-                if (c >= len) break
-                if (xml[c] == '>') {
-                    c++
-                    break
-                }
-                if (xml[c] == '/' && c + 1 < len && xml[c + 1] == '>') {
-                    isSelfClosing = true
-                    c += 2
-                    break
-                }
-                val aStart = c
-                while (c < len && !xml[c].isWhitespace() && xml[c] != '=' && xml[c] != '>' &&
-                    !(xml[c] == '/' && c + 1 < len && xml[c + 1] == '>')
-                ) {
-                    c++
-                }
-                if (c == aStart) {
-                    c++
-                    continue
-                }
-                val attrKey = xml.substring(aStart, c).lowercase()
-                while (c < len && xml[c].isWhitespace()) c++
-                var attrVal = ""
-                if (c < len && xml[c] == '=') {
-                    c++
-                    while (c < len && xml[c].isWhitespace()) c++
-                    if (c < len) {
-                        val q = xml[c]
-                        if (q == '"' || q == '\'') {
-                            c++
-                            val vStart = c
-                            val closeQ = xml.indexOf(q, startIndex = c)
-                            if (closeQ >= 0) {
-                                attrVal = HtmlEntities.decode(xml.substring(vStart, closeQ))
-                                c = closeQ + 1
-                            } else {
-                                attrVal = HtmlEntities.decode(xml.substring(vStart))
-                                c = len
-                            }
-                        } else {
-                            val vStart = c
-                            while (c < len && !xml[c].isWhitespace() && xml[c] != '>') c++
-                            attrVal = HtmlEntities.decode(xml.substring(vStart, c))
-                        }
-                    }
-                }
-                if (!isClosing && attrKey.isNotEmpty()) {
-                    attrs[attrKey] = attrVal
+                is MarkupToken.Tag -> {
+                    onToken(
+                        XmlElementToken(
+                            rawName = token.rawName,
+                            localName = token.localName,
+                            isClosing = token.isClosing,
+                            isSelfClosing = token.isSelfClosing,
+                            attrs = token.attrs,
+                        ),
+                    )
                 }
             }
-
-            onToken(
-                XmlElementToken(
-                    rawName = rawName,
-                    localName = localName,
-                    isClosing = isClosing,
-                    isSelfClosing = isSelfClosing,
-                    attrs = if (attrs.isEmpty()) emptyMap() else attrs,
-                ),
-            )
-            i = c
         }
     }
 }

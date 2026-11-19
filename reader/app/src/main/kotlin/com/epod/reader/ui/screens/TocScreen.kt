@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.ui.components.EInkBackButton
 import com.epod.reader.ui.components.EInkButton
@@ -36,6 +37,7 @@ import com.epod.reader.ui.theme.EInkTypography
 @Composable
 fun TocScreen(
     toc: List<TocEntry>,
+    parsedDocument: ParsedDocument?,
     currentCharOffset: Int,
     tocPage: Int,
     tocTotalPages: Int,
@@ -50,8 +52,8 @@ fun TocScreen(
     val fontScale = density.fontScale
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
 
-    val activeTocIndex = remember(toc, currentCharOffset) {
-        toc.indexOfLast { it.charOffset <= currentCharOffset }
+    val activeTocIndex = remember(toc, parsedDocument, currentCharOffset) {
+        resolveActiveTocIndex(toc, parsedDocument, currentCharOffset)
     }
 
     Column(
@@ -187,4 +189,18 @@ fun TocScreen(
             }
         }
     }
+}
+
+internal fun resolveActiveTocIndex(
+    toc: List<TocEntry>,
+    parsedDocument: ParsedDocument?,
+    currentCharOffset: Int,
+): Int {
+    if (toc.isEmpty()) return -1
+    val hit = toc.indexOfLast { entry ->
+        val globalOffset = parsedDocument?.globalCharOffset(entry.blockIndex, entry.charOffset)
+            ?: entry.charOffset
+        globalOffset <= currentCharOffset
+    }
+    return if (hit >= 0) hit else 0
 }

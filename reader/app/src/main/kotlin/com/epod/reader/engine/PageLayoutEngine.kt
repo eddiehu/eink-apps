@@ -1,20 +1,5 @@
 package com.epod.reader.engine
 
-import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.text.Layout
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.text.style.StyleSpan
-import android.text.style.TypefaceSpan
-import android.text.style.UnderlineSpan
-import androidx.core.content.res.ResourcesCompat
-import com.epod.reader.data.ReaderFontFamily
-import com.epod.reader.data.ReaderFormatting
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -47,249 +32,7 @@ interface MeasuredParagraph {
 
 interface ParagraphMeasurer {
     fun measure(request: MeasureRequest): MeasuredParagraph
-}
-
-class AndroidStaticLayoutMeasurer(
-    context: Context? = null,
-) : ParagraphMeasurer {
-
-    private val appContext = context?.applicationContext
-    private val typefaceCache = HashMap<Pair<ReaderFontFamily, Int>, Typeface>()
-
-    @Synchronized
-    private fun resolveTypeface(family: ReaderFontFamily, style: Int): Typeface {
-        val key = family to style
-        typefaceCache[key]?.let { return it }
-
-        val loaded = appContext?.let { ctx ->
-            val resId = when (style) {
-                Typeface.BOLD -> family.boldResId
-                Typeface.ITALIC -> family.italicResId
-                Typeface.BOLD_ITALIC -> family.boldItalicResId
-                else -> family.regularResId
-            }
-            runCatching { ResourcesCompat.getFont(ctx, resId) }.getOrNull()
-        }
-
-        val fallbackBase = when (family) {
-            ReaderFontFamily.SERIF -> Typeface.SERIF
-            ReaderFontFamily.SANS -> Typeface.SANS_SERIF
-            ReaderFontFamily.MONO -> Typeface.MONOSPACE
-        }
-        val resolved = if (loaded != null) {
-            if (family == ReaderFontFamily.SANS && style != Typeface.NORMAL) {
-                Typeface.create(loaded, style)
-            } else {
-                loaded
-            }
-        } else {
-            Typeface.create(fallbackBase, style)
-        }
-        typefaceCache[key] = resolved
-        return resolved
-    }
-
-    override fun measure(request: MeasureRequest): MeasuredParagraph {
-        val width = request.maxWidthPx.coerceAtLeast(32)
-        val baseStyle = when {
-            request.style.bold && request.style.italic -> Typeface.BOLD_ITALIC
-            request.style.bold -> Typeface.BOLD
-            request.style.italic -> Typeface.ITALIC
-            else -> Typeface.NORMAL
-        }
-        val effectiveFamily = if (request.style.isCodeBlock) {
-            ReaderFontFamily.MONO
-        } else {
-            request.style.fontFamily
-        }
-
-        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            isSubpixelText = false
-            textSize = request.style.textSizePx
-            typeface = resolveTypeface(effectiveFamily, baseStyle)
-        }
-
-        val spannable = buildSpannable(request.text)
-        val justify = request.style.justify && !request.style.isCodeBlock
-
-        val layout = StaticLayout.Builder
-            .obtain(spannable, 0, spannable.length, paint, width)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(0f, request.style.lineHeightMultiplier)
-            .setIncludePad(true)
-            .setBreakStrategy(
-                if (request.style.isCodeBlock) {
-                    Layout.BREAK_STRATEGY_SIMPLE
-                } else {
-                    Layout.BREAK_STRATEGY_HIGH_QUALITY
-                },
-            )
-            .setJustificationMode(
-                if (justify) {
-                    Layout.JUSTIFICATION_MODE_INTER_WORD
-                } else {
-                    Layout.JUSTIFICATION_MODE_NONE
-                },
-            )
-            .setHyphenationFrequency(
-                if (justify) {
-                    Layout.HYPHENATION_FREQUENCY_NORMAL
-                } else {
-                    Layout.HYPHENATION_FREQUENCY_NONE
-                },
-            )
-            .build()
-
-        return StaticLayoutParagraph(layout)
-    }
-
-    private fun buildSpannable(rich: RichText): SpannableStringBuilder {
-        val ssb = SpannableStringBuilder(rich.plainText)
-        val len = ssb.length
-        for (span in rich.spans) {
-            val s = span.start.coerceIn(0, len)
-            val e = span.end.coerceIn(0, len)
-            if (e <= s) continue
-            val androidSpan: Any = when (span.style) {
-                InlineStyle.BOLD -> StyleSpan(Typeface.BOLD)
-                InlineStyle.ITALIC -> StyleSpan(Typeface.ITALIC)
-                InlineStyle.UNDERLINE -> UnderlineSpan()
-                InlineStyle.CODE -> TypefaceSpan("monospace")
-            }
-            ssb.setSpan(androidSpan, s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        return ssb
-    }
-
-    private class StaticLayoutParagraph(
-        private val layout: StaticLayout,
-    ) : MeasuredParagraph {
-        override val lineCount: Int
-            get() = layout.lineCount.coerceAtLeast(1)
-        override val totalHeightPx: Int
-            get() = layout.height
-        override val renderHandle: Any
-            get() = layout
-
-        override fun getLineTop(line: Int): Int = layout.getLineTop(line)
-        override fun getLineBottom(line: Int): Int = layout.getLineBottom(line)
-        override fun getLineCharStart(line: Int): Int = layout.getLineStart(line)
-        override fun getLineCharEnd(line: Int): Int = layout.getLineEnd(line)
-    }
-
-    companion object {
-        fun drawTextSlice(
-            canvas: Canvas,
-            slice: PageSlice.TextSlice,
-            textColorArgb: Int,
-        ) {
-            val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return
-            staticLayout.paint.color = textColorArgb
-
-            if (slice.quoteBarWidthPx > 0) {
-                val barPaint = staticLayout.paint
-                canvas.drawRect(
-                    slice.quoteBarX.toFloat(),
-                    slice.yPx.toFloat(),
-                    (slice.quoteBarX + slice.quoteBarWidthPx).toFloat(),
-                    (slice.yPx + slice.heightPx).toFloat(),
-                    barPaint,
-                )
-            }
-
-            if (!slice.listPrefix.isNullOrEmpty()) {
-                val baselineOffset = staticLayout.getLineBaseline(slice.firstLine) -
-                    staticLayout.getLineTop(slice.firstLine)
-                canvas.drawText(
-                    slice.listPrefix,
-                    slice.listPrefixX.toFloat(),
-                    (slice.yPx + baselineOffset).toFloat(),
-                    staticLayout.paint,
-                )
-            }
-
-            val sliceTop = slice.measuredParagraph.getLineTop(slice.firstLine)
-            canvas.save()
-            canvas.clipRect(
-                slice.xPx,
-                slice.yPx,
-                slice.xPx + slice.widthPx,
-                slice.yPx + slice.heightPx,
-            )
-            canvas.translate(slice.xPx.toFloat(), (slice.yPx - sliceTop).toFloat())
-            staticLayout.draw(canvas)
-            canvas.restore()
-        }
-    }
-}
-
-class DeterministicTestMeasurer(
-    private val averageCharWidthFactor: Float = 0.54f,
-) : ParagraphMeasurer {
-
-    override fun measure(request: MeasureRequest): MeasuredParagraph {
-        val text = request.text.plainText
-        val charWidthPx = (request.style.textSizePx * averageCharWidthFactor).coerceAtLeast(4f)
-        val maxCharsPerLine = (request.maxWidthPx / charWidthPx).toInt().coerceAtLeast(6)
-        val lineHeightPx = ceil(request.style.textSizePx * request.style.lineHeightMultiplier)
-            .toInt()
-            .coerceAtLeast(10)
-
-        val lineRanges = ArrayList<IntRange>()
-        if (text.isEmpty()) {
-            lineRanges.add(0..0)
-        } else {
-            var pos = 0
-            val len = text.length
-            while (pos < len) {
-                val nl = text.indexOf('\n', startIndex = pos)
-                val hardLimit = minOf(len, pos + maxCharsPerLine)
-                if (nl in pos until hardLimit) {
-                    lineRanges.add(pos..(nl + 1))
-                    pos = nl + 1
-                    continue
-                }
-                if (hardLimit >= len) {
-                    lineRanges.add(pos..len)
-                    break
-                }
-                var breakAt = -1
-                if (!request.style.isCodeBlock) {
-                    for (k in hardLimit downTo (pos + 1)) {
-                        if (text[k - 1] == ' ') {
-                            breakAt = k
-                            break
-                        }
-                    }
-                }
-                val end = if (breakAt > pos) breakAt else hardLimit
-                lineRanges.add(pos..end)
-                pos = end
-            }
-            if (lineRanges.isEmpty()) {
-                lineRanges.add(0..len)
-            }
-        }
-
-        return DeterministicMeasuredParagraph(
-            ranges = lineRanges,
-            lineHeightPx = lineHeightPx,
-        )
-    }
-
-    private class DeterministicMeasuredParagraph(
-        private val ranges: List<IntRange>,
-        private val lineHeightPx: Int,
-    ) : MeasuredParagraph {
-        override val lineCount: Int = ranges.size
-        override val totalHeightPx: Int = ranges.size * lineHeightPx
-        override val renderHandle: Any? = null
-
-        override fun getLineTop(line: Int): Int = line * lineHeightPx
-        override fun getLineBottom(line: Int): Int = (line + 1) * lineHeightPx
-        override fun getLineCharStart(line: Int): Int = ranges[line].first
-        override fun getLineCharEnd(line: Int): Int = ranges[line].last
-    }
+    fun forLayoutPass(): ParagraphMeasurer = this
 }
 
 sealed interface PageSlice {
@@ -417,6 +160,7 @@ data class PaginatedDocument(
 class PageLayoutEngine(
     private val measurer: ParagraphMeasurer,
     private val maxCachedLayouts: Int = 8,
+    private val maxCachedChars: Int = 1_500_000,
 ) {
     private data class CacheKey(
         val docId: String,
@@ -429,10 +173,8 @@ class PageLayoutEngine(
         val formatting: ReaderFormatting,
     )
 
-    private val lruCache = object : LinkedHashMap<CacheKey, PaginatedDocument>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, PaginatedDocument>?): Boolean =
-            size > maxCachedLayouts
-    }
+    private val lruCache = LinkedHashMap<CacheKey, PaginatedDocument>(16, 0.75f, true)
+    private var cachedCharsTotal: Long = 0L
 
     fun paginate(
         doc: ParsedDocument,
@@ -472,15 +214,49 @@ class PageLayoutEngine(
             finalPageFooterReservePx = safeFooterReserve,
         )
         synchronized(lruCache) {
+            if (maxCachedLayouts <= 0) {
+                lruCache.clear()
+                cachedCharsTotal = 0L
+                return computed
+            }
+            val addedChars = computed.totalChars.coerceAtLeast(1).toLong()
+            lruCache.remove(key)?.let { prev ->
+                cachedCharsTotal -= prev.totalChars.coerceAtLeast(1).toLong()
+            }
             lruCache[key] = computed
+            cachedCharsTotal += addedChars
+
+            val iter = lruCache.entries.iterator()
+            while (iter.hasNext() && lruCache.size > 1 &&
+                (lruCache.size > maxCachedLayouts || cachedCharsTotal > maxCachedChars.toLong())
+            ) {
+                val eldest = iter.next()
+                cachedCharsTotal -= eldest.value.totalChars.coerceAtLeast(1).toLong()
+                iter.remove()
+            }
+            cachedCharsTotal = cachedCharsTotal.coerceAtLeast(0L)
         }
         return computed
     }
 
-    @Synchronized
+    fun evictExcept(docId: String) {
+        synchronized(lruCache) {
+            val iter = lruCache.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.key.docId != docId) {
+                    cachedCharsTotal -= entry.value.totalChars.coerceAtLeast(1).toLong()
+                    iter.remove()
+                }
+            }
+            if (lruCache.isEmpty()) cachedCharsTotal = 0L
+        }
+    }
+
     fun clearCache() {
         synchronized(lruCache) {
             lruCache.clear()
+            cachedCharsTotal = 0L
         }
     }
 
@@ -542,6 +318,7 @@ class PageLayoutEngine(
 
         val rawPages = ArrayList<PageBuilder>()
         var currentPage = PageBuilder(contentTopPx)
+        val passMeasurer = measurer.forLayoutPass()
 
         fun commitCurrentPageAndReset() {
             if (currentPage.items.isNotEmpty()) {
@@ -630,7 +407,7 @@ class PageLayoutEngine(
                         headingTopGapPx = headingTopGapPx,
                         headingBottomGapPx = headingBottomGapPx,
                     )
-                    val measured = measurer.measure(
+                    val measured = passMeasurer.measure(
                         MeasureRequest(
                             text = spec.richText,
                             style = spec.style,
@@ -728,10 +505,10 @@ class PageLayoutEngine(
             val lastPage = rawPages.last()
             if (lastPage.contentBottomPx > maxFinalBottomPx) {
                 rebalanceFinalPageForFooter(
+                    doc = doc,
                     rawPages = rawPages,
                     contentTopPx = contentTopPx,
                     maxFinalBottomPx = maxFinalBottomPx,
-                    totalChars = doc.totalChars,
                 )
             }
         }
@@ -773,94 +550,151 @@ class PageLayoutEngine(
     }
 
     private fun rebalanceFinalPageForFooter(
+        doc: ParsedDocument,
         rawPages: ArrayList<PageBuilder>,
         contentTopPx: Int,
         maxFinalBottomPx: Int,
-        totalChars: Int,
     ) {
+        val totalChars = doc.totalChars
         val lastIdx = rawPages.lastIndex
         val originalLast = rawPages[lastIdx]
-        if (originalLast.slicesWithBounds.size <= 1) {
-            // Single slice (e.g. tall image or single multi-line slice): check if TextSlice can split lines
-            val single = originalLast.slicesWithBounds.firstOrNull()
-            val textSlice = single?.slice as? PageSlice.TextSlice
-            if (textSlice != null && textSlice.lastLine > textSlice.firstLine) {
-                val mp = textSlice.measuredParagraph
-                val top0 = mp.getLineTop(textSlice.firstLine)
-                val avail = (maxFinalBottomPx - contentTopPx).coerceAtLeast(1)
-                // Keep full page as penultimate if needed, or move trailing lines to final page
-                var splitAfter = textSlice.lastLine - 1
-                while (splitAfter > textSlice.firstLine) {
-                    val tailTop = mp.getLineTop(splitAfter + 1)
-                    val tailHeight = mp.getLineBottom(textSlice.lastLine) - tailTop
-                    if (tailHeight <= avail) {
-                        break
-                    }
-                    splitAfter--
-                }
-                val headHeight = (mp.getLineBottom(splitAfter) - top0).coerceAtLeast(1)
-                val tailTop = mp.getLineTop(splitAfter + 1)
-                val tailHeight = (mp.getLineBottom(textSlice.lastLine) - tailTop).coerceAtLeast(1)
-                if (tailHeight <= avail) {
-                    val blockBase = single.charStart - mp.getLineCharStart(textSlice.firstLine)
-                    val midChar = (blockBase + mp.getLineCharEnd(splitAfter)).coerceIn(single.charStart, single.charEnd)
+        val slices = originalLast.slicesWithBounds
+        val availOnFinal = (maxFinalBottomPx - contentTopPx).coerceAtLeast(1)
 
-                    val penultimate = PageBuilder(contentTopPx)
-                    penultimate.addSlice(
-                        slice = textSlice.copy(
-                            yPx = contentTopPx,
-                            heightPx = headHeight,
-                            lastLine = splitAfter,
-                        ),
-                        charStart = single.charStart,
-                        charEnd = midChar,
-                        nextCursorY = contentTopPx + headHeight,
-                    )
-
-                    val trailing = PageBuilder(contentTopPx)
-                    trailing.addSlice(
-                        slice = textSlice.copy(
-                            yPx = contentTopPx,
-                            heightPx = tailHeight,
-                            firstLine = splitAfter + 1,
-                            listPrefix = null,
-                        ),
-                        charStart = midChar,
-                        charEnd = single.charEnd,
-                        nextCursorY = contentTopPx + tailHeight,
-                    )
-                    rawPages[lastIdx] = penultimate
-                    rawPages.add(trailing)
-                    return
-                }
-            }
-            // Otherwise append a clean footer-ready completion page
+        fun appendCompletionFooterPage() {
             val footerPage = PageBuilder(contentTopPx).apply {
                 minCharStart = totalChars
                 maxCharEnd = totalChars
             }
             rawPages.add(footerPage)
+        }
+
+        if (slices.size <= 1) {
+            val single = slices.firstOrNull()
+            val textSlice = single?.slice as? PageSlice.TextSlice
+            if (single != null && textSlice != null && textSlice.lastLine > textSlice.firstLine) {
+                if (trySplitTrailingTextSlice(
+                        doc = doc,
+                        rawPages = rawPages,
+                        lastIdx = lastIdx,
+                        prefixSlices = emptyList(),
+                        targetBounds = single,
+                        textSlice = textSlice,
+                        contentTopPx = contentTopPx,
+                        availOnFinal = availOnFinal,
+                    )
+                ) {
+                    return
+                }
+            }
+            appendCompletionFooterPage()
             return
         }
 
-        // Multiple slices on last page: move trailing slice(s) onto a new final page
-        var splitIndex = originalLast.slicesWithBounds.size - 1
-        val availOnFinal = (maxFinalBottomPx - contentTopPx).coerceAtLeast(1)
-        while (splitIndex > 1) {
-            val candidateSpan = originalLast.slicesWithBounds.last().let { it.slice.yPx + it.slice.heightPx } -
-                originalLast.slicesWithBounds[splitIndex - 1].slice.yPx
-            if (candidateSpan <= availOnFinal) {
-                val headBottom = originalLast.slicesWithBounds[splitIndex - 1].let { it.slice.yPx + it.slice.heightPx }
-                if (headBottom <= maxFinalBottomPx) break
+        // Multiple slices on last page: headPage is non-final and already fits <= contentBottomLimitPx!
+        // Check if moving trailing slice(s) starting at splitIndex = slices.size - 1 fits <= availOnFinal.
+        val lastSliceBottom = slices.last().let { it.slice.yPx + it.slice.heightPx }
+        var splitIndex = slices.size - 1
+        val singleLastSpan = lastSliceBottom - slices[splitIndex].slice.yPx
+        if (singleLastSpan <= availOnFinal) {
+            // Keep immediately preceding heading attached to its body slice if both fit on final page
+            if (splitIndex >= 2) {
+                val prevSlice = slices[splitIndex - 1].slice
+                if (prevSlice is PageSlice.TextSlice && prevSlice.isHeading) {
+                    val withHeadingSpan = lastSliceBottom - prevSlice.yPx
+                    if (withHeadingSpan <= availOnFinal) {
+                        splitIndex--
+                    }
+                }
             }
-            splitIndex--
+
+            val headSlices = slices.subList(0, splitIndex)
+            val tailSlices = slices.subList(splitIndex, slices.size)
+
+            val headPage = PageBuilder(contentTopPx)
+            for (entry in headSlices) {
+                headPage.addSlice(
+                    slice = entry.slice,
+                    charStart = entry.charStart,
+                    charEnd = entry.charEnd,
+                    nextCursorY = entry.slice.yPx + entry.slice.heightPx,
+                )
+            }
+
+            val shiftY = tailSlices.first().slice.yPx - contentTopPx
+            val tailPage = PageBuilder(contentTopPx)
+            for (entry in tailSlices) {
+                val shifted = shiftSliceY(entry.slice, -shiftY)
+                tailPage.addSlice(
+                    slice = shifted,
+                    charStart = entry.charStart,
+                    charEnd = entry.charEnd,
+                    nextCursorY = shifted.yPx + shifted.heightPx,
+                )
+            }
+
+            rawPages[lastIdx] = headPage
+            rawPages.add(tailPage)
+            return
         }
 
-        val headSlices = originalLast.slicesWithBounds.subList(0, splitIndex)
-        val tailSlices = originalLast.slicesWithBounds.subList(splitIndex, originalLast.slicesWithBounds.size)
+        // Even slices.last() alone exceeds availOnFinal: split its lines if it's a multi-line TextSlice
+        val lastBounds = slices.last()
+        val lastTextSlice = lastBounds.slice as? PageSlice.TextSlice
+        if (lastTextSlice != null && lastTextSlice.lastLine > lastTextSlice.firstLine) {
+            if (trySplitTrailingTextSlice(
+                    doc = doc,
+                    rawPages = rawPages,
+                    lastIdx = lastIdx,
+                    prefixSlices = slices.subList(0, slices.size - 1),
+                    targetBounds = lastBounds,
+                    textSlice = lastTextSlice,
+                    contentTopPx = contentTopPx,
+                    availOnFinal = availOnFinal,
+                )
+            ) {
+                return
+            }
+        }
+
+        // Otherwise keep originalLast intact as penultimate page and append a single footerPage
+        appendCompletionFooterPage()
+    }
+
+    private fun trySplitTrailingTextSlice(
+        doc: ParsedDocument,
+        rawPages: ArrayList<PageBuilder>,
+        lastIdx: Int,
+        prefixSlices: List<SliceBounds>,
+        targetBounds: SliceBounds,
+        textSlice: PageSlice.TextSlice,
+        contentTopPx: Int,
+        availOnFinal: Int,
+    ): Boolean {
+        val mp = textSlice.measuredParagraph
+        var splitAfter = textSlice.lastLine - 1
+        while (splitAfter > textSlice.firstLine) {
+            val tailTop = mp.getLineTop(splitAfter + 1)
+            val tailHeight = mp.getLineBottom(textSlice.lastLine) - tailTop
+            if (tailHeight <= availOnFinal) {
+                break
+            }
+            splitAfter--
+        }
+        val tailTop = mp.getLineTop(splitAfter + 1)
+        val tailHeight = (mp.getLineBottom(textSlice.lastLine) - tailTop).coerceAtLeast(1)
+        if (tailHeight > availOnFinal) return false
+
+        val top0 = mp.getLineTop(textSlice.firstLine)
+        val headHeight = (mp.getLineBottom(splitAfter) - top0).coerceAtLeast(1)
+        val rawPlain = doc.blocks.getOrNull(textSlice.blockIndex)?.let(::extractBlockPlainText).orEmpty()
+
+        val blockBase = targetBounds.charStart - mp.getLineCharStart(textSlice.firstLine)
+        val midChar = (blockBase + mp.getLineCharEnd(splitAfter))
+            .coerceIn(targetBounds.charStart, targetBounds.charEnd)
 
         val headPage = PageBuilder(contentTopPx)
-        for (entry in headSlices) {
+        for (entry in prefixSlices) {
             headPage.addSlice(
                 slice = entry.slice,
                 charStart = entry.charStart,
@@ -868,29 +702,61 @@ class PageLayoutEngine(
                 nextCursorY = entry.slice.yPx + entry.slice.heightPx,
             )
         }
+        val headY = if (prefixSlices.isEmpty()) contentTopPx else textSlice.yPx
+        headPage.addSlice(
+            slice = textSlice.copy(
+                yPx = headY,
+                heightPx = headHeight,
+                lastLine = splitAfter,
+                plainTextSlice = slicePlainText(mp, rawPlain, textSlice.firstLine, splitAfter),
+            ),
+            charStart = targetBounds.charStart,
+            charEnd = midChar,
+            nextCursorY = headY + headHeight,
+        )
 
-        val shiftY = tailSlices.first().slice.yPx - contentTopPx
         val tailPage = PageBuilder(contentTopPx)
-        for (entry in tailSlices) {
-            val shifted = shiftSliceY(entry.slice, -shiftY)
-            tailPage.addSlice(
-                slice = shifted,
-                charStart = entry.charStart,
-                charEnd = entry.charEnd,
-                nextCursorY = shifted.yPx + shifted.heightPx,
-            )
-        }
+        tailPage.addSlice(
+            slice = textSlice.copy(
+                yPx = contentTopPx,
+                heightPx = tailHeight,
+                firstLine = splitAfter + 1,
+                plainTextSlice = slicePlainText(mp, rawPlain, splitAfter + 1, textSlice.lastLine),
+                listPrefix = null,
+            ),
+            charStart = midChar,
+            charEnd = targetBounds.charEnd,
+            nextCursorY = contentTopPx + tailHeight,
+        )
 
         rawPages[lastIdx] = headPage
         rawPages.add(tailPage)
+        return true
+    }
 
-        if (tailPage.contentBottomPx > maxFinalBottomPx) {
-            val footerPage = PageBuilder(contentTopPx).apply {
-                minCharStart = totalChars
-                maxCharEnd = totalChars
-            }
-            rawPages.add(footerPage)
+    private fun slicePlainText(
+        mp: MeasuredParagraph,
+        rawPlain: String,
+        startLine: Int,
+        endLineInclusive: Int,
+    ): String {
+        if (rawPlain.isEmpty() || endLineInclusive < startLine) return ""
+        val charStart = mp.getLineCharStart(startLine).coerceIn(0, rawPlain.length)
+        val charEnd = if (endLineInclusive >= mp.lineCount - 1) {
+            rawPlain.length
+        } else {
+            mp.getLineCharEnd(endLineInclusive).coerceIn(charStart, rawPlain.length)
         }
+        return rawPlain.substring(charStart, charEnd)
+    }
+
+    private fun extractBlockPlainText(block: DocBlock): String = when (block) {
+        is DocBlock.Heading -> block.text.plainText
+        is DocBlock.Paragraph -> block.text.plainText
+        is DocBlock.Blockquote -> block.text.plainText
+        is DocBlock.ListItem -> block.text.plainText
+        is DocBlock.CodeBlock -> block.code
+        DocBlock.HorizontalRule, is DocBlock.ImageBlock -> ""
     }
 
     private fun shiftSliceY(slice: PageSlice, deltaY: Int): PageSlice = when (slice) {

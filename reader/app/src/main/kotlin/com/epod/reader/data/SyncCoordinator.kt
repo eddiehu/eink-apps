@@ -7,6 +7,7 @@ import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseJson
+import com.epod.reader.api.ReadwiseMcpException
 import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.api.TokenStorage
 import java.net.URI
@@ -58,133 +59,294 @@ class SyncCoordinator(
     private val _lastSyncErrorFlow = MutableStateFlow<String?>(null)
     val lastSyncErrorFlow: StateFlow<String?> = _lastSyncErrorFlow.asStateFlow()
 
-    suspend fun syncAll(): Boolean = withContext(ioDispatcher) {
+    suspend fun syncAll(forceFullSync: Boolean = false): Boolean = withContext(ioDispatcher) {
         if (!authStore.isLoggedIn || !networkMonitor.isOnline) {
             return@withContext false
         }
 
         syncMutex.withLock {
+            if (!authStore.isLoggedIn || !networkMonitor.isOnline) {
+                return@withLock false
+            }
             _isSyncingFlow.value = true
             try {
                 // 1. Flush pending local mutations in FIFO order first
                 flushOutboxInternal()
+                if (!authStore.isLoggedIn) {
+                    return@withLock false
+                }
 
-                // 2. Fetch Reader documents across Later, Archive, and EPUB categories
-                val laterDocs = readerApi.listAllDocuments(
-                    location = DocumentLocations.LATER,
-                    withHtmlContent = true,
-                )
-                val archiveDocs = readerApi.listAllDocuments(
-                    location = DocumentLocations.ARCHIVE,
-                    withHtmlContent = false,
-                )
-                val epubDocs = readerApi.listAllDocuments(
-                    category = "epub",
-                    withRawSourceUrl = true,
-                )
+                val syncStartedMs = nowMs()
+                val lastSyncIso = preferences.lastReaderSyncIso
+                val lastSyncMs = ReadwiseTimestamps.parseEpochMs(lastSyncIso)
+                val lastFullSyncMs = preferences.lastFullSyncEpochMs
+                val preFetchLocalDocs = documentDao.getAll()
+                val isFullSync = forceFullSync ||
+                    lastSyncIso == null ||
+                    lastSyncMs <= 0L ||
+                    preFetchLocalDocs.isEmpty() ||
+                    lastFullSyncMs <= 0L ||
+                    (syncStartedMs - lastFullSyncMs >= FULL_SYNC_INTERVAL_MS)
 
-                // 3. Fetch Readwise Books catalog via HTTP MCP (gracefully degrade if MCP fails)
-                val mcpBooks: List<ReadwiseBook>? = runCatching {
-                    booksMcpApi.listBooks()
-                }.getOrNull()
-
-                // 4. Reconcile into local Room entities
-                val existingById = documentDao.getAll().associateBy { it.id }
-                val remainingOutbox = outboxDao.getAllOrdered()
-                val pendingMutationsByDoc = remainingOutbox.groupBy { it.docId }
+                val canAutoDownload = networkMonitor.canDownload(
+                    wifiOnly = preferences.wifiOnlyDownloadsFlow.value,
+                )
 
                 val preloadedHtmlById = HashMap<String, String>()
                 val preloadedRawUrlById = HashMap<String, String>()
-
                 val mergedRemoteArticles = LinkedHashMap<String, ReaderApiDocument>()
-                for (doc in archiveDocs) {
-                    if (isArticleCandidate(doc)) {
-                        mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
-                    }
-                }
-                for (doc in laterDocs) {
-                    if (isArticleCandidate(doc)) {
-                        mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.LATER)
-                        doc.htmlContent?.takeIf { it.isNotBlank() }?.let { preloadedHtmlById[doc.id] = it }
-                    } else if (isEpubCandidate(doc)) {
-                        doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
-                    }
-                }
-
                 val mergedRemoteEpubs = LinkedHashMap<String, ReaderApiDocument>()
-                for (doc in epubDocs) {
-                    if (doc.id.isNotBlank()) {
-                        mergedRemoteEpubs[doc.id] = doc
-                        doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
+                val movedOutArticleIds = HashSet<String>()
+                val mcpBooks: List<ReadwiseBook>?
+
+                if (isFullSync) {
+                    val localLaterDocs = preFetchLocalDocs.filter {
+                        it.isArticle && it.location == DocumentLocations.LATER
+                    }
+                    val needLaterHtmlInList = canAutoDownload && (
+                        localLaterDocs.isEmpty() ||
+                            localLaterDocs.any { !downloadManager.hasValidLocalContent(it) }
+                        )
+
+                    // 2a. Full catalog sweep across Later, Archive, and EPUB categories
+                    val laterDocs = readerApi.listAllDocuments(
+                        location = DocumentLocations.LATER,
+                        withHtmlContent = needLaterHtmlInList,
+                    )
+                    val archiveDocs = readerApi.listAllDocuments(
+                        location = DocumentLocations.ARCHIVE,
+                        withHtmlContent = false,
+                    )
+                    val epubDocs = readerApi.listAllDocuments(
+                        category = "epub",
+                        withRawSourceUrl = true,
+                    )
+
+                    // 3a. Full Readwise Books catalog via HTTP MCP (gracefully degrade if MCP fails)
+                    mcpBooks = runCatching {
+                        booksMcpApi.listBooks()
+                    }.getOrNull()
+
+                    for (doc in archiveDocs) {
+                        if (isArticleCandidate(doc)) {
+                            mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
+                        }
+                    }
+                    for (doc in laterDocs) {
+                        if (isArticleCandidate(doc)) {
+                            mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.LATER)
+                            doc.htmlContent?.takeIf { it.isNotBlank() }?.let { preloadedHtmlById[doc.id] = it }
+                        } else if (isEpubCandidate(doc)) {
+                            doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
+                        }
+                    }
+                    for (doc in epubDocs) {
+                        if (doc.id.isNotBlank()) {
+                            mergedRemoteEpubs[doc.id] = doc
+                            doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
+                        }
+                    }
+                    for (doc in laterDocs) {
+                        if (isEpubCandidate(doc) && doc.id !in mergedRemoteEpubs) {
+                            mergedRemoteEpubs[doc.id] = doc
+                        }
+                    }
+                } else {
+                    // 2b. Incremental delta sync with 2-minute clock-skew overlap
+                    val updatedAfter = ReadwiseTimestamps.formatEpochMs(
+                        (lastSyncMs - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L),
+                    )
+                    val deltaDocs = readerApi.listAllDocuments(
+                        updatedAfter = updatedAfter,
+                        withHtmlContent = canAutoDownload,
+                        withRawSourceUrl = true,
+                    )
+                    mcpBooks = runCatching {
+                        booksMcpApi.listBooks(updatedAfter = updatedAfter)
+                    }.getOrNull()
+
+                    for (doc in deltaDocs) {
+                        if (isEpubCandidate(doc)) {
+                            mergedRemoteEpubs[doc.id] = doc
+                            doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
+                        } else if (isArticleCandidate(doc)) {
+                            when (doc.location?.trim()?.lowercase()) {
+                                DocumentLocations.LATER -> {
+                                    mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.LATER)
+                                    doc.htmlContent?.takeIf { it.isNotBlank() }?.let { preloadedHtmlById[doc.id] = it }
+                                }
+                                DocumentLocations.ARCHIVE -> {
+                                    mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
+                                }
+                                else -> {
+                                    movedOutArticleIds.add(doc.id)
+                                }
+                            }
+                        }
                     }
                 }
-                for (doc in laterDocs) {
-                    if (isEpubCandidate(doc) && doc.id !in mergedRemoteEpubs) {
-                        mergedRemoteEpubs[doc.id] = doc
+
+                if (!authStore.isLoggedIn) {
+                    return@withLock false
+                }
+
+                // 4. Atomically snapshot & reconcile into Room under outboxMutex so mid-sync local mutations never race
+                val reconcileOutcome = outboxMutex.withLock {
+                    if (!authStore.isLoggedIn) return@withLock null
+                    val existingById = documentDao.getAll().associateBy { it.id }
+                    val remainingOutbox = outboxDao.getAllOrdered()
+                    val pendingMutationsByDoc = remainingOutbox.groupBy { it.docId }
+
+                    val upserts = ArrayList<ReaderDocumentEntity>(mergedRemoteArticles.size + mergedRemoteEpubs.size)
+                    val remoteIdsSeen = HashSet<String>()
+
+                    for (remoteDoc in mergedRemoteArticles.values) {
+                        remoteIdsSeen.add(remoteDoc.id)
+                        val local = existingById[remoteDoc.id]
+                        val pending = pendingMutationsByDoc[remoteDoc.id].orEmpty()
+                        upserts.add(reconcileArticleEntity(remoteDoc, local, pending))
                     }
-                }
 
-                val upserts = ArrayList<ReaderDocumentEntity>(mergedRemoteArticles.size + mergedRemoteEpubs.size)
-                val remoteIdsSeen = HashSet<String>()
-
-                for (remoteDoc in mergedRemoteArticles.values) {
-                    remoteIdsSeen.add(remoteDoc.id)
-                    val local = existingById[remoteDoc.id]
-                    val pending = pendingMutationsByDoc[remoteDoc.id].orEmpty()
-                    upserts.add(reconcileArticleEntity(remoteDoc, local, pending))
-                }
-
-                val usedBookIds = HashSet<String>()
-                for (remoteEpub in mergedRemoteEpubs.values) {
-                    remoteIdsSeen.add(remoteEpub.id)
-                    val local = existingById[remoteEpub.id]
-                    val pending = pendingMutationsByDoc[remoteEpub.id].orEmpty()
-                    val matchedBook = mcpBooks?.let { matchReadwiseBook(remoteEpub, local, it, usedBookIds) }
-                    if (matchedBook != null) {
-                        usedBookIds.add(matchedBook.id)
+                    val usedBookIds = HashSet<String>()
+                    for (remoteEpub in mergedRemoteEpubs.values) {
+                        remoteIdsSeen.add(remoteEpub.id)
+                        val local = existingById[remoteEpub.id]
+                        val pending = pendingMutationsByDoc[remoteEpub.id].orEmpty()
+                        val matchedBook = mcpBooks?.let { matchReadwiseBook(remoteEpub, local, it, usedBookIds) }
+                        if (matchedBook != null) {
+                            usedBookIds.add(matchedBook.id)
+                        }
+                        upserts.add(reconcileBookEntity(remoteEpub, matchedBook, local, pending))
                     }
-                    upserts.add(reconcileBookEntity(remoteEpub, matchedBook, local, pending))
-                }
 
-                // Prune local records deleted upstream (unless they have unsynced outbox mutations)
-                val deletedIds = existingById.keys.filter { id ->
-                    id !in remoteIdsSeen && pendingMutationsByDoc[id].isNullOrEmpty()
-                }
-                if (deletedIds.isNotEmpty()) {
-                    for (deletedId in deletedIds) {
-                        downloadManager.pruneDocumentContent(deletedId)
+                    // On incremental sync, also apply MCP book updates (e.g. shelf -> finished) whose Reader EPUB wasn't touched
+                    if (!isFullSync && !mcpBooks.isNullOrEmpty()) {
+                        val unmatchedMcpBooks = mcpBooks.filter { it.id !in usedBookIds }
+                        if (unmatchedMcpBooks.isNotEmpty()) {
+                            for (localBook in existingById.values) {
+                                if (!localBook.isBook || localBook.id in remoteIdsSeen) continue
+                                val syntheticEpub = ReaderApiDocument(
+                                    id = localBook.id,
+                                    title = localBook.title,
+                                    author = localBook.author,
+                                    category = "epub",
+                                    location = localBook.location,
+                                    wordCount = localBook.wordCount,
+                                    readingProgress = localBook.readingProgress,
+                                    imageUrl = localBook.coverUrl,
+                                    savedAt = ReadwiseTimestamps.formatEpochMs(localBook.addedAtMs),
+                                    updatedAt = if (localBook.remoteUpdatedAtMs > 0L) {
+                                        ReadwiseTimestamps.formatEpochMs(localBook.remoteUpdatedAtMs)
+                                    } else {
+                                        null
+                                    },
+                                )
+                                val matchedBook = matchReadwiseBook(
+                                    syntheticEpub,
+                                    localBook,
+                                    unmatchedMcpBooks,
+                                    usedBookIds,
+                                ) ?: continue
+                                usedBookIds.add(matchedBook.id)
+                                remoteIdsSeen.add(localBook.id)
+                                val pending = pendingMutationsByDoc[localBook.id].orEmpty()
+                                upserts.add(reconcileBookEntity(syntheticEpub, matchedBook, localBook, pending))
+                            }
+                        }
                     }
-                    documentDao.deleteByIds(deletedIds)
-                }
 
-                if (upserts.isNotEmpty()) {
-                    documentDao.upsertAll(upserts)
-                }
+                    val removedIds = if (isFullSync) {
+                        existingById.keys.filter { id ->
+                            id !in remoteIdsSeen && pendingMutationsByDoc[id].isNullOrEmpty()
+                        }
+                    } else {
+                        movedOutArticleIds.filter { id ->
+                            existingById[id]?.isArticle == true && pendingMutationsByDoc[id].isNullOrEmpty()
+                        }
+                    }
+                    if (removedIds.isNotEmpty()) {
+                        documentDao.deleteByIds(removedIds)
+                    }
+
+                    val changedUpserts = upserts.filter { entity -> existingById[entity.id] != entity }
+                    if (changedUpserts.isNotEmpty()) {
+                        documentDao.upsertAll(changedUpserts)
+                    }
+
+                    ReconcileOutcome(
+                        existingById = existingById,
+                        upserts = upserts,
+                        removedIds = removedIds,
+                    )
+                } ?: return@withLock false
 
                 val syncCompletedMs = nowMs()
                 preferences.setLastSyncEpochMs(syncCompletedMs)
-                preferences.lastReaderSyncIso = ReadwiseTimestamps.formatIsoInstant(syncCompletedMs)
+                preferences.lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(syncStartedMs)
+                if (isFullSync) {
+                    preferences.lastFullSyncEpochMs = syncStartedMs
+                }
                 _lastSyncErrorFlow.value = null
 
-                // 5. Enforce immediate prune on archived/finished items & run Auto-Download policy
-                for (entity in upserts) {
+                if (!authStore.isLoggedIn) {
+                    return@withLock false
+                }
+
+                // 5. Enforce immediate prune on removed, newly-archived, or finished items & run Auto-Downloads
+                var prunedBookOrRemoved = reconcileOutcome.removedIds.isNotEmpty()
+                for (removedId in reconcileOutcome.removedIds) {
+                    downloadManager.pruneDocumentContent(removedId, clearCover = true)
+                }
+                for (entity in reconcileOutcome.upserts) {
+                    val existingLocal = reconcileOutcome.existingById[entity.id]
+                    val existingHadLocalFiles = existingLocal != null && (
+                        existingLocal.isDownloaded ||
+                            !existingLocal.localContentPath.isNullOrBlank() ||
+                            !existingLocal.localCoverPath.isNullOrBlank()
+                        )
                     val isFinishedOrArchivedBook = entity.isBook &&
                         (entity.location == DocumentLocations.ARCHIVE || entity.shelf == "finished")
-                    if (isFinishedOrArchivedBook && entity.isDownloaded) {
-                        downloadManager.pruneDocumentContent(entity.id)
+                    val isNewlyArchivedArticle = entity.isArticle &&
+                        existingLocal?.location == DocumentLocations.LATER &&
+                        entity.location == DocumentLocations.ARCHIVE
+                    if ((isFinishedOrArchivedBook && existingHadLocalFiles) || isNewlyArchivedArticle) {
+                        downloadManager.pruneDocumentContent(entity.id, clearCover = isFinishedOrArchivedBook)
+                        if (isFinishedOrArchivedBook) prunedBookOrRemoved = true
                     }
                 }
 
-                if (networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                if (isFullSync || prunedBookOrRemoved) {
+                    val activeBookIds = documentDao.getAll()
+                        .asSequence()
+                        .filter { it.isBook && it.location != DocumentLocations.ARCHIVE && it.shelf != "finished" }
+                        .mapTo(HashSet()) { it.id }
+                    artworkRepository.pruneOrphanedCovers(activeBookIds)
+                }
+
+                val autoDownloadCandidates = if (isFullSync) {
+                    reconcileOutcome.upserts
+                } else {
+                    // Include any previously uncached local rows alongside delta upserts when Wi-Fi is available
+                    val deltaIds = reconcileOutcome.upserts.mapTo(HashSet()) { it.id }
+                    val extraUncached = documentDao.getAll().filter { it.id !in deltaIds && !it.isDownloaded }
+                    reconcileOutcome.upserts + extraUncached
+                }
+
+                if (authStore.isLoggedIn && networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
                     runAutoDownloads(
-                        entities = upserts,
+                        entities = autoDownloadCandidates,
                         preloadedHtmlById = preloadedHtmlById,
                         preloadedRawUrlById = preloadedRawUrlById,
                     )
                 }
 
+                if (authStore.isLoggedIn && networkMonitor.isOnline) {
+                    flushOutboxInternal()
+                }
+
                 true
             } catch (err: Exception) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
                 _lastSyncErrorFlow.value = err.message ?: "Sync failed"
                 false
             } finally {
@@ -194,7 +356,7 @@ class SyncCoordinator(
     }
 
     suspend fun flushOutbox(): Boolean = withContext(ioDispatcher) {
-        if (!authStore.isLoggedIn || !networkMonitor.isOnline) {
+        if (!authStore.isLoggedIn || !networkMonitor.isOnline || syncMutex.isLocked) {
             return@withContext false
         }
         flushOutboxInternal()
@@ -236,7 +398,7 @@ class SyncCoordinator(
         var cachedMcpBooks: List<ReadwiseBook>? = null
         suspend fun getOrLoadMcpBooks(): List<ReadwiseBook> {
             cachedMcpBooks?.let { return it }
-            val loaded = runCatching { booksMcpApi.listBooks() }.getOrDefault(emptyList())
+            val loaded = booksMcpApi.listBooks()
             cachedMcpBooks = loaded
             return loaded
         }
@@ -291,13 +453,14 @@ class SyncCoordinator(
                             author = payload.author.ifBlank { localDoc?.author.orEmpty() },
                             mcpBooksLoader = ::getOrLoadMcpBooks,
                         )
-                        if (!resolvedBookId.isNullOrBlank()) {
-                            booksMcpApi.updateBook(
-                                bookId = resolvedBookId,
-                                shelf = "finished",
-                                pageCount = payload.pageCount.takeIf { it > 0 } ?: localDoc?.pageCount?.takeIf { it > 0 },
-                            )
+                        if (resolvedBookId.isNullOrBlank()) {
+                            throw ReadwiseMcpException(-1, "Could not resolve Readwise Book ID for ${item.docId}")
                         }
+                        booksMcpApi.updateBook(
+                            bookId = resolvedBookId,
+                            shelf = "finished",
+                            pageCount = payload.pageCount.takeIf { it > 0 } ?: localDoc?.pageCount?.takeIf { it > 0 },
+                        )
                     }
 
                     MutationTypes.CREATE_BOOK_SESSION -> {
@@ -367,13 +530,11 @@ class SyncCoordinator(
             ?: books.firstOrNull { book ->
                 titlesMatch(book.title, title) && authorsCompatible(book.author, author)
             }
-        val resolvedId = matched?.id ?: runCatching {
-            val cleanTitle = title.trim().ifEmpty { "Untitled Book" }
-            booksMcpApi.createBook(
-                title = cleanTitle,
-                author = author?.takeIf { it.isNotBlank() },
-            ).id
-        }.getOrNull()
+        val cleanTitle = title.trim().ifEmpty { "Untitled Book" }
+        val resolvedId = matched?.id ?: booksMcpApi.createBook(
+            title = cleanTitle,
+            author = author?.takeIf { it.isNotBlank() },
+        ).id
 
         if (!resolvedId.isNullOrBlank()) {
             documentDao.getById(docId)?.let { existing ->
@@ -392,105 +553,118 @@ class SyncCoordinator(
         enqueueSync: Boolean = true,
     ) = withContext(ioDispatcher) {
         val clamped = progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: return@withContext
-        val existing = documentDao.getById(docId) ?: return@withContext
         val now = nowMs()
-        val newSortTs = maxOf(now, existing.addedAtMs)
-        documentDao.updateLocalProgress(
-            id = docId,
-            readingProgress = clamped,
-            lastReadAtMs = now,
-            sortTimestampMs = newSortTs,
-        )
-
-        if (enqueueSync) {
-            outboxDao.deleteByDocAndTypes(docId, listOf(MutationTypes.UPDATE_PROGRESS))
-            outboxDao.insert(
-                OutboxMutationEntity(
-                    docId = docId,
-                    mutationType = MutationTypes.UPDATE_PROGRESS,
-                    payloadJson = ReadwiseJson.encodeToString(ProgressMutationPayload(clamped)),
-                    createdAtMs = now,
-                ),
+        outboxMutex.withLock {
+            documentDao.updateLocalProgress(
+                id = docId,
+                readingProgress = clamped,
+                lastReadAtMs = now,
             )
+            if (enqueueSync) {
+                outboxDao.deleteByDocAndTypes(docId, listOf(MutationTypes.UPDATE_PROGRESS))
+                outboxDao.insert(
+                    OutboxMutationEntity(
+                        docId = docId,
+                        mutationType = MutationTypes.UPDATE_PROGRESS,
+                        payloadJson = ReadwiseJson.encodeToString(ProgressMutationPayload(clamped)),
+                        createdAtMs = now,
+                    ),
+                )
+            }
         }
     }
 
     suspend fun recordCompletedSession(session: CompletedBookSession) = withContext(ioDispatcher) {
-        outboxDao.insert(
-            OutboxMutationEntity(
-                docId = session.docId,
-                mutationType = MutationTypes.CREATE_BOOK_SESSION,
-                payloadJson = ReadwiseJson.encodeToString(CompletedBookSession.serializer(), session),
-                createdAtMs = nowMs(),
-            ),
-        )
-        if (networkMonitor.isOnline && authStore.isLoggedIn) {
+        outboxMutex.withLock {
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = session.docId,
+                    mutationType = MutationTypes.CREATE_BOOK_SESSION,
+                    payloadJson = ReadwiseJson.encodeToString(CompletedBookSession.serializer(), session),
+                    createdAtMs = nowMs(),
+                ),
+            )
+        }
+        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
             runCatching { flushOutboxInternal() }
         }
     }
 
     suspend fun archiveArticle(docId: String) = withContext(ioDispatcher) {
-        val existing = documentDao.getById(docId) ?: return@withContext
-        val now = nowMs()
-        downloadManager.pruneDocumentContent(docId)
-        documentDao.upsert(
-            existing.copy(
-                location = DocumentLocations.ARCHIVE,
-                readingProgress = 1f,
-                isDownloaded = false,
-                localContentPath = null,
-                lastReadAtMs = now,
-                sortTimestampMs = maxOf(now, existing.addedAtMs),
-            ),
-        )
-        outboxDao.deleteByDocAndTypes(
-            docId = docId,
-            types = listOf(MutationTypes.UPDATE_PROGRESS, MutationTypes.MOVE_TO_LATER),
-        )
-        outboxDao.insert(
-            OutboxMutationEntity(
+        val hadDoc = outboxMutex.withLock {
+            val existing = documentDao.getById(docId) ?: return@withLock false
+            val now = nowMs()
+            documentDao.upsert(
+                existing.copy(
+                    location = DocumentLocations.ARCHIVE,
+                    readingProgress = 1f,
+                    isDownloaded = false,
+                    localContentPath = null,
+                    lastReadAtMs = now,
+                    sortTimestampMs = maxOf(now, existing.addedAtMs),
+                ),
+            )
+            outboxDao.deleteByDocAndTypes(
                 docId = docId,
-                mutationType = MutationTypes.ARCHIVE_ARTICLE,
-                payloadJson = "{}",
-                createdAtMs = now,
-            ),
-        )
-        if (networkMonitor.isOnline && authStore.isLoggedIn) {
+                types = listOf(MutationTypes.UPDATE_PROGRESS, MutationTypes.MOVE_TO_LATER),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = docId,
+                    mutationType = MutationTypes.ARCHIVE_ARTICLE,
+                    payloadJson = "{}",
+                    createdAtMs = now,
+                ),
+            )
+            true
+        }
+        if (!hadDoc) return@withContext
+        downloadManager.pruneDocumentContent(docId, clearCover = false)
+        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
             runCatching { flushOutboxInternal() }
         }
     }
 
     suspend fun moveArticleToLater(docId: String) = withContext(ioDispatcher) {
-        val existing = documentDao.getById(docId) ?: return@withContext
-        val now = nowMs()
-        val updated = existing.copy(
-            location = DocumentLocations.LATER,
-            sortTimestampMs = maxOf(now, existing.addedAtMs),
-        )
-        documentDao.upsert(updated)
-        outboxDao.deleteByDocAndTypes(
-            docId = docId,
-            types = listOf(MutationTypes.ARCHIVE_ARTICLE),
-        )
-        outboxDao.insert(
-            OutboxMutationEntity(
+        val updated = outboxMutex.withLock {
+            val existing = documentDao.getById(docId) ?: return@withLock null
+            val now = nowMs()
+            val next = existing.copy(
+                location = DocumentLocations.LATER,
+                sortTimestampMs = maxOf(now, existing.addedAtMs),
+            )
+            documentDao.upsert(next)
+            outboxDao.deleteByDocAndTypes(
                 docId = docId,
-                mutationType = MutationTypes.MOVE_TO_LATER,
-                payloadJson = "{}",
-                createdAtMs = now,
-            ),
-        )
+                types = listOf(MutationTypes.ARCHIVE_ARTICLE),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = docId,
+                    mutationType = MutationTypes.MOVE_TO_LATER,
+                    payloadJson = "{}",
+                    createdAtMs = now,
+                ),
+            )
+            next
+        } ?: return@withContext
+
         if (networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
             runCatching { downloadManager.downloadArticle(updated) }
         }
-        if (networkMonitor.isOnline && authStore.isLoggedIn) {
+        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
             runCatching { flushOutboxInternal() }
         }
     }
 
     suspend fun markBookFinished(docId: String) = withContext(ioDispatcher) {
-        if (sessionTracker.activeDocId == docId) {
-            val closedSession = sessionTracker.closeSession()
+        val closedSession = if (sessionTracker.activeDocId == docId) {
+            sessionTracker.closeSession(1f)
+        } else {
+            null
+        }
+
+        val hadDoc = outboxMutex.withLock {
             if (closedSession != null) {
                 outboxDao.insert(
                     OutboxMutationEntity(
@@ -501,41 +675,45 @@ class SyncCoordinator(
                     ),
                 )
             }
-        }
-
-        val existing = documentDao.getById(docId) ?: return@withContext
-        val now = nowMs()
-        downloadManager.pruneDocumentContent(docId)
-        documentDao.upsert(
-            existing.copy(
-                location = DocumentLocations.ARCHIVE,
-                shelf = "finished",
-                readingProgress = 1f,
-                isDownloaded = false,
-                localContentPath = null,
-                lastReadAtMs = now,
-                sortTimestampMs = maxOf(now, existing.addedAtMs),
-            ),
-        )
-        outboxDao.deleteByDocAndTypes(
-            docId = docId,
-            types = listOf(MutationTypes.UPDATE_PROGRESS),
-        )
-        val payload = FinishBookMutationPayload(
-            readwiseBookId = existing.readwiseBookId,
-            title = existing.title,
-            author = existing.author,
-            pageCount = existing.pageCount,
-        )
-        outboxDao.insert(
-            OutboxMutationEntity(
+            val existing = documentDao.getById(docId) ?: return@withLock false
+            val now = nowMs()
+            documentDao.upsert(
+                existing.copy(
+                    location = DocumentLocations.ARCHIVE,
+                    shelf = "finished",
+                    readingProgress = 1f,
+                    isDownloaded = false,
+                    localContentPath = null,
+                    localCoverPath = null,
+                    lastReadAtMs = now,
+                    sortTimestampMs = maxOf(now, existing.addedAtMs),
+                ),
+            )
+            outboxDao.deleteByDocAndTypes(
                 docId = docId,
-                mutationType = MutationTypes.FINISH_BOOK,
-                payloadJson = ReadwiseJson.encodeToString(FinishBookMutationPayload.serializer(), payload),
-                createdAtMs = now,
-            ),
-        )
-        if (networkMonitor.isOnline && authStore.isLoggedIn) {
+                types = listOf(MutationTypes.UPDATE_PROGRESS),
+            )
+            val payload = FinishBookMutationPayload(
+                readwiseBookId = existing.readwiseBookId,
+                title = existing.title,
+                author = existing.author,
+                pageCount = existing.pageCount,
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = docId,
+                    mutationType = MutationTypes.FINISH_BOOK,
+                    payloadJson = ReadwiseJson.encodeToString(FinishBookMutationPayload.serializer(), payload),
+                    createdAtMs = now,
+                ),
+            )
+            true
+        }
+        if (!hadDoc) return@withContext
+
+        downloadManager.pruneDocumentContent(docId, clearCover = true)
+        artworkRepository.removeCover(docId)
+        if (!syncMutex.isLocked && networkMonitor.isOnline && authStore.isLoggedIn) {
             runCatching { flushOutboxInternal() }
         }
     }
@@ -563,11 +741,15 @@ class SyncCoordinator(
     suspend fun signOutAndClearLocalData() = withContext(ioDispatcher) {
         sessionTracker.closeSession()
         authStore.clear()
-        preferences.resetSyncState()
-        outboxDao.clearAll()
-        documentDao.clearAll()
-        downloadManager.clearAllLocalFiles()
-        _lastSyncErrorFlow.value = null
+        syncMutex.withLock {
+            outboxMutex.withLock {
+                preferences.resetSyncState()
+                outboxDao.clearAll()
+                documentDao.clearAll()
+            }
+            downloadManager.clearAllLocalFiles()
+            _lastSyncErrorFlow.value = null
+        }
     }
 
     private suspend fun runAutoDownloads(
@@ -576,7 +758,7 @@ class SyncCoordinator(
         preloadedRawUrlById: Map<String, String>,
     ) {
         for (entity in entities) {
-            if (!networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+            if (!authStore.isLoggedIn || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
                 break
             }
             when (entity.kind) {
@@ -643,7 +825,7 @@ class SyncCoordinator(
         val resolvedProgress = when {
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> 1f
             hasPendingProgress && local != null -> local.readingProgress
-            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local.remoteUpdatedAtMs) -> {
+            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> {
                 remote.readingProgress.coerceIn(0f, 1f)
             }
             else -> local.readingProgress
@@ -661,8 +843,10 @@ class SyncCoordinator(
         )
         val sortTs = maxOf(lastReadMs, addedMs)
 
-        val localContentStillValid = local != null &&
-            location == DocumentLocations.LATER &&
+        val transitionedLaterToArchive = local?.location == DocumentLocations.LATER &&
+            location == DocumentLocations.ARCHIVE
+        val keepLocalContent = local != null &&
+            !transitionedLaterToArchive &&
             downloadManager.hasValidLocalContent(local)
 
         return ReaderDocumentEntity(
@@ -679,8 +863,8 @@ class SyncCoordinator(
             pageCount = 0,
             coverUrl = remote.imageUrl?.takeIf { it.isNotBlank() },
             localCoverPath = local?.localCoverPath,
-            localContentPath = if (localContentStillValid) local?.localContentPath else if (local != null && downloadManager.hasValidLocalContent(local)) local.localContentPath else null,
-            isDownloaded = local != null && downloadManager.hasValidLocalContent(local),
+            localContentPath = if (keepLocalContent) local?.localContentPath else null,
+            isDownloaded = keepLocalContent,
             readingProgress = resolvedProgress,
             lastReadAtMs = lastReadMs,
             remoteUpdatedAtMs = maxOf(remoteUpdatedMs, local?.remoteUpdatedAtMs ?: 0L),
@@ -724,7 +908,7 @@ class SyncCoordinator(
         val resolvedProgress = when {
             isPendingFinish -> 1f
             hasPendingProgress && local != null -> local.readingProgress
-            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local.remoteUpdatedAtMs) -> {
+            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> {
                 remote.readingProgress.coerceIn(0f, 1f)
             }
             else -> local.readingProgress
@@ -750,9 +934,9 @@ class SyncCoordinator(
         val coverUrl = matchedBook?.coverUrl?.takeIf { it.isNotBlank() }
             ?: remote.imageUrl?.takeIf { it.isNotBlank() }
             ?: local?.coverUrl
+        val isActiveBook = location != DocumentLocations.ARCHIVE && normalizedBookShelf != "finished"
         val validLocalContent = local != null &&
-            location != DocumentLocations.ARCHIVE &&
-            normalizedBookShelf != "finished" &&
+            isActiveBook &&
             downloadManager.hasValidLocalContent(local)
 
         return ReaderDocumentEntity(
@@ -773,7 +957,7 @@ class SyncCoordinator(
             readingMinutes = remote.estimatedReadingMinutes(),
             pageCount = matchedBook?.pageCount?.takeIf { it > 0 } ?: local?.pageCount ?: 0,
             coverUrl = coverUrl,
-            localCoverPath = local?.localCoverPath,
+            localCoverPath = if (isActiveBook) local?.localCoverPath else null,
             localContentPath = if (validLocalContent) local?.localContentPath else null,
             isDownloaded = validLocalContent,
             readingProgress = resolvedProgress,
@@ -784,9 +968,10 @@ class SyncCoordinator(
         )
     }
 
-    private fun remoteUpdatedAtBeatsLocal(remoteMs: Long, localRemoteMs: Long): Boolean {
-        if (localRemoteMs <= 0L) return true
-        return remoteMs > localRemoteMs
+    private fun remoteUpdatedAtBeatsLocal(remoteMs: Long, local: ReaderDocumentEntity): Boolean {
+        val localBaselineMs = maxOf(local.remoteUpdatedAtMs, local.lastReadAtMs)
+        if (localBaselineMs <= 0L) return true
+        return remoteMs > localBaselineMs
     }
 
     private fun isEpubCandidate(doc: ReaderApiDocument): Boolean =
@@ -863,8 +1048,16 @@ class SyncCoordinator(
         return na == nb || na.contains(nb) || nb.contains(na)
     }
 
+    private data class ReconcileOutcome(
+        val existingById: Map<String, ReaderDocumentEntity>,
+        val upserts: List<ReaderDocumentEntity>,
+        val removedIds: List<String>,
+    )
+
     companion object {
         private const val MAX_OUTBOX_ATTEMPTS = 10
+        private const val FULL_SYNC_INTERVAL_MS = 24L * 3_600_000L
+        private const val INCREMENTAL_OVERLAP_MS = 120_000L
         private val PERMANENT_HTTP_CODES = setOf(400, 404, 410, 422)
         private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
         private val MULTI_SPACE_REGEX = Regex("\\s+")

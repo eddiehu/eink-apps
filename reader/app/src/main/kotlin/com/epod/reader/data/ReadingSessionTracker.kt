@@ -158,8 +158,11 @@ class ReadingSessionTracker(
     }
 
     @Synchronized
-    fun closeSession(): CompletedBookSession? {
+    fun closeSession(finalProgress: Float? = null): CompletedBookSession? {
         val now = nowMs()
+        if (finalProgress != null && finalProgress.isFinite()) {
+            activeState?.currentProgress = finalProgress.coerceIn(0f, 1f)
+        }
         return finalizeAt(now)
     }
 

@@ -1,15 +1,16 @@
 package com.epod.reader.data
 
-import com.epod.reader.api.BookSessionPayload
-import com.epod.reader.api.BooksMcpApi
-import com.epod.reader.api.InMemoryAuthStore
-import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
-import com.epod.reader.api.ReaderListResponse
-import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.HtmlAndEpubParserTest
+import com.epod.reader.testutil.FakeBooksMcpApi
+import com.epod.reader.testutil.FakeNetworkMonitor
+import com.epod.reader.testutil.FakeReaderApi
+import com.epod.reader.testutil.InMemoryAppPreferences
+import com.epod.reader.testutil.InMemoryAuthStore
+import com.epod.reader.testutil.InMemoryOutboxDao
+import com.epod.reader.testutil.InMemoryReaderDocumentDao
+import com.epod.reader.testutil.ReaderTestFixtures
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.flow.first
@@ -105,7 +106,7 @@ class ReadingSessionAndSyncTest {
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
 
             val sampleEpubFile = File(tempDir, "fixture.epub")
-            HtmlAndEpubParserTest.writeZip(
+            ReaderTestFixtures.writeZip(
                 sampleEpubFile,
                 mapOf(
                     "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
@@ -119,12 +120,12 @@ class ReadingSessionAndSyncTest {
                           <spine><itemref idref="c1"/></spine>
                         </package>
                     """.trimIndent().toByteArray(),
-                    "cover.png" to HtmlAndEpubParserTest.makeValidPngHeader(240, 360),
+                    "cover.png" to ReaderTestFixtures.makeValidPngHeader(240, 360),
                     "ch1.xhtml" to "<html><body><h1>Ch 1</h1><p>Body text.</p></body></html>".toByteArray(),
                 ),
             )
             val sampleEpubBytes = sampleEpubFile.readBytes()
-            val inlinePngBytes = HtmlAndEpubParserTest.makeValidPngHeader(200, 120)
+            val inlinePngBytes = ReaderTestFixtures.makeValidPngHeader(200, 120)
 
             val fakeReaderApi = FakeReaderApi(
                 laterDocs = listOf(
@@ -187,7 +188,7 @@ class ReadingSessionAndSyncTest {
                         updatedAt = "2026-11-16T08:00:00Z",
                     ),
                 ),
-                binaryAssets = mapOf(
+                binaryAssets = mutableMapOf(
                     "https://cdn.example.com/fig.png" to inlinePngBytes,
                     "https://s3.example.com/epub_started.epub" to sampleEpubBytes,
                     "https://s3.example.com/epub_unstarted.epub" to sampleEpubBytes,
@@ -251,7 +252,8 @@ class ReadingSessionAndSyncTest {
 
             assertTrue(coordinator.syncAll())
 
-            // Verify Later articles auto-downloaded (including inline image!), Archive stays uncached
+            // Verify Later articles auto-downloaded (including inline image with includeAuth=false!), Archive stays uncached
+            assertEquals(false, fakeReaderApi.lastFetchIncludeAuthByUrl["https://cdn.example.com/fig.png"])
             val laterArticles = docDao.observeArticles(DocumentLocations.LATER).first()
             assertEquals(1, laterArticles.size)
             assertTrue(laterArticles[0].isDownloaded)
@@ -324,108 +326,202 @@ class ReadingSessionAndSyncTest {
             tempDir.deleteRecursively()
         }
     }
-}
 
-private class FakeReaderApi(
-    var laterDocs: List<ReaderApiDocument> = emptyList(),
-    var archiveDocs: List<ReaderApiDocument> = emptyList(),
-    var epubDocs: List<ReaderApiDocument> = emptyList(),
-    val binaryAssets: Map<String, ByteArray> = emptyMap(),
-) : ReaderApi {
-    val updates = ArrayList<Triple<String, Float?, String?>>()
+    @Test
+    fun syncCoordinator_handlesIncrementalSyncTransientMcpRetryUpstreamPruningAndConcurrentSignOut() = runTest {
+        val tempDir = Files.createTempDirectory("sync_hardening_test").toFile()
+        try {
+            var now = 1_750_000_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
 
-    override suspend fun verifyToken(token: String?): Boolean = true
-
-    override suspend fun listDocuments(
-        location: String?,
-        category: String?,
-        updatedAfter: String?,
-        withHtmlContent: Boolean,
-        withRawSourceUrl: Boolean,
-        pageCursor: String?,
-    ): ReaderListResponse {
-        val list = when {
-            category == "epub" -> epubDocs
-            location == "later" -> laterDocs
-            location == "archive" -> archiveDocs
-            else -> emptyList()
-        }
-        return ReaderListResponse(count = list.size, nextPageCursor = null, results = list)
-    }
-
-    override suspend fun listAllDocuments(
-        location: String?,
-        category: String?,
-        updatedAfter: String?,
-        withHtmlContent: Boolean,
-        withRawSourceUrl: Boolean,
-        maxPages: Int,
-    ): List<ReaderApiDocument> =
-        listDocuments(location, category, updatedAfter, withHtmlContent, withRawSourceUrl, null).results
-
-    override suspend fun fetchDocumentById(
-        docId: String,
-        withHtmlContent: Boolean,
-        withRawSourceUrl: Boolean,
-    ): ReaderApiDocument? =
-        (laterDocs + archiveDocs + epubDocs).firstOrNull { it.id == docId }
-
-    override suspend fun updateDocument(docId: String, readingProgress: Float?, location: String?) {
-        updates.add(Triple(docId, readingProgress, location))
-    }
-
-    override suspend fun fetchRawBytes(url: String, maxBytes: Int): ByteArray =
-        binaryAssets[url] ?: throw ReadwiseApiException(404, "Not found: $url")
-
-    override suspend fun downloadToFile(url: String, destFile: File, resumePartFile: File): File {
-        val bytes = fetchRawBytes(url)
-        destFile.parentFile?.mkdirs()
-        resumePartFile.writeBytes(bytes)
-        resumePartFile.copyTo(destFile, overwrite = true)
-        resumePartFile.delete()
-        return destFile
-    }
-}
-
-private class FakeBooksMcpApi(
-    val initialBooks: MutableList<ReadwiseBook> = mutableListOf(),
-) : BooksMcpApi {
-    val createdBooks = ArrayList<ReadwiseBook>()
-    val updatedShelves = ArrayList<Pair<String, String?>>()
-    val recordedSessions = ArrayList<BookSessionPayload>()
-    private var nextId = 500
-
-    override suspend fun listBooks(shelf: String?, updatedAfter: String?): List<ReadwiseBook> =
-        initialBooks.toList()
-
-    override suspend fun createBook(title: String, author: String?, isbn: String?): ReadwiseBook {
-        val created = ReadwiseBook(
-            id = "created_${nextId++}",
-            title = title,
-            author = author,
-            isbn = isbn,
-            shelf = "currently_reading",
-        )
-        createdBooks.add(created)
-        initialBooks.add(created)
-        return created
-    }
-
-    override suspend fun updateBook(bookId: String, shelf: String?, pageCount: Int?): ReadwiseBook? {
-        updatedShelves.add(bookId to shelf)
-        val idx = initialBooks.indexOfFirst { it.id == bookId }
-        if (idx >= 0) {
-            val updated = initialBooks[idx].copy(
-                shelf = shelf ?: initialBooks[idx].shelf,
-                pageCount = pageCount ?: initialBooks[idx].pageCount,
+            val epubFixture = File(tempDir, "book.epub")
+            ReaderTestFixtures.writeZip(
+                epubFixture,
+                mapOf(
+                    "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
+                    "content.opf" to """
+                        <package version="3.0">
+                          <metadata><dc:title>Active Book</dc:title></metadata>
+                          <manifest>
+                            <item id="fig" href="fig.png" media-type="image/png"/>
+                            <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                          </manifest>
+                          <spine><itemref idref="c1"/></spine>
+                        </package>
+                    """.trimIndent().toByteArray(),
+                    "fig.png" to ReaderTestFixtures.makeValidPngHeader(120, 120),
+                    "ch1.xhtml" to "<html><body><p>Body</p><img src=\"fig.png\"/></body></html>".toByteArray(),
+                ),
             )
-            initialBooks[idx] = updated
-            return updated
-        }
-        return null
-    }
+            val epubBytes = epubFixture.readBytes()
 
-    override suspend fun createSession(session: BookSessionPayload) {
-        recordedSessions.add(session)
+            val api = FakeReaderApi(
+                laterDocs = listOf(
+                    ReaderApiDocument(
+                        id = "art_to_archive",
+                        title = "Will Archive Upstream",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Cached later body</p>",
+                        savedAt = "2025-06-15T10:00:00Z",
+                        updatedAt = "2025-06-15T10:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "art_move_feed",
+                        title = "Will Move To Feed",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Moved out</p>",
+                        savedAt = "2025-06-15T10:00:00Z",
+                        updatedAt = "2025-06-15T10:00:00Z",
+                    ),
+                ),
+                archiveDocs = listOf(
+                    ReaderApiDocument(
+                        id = "art_on_tap_arch",
+                        title = "Already Archived On-Tap",
+                        category = "article",
+                        location = "archive",
+                        htmlContent = "<p>Downloaded on tap</p>",
+                        savedAt = "2025-06-10T10:00:00Z",
+                        updatedAt = "2025-06-10T10:00:00Z",
+                    ),
+                ),
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "book_active",
+                        title = "Active Book",
+                        category = "epub",
+                        location = "later",
+                        readingProgress = 0.2f,
+                        rawSourceUrl = "https://s3.example.com/active.epub",
+                        savedAt = "2025-06-12T10:00:00Z",
+                        updatedAt = "2025-06-12T10:00:00Z",
+                    ),
+                ),
+                binaryAssets = mutableMapOf("https://s3.example.com/active.epub" to epubBytes),
+            )
+            val mcp = FakeBooksMcpApi()
+            val artworkRepo = MonochromeArtworkRepository(coversDir = File(tempDir, "covers"), readerApi = api)
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+            )
+            val coordinator = SyncCoordinator(
+                authStore = authStore,
+                readerApi = api,
+                booksMcpApi = mcp,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                downloadManager = downloadManager,
+                artworkRepository = artworkRepo,
+                preferences = prefs,
+                networkMonitor = network,
+                sessionTracker = ReadingSessionTracker(nowMs = { now }),
+                nowMs = { now },
+            )
+
+            // 1. Initial full sync
+            assertTrue(coordinator.syncAll())
+            assertTrue(downloadManager.articleHtmlFile("art_to_archive").exists())
+            assertTrue(downloadManager.bookEpubFile("book_active").exists())
+
+            // Parse active book so epub_assets/<stem> exists, and download archived article on tap
+            val activeBookEntity = docDao.getById("book_active")!!
+            downloadManager.loadParsedDocument(activeBookEntity)
+            val activeBookAssetsDir = File(downloadManager.epubAssetsCacheDir, "book_active")
+            assertTrue(activeBookAssetsDir.exists() && activeBookAssetsDir.listFiles()!!.isNotEmpty())
+
+            coordinator.downloadDocumentNow("art_on_tap_arch")
+            assertTrue(downloadManager.articleHtmlFile("art_on_tap_arch").exists())
+
+            // 2. clearUnpinnedCache preserves pinned book's epub_assets while pruning on-tap archived article
+            coordinator.clearUnpinnedCache()
+            assertTrue("Pinned book epub_assets must survive clearUnpinnedCache", activeBookAssetsDir.exists())
+            assertFalse(downloadManager.articleHtmlFile("art_on_tap_arch").exists())
+
+            // Re-download archived article on tap to verify incremental sync does NOT prune already-archived articles
+            coordinator.downloadDocumentNow("art_on_tap_arch")
+            assertTrue(downloadManager.articleHtmlFile("art_on_tap_arch").exists())
+
+            // Local unqueued page-turn progress with newer lastReadAtMs must beat older remote updated_at
+            now += 60_000L
+            coordinator.recordReadingProgress("book_active", 0.65f, enqueueSync = false)
+
+            // 3. Incremental delta sync: art_to_archive moves Later->Archive, art_move_feed moves to "feed"
+            api.listCalls.clear()
+            api.laterDocs = emptyList()
+            api.archiveDocs = listOf(
+                ReaderApiDocument(
+                    id = "art_to_archive",
+                    title = "Will Archive Upstream",
+                    category = "article",
+                    location = "archive",
+                    updatedAt = "2025-06-16T10:00:00Z",
+                ),
+                ReaderApiDocument(
+                    id = "art_on_tap_arch",
+                    title = "Already Archived On-Tap",
+                    category = "article",
+                    location = "archive",
+                    updatedAt = "2025-06-10T10:00:00Z",
+                ),
+            )
+            api.otherDocs = listOf(
+                ReaderApiDocument(
+                    id = "art_move_feed",
+                    title = "Will Move To Feed",
+                    category = "article",
+                    location = "feed",
+                    updatedAt = "2025-06-16T10:00:00Z",
+                ),
+            )
+
+            now += 60_000L
+            assertTrue(coordinator.syncAll())
+            // Incremental sync makes single updatedAfter Reader call (location == null, updatedAfter != null)
+            assertEquals(1, api.listCalls.size)
+            assertNotNull(api.listCalls[0].updatedAfter)
+            assertNull(api.listCalls[0].location)
+
+            // Newly archived Later->Archive article is pruned; already-archived on-tap article is preserved!
+            assertFalse(downloadManager.articleHtmlFile("art_to_archive").exists())
+            assertFalse(docDao.getById("art_to_archive")!!.isDownloaded)
+            assertTrue(downloadManager.articleHtmlFile("art_on_tap_arch").exists())
+            assertTrue(docDao.getById("art_on_tap_arch")!!.isDownloaded)
+            // Article moved to "feed" was removed and pruned
+            assertNull(docDao.getById("art_move_feed"))
+            // Local progress 0.65f preserved over older remote 0.20f
+            assertEquals(0.65f, docDao.getById("book_active")!!.readingProgress, 0.001f)
+
+            // 4. Transient MCP error on FINISH_BOOK increments attemptCount without calling createBook or dropping
+            mcp.failListBooksException = com.epod.reader.api.ReadwiseApiException(502, "MCP Bad Gateway")
+            coordinator.markBookFinished("book_active")
+            val pendingFinish = outboxDao.getAllOrdered().single { it.mutationType == MutationTypes.FINISH_BOOK }
+            assertEquals(1, pendingFinish.attemptCount)
+            assertTrue("Must not call createBook when listBooks failed transiently", mcp.createdBooks.isEmpty())
+
+            mcp.failListBooksException = null
+            assertTrue(coordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertEquals(1, mcp.createdBooks.size)
+
+            // 5. Sign-out mid-sync aborts sync writes and leaves local DB empty
+            api.onListHook = { _, _, _ ->
+                authStore.clear()
+            }
+            assertFalse(coordinator.syncAll(forceFullSync = true))
+            coordinator.signOutAndClearLocalData()
+            assertTrue(docDao.getAll().isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

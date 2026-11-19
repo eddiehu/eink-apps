@@ -39,11 +39,13 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReaderFormatting
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.CheckmarkGlyph
 import com.epod.reader.ui.components.EInkBackButton
@@ -88,10 +90,10 @@ fun ReaderScreen(
     onConfirmPendingAction: () -> Unit,
     onCancelConfirmAction: () -> Unit,
     onRetryLoad: () -> Unit,
-    onSetFontFamily: (com.epod.reader.data.ReaderFontFamily) -> Unit,
+    onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
-    onSetMarginPreset: (com.epod.reader.data.MarginPreset) -> Unit,
+    onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightMode: (Boolean) -> Unit,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,

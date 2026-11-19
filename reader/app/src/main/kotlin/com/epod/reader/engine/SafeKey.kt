@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.engine
 
 import java.io.File
 import java.nio.charset.StandardCharsets
