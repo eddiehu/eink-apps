@@ -4,6 +4,7 @@ import com.epod.reader.api.BookSessionPayload
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
+import com.epod.reader.api.ReaderBulkUpdateItem
 import com.epod.reader.api.ReaderListResponse
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
@@ -11,6 +12,7 @@ import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.KompaktPreviewMode
 import com.epod.reader.data.NetworkMonitor
 import com.epod.reader.data.NetworkState
@@ -80,6 +82,8 @@ class InMemoryAppPreferences(
     darkAppIcon: Boolean = false,
     wifiOnlyDownloads: Boolean = true,
     postSessionsToFeed: Boolean = false,
+    selectedHomeTab: HomeTabKey = HomeTabKey.FEED,
+    feedMarkSeenOnFlip: Boolean = true,
     fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
     lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
@@ -101,6 +105,8 @@ class InMemoryAppPreferences(
     private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _postSessionsToFeedFlow = MutableStateFlow(postSessionsToFeed)
+    private val _selectedHomeTabFlow = MutableStateFlow(selectedHomeTab)
+    private val _feedMarkSeenOnFlipFlow = MutableStateFlow(feedMarkSeenOnFlip)
     private val _fontFamilyFlow = MutableStateFlow(fontFamily)
     private val _fontSizeSpFlow = MutableStateFlow(clampedSize)
     private val _lineHeightMultiplierFlow = MutableStateFlow(clampedLineHeight)
@@ -127,6 +133,8 @@ class InMemoryAppPreferences(
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
+    override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
+    override val feedMarkSeenOnFlipFlow: StateFlow<Boolean> = _feedMarkSeenOnFlipFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
     override val fontSizeSpFlow: StateFlow<Int> = _fontSizeSpFlow.asStateFlow()
     override val lineHeightMultiplierFlow: StateFlow<Float> = _lineHeightMultiplierFlow.asStateFlow()
@@ -152,6 +160,14 @@ class InMemoryAppPreferences(
 
     override fun setPostSessionsToFeed(postToFeed: Boolean) {
         _postSessionsToFeedFlow.value = postToFeed
+    }
+
+    override fun setSelectedHomeTab(tab: HomeTabKey) {
+        _selectedHomeTabFlow.value = tab
+    }
+
+    override fun setFeedMarkSeenOnFlip(enabled: Boolean) {
+        _feedMarkSeenOnFlipFlow.value = enabled
     }
 
     override fun setFontFamily(family: ReaderFontFamily) {
@@ -226,6 +242,16 @@ class InMemoryReaderDocumentDao(
                 .filter { it.kind == DocumentKinds.ARTICLE && it.location == location }
                 .sortedWith(
                     compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
+                        .thenBy { it.id },
+                )
+        }
+
+    override fun observeFeedArticles(): Flow<List<ReaderDocumentEntity>> =
+        state.map { map ->
+            map.values
+                .filter { it.kind == DocumentKinds.ARTICLE && it.location == DocumentLocations.FEED }
+                .sortedWith(
+                    compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }
                         .thenBy { it.id },
                 )
         }
@@ -354,6 +380,19 @@ class InMemoryReaderDocumentDao(
             next
         }
     }
+
+    override suspend fun updateSeenState(ids: List<String>, isSeen: Boolean) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toHashSet()
+        state.update { current ->
+            val next = LinkedHashMap(current)
+            for (id in idSet) {
+                val cur = next[id] ?: continue
+                next[id] = cur.copy(isSeen = isSeen)
+            }
+            next
+        }
+    }
 }
 
 class InMemoryOutboxDao : OutboxDao {
@@ -472,6 +511,7 @@ class DeterministicTestMeasurer(
 
 class FakeReaderApi(
     var validToken: String? = null,
+    var feedDocs: List<ReaderApiDocument> = emptyList(),
     var laterDocs: List<ReaderApiDocument> = emptyList(),
     var archiveDocs: List<ReaderApiDocument> = emptyList(),
     var epubDocs: List<ReaderApiDocument> = emptyList(),
@@ -479,6 +519,7 @@ class FakeReaderApi(
     val docById: MutableMap<String, ReaderApiDocument> = mutableMapOf(),
     val binaryAssets: MutableMap<String, ByteArray> = mutableMapOf(),
     val failFetchIds: MutableSet<String> = mutableSetOf(),
+    var failBulkUpdateException: Exception? = null,
     var onListHook: (suspend (location: String?, category: String?, updatedAfter: String?) -> Unit)? = null,
 ) : ReaderApi {
     data class ListCall(
@@ -491,8 +532,10 @@ class FakeReaderApi(
 
     val listCalls = ArrayList<ListCall>()
     val updates = ArrayList<Triple<String, Float?, String?>>()
+    val bulkUpdateCalls = ArrayList<List<ReaderBulkUpdateItem>>()
     val updatedLocations = HashMap<String, String>()
     val updatedProgress = HashMap<String, Float>()
+    val updatedSeen = HashMap<String, Boolean>()
     val lastFetchIncludeAuthByUrl = HashMap<String, Boolean>()
 
     override suspend fun verifyToken(token: String?): Boolean =
@@ -510,10 +553,11 @@ class FakeReaderApi(
         onListHook?.invoke(location, category, updatedAfter)
         val results = when {
             category == "epub" -> epubDocs
+            location == "feed" -> feedDocs
             location == "later" -> laterDocs
             location == "archive" -> archiveDocs
             location == null && category == null -> {
-                (laterDocs + archiveDocs + epubDocs + otherDocs).distinctBy { it.id }
+                (laterDocs + archiveDocs + feedDocs + epubDocs + otherDocs).distinctBy { it.id }
             }
             else -> emptyList()
         }
@@ -543,13 +587,30 @@ class FakeReaderApi(
             throw ReadwiseApiException(503, "Offline")
         }
         docById[docId]?.let { return it }
-        return (laterDocs + archiveDocs + epubDocs + otherDocs).firstOrNull { it.id == docId }
+        return (laterDocs + archiveDocs + feedDocs + epubDocs + otherDocs).firstOrNull { it.id == docId }
     }
 
-    override suspend fun updateDocument(docId: String, readingProgress: Float?, location: String?) {
+    override suspend fun updateDocument(
+        docId: String,
+        readingProgress: Float?,
+        location: String?,
+        seen: Boolean?,
+    ) {
         updates.add(Triple(docId, readingProgress, location))
         readingProgress?.let { updatedProgress[docId] = it }
         location?.let { updatedLocations[docId] = it }
+        seen?.let { updatedSeen[docId] = it }
+    }
+
+    override suspend fun bulkUpdateDocuments(updates: List<ReaderBulkUpdateItem>) {
+        failBulkUpdateException?.let { throw it }
+        if (updates.isEmpty()) return
+        bulkUpdateCalls.add(updates.toList())
+        for (item in updates) {
+            item.seen?.let { updatedSeen[item.id] = it }
+            item.location?.let { updatedLocations[item.id] = it }
+            item.readingProgress?.let { updatedProgress[item.id] = it }
+        }
     }
 
     override suspend fun fetchRawBytes(url: String, maxBytes: Int, includeAuth: Boolean): ByteArray {

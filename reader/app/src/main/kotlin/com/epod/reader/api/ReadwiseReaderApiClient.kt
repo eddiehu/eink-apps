@@ -46,6 +46,11 @@ interface ReaderApi {
         docId: String,
         readingProgress: Float? = null,
         location: String? = null,
+        seen: Boolean? = null,
+    )
+
+    suspend fun bulkUpdateDocuments(
+        updates: List<ReaderBulkUpdateItem>,
     )
 
     suspend fun fetchRawBytes(
@@ -214,16 +219,18 @@ class ReadwiseReaderApiClient(
         docId: String,
         readingProgress: Float?,
         location: String?,
+        seen: Boolean?,
     ) = withContext(ioDispatcher) {
         require(docId.isNotBlank()) { "docId must not be blank" }
         val clampedProgress = readingProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
         val normalizedLocation = location?.trim()?.takeIf { it.isNotEmpty() }
-        if (clampedProgress == null && normalizedLocation == null) return@withContext
+        if (clampedProgress == null && normalizedLocation == null && seen == null) return@withContext
 
         val token = authStore.requireToken()
         val payload = ReaderUpdateRequest(
             readingProgress = clampedProgress,
             location = normalizedLocation,
+            seen = seen,
         )
         val jsonBody = ReadwiseJson.encodeToString(payload)
         val url = "$normalizedBaseUrl/api/v3/update/".toHttpUrl().newBuilder()
@@ -245,6 +252,67 @@ class ReadwiseReaderApiClient(
                     statusCode = response.code,
                     message = "Reader update failed (HTTP ${response.code}): ${body.take(200)}",
                 )
+            }
+        }
+    }
+
+    override suspend fun bulkUpdateDocuments(
+        updates: List<ReaderBulkUpdateItem>,
+    ) = withContext(ioDispatcher) {
+        val sanitized = updates.mapNotNull { item ->
+            val cleanId = item.id.trim()
+            if (cleanId.isEmpty()) return@mapNotNull null
+            val clampedProgress = item.readingProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+            val normalizedLocation = item.location?.trim()?.takeIf { it.isNotEmpty() }
+            if (item.seen == null && normalizedLocation == null && clampedProgress == null) {
+                return@mapNotNull null
+            }
+            ReaderBulkUpdateItem(
+                id = cleanId,
+                seen = item.seen,
+                location = normalizedLocation,
+                readingProgress = clampedProgress,
+            )
+        }
+        if (sanitized.isEmpty()) return@withContext
+
+        val token = authStore.requireToken()
+        val url = "$normalizedBaseUrl/api/v3/bulk_update/".toHttpUrl()
+
+        for (chunk in sanitized.chunked(BULK_UPDATE_CHUNK_SIZE)) {
+            val payload = ReaderBulkUpdateRequest(updates = chunk)
+            val jsonBody = ReadwiseJson.encodeToString(payload)
+            val request = Request.Builder()
+                .url(url)
+                .patch(jsonBody.toRequestBody(READWISE_JSON_MEDIA_TYPE))
+                .header("Authorization", TokenStorage.formatAuthHeader(token))
+                .header("Accept", "application/json")
+                .build()
+
+            var fallbackToSingleUpdates = false
+            executeWithRateLimitRetry(request).use { response ->
+                if (response.isSuccessful) {
+                    return@use
+                }
+                if (response.code == 404 || response.code == 405) {
+                    fallbackToSingleUpdates = true
+                    return@use
+                }
+                val body = response.body?.string().orEmpty()
+                throw ReadwiseApiException(
+                    statusCode = response.code,
+                    message = "Reader bulk_update failed (HTTP ${response.code}): ${body.take(200)}",
+                )
+            }
+            if (fallbackToSingleUpdates) {
+                for (item in chunk) {
+                    updateDocument(
+                        docId = item.id,
+                        readingProgress = item.readingProgress,
+                        location = item.location,
+                        seen = item.seen,
+                    )
+                }
             }
         }
     }
@@ -407,5 +475,6 @@ class ReadwiseReaderApiClient(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://readwise.io"
+        const val BULK_UPDATE_CHUNK_SIZE = 50
     }
 }

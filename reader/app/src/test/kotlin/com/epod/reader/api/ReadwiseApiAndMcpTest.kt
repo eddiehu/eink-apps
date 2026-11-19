@@ -468,6 +468,155 @@ class ReadwiseApiAndMcpTest {
     }
 
     @Test
+    fun readerModelsAndClient_parseFeedFieldsSeenUpdatesAndChunkedBulkUpdate() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("rw_feed_tok")
+        val recordedDelays = ArrayList<Long>()
+        val client = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = auth,
+            baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            sleepFn = { ms -> recordedDelays.add(ms) },
+        )
+
+        val longSnippet = "   First   line\n\tsecond   line   " + "x".repeat(320)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "count": 4,
+                      "nextPageCursor": null,
+                      "results": [
+                        {
+                          "id": "feed_sec",
+                          "title": "Epoch Seconds",
+                          "location": "feed",
+                          "summary": "$longSnippet",
+                          "published_date": 1710374400,
+                          "first_opened_at": "2026-03-14T10:00:00Z",
+                          "last_opened_at": "2026-03-14T10:05:00Z"
+                        },
+                        {
+                          "id": "feed_ms",
+                          "title": "Epoch Millis",
+                          "location": "feed",
+                          "published_date": 1710374400000,
+                          "first_opened_at": null
+                        },
+                        {
+                          "id": "feed_date_str",
+                          "title": "Local Date String",
+                          "location": "feed",
+                          "published_date": "2026-03-14"
+                        },
+                        {
+                          "id": "feed_fallback",
+                          "title": "Fallback SavedAt",
+                          "location": "feed",
+                          "published_date": null,
+                          "saved_at": "2026-03-15T06:00:00Z",
+                          "created_at": "2026-03-10T00:00:00Z"
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val feedDocs = client.listAllDocuments(location = "feed", withHtmlContent = false)
+        assertEquals(4, feedDocs.size)
+        val listReq = server.takeRequest()
+        assertTrue(listReq.path!!.contains("location=feed"))
+        assertFalse(listReq.path!!.contains("withHtmlContent=true"))
+
+        assertEquals("2026-03-14T10:00:00Z", feedDocs[0].firstOpenedAt)
+        assertEquals("2026-03-14T10:05:00Z", feedDocs[0].lastOpenedAt)
+        assertEquals(1_710_374_400_000L, feedDocs[0].resolvedPublishedAtMs())
+        val normalized = feedDocs[0].normalizedSummary()
+        assertTrue(normalized.startsWith("First line second line "))
+        assertTrue(normalized.length <= ReaderApiDocument.MAX_SUMMARY_CHARS)
+
+        assertNull(feedDocs[1].firstOpenedAt)
+        assertEquals(1_710_374_400_000L, feedDocs[1].resolvedPublishedAtMs())
+        // Also verify epoch seconds > 10_000_000_000 and < 100_000_000_000 multiply by 1000L
+        assertEquals(
+            15_000_000_000_000L,
+            ReadwiseTimestamps.parseJsonEpochMs(kotlinx.serialization.json.JsonPrimitive(15_000_000_000L)),
+        )
+        assertEquals(
+            ReadwiseTimestamps.parseEpochMs("2026-03-14T00:00:00Z"),
+            feedDocs[2].resolvedPublishedAtMs(),
+        )
+        assertEquals(
+            ReadwiseTimestamps.parseEpochMs("2026-03-15T06:00:00Z"),
+            feedDocs[3].resolvedPublishedAtMs(),
+        )
+
+        // Single-doc seen update omits null progress & location
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"feed_ms"}"""))
+        client.updateDocument(docId = "feed_ms", seen = false)
+        val seenPatch = server.takeRequest()
+        assertEquals("PATCH", seenPatch.method)
+        assertEquals("/api/v3/update/feed_ms/", seenPatch.path)
+        val seenBody = seenPatch.body.readUtf8()
+        assertEquals("""{"seen":false}""", seenBody)
+
+        // Chunked bulk_update (55 items -> 50 + 5) with 429 Retry-After backoff
+        val bulkItems = (1..55).map { idx ->
+            ReaderBulkUpdateItem(
+                id = "doc_$idx",
+                seen = idx % 2 == 1,
+            )
+        }
+        server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "1"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+
+        client.bulkUpdateDocuments(bulkItems)
+        assertEquals(listOf(1_000L), recordedDelays)
+
+        val retryAttempt = server.takeRequest()
+        assertEquals("PATCH", retryAttempt.method)
+        assertEquals("/api/v3/bulk_update/", retryAttempt.path)
+        assertEquals("Token rw_feed_tok", retryAttempt.getHeader("Authorization"))
+
+        val chunk1Req = server.takeRequest()
+        val chunk1Json = ReadwiseJson.decodeFromString(
+            ReaderBulkUpdateRequest.serializer(),
+            chunk1Req.body.readUtf8(),
+        )
+        assertEquals(50, chunk1Json.updates.size)
+        assertEquals("doc_1", chunk1Json.updates.first().id)
+        assertEquals(true, chunk1Json.updates.first().seen)
+        assertNull(chunk1Json.updates.first().location)
+
+        val chunk2Req = server.takeRequest()
+        val chunk2Json = ReadwiseJson.decodeFromString(
+            ReaderBulkUpdateRequest.serializer(),
+            chunk2Req.body.readUtf8(),
+        )
+        assertEquals(5, chunk2Json.updates.size)
+        assertEquals("doc_55", chunk2Json.updates.last().id)
+
+        // Fallback to single-doc PATCH ONLY on HTTP 404/405
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        client.bulkUpdateDocuments(
+            listOf(
+                ReaderBulkUpdateItem(id = "fb_1", seen = true),
+                ReaderBulkUpdateItem(id = "fb_2", seen = false),
+            ),
+        )
+        assertEquals("/api/v3/bulk_update/", server.takeRequest().path)
+        assertEquals("/api/v3/update/fb_1/", server.takeRequest().path)
+        assertEquals("/api/v3/update/fb_2/", server.takeRequest().path)
+    }
+
+    @Test
     fun readerApiClient_enforcesIncludeAuthFalseHttps443DomainCheckAndDownloadMaxBytes() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val auth = InMemoryAuthStore("rw_secret_token")

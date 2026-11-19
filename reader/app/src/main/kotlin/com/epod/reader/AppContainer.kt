@@ -11,6 +11,7 @@ import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AndroidNetworkMonitor
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
+import com.epod.reader.data.FeedSyncScheduler
 import com.epod.reader.data.LauncherIconManager
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.NetworkMonitor
@@ -123,7 +124,16 @@ class AppContainer(context: Context) {
             preferences = appPreferences,
             networkMonitor = networkMonitor,
             sessionTracker = sessionTracker,
+            onSignOutCallback = ::cancelBackgroundSync,
         )
+    }
+
+    fun ensureBackgroundSyncScheduled() {
+        FeedSyncScheduler.ensureScheduled(appContext)
+    }
+
+    fun cancelBackgroundSync() {
+        FeedSyncScheduler.cancel(appContext)
     }
 
     /**
@@ -143,6 +153,15 @@ class AppContainer(context: Context) {
             LauncherIconManager.apply(appContext, appPreferences.darkAppIconFlow.value)
             networkMonitor
             authWarm.join()
+            launch {
+                authStore.tokenFlow.collect { token ->
+                    if (!token.isNullOrBlank()) {
+                        FeedSyncScheduler.ensureScheduled(appContext)
+                    } else {
+                        FeedSyncScheduler.cancel(appContext)
+                    }
+                }
+            }
             dbWarm.join()
             httpWarm.join()
             readerApi

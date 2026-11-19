@@ -14,6 +14,8 @@ interface TokenStorage {
     val currentToken: String?
     val isLoggedIn: Boolean
         get() = !currentToken.isNullOrBlank()
+    val hasToken: Boolean
+        get() = isLoggedIn
 
     fun saveToken(token: String)
     fun clear()

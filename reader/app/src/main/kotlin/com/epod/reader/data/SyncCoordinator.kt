@@ -4,6 +4,7 @@ import com.epod.reader.api.BookSessionPayload
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
+import com.epod.reader.api.ReaderBulkUpdateItem
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseJson
@@ -64,6 +65,7 @@ class SyncCoordinator(
     private val sessionTracker: ReadingSessionTracker,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val onSignOutCallback: (() -> Unit)? = null,
 ) {
     private val syncMutex = Mutex()
     private val outboxMutex = Mutex()
@@ -103,6 +105,7 @@ class SyncCoordinator(
                 }
 
                 val syncStartedMs = nowMs()
+                val feedCutoffMs = (syncStartedMs - FEED_SYNC_WINDOW_MS).coerceAtLeast(0L)
                 val lastSyncIso = preferences.lastReaderSyncIso
                 val lastSyncMs = ReadwiseTimestamps.parseEpochMs(lastSyncIso)
                 val lastFullSyncMs = preferences.lastFullSyncEpochMs
@@ -133,7 +136,27 @@ class SyncCoordinator(
                             localLaterDocs.any { !downloadManager.hasValidLocalContent(it) }
                         )
 
-                    // 2a. Full catalog sweep across Later, EPUBs/Books, and Archive
+                    // 2a. Full catalog sweep across Feed (90-day metadata-only), Later, EPUBs/Books, and Archive
+                    _syncProgressFlow.value = SyncProgress(
+                        active = true,
+                        isInitialSync = isInitialBootstrap,
+                        message = "Syncing Feed…",
+                    )
+                    val feedDocs = readerApi.listAllDocuments(
+                        location = DocumentLocations.FEED,
+                        updatedAfter = ReadwiseTimestamps.formatIso(feedCutoffMs),
+                        withHtmlContent = false,
+                        onProgress = { loaded, total ->
+                            _syncProgressFlow.value = SyncProgress(
+                                active = true,
+                                isInitialSync = isInitialBootstrap,
+                                message = "Syncing Feed…",
+                                completed = loaded,
+                                total = total,
+                            )
+                        },
+                    )
+
                     _syncProgressFlow.value = SyncProgress(
                         active = true,
                         isInitialSync = isInitialBootstrap,
@@ -185,6 +208,11 @@ class SyncCoordinator(
                             doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
                         }
                     }
+                    for (doc in feedDocs) {
+                        if (isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
+                            mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.FEED)
+                        }
+                    }
                     for (doc in epubDocs) {
                         if (doc.id.isNotBlank()) {
                             mergedRemoteEpubs[doc.id] = doc
@@ -197,7 +225,7 @@ class SyncCoordinator(
                         }
                     }
 
-                    // On first login, populate Later articles & Books immediately before paging Archive history
+                    // On first login, populate Feed, Later articles & Books immediately before paging Archive history
                     if (isInitialBootstrap && authStore.isLoggedIn) {
                         outboxMutex.withLock {
                             if (authStore.isLoggedIn) {
@@ -205,7 +233,10 @@ class SyncCoordinator(
                                     mergedRemoteArticles.size + mergedRemoteEpubs.size,
                                 )
                                 for (remoteDoc in mergedRemoteArticles.values) {
-                                    earlyUpserts.add(reconcileArticleEntity(remoteDoc, null, emptyList()))
+                                    val reconciled = reconcileArticleEntity(remoteDoc, null, emptyList())
+                                    if (!isExpiredFeedArticle(reconciled, feedCutoffMs)) {
+                                        earlyUpserts.add(reconciled)
+                                    }
                                 }
                                 val earlyUsedBooks = HashSet<String>()
                                 for (remoteEpub in mergedRemoteEpubs.values) {
@@ -247,13 +278,13 @@ class SyncCoordinator(
                         }
                     }
                 } else {
-                    // 2b. Incremental delta sync with 2-minute clock-skew overlap
+                    // 2b. Incremental metadata-only delta sync with 2-minute clock-skew overlap
                     val updatedAfter = ReadwiseTimestamps.formatEpochMs(
                         (lastSyncMs - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L),
                     )
                     val deltaDocs = readerApi.listAllDocuments(
                         updatedAfter = updatedAfter,
-                        withHtmlContent = canAutoDownload,
+                        withHtmlContent = false,
                         withRawSourceUrl = true,
                         onProgress = { loaded, total ->
                             _syncProgressFlow.value = SyncProgress(
@@ -282,6 +313,9 @@ class SyncCoordinator(
                                 DocumentLocations.ARCHIVE -> {
                                     mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
                                 }
+                                DocumentLocations.FEED -> {
+                                    mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.FEED)
+                                }
                                 else -> {
                                     movedOutArticleIds.add(doc.id)
                                 }
@@ -303,12 +337,18 @@ class SyncCoordinator(
 
                     val upserts = ArrayList<ReaderDocumentEntity>(mergedRemoteArticles.size + mergedRemoteEpubs.size)
                     val remoteIdsSeen = HashSet<String>()
+                    val expiredFeedIds = HashSet<String>()
 
                     for (remoteDoc in mergedRemoteArticles.values) {
-                        remoteIdsSeen.add(remoteDoc.id)
                         val local = existingById[remoteDoc.id]
                         val pending = pendingMutationsByDoc[remoteDoc.id].orEmpty()
-                        upserts.add(reconcileArticleEntity(remoteDoc, local, pending))
+                        val reconciled = reconcileArticleEntity(remoteDoc, local, pending)
+                        if (isExpiredFeedArticle(reconciled, feedCutoffMs)) {
+                            expiredFeedIds.add(remoteDoc.id)
+                            continue
+                        }
+                        remoteIdsSeen.add(remoteDoc.id)
+                        upserts.add(reconciled)
                     }
 
                     val usedBookIds = HashSet<String>()
@@ -364,7 +404,12 @@ class SyncCoordinator(
                             id !in remoteIdsSeen && pendingMutationsByDoc[id].isNullOrEmpty()
                         }
                     } else {
-                        movedOutArticleIds.filter { id ->
+                        for (local in existingById.values) {
+                            if (local.id !in remoteIdsSeen && isExpiredFeedArticle(local, feedCutoffMs)) {
+                                expiredFeedIds.add(local.id)
+                            }
+                        }
+                        (movedOutArticleIds + expiredFeedIds).filter { id ->
                             existingById[id]?.isArticle == true && pendingMutationsByDoc[id].isNullOrEmpty()
                         }
                     }
@@ -410,7 +455,8 @@ class SyncCoordinator(
                     val isFinishedOrArchivedBook = entity.isBook &&
                         (entity.location == DocumentLocations.ARCHIVE || entity.shelf == "finished")
                     val isNewlyArchivedArticle = entity.isArticle &&
-                        existingLocal?.location == DocumentLocations.LATER &&
+                        existingLocal != null &&
+                        existingLocal.location != DocumentLocations.ARCHIVE &&
                         entity.location == DocumentLocations.ARCHIVE
                     if ((isFinishedOrArchivedBook && existingHadLocalFiles) || isNewlyArchivedArticle) {
                         downloadManager.pruneDocumentContent(entity.id, clearCover = isFinishedOrArchivedBook)
@@ -505,12 +551,14 @@ class SyncCoordinator(
         val rawQueue = outboxDao.getAllOrdered()
         if (rawQueue.isEmpty()) return@withLock OutboxFlushOutcome(allSucceeded = true, lastErrorMessage = null)
 
-        // Deduplicate superseded UPDATE_PROGRESS rows per docId before sending
+        // Deduplicate superseded UPDATE_PROGRESS and MARK_SEEN/MARK_UNSEEN rows per docId before sending
         val latestProgressIdByDoc = HashMap<String, Long>()
+        val latestSeenIdByDoc = HashMap<String, Long>()
         val docsWithTerminalStatusChange = HashSet<String>()
         for (item in rawQueue) {
             when (item.mutationType) {
                 MutationTypes.UPDATE_PROGRESS -> latestProgressIdByDoc[item.docId] = item.id
+                MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> latestSeenIdByDoc[item.docId] = item.id
                 MutationTypes.ARCHIVE_ARTICLE, MutationTypes.FINISH_BOOK -> {
                     docsWithTerminalStatusChange.add(item.docId)
                 }
@@ -520,12 +568,20 @@ class SyncCoordinator(
         val supersededIds = ArrayList<Long>()
         val activeQueue = ArrayList<OutboxMutationEntity>(rawQueue.size)
         for (item in rawQueue) {
-            if (item.mutationType == MutationTypes.UPDATE_PROGRESS) {
-                val supersededByNewerProgress = latestProgressIdByDoc[item.docId] != item.id
-                val supersededByArchiveOrFinish = item.docId in docsWithTerminalStatusChange
-                if (supersededByNewerProgress || supersededByArchiveOrFinish) {
-                    supersededIds.add(item.id)
-                    continue
+            when (item.mutationType) {
+                MutationTypes.UPDATE_PROGRESS -> {
+                    val supersededByNewerProgress = latestProgressIdByDoc[item.docId] != item.id
+                    val supersededByArchiveOrFinish = item.docId in docsWithTerminalStatusChange
+                    if (supersededByNewerProgress || supersededByArchiveOrFinish) {
+                        supersededIds.add(item.id)
+                        continue
+                    }
+                }
+                MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> {
+                    if (latestSeenIdByDoc[item.docId] != item.id) {
+                        supersededIds.add(item.id)
+                        continue
+                    }
                 }
             }
             activeQueue.add(item)
@@ -545,7 +601,53 @@ class SyncCoordinator(
         var allSucceeded = true
         var lastOutboxErrorMessage: String? = null
         var hadDroppedFailure = false
-        for (item in activeQueue) {
+
+        val seenMutations = activeQueue.filter {
+            it.mutationType == MutationTypes.MARK_SEEN || it.mutationType == MutationTypes.MARK_UNSEEN
+        }
+        val otherMutations = activeQueue.filterNot {
+            it.mutationType == MutationTypes.MARK_SEEN || it.mutationType == MutationTypes.MARK_UNSEEN
+        }
+
+        if (seenMutations.isNotEmpty()) {
+            try {
+                val bulkUpdates = seenMutations.map { m ->
+                    ReaderBulkUpdateItem(
+                        id = m.docId,
+                        seen = m.mutationType == MutationTypes.MARK_SEEN,
+                    )
+                }
+                readerApi.bulkUpdateDocuments(bulkUpdates)
+                outboxDao.deleteByIds(seenMutations.map { it.id })
+            } catch (err: Exception) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                val errMsg = err.message ?: "Outbox bulk seen sync failed"
+                lastOutboxErrorMessage = errMsg
+                runCatching {
+                    android.util.Log.w("SyncCoordinator", "Outbox bulk_update failed: $errMsg")
+                }
+                val isPermanentHttpError = (err as? ReadwiseApiException)?.statusCode in PERMANENT_HTTP_CODES
+                val isTransientError = err is java.io.IOException ||
+                    ((err as? ReadwiseApiException)?.statusCode?.let { it == 429 || it >= 500 } == true)
+                val idsToDrop = ArrayList<Long>()
+                for (m in seenMutations) {
+                    val shouldDrop = isPermanentHttpError ||
+                        (!isTransientError && m.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS)
+                    if (shouldDrop) {
+                        idsToDrop.add(m.id)
+                    } else {
+                        outboxDao.incrementAttemptCount(m.id)
+                    }
+                }
+                if (idsToDrop.isNotEmpty()) {
+                    outboxDao.deleteByIds(idsToDrop)
+                    hadDroppedFailure = true
+                }
+                allSucceeded = false
+            }
+        }
+
+        for (item in otherMutations) {
             try {
                 when (item.mutationType) {
                     MutationTypes.UPDATE_PROGRESS -> {
@@ -732,6 +834,83 @@ class SyncCoordinator(
         flushOutboxIfIdle()
     }
 
+    suspend fun markArticlesSeen(
+        docIds: Collection<String>,
+        flushImmediately: Boolean = true,
+    ) = withContext(ioDispatcher) {
+        val candidateIds = docIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        if (candidateIds.isEmpty() && !flushImmediately) return@withContext
+
+        val shouldFlush = outboxMutex.withLock {
+            val allOutbox = outboxDao.getAllOrdered()
+            val pendingByDoc = allOutbox.groupBy { it.docId }
+            val idsToMark = ArrayList<String>(candidateIds.size)
+            for (id in candidateIds) {
+                val existing = documentDao.getById(id) ?: continue
+                val hasPendingUnseen = pendingByDoc[id]?.any {
+                    it.mutationType == MutationTypes.MARK_UNSEEN
+                } == true
+                if (!existing.isSeen || hasPendingUnseen) {
+                    idsToMark.add(id)
+                }
+            }
+            if (idsToMark.isNotEmpty()) {
+                val now = nowMs()
+                documentDao.updateSeenState(idsToMark, isSeen = true)
+                for (id in idsToMark) {
+                    outboxDao.deleteByDocAndTypes(
+                        docId = id,
+                        types = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
+                    )
+                    outboxDao.insert(
+                        OutboxMutationEntity(
+                            docId = id,
+                            mutationType = MutationTypes.MARK_SEEN,
+                            payloadJson = "{}",
+                            createdAtMs = now,
+                        ),
+                    )
+                }
+                true
+            } else {
+                allOutbox.isNotEmpty()
+            }
+        }
+        if (flushImmediately && shouldFlush) {
+            flushOutboxIfIdle()
+        }
+    }
+
+    suspend fun markArticleUnseen(docId: String) = withContext(ioDispatcher) {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty()) return@withContext
+        val updated = outboxMutex.withLock {
+            documentDao.getById(cleanId) ?: return@withLock false
+            val now = nowMs()
+            documentDao.updateSeenState(listOf(cleanId), isSeen = false)
+            outboxDao.deleteByDocAndTypes(
+                docId = cleanId,
+                types = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = cleanId,
+                    mutationType = MutationTypes.MARK_UNSEEN,
+                    payloadJson = "{}",
+                    createdAtMs = now,
+                ),
+            )
+            true
+        }
+        if (updated) {
+            flushOutboxIfIdle()
+        }
+    }
+
     suspend fun archiveArticle(docId: String) = withContext(ioDispatcher) {
         val hadDoc = outboxMutex.withLock {
             val existing = documentDao.getById(docId) ?: return@withLock false
@@ -740,6 +919,7 @@ class SyncCoordinator(
                 existing.copy(
                     location = DocumentLocations.ARCHIVE,
                     readingProgress = 1f,
+                    isSeen = true,
                     isDownloaded = false,
                     localContentPath = null,
                     lastReadAtMs = now,
@@ -748,7 +928,11 @@ class SyncCoordinator(
             )
             outboxDao.deleteByDocAndTypes(
                 docId = docId,
-                types = listOf(MutationTypes.UPDATE_PROGRESS, MutationTypes.MOVE_TO_LATER),
+                types = listOf(
+                    MutationTypes.UPDATE_PROGRESS,
+                    MutationTypes.MOVE_TO_LATER,
+                    MutationTypes.MARK_UNSEEN,
+                ),
             )
             outboxDao.insert(
                 OutboxMutationEntity(
@@ -769,15 +953,34 @@ class SyncCoordinator(
         val updated = outboxMutex.withLock {
             val existing = documentDao.getById(docId) ?: return@withLock null
             val now = nowMs()
+            val hasValidLocal = downloadManager.hasValidLocalContent(existing)
+            val wasFeed = existing.location == DocumentLocations.FEED
             val next = existing.copy(
                 location = DocumentLocations.LATER,
+                isSeen = if (wasFeed) true else existing.isSeen,
+                isDownloaded = hasValidLocal,
+                localContentPath = if (hasValidLocal) existing.localContentPath else null,
                 sortTimestampMs = maxOf(now, existing.addedAtMs),
             )
             documentDao.upsert(next)
             outboxDao.deleteByDocAndTypes(
                 docId = docId,
-                types = listOf(MutationTypes.ARCHIVE_ARTICLE),
+                types = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
             )
+            if (wasFeed && !existing.isSeen) {
+                outboxDao.deleteByDocAndTypes(
+                    docId = docId,
+                    types = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
+                )
+                outboxDao.insert(
+                    OutboxMutationEntity(
+                        docId = docId,
+                        mutationType = MutationTypes.MARK_SEEN,
+                        payloadJson = "{}",
+                        createdAtMs = now,
+                    ),
+                )
+            }
             outboxDao.insert(
                 OutboxMutationEntity(
                     docId = docId,
@@ -789,7 +992,9 @@ class SyncCoordinator(
             next
         } ?: return@withContext
 
-        if (networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+        if (!downloadManager.hasValidLocalContent(updated) &&
+            networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+        ) {
             runCatching { downloadManager.downloadArticle(updated) }
         }
         flushOutboxIfIdle()
@@ -877,6 +1082,7 @@ class SyncCoordinator(
     suspend fun signOutAndClearLocalData() = withContext(ioDispatcher) {
         sessionTracker.clearAndDiscard()
         authStore.clear()
+        runCatching { onSignOutCallback?.invoke() }
         syncMutex.withLock {
             outboxMutex.withLock {
                 preferences.resetSyncState()
@@ -998,10 +1204,12 @@ class SyncCoordinator(
         pending: List<OutboxMutationEntity>,
     ): ReaderDocumentEntity {
         val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
+        val remoteLoc = remote.location?.trim()?.lowercase()
         val location = when {
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> DocumentLocations.ARCHIVE
             MutationTypes.MOVE_TO_LATER in pendingTypes -> DocumentLocations.LATER
-            remote.location == DocumentLocations.ARCHIVE -> DocumentLocations.ARCHIVE
+            remoteLoc == DocumentLocations.FEED -> DocumentLocations.FEED
+            remoteLoc == DocumentLocations.ARCHIVE -> DocumentLocations.ARCHIVE
             else -> DocumentLocations.LATER
         }
 
@@ -1018,10 +1226,29 @@ class SyncCoordinator(
             else -> local.readingProgress
         }
 
+        val latestSeenMutation = pending.lastOrNull {
+            it.mutationType == MutationTypes.MARK_SEEN || it.mutationType == MutationTypes.MARK_UNSEEN
+        }?.mutationType
+        val remoteSeen = !remote.firstOpenedAt.isNullOrBlank()
+        val resolvedSeen = when {
+            latestSeenMutation == MutationTypes.MARK_SEEN -> true
+            latestSeenMutation == MutationTypes.MARK_UNSEEN -> false
+            MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> true
+            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remoteSeen
+            else -> local.isSeen
+        }
+
         val addedMs = ReadwiseTimestamps.parseEpochMs(remote.savedAt ?: remote.createdAt)
             .takeIf { it > 0L }
             ?: local?.addedAtMs?.takeIf { it > 0L }
             ?: nowMs()
+
+        val feedPublishedMs = remote.resolvedPublishedAtMs().takeIf { it > 0L }
+            ?: local?.feedPublishedAtMs?.takeIf { it > 0L }
+            ?: addedMs
+
+        val resolvedSummary = remote.normalizedSummary()
+            .ifEmpty { local?.summary.orEmpty() }
 
         val lastMovedMs = ReadwiseTimestamps.parseEpochMs(remote.lastMovedAt)
         val lastReadMs = maxOf(
@@ -1030,10 +1257,11 @@ class SyncCoordinator(
         )
         val sortTs = maxOf(lastReadMs, addedMs)
 
-        val transitionedLaterToArchive = local?.location == DocumentLocations.LATER &&
+        val transitionedToArchive = local != null &&
+            local.location != DocumentLocations.ARCHIVE &&
             location == DocumentLocations.ARCHIVE
         val keepLocalContent = local != null &&
-            !transitionedLaterToArchive &&
+            !transitionedToArchive &&
             downloadManager.hasValidLocalContent(local)
 
         return ReaderDocumentEntity(
@@ -1045,6 +1273,7 @@ class SyncCoordinator(
             title = remote.title?.trim()?.takeIf { it.isNotEmpty() } ?: local?.title ?: "Untitled Article",
             author = remote.author?.trim().orEmpty(),
             sourceName = extractSourceName(remote),
+            summary = resolvedSummary,
             wordCount = remote.wordCount ?: local?.wordCount ?: 0,
             readingMinutes = remote.estimatedReadingMinutes().takeIf { it > 0 } ?: local?.readingMinutes ?: 1,
             pageCount = 0,
@@ -1053,10 +1282,12 @@ class SyncCoordinator(
             localCoverPath = local?.localCoverPath,
             localContentPath = if (keepLocalContent) local?.localContentPath else null,
             isDownloaded = keepLocalContent,
+            isSeen = resolvedSeen,
             readingProgress = resolvedProgress,
             lastReadAtMs = lastReadMs,
             remoteUpdatedAtMs = maxOf(remoteUpdatedMs, local?.remoteUpdatedAtMs ?: 0L),
             addedAtMs = addedMs,
+            feedPublishedAtMs = feedPublishedMs,
             sortTimestampMs = sortTs,
         )
     }
@@ -1165,9 +1396,15 @@ class SyncCoordinator(
         )
     }
 
+    private fun isExpiredFeedArticle(entity: ReaderDocumentEntity, cutoffMs: Long): Boolean {
+        if (!entity.isArticle || entity.location != DocumentLocations.FEED) return false
+        if (cutoffMs <= 0L) return false
+        return entity.feedPublishedAtMs < cutoffMs && entity.addedAtMs < cutoffMs
+    }
+
     private fun remoteUpdatedAtBeatsLocal(remoteMs: Long, local: ReaderDocumentEntity): Boolean {
         val localBaselineMs = maxOf(local.remoteUpdatedAtMs, local.lastReadAtMs)
-        if (localBaselineMs <= 0L) return true
+        if (localBaselineMs <= 0L) return remoteMs > 0L
         return remoteMs > localBaselineMs
     }
 
@@ -1258,6 +1495,7 @@ class SyncCoordinator(
     )
 
     companion object {
+        const val FEED_SYNC_WINDOW_MS = 90L * 24L * 3_600_000L
         private const val MAX_OUTBOX_ATTEMPTS = 10
         private const val FULL_SYNC_INTERVAL_MS = 24L * 3_600_000L
         private const val INCREMENTAL_OVERLAP_MS = 120_000L

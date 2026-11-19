@@ -409,7 +409,16 @@ class ReadingSessionAndSyncTest {
                         title = "Will Move To Feed",
                         category = "article",
                         location = "later",
-                        htmlContent = "<p>Moved out</p>",
+                        htmlContent = "<p>Moved to feed</p>",
+                        savedAt = "2025-06-15T10:00:00Z",
+                        updatedAt = "2025-06-15T10:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "art_move_new",
+                        title = "Will Move To New",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Moved to new</p>",
                         savedAt = "2025-06-15T10:00:00Z",
                         updatedAt = "2025-06-15T10:00:00Z",
                     ),
@@ -495,7 +504,7 @@ class ReadingSessionAndSyncTest {
             now += 60_000L
             coordinator.recordReadingProgress("book_active", 0.65f, enqueueSync = false)
 
-            // 3. Incremental delta sync: art_to_archive moves Later->Archive, art_move_feed moves to "feed"
+            // 3. Incremental delta sync: art_to_archive moves Later->Archive, art_move_feed moves to "feed", art_move_new moves to "new"
             api.listCalls.clear()
             api.laterDocs = emptyList()
             api.archiveDocs = listOf(
@@ -520,24 +529,36 @@ class ReadingSessionAndSyncTest {
                     title = "Will Move To Feed",
                     category = "article",
                     location = "feed",
+                    savedAt = "2025-06-15T10:00:00Z",
+                    updatedAt = "2025-06-16T10:00:00Z",
+                ),
+                ReaderApiDocument(
+                    id = "art_move_new",
+                    title = "Will Move To New",
+                    category = "article",
+                    location = "new",
+                    savedAt = "2025-06-15T10:00:00Z",
                     updatedAt = "2025-06-16T10:00:00Z",
                 ),
             )
 
             now += 60_000L
             assertTrue(coordinator.syncAll())
-            // Incremental sync makes single updatedAfter Reader call (location == null, updatedAfter != null)
+            // Incremental sync makes single metadata-only updatedAfter Reader call (withHtmlContent == false)
             assertEquals(1, api.listCalls.size)
             assertNotNull(api.listCalls[0].updatedAfter)
             assertNull(api.listCalls[0].location)
+            assertFalse("Incremental sync must set withHtmlContent = false", api.listCalls[0].withHtmlContent)
 
             // Newly archived Later->Archive article is pruned; already-archived on-tap article is preserved!
             assertFalse(downloadManager.articleHtmlFile("art_to_archive").exists())
             assertFalse(docDao.getById("art_to_archive")!!.isDownloaded)
             assertTrue(downloadManager.articleHtmlFile("art_on_tap_arch").exists())
             assertTrue(docDao.getById("art_on_tap_arch")!!.isDownloaded)
-            // Article moved to "feed" was removed and pruned
-            assertNull(docDao.getById("art_move_feed"))
+            // Article moved to "feed" within 90d is retained in FEED; article moved to "new" is removed and pruned!
+            assertEquals(DocumentLocations.FEED, docDao.getById("art_move_feed")!!.location)
+            assertNull(docDao.getById("art_move_new"))
+            assertFalse(downloadManager.articleHtmlFile("art_move_new").exists())
             // Local progress 0.65f preserved over older remote 0.20f
             assertEquals(0.65f, docDao.getById("book_active")!!.readingProgress, 0.001f)
 
@@ -909,6 +930,234 @@ class ReadingSessionAndSyncTest {
                 assertFalse(coordinatorProcess2.flushOutbox())
             }
             assertTrue("Permanent MCP item error must drop after MAX_OUTBOX_ATTEMPTS", sharedOutbox.getAllOrdered().isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun syncCoordinator_feed90DayWindowMetadataSyncMarkSeenBulkCoalescingSaveToLaterAndCachePrune() = runTest {
+        assertEquals(HomeTabKey.FEED, HomeTabKey.fromStorageKey(null))
+        assertEquals(HomeTabKey.FEED, HomeTabKey.fromStorageKey("unknown_key"))
+        assertEquals(HomeTabKey.LATER, HomeTabKey.fromStorageKey("ARTICLES"))
+        assertEquals(HomeTabKey.LATER, HomeTabKey.fromStorageKey("LATER"))
+        assertEquals(HomeTabKey.BOOKS, HomeTabKey.fromStorageKey("BOOKS"))
+
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("feed_sync_test").toFile()
+        try {
+            var now = com.epod.reader.api.ReadwiseTimestamps.parseEpochMs("2026-06-15T12:00:00Z")
+            val authStore = InMemoryAuthStore("valid_token")
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
+            assertEquals(HomeTabKey.FEED, prefs.selectedHomeTabFlow.value)
+            assertTrue(prefs.feedMarkSeenOnFlipFlow.value)
+
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakeReaderApi(
+                feedDocs = listOf(
+                    ReaderApiDocument(
+                        id = "feed_unseen_older",
+                        title = "Older Unseen Feed Post",
+                        siteName = "Blog A",
+                        summary = "  Line one\n   line two   ",
+                        category = "rss",
+                        location = "feed",
+                        htmlContent = "<p>Feed older body</p>",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive("2026-06-10T08:00:00Z"),
+                        savedAt = "2026-06-10T08:05:00Z",
+                        updatedAt = "2026-06-10T08:05:00Z",
+                        firstOpenedAt = null,
+                    ),
+                    ReaderApiDocument(
+                        id = "feed_unseen_newer",
+                        title = "Newer Unseen Feed Post",
+                        siteName = "Blog B",
+                        summary = "Quick summary",
+                        category = "rss",
+                        location = "feed",
+                        htmlContent = "<p>Feed newer body</p>",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive(
+                            com.epod.reader.api.ReadwiseTimestamps.parseEpochMs("2026-06-12T08:00:00Z") / 1000L,
+                        ),
+                        savedAt = "2026-06-12T08:05:00Z",
+                        updatedAt = "2026-06-12T08:05:00Z",
+                        firstOpenedAt = null,
+                    ),
+                    ReaderApiDocument(
+                        id = "feed_already_seen",
+                        title = "Already Opened In Readwise",
+                        siteName = "Blog C",
+                        category = "rss",
+                        location = "feed",
+                        htmlContent = "<p>Seen feed body</p>",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive("2026-06-11T08:00:00Z"),
+                        savedAt = "2026-06-11T08:05:00Z",
+                        updatedAt = "2026-06-11T09:00:00Z",
+                        firstOpenedAt = "2026-06-11T09:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "feed_archive_backfill",
+                        title = "2020 Essay Newly Subscribed Today",
+                        siteName = "Classic Blog",
+                        category = "rss",
+                        location = "feed",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive("2020-05-01"),
+                        savedAt = "2026-06-14T10:00:00Z",
+                        updatedAt = "2026-06-14T10:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "feed_expired_120d",
+                        title = "120 Days Old Feed Post",
+                        siteName = "Stale RSS",
+                        category = "rss",
+                        location = "feed",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive("2026-02-01T00:00:00Z"),
+                        savedAt = "2026-02-01T00:00:00Z",
+                        updatedAt = "2026-06-14T00:00:00Z",
+                    ),
+                ),
+                laterDocs = listOf(
+                    ReaderApiDocument(
+                        id = "later_pinned",
+                        title = "Pinned Later Essay",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Pinned body</p>",
+                        savedAt = "2026-06-14T08:00:00Z",
+                        updatedAt = "2026-06-14T08:00:00Z",
+                    ),
+                ),
+            )
+
+            var signOutCancelledSchedule = false
+            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), api, ioDispatcher = ioDispatcher)
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+            val coordinator = SyncCoordinator(
+                authStore = authStore,
+                readerApi = api,
+                booksMcpApi = FakeBooksMcpApi(),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                downloadManager = downloadManager,
+                artworkRepository = artworkRepo,
+                preferences = prefs,
+                networkMonitor = network,
+                sessionTracker = ReadingSessionTracker(nowMs = { now }),
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                onSignOutCallback = { signOutCancelledSchedule = true },
+            )
+
+            // 1. Full sync fetches Feed metadata-only with 90-day updatedAfter window
+            assertTrue(coordinator.syncAll())
+            val feedListCall = api.listCalls.first { it.location == DocumentLocations.FEED }
+            assertFalse("Feed list must never request inline HTML", feedListCall.withHtmlContent)
+            assertEquals(
+                com.epod.reader.api.ReadwiseTimestamps.formatIso(now - SyncCoordinator.FEED_SYNC_WINDOW_MS),
+                feedListCall.updatedAfter,
+            )
+
+            // Feed items are ordered chronologically (feedPublishedAtMs ASC), never auto-downloaded, and >90d excluded
+            val feedEntities = docDao.observeFeedArticles().first()
+            assertEquals(
+                listOf("feed_archive_backfill", "feed_unseen_older", "feed_already_seen", "feed_unseen_newer"),
+                feedEntities.map { it.id },
+            )
+            assertNull("Feed items older than 90d in both published and saved time must be dropped", docDao.getById("feed_expired_120d"))
+            assertTrue("Feed items must remain metadata-only after sync", feedEntities.none { it.isDownloaded })
+            assertTrue("Later items must still auto-download", docDao.getById("later_pinned")!!.isDownloaded)
+
+            val olderEntity = docDao.getById("feed_unseen_older")!!
+            assertEquals("Line one line two", olderEntity.summary)
+            assertFalse(olderEntity.isSeen)
+            assertTrue(docDao.getById("feed_already_seen")!!.isSeen)
+
+            // 2. Offline markArticlesSeen + markArticleUnseen coalesces into a single bulkUpdateDocuments call
+            network.setState(isConnected = false)
+            now += 5_000L
+            coordinator.markArticlesSeen(listOf("feed_archive_backfill", "feed_unseen_older"), flushImmediately = false)
+            now += 5_000L
+            coordinator.markArticlesSeen(listOf("feed_unseen_older", "feed_unseen_newer"), flushImmediately = false)
+            now += 5_000L
+            coordinator.markArticleUnseen("feed_archive_backfill")
+
+            assertFalse(docDao.getById("feed_archive_backfill")!!.isSeen)
+            assertTrue(docDao.getById("feed_unseen_older")!!.isSeen)
+            assertTrue(docDao.getById("feed_unseen_newer")!!.isSeen)
+            assertEquals("Each doc must have at most 1 seen/unseen outbox entry", 3, outboxDao.getAllOrdered().size)
+
+            // Transient failure on bulk_update increments attemptCount without dropping
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            api.failBulkUpdateException = ReadwiseApiException(503, "Service unavailable")
+            assertFalse(coordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().all { it.attemptCount == 1 })
+
+            api.failBulkUpdateException = null
+            assertTrue(coordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertEquals("Pending seen/unseen mutations must coalesce into 1 bulk_update call", 1, api.bulkUpdateCalls.size)
+            assertEquals(false, api.updatedSeen["feed_archive_backfill"])
+            assertEquals(true, api.updatedSeen["feed_unseen_older"])
+            assertEquals(true, api.updatedSeen["feed_unseen_newer"])
+
+            // 3. On-tap Feed download: Save to Later preserves local HTML without re-download; Clear Unpinned Cache prunes remaining Feed HTML
+            val tappedToSave = coordinator.downloadDocumentNow("feed_unseen_older")!!
+            val tappedStayFeed = coordinator.downloadDocumentNow("feed_unseen_newer")!!
+            assertTrue(tappedToSave.isDownloaded && downloadManager.articleHtmlFile("feed_unseen_older").exists())
+            assertTrue(tappedStayFeed.isDownloaded && downloadManager.articleHtmlFile("feed_unseen_newer").exists())
+
+            api.failFetchIds.add("feed_unseen_older") // Prove moveArticleToLater does NOT re-fetch already cached Feed HTML!
+            coordinator.moveArticleToLater("feed_unseen_older")
+            val movedLater = docDao.getById("feed_unseen_older")!!
+            assertEquals(DocumentLocations.LATER, movedLater.location)
+            assertTrue(movedLater.isSeen)
+            assertTrue("Moving cached Feed item to Later must preserve downloaded HTML", movedLater.isDownloaded)
+            assertTrue(downloadManager.articleHtmlFile("feed_unseen_older").exists())
+
+            coordinator.clearUnpinnedCache()
+            assertTrue("Moved-to-Later article is pinned and must survive clearUnpinnedCache", downloadManager.articleHtmlFile("feed_unseen_older").exists())
+            assertFalse("On-tap Feed article is unpinned and must be pruned by clearUnpinnedCache", downloadManager.articleHtmlFile("feed_unseen_newer").exists())
+            assertFalse(docDao.getById("feed_unseen_newer")!!.isDownloaded)
+
+            // 4. Advance clock >90 days -> incremental sync evicts aged-out Feed rows & prunes any cached files, while fetching new Later content
+            coordinator.downloadDocumentNow("feed_unseen_newer")
+            assertTrue(downloadManager.articleHtmlFile("feed_unseen_newer").exists())
+            api.listCalls.clear()
+            api.feedDocs = emptyList()
+            api.laterDocs = listOf(
+                ReaderApiDocument(
+                    id = "later_delta_new",
+                    title = "Delta Later Article",
+                    category = "article",
+                    location = "later",
+                    htmlContent = "<p>Fetched on demand during runAutoDownloads</p>",
+                    savedAt = "2026-09-20T10:00:00Z",
+                    updatedAt = "2026-09-20T10:00:00Z",
+                ),
+            )
+            // Keep lastFullSyncEpochMs fresh so syncAll runs the incremental branch
+            now += 95L * 24L * 3_600_000L
+            prefs.lastFullSyncEpochMs = now - 3_600_000L
+            assertTrue(coordinator.syncAll())
+            assertEquals(1, api.listCalls.size)
+            assertFalse("Incremental sync must pass withHtmlContent = false", api.listCalls[0].withHtmlContent)
+            assertNull("Aged-out >90d local Feed item must be evicted on incremental sync", docDao.getById("feed_unseen_newer"))
+            assertFalse("Evicted >90d Feed item's cached HTML must be pruned", downloadManager.articleHtmlFile("feed_unseen_newer").exists())
+            assertTrue("New Later article from metadata-only delta sync must still auto-download via downloadDocument", docDao.getById("later_delta_new")!!.isDownloaded)
+
+            // 5. Sign-out triggers background sync cancellation callback
+            coordinator.signOutAndClearLocalData()
+            assertTrue(signOutCancelledSchedule)
         } finally {
             tempDir.deleteRecursively()
         }

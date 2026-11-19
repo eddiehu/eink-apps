@@ -10,6 +10,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class HomeTabKey {
+    FEED,
+    LATER,
+    BOOKS;
+
+    companion object {
+        fun fromStorageKey(value: String?): HomeTabKey = when (value?.trim()?.uppercase()) {
+            "FEED" -> FEED
+            "LATER", "ARTICLES" -> LATER
+            "BOOKS" -> BOOKS
+            else -> FEED
+        }
+    }
+}
+
 enum class KompaktPreviewMode {
     OFF,
     PHYSICAL_4_3,
@@ -26,6 +41,8 @@ interface AppPreferences {
     val darkAppIconFlow: StateFlow<Boolean>
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
     val postSessionsToFeedFlow: StateFlow<Boolean>
+    val selectedHomeTabFlow: StateFlow<HomeTabKey>
+    val feedMarkSeenOnFlipFlow: StateFlow<Boolean>
     val fontFamilyFlow: StateFlow<ReaderFontFamily>
     val fontSizeSpFlow: StateFlow<Int>
     val lineHeightMultiplierFlow: StateFlow<Float>
@@ -45,6 +62,8 @@ interface AppPreferences {
     fun setDarkAppIcon(darkIcon: Boolean)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPostSessionsToFeed(postToFeed: Boolean)
+    fun setSelectedHomeTab(tab: HomeTabKey)
+    fun setFeedMarkSeenOnFlip(enabled: Boolean)
     fun setFontFamily(family: ReaderFontFamily)
     fun setFontSizeSp(sizeSp: Int)
     fun setLineHeightMultiplier(multiplier: Float)
@@ -87,6 +106,12 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     private val _postSessionsToFeedFlow = MutableStateFlow(prefs.getBoolean(KEY_POST_SESSIONS_TO_FEED, false))
+    private val _selectedHomeTabFlow = MutableStateFlow(
+        HomeTabKey.fromStorageKey(prefs.getString(KEY_SELECTED_HOME_TAB, null)),
+    )
+    private val _feedMarkSeenOnFlipFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_FEED_MARK_SEEN_ON_FLIP, true),
+    )
     private val _fontFamilyFlow = MutableStateFlow(
         ReaderFontFamily.fromStorageKey(prefs.getString(KEY_FONT_FAMILY, null)),
     )
@@ -133,6 +158,8 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
+    override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
+    override val feedMarkSeenOnFlipFlow: StateFlow<Boolean> = _feedMarkSeenOnFlipFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
     override val fontSizeSpFlow: StateFlow<Int> = _fontSizeSpFlow.asStateFlow()
     override val lineHeightMultiplierFlow: StateFlow<Float> = _lineHeightMultiplierFlow.asStateFlow()
@@ -193,6 +220,16 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override fun setPostSessionsToFeed(postToFeed: Boolean) {
         prefs.edit().putBoolean(KEY_POST_SESSIONS_TO_FEED, postToFeed).apply()
         _postSessionsToFeedFlow.value = postToFeed
+    }
+
+    override fun setSelectedHomeTab(tab: HomeTabKey) {
+        prefs.edit().putString(KEY_SELECTED_HOME_TAB, tab.name).apply()
+        _selectedHomeTabFlow.value = tab
+    }
+
+    override fun setFeedMarkSeenOnFlip(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FEED_MARK_SEEN_ON_FLIP, enabled).apply()
+        _feedMarkSeenOnFlipFlow.value = enabled
     }
 
     override fun setFontFamily(family: ReaderFontFamily) {
@@ -275,6 +312,8 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_DARK_APP_ICON = "dark_app_icon"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_POST_SESSIONS_TO_FEED = "post_sessions_to_feed"
+        private const val KEY_SELECTED_HOME_TAB = "selected_home_tab"
+        private const val KEY_FEED_MARK_SEEN_ON_FLIP = "feed_mark_seen_on_flip"
         private const val KEY_FONT_FAMILY = "font_family"
         private const val KEY_FONT_SIZE_SP = "font_size_sp"
         private const val KEY_LINE_HEIGHT = "line_height_multiplier"

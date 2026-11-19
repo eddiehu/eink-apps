@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -64,6 +65,8 @@ data class ReaderApiDocument(
     @SerialName("saved_at") val savedAt: String? = null,
     @SerialName("last_moved_at") val lastMovedAt: String? = null,
     @SerialName("published_date") val publishedDate: JsonElement? = null,
+    @SerialName("first_opened_at") val firstOpenedAt: String? = null,
+    @SerialName("last_opened_at") val lastOpenedAt: String? = null,
 ) {
     fun estimatedReadingMinutes(): Int {
         val raw = (readingTime as? JsonPrimitive)?.contentOrNull?.trim()
@@ -78,8 +81,27 @@ data class ReaderApiDocument(
         return (words / 220.0).roundToInt().coerceAtLeast(1)
     }
 
+    fun resolvedPublishedAtMs(): Long {
+        ReadwiseTimestamps.parseJsonEpochMs(publishedDate).takeIf { it > 0L }?.let { return it }
+        ReadwiseTimestamps.parseEpochMs(savedAt).takeIf { it > 0L }?.let { return it }
+        ReadwiseTimestamps.parseEpochMs(createdAt).takeIf { it > 0L }?.let { return it }
+        return 0L
+    }
+
+    fun normalizedSummary(maxChars: Int = MAX_SUMMARY_CHARS): String =
+        normalizeSummary(summary, maxChars)
+
     companion object {
+        const val MAX_SUMMARY_CHARS = 280
         private val FIRST_INT_REGEX = Regex("\\d+")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        fun normalizeSummary(raw: String?, maxChars: Int = MAX_SUMMARY_CHARS): String {
+            if (raw.isNullOrBlank() || maxChars <= 0) return ""
+            val collapsed = raw.trim().replace(WHITESPACE_REGEX, " ")
+            if (collapsed.length <= maxChars) return collapsed
+            return collapsed.substring(0, maxChars).trimEnd()
+        }
     }
 }
 
@@ -87,6 +109,20 @@ data class ReaderApiDocument(
 data class ReaderUpdateRequest(
     @SerialName("reading_progress") val readingProgress: Float? = null,
     val location: String? = null,
+    val seen: Boolean? = null,
+)
+
+@Serializable
+data class ReaderBulkUpdateItem(
+    val id: String,
+    val seen: Boolean? = null,
+    val location: String? = null,
+    @SerialName("reading_progress") val readingProgress: Float? = null,
+)
+
+@Serializable
+data class ReaderBulkUpdateRequest(
+    val updates: List<ReaderBulkUpdateItem>,
 )
 
 @Serializable
@@ -214,10 +250,22 @@ class ReadwiseMcpException(
 ) : Exception(message)
 
 object ReadwiseTimestamps {
+    private const val EPOCH_SECONDS_CUTOFF = 100_000_000_000L
+
     fun parseEpochMs(raw: String?): Long {
-        val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return 0L
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return 0L
         text.toLongOrNull()?.let { numeric ->
-            return if (numeric < 10_000_000_000L) numeric * 1000L else numeric
+            if (numeric <= 0L) return 0L
+            return if (numeric < EPOCH_SECONDS_CUTOFF) numeric * 1000L else numeric
+        }
+        text.toDoubleOrNull()?.let { dbl ->
+            if (dbl.isFinite() && dbl > 0.0) {
+                return if (dbl < EPOCH_SECONDS_CUTOFF.toDouble()) {
+                    (dbl * 1000.0).roundToLong()
+                } else {
+                    dbl.roundToLong()
+                }
+            }
         }
         runCatching { return Instant.parse(text).toEpochMilli() }
         runCatching { return OffsetDateTime.parse(text).toInstant().toEpochMilli() }
@@ -227,8 +275,31 @@ object ReadwiseTimestamps {
         return 0L
     }
 
+    fun parseJsonEpochMs(element: JsonElement?): Long {
+        if (element == null || element is JsonNull) return 0L
+        val prim = element as? JsonPrimitive ?: return 0L
+        if (!prim.isString) {
+            prim.longOrNull?.let { numeric ->
+                if (numeric <= 0L) return 0L
+                return if (numeric < EPOCH_SECONDS_CUTOFF) numeric * 1000L else numeric
+            }
+            prim.doubleOrNull?.let { dbl ->
+                if (!dbl.isFinite() || dbl <= 0.0) return 0L
+                return if (dbl < EPOCH_SECONDS_CUTOFF.toDouble()) {
+                    (dbl * 1000.0).roundToLong()
+                } else {
+                    dbl.roundToLong()
+                }
+            }
+        }
+        return parseEpochMs(prim.contentOrNull)
+    }
+
     fun formatIsoInstant(epochMs: Long): String =
         Instant.ofEpochMilli(epochMs).toString()
+
+    fun formatIso(epochMs: Long): String =
+        formatIsoInstant(epochMs)
 
     fun formatEpochMs(epochMs: Long): String =
         formatIsoInstant(epochMs)

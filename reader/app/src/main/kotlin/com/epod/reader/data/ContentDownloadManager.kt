@@ -354,7 +354,7 @@ class ContentDownloadManager(
     suspend fun clearUnpinnedCache(pinnedDocIds: Set<String>) = withContext(ioDispatcher) {
         val allDocs = documentDao.getAll()
         for (doc in allDocs) {
-            if (doc.id !in pinnedDocIds && doc.isDownloaded) {
+            if (doc.id !in pinnedDocIds && (doc.isDownloaded || !doc.localContentPath.isNullOrBlank())) {
                 pruneDocumentContent(doc.id, clearCover = false)
             }
         }

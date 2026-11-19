@@ -21,6 +21,7 @@ object DocumentKinds {
 }
 
 object DocumentLocations {
+    const val FEED = "feed"
     const val LATER = "later"
     const val ARCHIVE = "archive"
 }
@@ -29,6 +30,8 @@ object MutationTypes {
     const val UPDATE_PROGRESS = "UPDATE_PROGRESS"
     const val ARCHIVE_ARTICLE = "ARCHIVE_ARTICLE"
     const val MOVE_TO_LATER = "MOVE_TO_LATER"
+    const val MARK_SEEN = "MARK_SEEN"
+    const val MARK_UNSEEN = "MARK_UNSEEN"
     const val FINISH_BOOK = "FINISH_BOOK"
     const val CREATE_BOOK_SESSION = "CREATE_BOOK_SESSION"
 }
@@ -37,6 +40,7 @@ object MutationTypes {
     tableName = "reader_documents",
     indices = [
         Index(value = ["kind", "location", "sortTimestampMs"]),
+        Index(value = ["kind", "location", "isSeen", "feedPublishedAtMs"]),
         Index(value = ["readwiseBookId"]),
     ],
 )
@@ -49,6 +53,7 @@ data class ReaderDocumentEntity(
     val title: String,
     val author: String = "",
     val sourceName: String = "",
+    val summary: String = "",
     val wordCount: Int = 0,
     val readingMinutes: Int = 0,
     val pageCount: Int = 0,
@@ -57,10 +62,12 @@ data class ReaderDocumentEntity(
     val localCoverPath: String? = null,
     val localContentPath: String? = null,
     val isDownloaded: Boolean = false,
+    val isSeen: Boolean = false,
     val readingProgress: Float = 0f,
     val lastReadAtMs: Long = 0L,
     val remoteUpdatedAtMs: Long = 0L,
     val addedAtMs: Long = 0L,
+    val feedPublishedAtMs: Long = 0L,
     val sortTimestampMs: Long = 0L,
 ) {
     val isBook: Boolean
@@ -68,6 +75,9 @@ data class ReaderDocumentEntity(
 
     val isArticle: Boolean
         get() = kind == DocumentKinds.ARTICLE
+
+    val isFeed: Boolean
+        get() = location == DocumentLocations.FEED
 
     val isArchived: Boolean
         get() = location == DocumentLocations.ARCHIVE
@@ -99,6 +109,15 @@ interface ReaderDocumentDao {
         """,
     )
     fun observeArticles(location: String): Flow<List<ReaderDocumentEntity>>
+
+    @Query(
+        """
+        SELECT * FROM reader_documents
+        WHERE kind = 'ARTICLE' AND location = 'feed'
+        ORDER BY feedPublishedAtMs ASC, id ASC
+        """,
+    )
+    fun observeFeedArticles(): Flow<List<ReaderDocumentEntity>>
 
     @Query(
         """
@@ -189,6 +208,9 @@ interface ReaderDocumentDao {
         readingProgress: Float,
         lastReadAtMs: Long,
     )
+
+    @Query("UPDATE reader_documents SET isSeen = :isSeen WHERE id IN (:ids)")
+    suspend fun updateSeenState(ids: List<String>, isSeen: Boolean)
 }
 
 @Dao
@@ -220,7 +242,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -234,13 +256,25 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN isSeen INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN feedPublishedAtMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reader_documents_kind_location_isSeen_feedPublishedAtMs " +
+                        "ON reader_documents(kind, location, isSeen, feedPublishedAtMs)",
+                )
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 ReaderDatabase::class.java,
                 "epod_reader.db",
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigration()
                 .build()
         }
