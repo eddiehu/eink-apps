@@ -15,6 +15,7 @@ import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.ui.screens.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.reader.ui.screens.SETTINGS_MIN_SECTION_SPACING_DP
+import com.epod.reader.ui.screens.computeArticleRowLayout
 import com.epod.reader.ui.screens.computeSettingsVerticalRhythm
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.testutil.DeterministicTestMeasurer
@@ -1051,6 +1052,32 @@ class ReaderViewModelTest {
         assertEquals(0.35f, mcp.recordedSessions[0].endProgress, 0.0001f)
         assertTrue(mcp.recordedSessions[0].postToFeed)
         assertNull(prefs.persistedBookSessionJson)
+    }
+
+    @Test
+    fun articleRowLayout_enforcesMaxTwoLineTitlesWithoutOverflowAcrossKompaktViewports() {
+        val viewports = listOf(
+            650f,     // tall phone
+            437.33f,  // KompaktPreview (533dp - header/footer)
+            413.33f,  // Mudita Kompakt with status bar
+            374.33f,  // Mudita Kompakt with sync banner
+            365.33f,  // 3-button nav
+        )
+        for (availableHeightDp in viewports) {
+            val spec = computeArticleRowLayout(availableHeightDp = availableHeightDp)
+            assertEquals("Expected 2-line title for height $availableHeightDp", 2, spec.titleMaxLines)
+            assertTrue(
+                "Expected no overflow for height $availableHeightDp (spec=$spec)",
+                spec.verticalPaddingDp * 2f + spec.rowGapDp + 57f <= spec.slotHeightDp + 0.01f,
+            )
+        }
+
+        val largeScaleSpec = computeArticleRowLayout(
+            availableHeightDp = 413.33f,
+            fontScale = 1.4f,
+        )
+        assertEquals(1, largeScaleSpec.titleMaxLines)
+        assertTrue(largeScaleSpec.titleMaxLines in 1..2)
     }
 
     private fun buildMinimalEpubBytes(): ByteArray {

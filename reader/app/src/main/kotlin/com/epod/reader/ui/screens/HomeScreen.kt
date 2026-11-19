@@ -493,6 +493,58 @@ private fun HomeEmptyState(message: String) {
     }
 }
 
+internal data class ArticleRowLayoutSpec(
+    val slotHeightDp: Float,
+    val titleMaxLines: Int,
+    val verticalPaddingDp: Float,
+    val rowGapDp: Float,
+)
+
+internal fun computeArticleRowLayout(
+    availableHeightDp: Float,
+    fontScale: Float = 1f,
+    rowsPerPage: Int = ReaderViewModel.ARTICLES_PER_PAGE,
+): ArticleRowLayoutSpec {
+    val safeRows = rowsPerPage.coerceAtLeast(1)
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    val dividerTotalDp = (safeRows - 1).toFloat()
+    val slotHeightDp = ((availableHeightDp - dividerTotalDp) / safeRows.toFloat()).coerceAtLeast(0f)
+    // 2 lines of EInkTypography.rowTitle (2 * 20sp = 40sp) + 1 line of caption (17sp) = 57sp
+    val twoLineTextDp = 57f * safeScale
+    return when {
+        slotHeightDp >= twoLineTextDp + 15f -> ArticleRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            verticalPaddingDp = 6f,
+            rowGapDp = 3f,
+        )
+        slotHeightDp >= twoLineTextDp + 10f -> ArticleRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            verticalPaddingDp = 4f,
+            rowGapDp = 2f,
+        )
+        slotHeightDp >= twoLineTextDp + 6f -> ArticleRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            verticalPaddingDp = 2f,
+            rowGapDp = 2f,
+        )
+        slotHeightDp >= twoLineTextDp + 3f -> ArticleRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            verticalPaddingDp = 1f,
+            rowGapDp = 1f,
+        )
+        else -> ArticleRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 1,
+            verticalPaddingDp = 2f,
+            rowGapDp = 2f,
+        )
+    }
+}
+
 @Composable
 private fun ArticlesFixedSixRowPage(
     items: List<ReaderDocumentEntity>,
@@ -502,12 +554,13 @@ private fun ArticlesFixedSixRowPage(
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val slotHeight = (maxHeight - 5.dp) / ReaderViewModel.ARTICLES_PER_PAGE
-        val twoLineRequiredHeight = with(density) { 57.sp.toDp() } + 11.dp
-        val tightLayout = slotHeight < twoLineRequiredHeight
-        val titleMaxLines = if (tightLayout) 1 else 2
-        val verticalPadding = if (tightLayout) 4.dp else 6.dp
-        val rowGap = if (tightLayout) 2.dp else 3.dp
+        val rowLayout = computeArticleRowLayout(
+            availableHeightDp = maxHeight.value,
+            fontScale = density.fontScale,
+        )
+        val titleMaxLines = rowLayout.titleMaxLines
+        val verticalPadding = rowLayout.verticalPaddingDp.dp
+        val rowGap = rowLayout.rowGapDp.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
             for (slot in 0 until ReaderViewModel.ARTICLES_PER_PAGE) {
@@ -560,8 +613,14 @@ private fun ArticleUniformRow(
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(rowGap),
+            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
         ) {
+            BasicText(
+                text = doc.title.ifBlank { "Untitled Article" },
+                style = EInkTypography.rowTitle.copy(color = colors.ink),
+                maxLines = titleMaxLines.coerceIn(1, 2),
+                overflow = TextOverflow.Ellipsis,
+            )
             BasicText(
                 text = EInkFormatters.formatArticleMeta(doc, isDownloading, readingCharsPerMinute),
                 style = EInkTypography.caption.copy(
@@ -569,12 +628,6 @@ private fun ArticleUniformRow(
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            BasicText(
-                text = doc.title.ifBlank { "Untitled Article" },
-                style = EInkTypography.rowTitle.copy(color = colors.ink),
-                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
         }
