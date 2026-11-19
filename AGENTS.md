@@ -29,7 +29,7 @@
 - **Cold Start**: Keep `Application.onCreate()` non-blocking (`AppContainer.prewarmAsync()` on `Dispatchers.IO`) and preserve `reportFullyDrawn()` after first frame in `MainActivity`.
 - **Auth Token Safety**: `AuthStore` uses `EncryptedSharedPreferences` with Keystore corruption recovery (`delete` + recreate) and `EphemeralMemorySharedPreferences` fallback—**never** fall back to plaintext disk prefs.
 - **Unified Signing**: Both `debug` and `release` builds use the shared `epod` signing config (`keystore.properties` or `EPOD_KEYSTORE_*`) so local `adb` builds and Obtainium releases upgrade seamlessly.
-- **Launcher Icon Switching (`LauncherIconManager`)**: Toggles `.LauncherIconLight` / `.LauncherIconDark` `<activity-alias>` components with `DONT_KILL_APP`, always enabling the target alias **before** disabling the previous one so the package never transiently lacks a `LAUNCHER` activity.
+- **Launcher Icon Switching (`LauncherIconManager`)**: Toggles `.LauncherIconLight` / `.LauncherIconDark` `<activity-alias>` components with `DONT_KILL_APP`, using atomic `PackageManager.setComponentEnabledSettings` on API 33+ and enable-before-disable sequential calls on API 28–32 so the package never transiently lacks a `LAUNCHER` activity.
 
 ## Unit-Test Patterns
 - Constructor-inject `CoroutineDispatcher`, clock lambdas (`nowMs`/`clockMs`), and `OkHttpClient`/`Call.Factory` (`MockWebServer` / fakes).

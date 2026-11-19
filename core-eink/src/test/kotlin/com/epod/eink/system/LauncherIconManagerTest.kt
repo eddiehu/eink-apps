@@ -11,12 +11,14 @@ class LauncherIconManagerTest {
         packageName: String = "com.epod.app",
         initialLightState: Int = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
         initialDarkState: Int = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+        private val atomicError: Throwable? = null,
     ) : LauncherIconManager.ComponentStateOps {
         val states = mutableMapOf(
             "$packageName.LauncherIconLight" to initialLightState,
             "$packageName.LauncherIconDark" to initialDarkState,
         )
         val setCalls = mutableListOf<Triple<String, Int, Int>>()
+        val atomicBatchCalls = mutableListOf<List<Triple<String, Int, Int>>>()
 
         override fun getComponentEnabledSetting(className: String): Int =
             states[className] ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
@@ -25,23 +27,55 @@ class LauncherIconManagerTest {
             states[className] = newState
             setCalls += Triple(className, newState, flags)
         }
+
+        override fun setComponentEnabledSettingsAtomic(changes: List<Triple<String, Int, Int>>) {
+            atomicError?.let { throw it }
+            atomicBatchCalls += changes
+            for ((className, newState, _) in changes) {
+                states[className] = newState
+            }
+        }
     }
 
     @Test
-    fun `default light state with darkIcon false is a no-op`() {
-        val ops = FakeComponentStateOps()
+    fun `default light state with darkIcon false is a no-op on API 31 and API 34`() {
+        val ops31 = FakeComponentStateOps()
+        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops31, sdkInt = 31)
+        assertTrue(ops31.setCalls.isEmpty())
+        assertTrue(ops31.atomicBatchCalls.isEmpty())
 
-        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops)
-
-        assertTrue(ops.setCalls.isEmpty())
+        val ops34 = FakeComponentStateOps()
+        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops34, sdkInt = 34)
+        assertTrue(ops34.setCalls.isEmpty())
+        assertTrue(ops34.atomicBatchCalls.isEmpty())
     }
 
     @Test
-    fun `switching to dark enables dark alias before disabling light alias with DONT_KILL_APP`() {
+    fun `already dark state with darkIcon true is a no-op on API 31 and API 34`() {
+        val ops31 = FakeComponentStateOps(
+            initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+        )
+        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops31, sdkInt = 31)
+        assertTrue(ops31.setCalls.isEmpty())
+        assertTrue(ops31.atomicBatchCalls.isEmpty())
+
+        val ops34 = FakeComponentStateOps(
+            initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+        )
+        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops34, sdkInt = 34)
+        assertTrue(ops34.setCalls.isEmpty())
+        assertTrue(ops34.atomicBatchCalls.isEmpty())
+    }
+
+    @Test
+    fun `API 31 switching to dark enables dark alias before disabling light alias with DONT_KILL_APP`() {
         val ops = FakeComponentStateOps()
 
-        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops)
+        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops, sdkInt = 31)
 
+        assertTrue(ops.atomicBatchCalls.isEmpty())
         assertEquals(
             listOf(
                 Triple(
@@ -60,26 +94,15 @@ class LauncherIconManagerTest {
     }
 
     @Test
-    fun `already dark state with darkIcon true is a no-op`() {
+    fun `API 31 switching back to light enables light alias before disabling dark alias with DONT_KILL_APP`() {
         val ops = FakeComponentStateOps(
             initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
         )
 
-        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops)
+        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops, sdkInt = 31)
 
-        assertTrue(ops.setCalls.isEmpty())
-    }
-
-    @Test
-    fun `switching back to light enables light alias before disabling dark alias with DONT_KILL_APP`() {
-        val ops = FakeComponentStateOps(
-            initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-        )
-
-        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops)
-
+        assertTrue(ops.atomicBatchCalls.isEmpty())
         assertEquals(
             listOf(
                 Triple(
@@ -89,6 +112,117 @@ class LauncherIconManagerTest {
                 ),
                 Triple(
                     "com.epod.app.LauncherIconDark",
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                ),
+            ),
+            ops.setCalls,
+        )
+    }
+
+    @Test
+    fun `API 34 switching to dark uses single atomic batch disabling light then enabling dark`() {
+        val ops = FakeComponentStateOps()
+
+        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops, sdkInt = 34)
+
+        assertTrue(ops.setCalls.isEmpty())
+        assertEquals(
+            listOf(
+                listOf(
+                    Triple(
+                        "com.epod.app.LauncherIconLight",
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                    Triple(
+                        "com.epod.app.LauncherIconDark",
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                ),
+            ),
+            ops.atomicBatchCalls,
+        )
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconLight"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconDark"])
+    }
+
+    @Test
+    fun `API 34 switching back to light uses single atomic batch disabling dark then enabling light`() {
+        val ops = FakeComponentStateOps(
+            initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+        )
+
+        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops, sdkInt = 34)
+
+        assertTrue(ops.setCalls.isEmpty())
+        assertEquals(
+            listOf(
+                listOf(
+                    Triple(
+                        "com.epod.app.LauncherIconDark",
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                    Triple(
+                        "com.epod.app.LauncherIconLight",
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                ),
+            ),
+            ops.atomicBatchCalls,
+        )
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconLight"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconDark"])
+    }
+
+    @Test
+    fun `repairs inconsistent state when both aliases are enabled`() {
+        val ops = FakeComponentStateOps(
+            initialLightState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+        )
+
+        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops, sdkInt = 34)
+
+        assertEquals(1, ops.atomicBatchCalls.size)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconLight"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconDark"])
+    }
+
+    @Test
+    fun `repairs inconsistent state when both aliases are disabled`() {
+        val ops = FakeComponentStateOps(
+            initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+        )
+
+        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops, sdkInt = 31)
+
+        assertEquals(2, ops.setCalls.size)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconLight"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconDark"])
+    }
+
+    @Test
+    fun `API 34 falls back to sequential enable-first swap if atomic call throws UnsupportedOperationException`() {
+        val ops = FakeComponentStateOps(atomicError = UnsupportedOperationException("non-standard ROM"))
+
+        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops, sdkInt = 34)
+
+        assertTrue(ops.atomicBatchCalls.isEmpty())
+        assertEquals(
+            listOf(
+                Triple(
+                    "com.epod.app.LauncherIconDark",
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                ),
+                Triple(
+                    "com.epod.app.LauncherIconLight",
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP,
                 ),
