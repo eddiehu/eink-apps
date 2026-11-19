@@ -166,6 +166,33 @@ object EInkFormatters {
         return pages
     }
 
+    /**
+     * Computes how many uniform fixed-height queue cells fit inside [availableHeightPx]
+     * separated by `(rowsPerPage - 1)` dividers of [dividerPx] without scrolling or clipping.
+     */
+    fun computeQueueRowsPerPage(
+        availableHeightPx: Int,
+        minCellHeightPx: Int,
+        dividerPx: Int,
+    ): Int {
+        val safeAvail = availableHeightPx.coerceAtLeast(1)
+        val safeMinCell = minCellHeightPx.coerceAtLeast(1)
+        val safeDiv = dividerPx.coerceAtLeast(0)
+        return ((safeAvail + safeDiv) / (safeMinCell + safeDiv)).coerceAtLeast(1)
+    }
+
+    /**
+     * Computes the total page count for [itemCount] items rendered in uniform pages of [rowsPerPage].
+     */
+    fun computeUniformPageCount(
+        itemCount: Int,
+        rowsPerPage: Int,
+    ): Int {
+        if (itemCount <= 0) return 1
+        val safeRows = rowsPerPage.coerceAtLeast(1)
+        return (itemCount + safeRows - 1) / safeRows
+    }
+
     fun podcastMonogram(podcastTitle: String): String {
         val words = podcastTitle.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return "POD"

@@ -148,4 +148,27 @@ class EInkFormattersTest {
         ) { it.heightPx }
         assertEquals(listOf(listOf(1), listOf(2)), tinyViewportPages.map { p -> p.map { it.id } })
     }
+
+    @Test
+    fun `computeQueueRowsPerPage computes uniform row counts across Kompakt viewports and font scales`() {
+        // 1.5x density: 1.dp = 2px, ~67.5.dp minCellHeight = 101px
+        assertEquals(6, EInkFormatters.computeQueueRowsPerPage(availableHeightPx = 620, minCellHeightPx = 101, dividerPx = 2))
+        assertEquals(5, EInkFormatters.computeQueueRowsPerPage(availableHeightPx = 548, minCellHeightPx = 101, dividerPx = 2))
+        assertEquals(6, EInkFormatters.computeQueueRowsPerPage(availableHeightPx = 656, minCellHeightPx = 101, dividerPx = 2))
+        // 1.3x fontScale: ~84.6.dp minCellHeight = 127px
+        assertEquals(4, EInkFormatters.computeQueueRowsPerPage(availableHeightPx = 620, minCellHeightPx = 127, dividerPx = 2))
+        // Tiny viewport still guarantees at least 1 row
+        assertEquals(1, EInkFormatters.computeQueueRowsPerPage(availableHeightPx = 80, minCellHeightPx = 101, dividerPx = 2))
+        assertEquals(1, EInkFormatters.computeQueueRowsPerPage(availableHeightPx = 0, minCellHeightPx = 101, dividerPx = 2))
+    }
+
+    @Test
+    fun `computeUniformPageCount handles empty, exact multiples, and partial final pages`() {
+        assertEquals(1, EInkFormatters.computeUniformPageCount(itemCount = 0, rowsPerPage = 6))
+        assertEquals(1, EInkFormatters.computeUniformPageCount(itemCount = -3, rowsPerPage = 6))
+        assertEquals(1, EInkFormatters.computeUniformPageCount(itemCount = 1, rowsPerPage = 6))
+        assertEquals(2, EInkFormatters.computeUniformPageCount(itemCount = 12, rowsPerPage = 6))
+        assertEquals(3, EInkFormatters.computeUniformPageCount(itemCount = 13, rowsPerPage = 6))
+        assertEquals(2, EInkFormatters.computeUniformPageCount(itemCount = 7, rowsPerPage = 5))
+    }
 }
