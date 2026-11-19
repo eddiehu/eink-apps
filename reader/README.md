@@ -11,9 +11,9 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
   - Shows a 5-second sync/download progress banner on Home (`0 Hz` when idle) and batches Feed seen/unseen updates via `PATCH /api/v3/bulk_update/`.
 - **Native `StaticLayout` Reflow & Pagination**: Tokenizes HTML/EPUB into unified blocks (`MarkupTokenizer`, `HtmlBlockParser`, `EpubParser`) and paginates off the main thread using Android's C++ Minikin `StaticLayout` (`Noto Serif`, `Noto Sans`, `Hack` mono).
   - Applies a `0.9em` first-line indent to body paragraphs; left-aligned by default with optional inter-word justification and hyphenation when `Justify` is enabled.
-  - Renders full-width dithered inline images with centered captions, EPUB spine chapter breaks, normalized character-offset anchoring across reflows, and reserved final-page footer space for completion or Feed triage actions.
+  - Renders full-width dithered inline images (plus Frame-0 GIFs with a `GIF` badge and opt-in grayscale `Static | Play` playback) with centered captions, bordered 2-token embed cards (YouTube thumbnails, X/Vimeo/Spotify/generic iframes, `<video>`/`<audio>`, with external tap-to-open when a browser is installed), EPUB spine chapter breaks, normalized character-offset anchoring across reflows, and reserved final-page footer space for completion or Feed triage actions.
 - **Reading Pace & Session Telemetry**: Adaptive character-based pace (`ReadingPaceTracker`) powers tappable `page x / y` and chapter/book time-left footer counters; `ReadingSessionTracker` records active awake screen time (`3m` idle cap, `>10m` session split, `<60s` discard).
-- **Carta 1300 E-Ink UI & Settings**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`), zero animations/ripples/overscroll, Rec. 601 + smoothstep S-curve monochrome `.v2.png` `RGB_565` artwork (lazy per-page EPUB inline transcoding, non-inverted in Night Mode), adaptive & fallback mipmap launcher icons with a White/Black toggle, and one-screen **Settings (`⚙`)** (Night Mode, Launcher Icon White/Black, Auto-Download network, Readwise Books Feed, Feed Mark Seen on Flip, Sign Out, `Dev Settings`). **Dev Settings** houses `Small Screen Preview (480×800)`, `Storage` breakdown, and `Performance` diagnostics.
+- **Carta 1300 E-Ink UI & Settings**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`), zero animations/ripples/overscroll (aside from opt-in grayscale GIF playback), Rec. 601 + smoothstep S-curve monochrome `.v2.png` `RGB_565` artwork (lazy per-page EPUB inline transcoding, non-inverted in Night Mode), adaptive & fallback mipmap launcher icons with a White/Black toggle, and one-screen **Settings (`⚙`)** (Night Mode, Launcher Icon White/Black, Auto-Download network, Readwise Books Feed, Mark Seen on Flip, GIF Playback `Static | Play`, Sign Out, `Dev Settings`). **Dev Settings** houses `Small Screen Preview (480×800)`, `Storage` breakdown, and `Performance` diagnostics.
 
 ## Controls & Reading Experience
 
@@ -22,7 +22,7 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
   - **Later**: Fixed 6-row article pages (`Later | Archive`).
   - **Books**: `2×2` cover grid (`Books (N)`).
   - Pull down to refresh, swipe or press **Volume Up/Down** to flip pages, and tap `[x / y]` to jump to page 1.
-- **Reader Screen**: Extends page background seamlessly into display cutouts and hides the status bar while reading; tap left/right thirds, swipe, or press **Volume Up/Down** to turn pages; tap center or swipe down to reveal the status bar and top overlay (`< Back`, `TOC`, `Aa` live-preview formatting, 2-step `CheckmarkGlyph` completion for `Later`/`Archive`/`Books`, or 1-tap **`Later` / `Save to Later`** in-place and **`Unseen` / `Mark Unseen`** for `Feed` items).
+- **Reader Screen**: Extends page background seamlessly into display cutouts and hides the status bar while reading; tap left/right thirds, swipe, or press **Volume Up/Down** to turn pages; tap embed cards to open external links when a browser is installed (falling through to page-turn zones otherwise); tap center or swipe down to reveal the status bar and top overlay (`< Back`, `TOC`, `Aa` live-preview formatting including `GIFS` `Static | Play`, 2-step `CheckmarkGlyph` completion for `Later`/`Archive`/`Books`, or 1-tap **`Later` / `Save to Later`** in-place and **`Unseen` / `Mark Unseen`** for `Feed` items).
 
 ## Module Layout
 
@@ -36,7 +36,8 @@ reader/
 │       ├── data/              # ReaderDatabase (+ sync_outbox), SyncCoordinator, ContentDownloadManager,
 │       │                      # ReadingPaceTracker, ReadingSessionTracker, MonochromeArtworkRepository,
 │       │                      # AppPreferences, NetworkMonitor, FeedSyncJobService
-│       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EpubParser, PageLayoutEngine,
+│       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EmbedClassifier,
+│       │                      # GifFirstFrameExtractor, EpubParser, PageLayoutEngine,
 │       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels
 │       └── ui/                # ReaderViewModel,
 │                              # components/ (ReaderIcons, EInkFormatters),

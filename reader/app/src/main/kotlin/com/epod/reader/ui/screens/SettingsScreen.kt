@@ -1,5 +1,7 @@
 package com.epod.reader.ui.screens
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -58,14 +60,37 @@ fun SettingsScreen(
                 )
             }
 
-            EInkSettingSection(title = "FEED MARK SEEN ON FLIP", labelGap = 4.dp) {
-                EInkSegmentedToggle(
-                    options = listOf("Off", "On"),
-                    selectedIndex = if (feedMarkSeenOnFlip) 1 else 0,
-                    onSelect = { idx -> onSetFeedMarkSeenOnFlip(idx == 1) },
-                    minHeight = 36.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                EInkSettingSection(
+                    title = "MARK SEEN ON FLIP",
+                    modifier = Modifier.weight(1f),
+                    labelGap = 4.dp,
+                ) {
+                    EInkSegmentedToggle(
+                        options = listOf("Off", "On"),
+                        selectedIndex = if (feedMarkSeenOnFlip) 1 else 0,
+                        onSelect = { idx -> onSetFeedMarkSeenOnFlip(idx == 1) },
+                        minHeight = 36.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                EInkSettingSection(
+                    title = "GIF PLAYBACK",
+                    modifier = Modifier.weight(1f),
+                    labelGap = 4.dp,
+                ) {
+                    EInkSegmentedToggle(
+                        options = listOf("Static", "Play"),
+                        selectedIndex = if (animateGifs) 1 else 0,
+                        onSelect = { idx -> onSetAnimateGifs(idx == 1) },
+                        minHeight = 36.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         },
     )
