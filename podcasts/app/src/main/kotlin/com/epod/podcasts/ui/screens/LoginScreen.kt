@@ -42,11 +42,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkButtonShape
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.ui.LoginUiState
-import com.epod.podcasts.ui.components.EInkButton
-import com.epod.podcasts.ui.components.EInkButtonShape
-import com.epod.podcasts.ui.theme.EInkTheme
-import com.epod.podcasts.ui.theme.EInkTypography
 
 @Composable
 fun LoginScreen(

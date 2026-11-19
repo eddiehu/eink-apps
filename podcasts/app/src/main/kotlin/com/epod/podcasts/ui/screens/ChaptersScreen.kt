@@ -25,16 +25,16 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkCollapseTopBar
+import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkPagedContainer
+import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.eInkHorizontalSwipe
+import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.ChapterEntity
-import com.epod.podcasts.ui.components.EInkCollapseTopBar
-import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
-import com.epod.podcasts.ui.components.EInkPagedContainer
-import com.epod.podcasts.ui.components.eInkClickable
-import com.epod.podcasts.ui.components.eInkHorizontalSwipe
-import com.epod.podcasts.ui.components.eInkVerticalSwipe
-import com.epod.podcasts.ui.theme.EInkTheme
-import com.epod.podcasts.ui.theme.EInkTypography
 
 /**
  * Left sibling pane of `NowPlayingScreen` (`Chapters <-> Now Playing <-> Description`).

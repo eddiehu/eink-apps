@@ -3,10 +3,12 @@
 ## Toolchain & Fast Verification
 - `java` is **not** on default `$PATH` in local CLI sessions, and fresh git worktrees lack gitignored `local.properties` (`sdk.dir=/tmp/android-toolchain/android-sdk`). Always pass `JAVA_HOME`, `ANDROID_HOME`, and `PATH`:
   ```bash
+  cd core-eink && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   cd reader && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   cd podcasts && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   ```
 - Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose compiler plugin), Java 17 bytecode, `compileSdk 34`, `minSdk 28`, `targetSdk 34`.
+- Shared library `core-eink/` (`include(":core-eink")` / `project(":core-eink")` in app builds + standalone `core-eink/gradlew`, namespace `com.epod.eink`) hosts shared security, storage, monochrome luminance/sniffing, preview, system, theme, primitives, icons, and Settings/Dev Settings scaffolds.
 
 ## Target Hardware & Layout Constraints
 - **Mudita Kompakt**: 4.3" Carta 1300 E-Ink (`480 × 800 px`, `240 dpi` / `1.5x` density = `320 × 533 dp`, MuditaOS K / API 31, **zero Google Mobile Services**).
@@ -17,7 +19,7 @@
 - **Strict 2-Token Palette**: Use `EInkTheme.colors` (`DayEInkColors` `#FFFFFF`/`#000000`, `NightEInkColors` `#000000`/`#FFFFFF`). Never add gray fills, gray borders, gradients, or elevation shadows.
 - **Zero Motion & Ripples**: Always use `eInkClickable` (`indication = null`), preserve `LocalOverscrollConfiguration provides null` in `EInkTheme`, and forbid animations, transitions, and shimmers.
 - **Static Text Cursors**: Suppress Compose's 2 Hz cursor blink coroutine (`cursorBrush = SolidColor(Color.Unspecified)`) and draw a manual static cursor in `drawWithContent` when focused.
-- **Paged Viewports & Icons**: Prefer fixed-cell paged screens (`InstantPageFlipContainer`) over free-scrolling lists. Draw all icons via `Canvas` in `EInkIcons.kt` (never emoji/font glyphs). Apply `fontFeatureSettings = "tnum"` on dynamic counters and timestamps.
+- **Paged Viewports, Icons & Settings**: Prefer fixed-cell paged screens (`InstantPageFlipContainer`) over free-scrolling lists. Draw all icons via `Canvas` in `EInkIcons.kt` / app-specific icon files (never emoji/font glyphs). Apply `fontFeatureSettings = "tnum"` on dynamic counters and timestamps. In `EInkSettingsScaffold` and `*SettingsScreen*.kt`, use **zero** horizontal `EInkDivider`s and always pin `Dev Settings` last.
 - **Monochrome Artwork (`MonochromeArtworkRepository` + `SafeKey`)**:
   - Composite alpha over white, convert via Rec. 601 luma + smoothstep S-curve LUT (`sCurveLut`), cache `.v2.png` files using `SafeKey` (strict regex / SHA-256 + canonical path traversal guard), and decode as `Bitmap.Config.RGB_565` (`4 MB` RAM LRU).
   - **Never** photo-invert book covers, inline images, or podcast artwork in Night Mode.
@@ -34,7 +36,7 @@
 - JVM unit tests have `isReturnDefaultValues = true` (`BitmapFactory` returns `null`); test image paths via `ImageHeaderSniffer` or injected bitmap/transcoder fakes.
 
 ## Progressive Context Pointers
-- App-specific invariants: [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
+- Shared library & app invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
 - Device deploy, `perf-check`, and Obtainium release runbooks: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
 
 ## Documentation & Context Maintenance

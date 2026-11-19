@@ -48,11 +48,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkButtonShape
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.ui.LoginUiState
-import com.epod.reader.ui.components.EInkButton
-import com.epod.reader.ui.components.EInkButtonShape
-import com.epod.reader.ui.theme.EInkTheme
-import com.epod.reader.ui.theme.EInkTypography
 import kotlinx.coroutines.flow.drop
 
 @Composable

@@ -48,16 +48,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.components.EInkDevSettingsScreen
+import com.epod.eink.ui.components.KompaktPreviewContainer
+import com.epod.eink.ui.theme.EInkTheme
 import com.epod.reader.ui.AppRoute
 import com.epod.reader.ui.ReaderViewModel
-import com.epod.reader.ui.components.KompaktPreviewContainer
-import com.epod.reader.ui.screens.DevSettingsScreen
+import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.screens.HomeScreen
 import com.epod.reader.ui.screens.LoginScreen
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
-import com.epod.reader.ui.theme.EInkTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -386,9 +387,10 @@ private fun ReaderAppShell(
                     }
 
                     AppRoute.DevSettings -> {
-                        DevSettingsScreen(
+                        EInkDevSettingsScreen(
                             kompaktPreviewMode = state.kompaktPreviewMode,
-                            storageStats = state.storageStats,
+                            storageSummary = EInkFormatters.formatStorageSummary(state.storageStats),
+                            coldStartMs = ReaderApplication.coldStartFullyDrawnMs,
                             onBack = viewModel::navigateBack,
                             onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                             onRefreshStorageStats = viewModel::refreshStorageStats,

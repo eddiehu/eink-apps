@@ -21,11 +21,11 @@ import com.epod.reader.data.AppPreferences
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.ui.components.EInkButton
-import com.epod.reader.ui.components.EInkDivider
-import com.epod.reader.ui.components.EInkSegmentedToggle
-import com.epod.reader.ui.theme.EInkTheme
-import com.epod.reader.ui.theme.EInkTypography
+import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkSegmentedToggle
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 
 @Composable
 fun FormattingSheet(

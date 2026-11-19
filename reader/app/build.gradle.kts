@@ -107,7 +107,7 @@ android {
 }
 
 dependencies {
-    implementation("com.epod:core-eink")
+    implementation(project(":core-eink"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

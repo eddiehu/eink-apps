@@ -31,19 +31,20 @@ reader/
 ├── app/src/main/
 │   ├── res/font/              # Bundled Noto Serif, Noto Sans, Hack (mono)
 │   └── kotlin/com/epod/reader/
-│       ├── ReaderApplication.kt, AppContainer.kt, MainActivity.kt, PerformanceDiagnostics.kt
+│       ├── ReaderApplication.kt, AppContainer.kt, MainActivity.kt
 │       ├── api/               # ReadwiseReaderApiClient, ReadwiseMcpClient, AuthStore, ReadwiseModels
 │       ├── data/              # ReaderDatabase (+ sync_outbox), SyncCoordinator, ContentDownloadManager,
 │       │                      # ReadingPaceTracker, ReadingSessionTracker, MonochromeArtworkRepository,
-│       │                      # AppPreferences, LauncherIconManager, NetworkMonitor, FeedSyncJobService
+│       │                      # AppPreferences, NetworkMonitor, FeedSyncJobService
 │       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EpubParser, PageLayoutEngine,
-│       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels, SafeKey
-│       └── ui/                # ReaderViewModel, theme/EInkTheme,
-│                              # components/ (EInkPrimitives, EInkIcons, EInkFormatters, KompaktPreview),
+│       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels
+│       └── ui/                # ReaderViewModel,
+│                              # components/ (ReaderIcons, EInkFormatters),
 │                              # screens/ (LoginScreen, HomeScreen, ReaderScreen, TocScreen,
-│                              #           FormattingSheet, SettingsScreen, DevSettingsScreen)
+│                              #           FormattingSheet, SettingsScreen)
 └── scripts/                   # adb-common.sh, adb-deploy.sh, perf-check.sh, publish-release.sh
 ```
+Shared E-Ink UI (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `KompaktPreviewContainer`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`), security, storage, monochrome luminance, and system utilities are imported from `:core-eink` (`../core-eink`).
 
 ## Build, Test & Sideload
 

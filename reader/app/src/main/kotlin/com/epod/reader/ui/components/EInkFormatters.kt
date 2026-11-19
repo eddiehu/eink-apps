@@ -189,21 +189,6 @@ object EInkFormatters {
         )
     }
 
-    fun formatPerformanceSummary(
-        coldStartMs: Long?,
-        totalPssMb: Float,
-        cpuTimeMs: Long,
-    ): String {
-        val startupPart = if (coldStartMs != null && coldStartMs > 0L) {
-            "Startup: ${coldStartMs} ms"
-        } else {
-            "Startup: —"
-        }
-        val ramPart = String.format(Locale.US, "RAM: %.1f MB PSS", totalPssMb.coerceAtLeast(0f))
-        val cpuPart = String.format(Locale.US, "CPU: %.2fs", cpuTimeMs.coerceAtLeast(0L) / 1000f)
-        return "$startupPart · $ramPart · $cpuPart"
-    }
-
     fun <T> paginateItemsByHeight(
         items: List<T>,
         availableHeightPx: Int,

@@ -6,6 +6,7 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 
 | App | Package | Status | Summary |
 | :--- | :--- | :--- | :--- |
+| [`core-eink/`](./core-eink/) | `com.epod.eink` | Active | Shared composite Android library (E-Ink theme, primitives, glyphs, Settings/Dev Settings scaffolds, security, storage, monochrome artwork) |
 | [`podcasts/`](./podcasts/) | `com.epod.podcasts` | Active | Pocket Casts Up Next queue player with auto-downloads, Media3 background audio, and 3-tier chapters/show notes |
 | [`reader/`](./reader/) | `com.epod.reader` | Active | Readwise Reader & Books e-reader with native `StaticLayout` pagination, EPUB support, and reading telemetry |
 | [`music/`](./music/) | `com.epod.music` | Planned | Lightweight streaming music player placeholder |
@@ -29,6 +30,7 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 ./reader/scripts/publish-release.sh [version]
 
 # Run unit tests and Android lint locally
+(cd core-eink && ./gradlew testDebugUnitTest lintDebug)
 (cd podcasts && ./gradlew testDebugUnitTest lintDebug)
 (cd reader && ./gradlew testDebugUnitTest lintDebug)
 ```

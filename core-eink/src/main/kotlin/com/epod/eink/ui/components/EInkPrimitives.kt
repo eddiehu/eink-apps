@@ -1,4 +1,4 @@
-package com.epod.podcasts.ui.components
+package com.epod.eink.ui.components
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -69,15 +69,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.epod.podcasts.ui.theme.EInkTheme
-import com.epod.podcasts.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import kotlin.math.abs
 
 /**
  * Shared 8.dp rounded corner shape for interactive buttons, toggles, and input boxes,
- * contrasting against sharp 0.dp structural dividers and 1:1 podcast artwork frames.
+ * contrasting against sharp 0.dp structural dividers and framed artwork.
  */
 val EInkButtonShape = RoundedCornerShape(8.dp)
+
+const val EINK_PAGER_BAR_RESERVE_DP = 47f
 
 /**
  * Tracks whether the physical E-Ink display is interactive (`ACTION_SCREEN_ON` / `ACTION_SCREEN_OFF`
@@ -211,7 +213,8 @@ fun Modifier.eInkHorizontalSwipe(
         val thresholdPx = threshold.toPx()
         detectHorizontalDragGestures(
             onDragStart = { totalDragX = 0f },
-            onHorizontalDrag = { _, dragAmount ->
+            onHorizontalDrag = { change, dragAmount ->
+                change.consume()
                 totalDragX += dragAmount
             },
             onDragCancel = { totalDragX = 0f },
@@ -587,6 +590,7 @@ fun EInkSegmentedToggle(
     minHeight: Dp = 48.dp,
     horizontalPadding: Dp = 8.dp,
     useEqualWeights: Boolean = true,
+    maxLines: Int = 2,
     textStyle: TextStyle = EInkTypography.button,
     shape: Shape = EInkButtonShape,
 ) {
@@ -623,7 +627,7 @@ fun EInkSegmentedToggle(
                         color = if (isSelected) colors.background else colors.ink,
                         textAlign = TextAlign.Center,
                     ),
-                    maxLines = 2,
+                    maxLines = maxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -856,7 +860,7 @@ fun <P> EInkPagedContainer(
     modifier: Modifier = Modifier,
     showPagerBar: Boolean = true,
     swipeFlipsPages: Boolean = true,
-    pagerReserveHeight: Dp = EInkFormatters.PAGER_BAR_RESERVE_DP.dp,
+    pagerReserveHeight: Dp = EINK_PAGER_BAR_RESERVE_DP.dp,
     onTotalPagesChanged: ((Int) -> Unit)? = null,
     onSwipePastStart: (() -> Unit)? = null,
     onSwipePastEnd: (() -> Unit)? = null,

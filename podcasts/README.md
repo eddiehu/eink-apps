@@ -29,18 +29,19 @@ podcasts/
 ├── app/src/main/
 │   ├── baseline-prof.txt      # ART Baseline Profile for cold-start optimization
 │   └── kotlin/com/epod/podcasts/
-│       ├── PodcastsApplication.kt, AppContainer.kt, MainActivity.kt, PerformanceDiagnostics.kt
+│       ├── PodcastsApplication.kt, AppContainer.kt, MainActivity.kt
 │       ├── api/               # PocketCastsApiClient, AuthStore, AuthInterceptorAndAuthenticator, PocketCastsModels
 │       ├── data/              # PodcastsDatabase, PodcastsEntities, PodcastLocalStore, SyncCoordinator,
 │       │                      # EpisodeDownloadManager, ChapterExtractor, BinaryMediaChapterParser,
-│       │                      # ShowNotesParser, MonochromeArtworkRepository, AppPreferences, LauncherIconManager, NetworkMonitor, SafeKey
+│       │                      # ShowNotesParser, MonochromeArtworkRepository, AppPreferences, NetworkMonitor
 │       ├── playback/          # PlaybackService, PlayerController (AudioPlayerController), BatteryOptimizationHelper
-│       └── ui/                # PodcastsViewModel, theme/EInkTheme,
-│                              # components/ (EInkPrimitives, EInkIcons, EInkFormatters, KompaktPreview),
+│       └── ui/                # PodcastsViewModel,
+│                              # components/ (EInkFormatters),
 │                              # screens/ (LoginScreen, QueueScreen, NowPlayingScreen, ChaptersScreen,
-│                              #           DescriptionScreen, SettingsScreen [+ DevSettingsScreen])
+│                              #           DescriptionScreen, SettingsScreen)
 └── scripts/                   # adb-common.sh, adb-deploy.sh, perf-check.sh, publish-release.sh
 ```
+Shared E-Ink UI (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `KompaktPreviewContainer`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`), security, storage, monochrome luminance, and system utilities are imported from `:core-eink` (`../core-eink`).
 
 ## Build, Test & Sideload
 

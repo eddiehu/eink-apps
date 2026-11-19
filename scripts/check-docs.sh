@@ -15,6 +15,7 @@ errors: list[str] = []
 MAX_AGENTS_BYTES = 6000
 AGENTS_FILES = [
     "AGENTS.md",
+    "core-eink/AGENTS.md",
     "reader/AGENTS.md",
     "podcasts/AGENTS.md",
     "music/AGENTS.md",
@@ -30,6 +31,7 @@ TOKEN_CHECK_DOCS = [
     "reader/README.md",
     "podcasts/README.md",
     "AGENTS.md",
+    "core-eink/AGENTS.md",
     "reader/AGENTS.md",
     "podcasts/AGENTS.md",
 ]
@@ -94,14 +96,18 @@ for skill_path in skill_files:
     if not re.search(r"(?m)^description:\s*\S+", fm_body):
         errors.append(f"[skill-frontmatter] {rel} frontmatter is missing 'description:'")
 
-# 3. 1:1 Kotlin Module-Map Parity (reader and podcasts)
-for app in ("reader", "podcasts"):
-    agents_path = repo_root / app / "AGENTS.md"
+# 3. 1:1 Kotlin Module-Map Parity (core-eink, reader, and podcasts)
+module_map_targets = [
+    ("core-eink/AGENTS.md", [repo_root / "core-eink" / "src" / "main" / "kotlin", repo_root / "core-eink" / "src" / "test" / "kotlin"]),
+    ("reader/AGENTS.md", [repo_root / "reader" / "app" / "src" / "main" / "kotlin", repo_root / "reader" / "app" / "src" / "test" / "kotlin"]),
+    ("podcasts/AGENTS.md", [repo_root / "podcasts" / "app" / "src" / "main" / "kotlin", repo_root / "podcasts" / "app" / "src" / "test" / "kotlin"]),
+]
+for agents_rel, kt_roots in module_map_targets:
+    agents_path = repo_root / agents_rel
     if not agents_path.is_file():
         continue
     agents_text = agents_path.read_text(encoding="utf-8", errors="replace")
-    for sub in ("main", "test"):
-        kt_root = repo_root / app / "app" / "src" / sub / "kotlin"
+    for kt_root in kt_roots:
         if not kt_root.is_dir():
             continue
         for kt_file in sorted(kt_root.rglob("*.kt")):
@@ -110,7 +116,7 @@ for app in ("reader", "podcasts"):
             if fname not in agents_text and not re.search(rf"\b{re.escape(stem)}\b", agents_text):
                 rel_kt = kt_file.relative_to(repo_root)
                 errors.append(
-                    f"[unmapped-kotlin] {rel_kt} ({fname} / {stem}) is not listed in {app}/AGENTS.md"
+                    f"[unmapped-kotlin] {rel_kt} ({fname} / {stem}) is not listed in {agents_rel}"
                 )
 
 # 4. Backticked <Name>.kt / <name>.sh token existence check
@@ -177,6 +183,27 @@ for doc_path in link_docs:
             errors.append(
                 f"[broken-link] {rel_doc} has broken relative link ({target}) -> {resolved}"
             )
+
+# 6. Settings layout invariant check (zero horizontal EInkDivider in Settings/DevSettings)
+def strip_kotlin_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
+    src = re.sub(r"//[^\n]*", "", src)
+    return src
+
+
+for root_dir, dirnames, filenames in os.walk(repo_root):
+    dirnames[:] = [
+        d for d in dirnames if d not in {".git", "build", ".gradle", "node_modules", ".idea"}
+    ]
+    rpath = Path(root_dir)
+    for fn in filenames:
+        if (fn.endswith(".kt") and "SettingsScreen" in fn) or fn == "EInkSettingsScaffold.kt":
+            fpath = rpath / fn
+            stripped = strip_kotlin_comments(fpath.read_text(encoding="utf-8", errors="replace"))
+            if re.search(r"\bEInkDivider\b", stripped):
+                errors.append(
+                    f"[settings-divider] {fpath.relative_to(repo_root)} must not render horizontal EInkDivider"
+                )
 
 if errors:
     for err in errors:

@@ -1,4 +1,4 @@
-package com.epod.podcasts.ui.components
+package com.epod.eink.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
@@ -18,14 +18,14 @@ import kotlin.math.sin
 
 /**
  * Optically matched high-contrast vector glyphs drawn with crisp 2.dp strokes
- * on 20.dp viewports so E-Ink buttons never rely on misaligned font-fallback Unicode symbols.
+ * so E-Ink buttons never rely on misaligned font-fallback Unicode symbols.
  */
 @Composable
 fun SettingsGearGlyph(
     color: Color,
-    modifier: Modifier = Modifier.size(20.dp),
+    modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(20.dp) else modifier) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val ringRadius = size.minDimension * 0.28f
@@ -59,9 +59,9 @@ fun SettingsGearGlyph(
 @Composable
 fun CheckmarkGlyph(
     color: Color,
-    modifier: Modifier = Modifier.size(16.dp),
+    modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
         val strokeWidth = 2.dp.toPx()
         val path = Path().apply {
             moveTo(size.width * 0.15f, size.height * 0.54f)
@@ -80,9 +80,9 @@ fun CheckmarkGlyph(
 fun ChevronGlyph(
     color: Color,
     directionLeft: Boolean,
-    modifier: Modifier = Modifier.size(14.dp),
+    modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(14.dp) else modifier) {
         val strokeWidth = 2.dp.toPx()
         val path = Path().apply {
             if (directionLeft) {
@@ -107,9 +107,9 @@ fun ChevronGlyph(
 fun PlayPauseGlyph(
     isPlaying: Boolean,
     color: Color,
-    modifier: Modifier = Modifier.size(20.dp),
+    modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(20.dp) else modifier) {
         if (isPlaying) {
             val barWidth = size.width * 0.26f
             val gap = size.width * 0.22f
@@ -142,9 +142,9 @@ fun PlayPauseGlyph(
 @Composable
 fun BackArrowGlyph(
     color: Color,
-    modifier: Modifier = Modifier.size(16.dp),
+    modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
         val stroke = 2.dp.toPx()
         val cy = size.height / 2f
         val leftX = stroke * 0.75f
@@ -179,9 +179,9 @@ fun BackArrowGlyph(
 fun VerticalChevronGlyph(
     color: Color,
     directionDown: Boolean,
-    modifier: Modifier = Modifier.size(16.dp),
+    modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
         val strokeWidth = 2.dp.toPx()
         val path = Path().apply {
             if (directionDown) {

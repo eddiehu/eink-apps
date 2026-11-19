@@ -1,0 +1,56 @@
+package com.epod.eink.ui.components
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EInkSettingsScaffoldTest {
+
+    @Test
+    fun `computeSettingsVerticalRhythm clamps spacing on tall phones and tight viewports`() {
+        val tallPhone = computeSettingsVerticalRhythm(availableHeightDp = 820f)
+        assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
+        assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
+
+        val kompaktDefault = computeSettingsVerticalRhythm(availableHeightDp = 413f)
+        assertEquals(8f, kompaktDefault.verticalPaddingDp, 0.001f)
+        assertTrue(
+            kompaktDefault.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
+        )
+
+        val largeFont = computeSettingsVerticalRhythm(availableHeightDp = 413f, fontScale = 1.8f)
+        assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, largeFont.sectionSpacingDp, 0.001f)
+
+        val nonFiniteFallback = computeSettingsVerticalRhythm(availableHeightDp = Float.NaN, fontScale = Float.NaN)
+        assertEquals(12f, nonFiniteFallback.verticalPaddingDp, 0.001f)
+        assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, nonFiniteFallback.sectionSpacingDp, 0.001f)
+    }
+
+    @Test
+    fun `computeSettingsVerticalRhythm supports custom content height and gap counts`() {
+        val readerTight = computeSettingsVerticalRhythm(
+            availableHeightDp = 385f,
+            fontScale = 1f,
+            estimatedContentHeightDp = 316f,
+            gapCount = 5,
+        )
+        assertEquals(8f, readerTight.verticalPaddingDp, 0.001f)
+        assertEquals(10.6f, readerTight.sectionSpacingDp, 0.01f)
+    }
+
+    @Test
+    fun `formatPerformanceSummary formats cold start, RAM, and CPU cleanly`() {
+        assertEquals(
+            "Startup: 142 ms · RAM: 38.4 MB PSS · CPU: 0.84s",
+            formatPerformanceSummary(coldStartMs = 142L, totalPssMb = 38.42f, cpuTimeMs = 840L),
+        )
+        assertEquals(
+            "Startup: — · RAM: 24.0 MB PSS · CPU: 0.12s",
+            formatPerformanceSummary(coldStartMs = null, totalPssMb = 24.0f, cpuTimeMs = 120L),
+        )
+        assertEquals(
+            "Startup: — · RAM: 0.0 MB PSS · CPU: 0.00s",
+            formatPerformanceSummary(coldStartMs = -5L, totalPssMb = -1f, cpuTimeMs = -10L),
+        )
+    }
+}

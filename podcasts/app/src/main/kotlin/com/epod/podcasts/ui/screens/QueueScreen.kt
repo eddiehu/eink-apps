@@ -32,21 +32,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkButtonShape
+import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.InstantPageFlipContainer
+import com.epod.eink.ui.components.PlayPauseGlyph
+import com.epod.eink.ui.components.SettingsGearGlyph
+import com.epod.eink.ui.components.VerticalChevronGlyph
+import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.ui.components.EInkButton
-import com.epod.podcasts.ui.components.EInkButtonShape
-import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
-import com.epod.podcasts.ui.components.EInkIconButton
-import com.epod.podcasts.ui.components.EInkTopBar
-import com.epod.podcasts.ui.components.InstantPageFlipContainer
-import com.epod.podcasts.ui.components.PlayPauseGlyph
-import com.epod.podcasts.ui.components.SettingsGearGlyph
-import com.epod.podcasts.ui.components.VerticalChevronGlyph
-import com.epod.podcasts.ui.components.eInkClickable
-import com.epod.podcasts.ui.components.eInkVerticalSwipe
-import com.epod.podcasts.ui.theme.EInkTheme
-import com.epod.podcasts.ui.theme.EInkTypography
 import kotlinx.coroutines.delay
 
 @Composable

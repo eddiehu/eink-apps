@@ -24,15 +24,15 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.TocEntry
-import com.epod.reader.ui.components.EInkBackButton
-import com.epod.reader.ui.components.EInkButton
-import com.epod.reader.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkBackButton
+import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkPagedContainer
+import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.ui.components.EInkFormatters
-import com.epod.reader.ui.components.EInkPagedContainer
-import com.epod.reader.ui.components.EInkTopBar
-import com.epod.reader.ui.components.eInkClickable
-import com.epod.reader.ui.theme.EInkTheme
-import com.epod.reader.ui.theme.EInkTypography
 
 @Composable
 fun TocScreen(

@@ -6,10 +6,12 @@ on:
       - main
     paths:
       - 'reader/**'
+      - 'core-eink/**'
       - '.github/workflows/reader-ci.yml'
   pull_request:
     paths:
       - 'reader/**'
+      - 'core-eink/**'
 
 jobs:
   verify:

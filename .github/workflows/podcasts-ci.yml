@@ -6,10 +6,12 @@ on:
       - main
     paths:
       - 'podcasts/**'
+      - 'core-eink/**'
       - '.github/workflows/podcasts-ci.yml'
   pull_request:
     paths:
       - 'podcasts/**'
+      - 'core-eink/**'
 
 jobs:
   verify:

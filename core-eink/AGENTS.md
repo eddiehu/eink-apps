@@ -1,0 +1,24 @@
+# Core E-Ink (`:core-eink`, namespace `com.epod.eink`) Agent Instructions
+
+Shared Android library (`include(":core-eink")` with `projectDir = file("../core-eink")` in `reader/` and `podcasts/`, plus standalone `core-eink/gradlew`) shared across `reader/`, `podcasts/`, and future `music/`.
+
+## Module Map (`core-eink/src/`)
+- `main/kotlin/com/epod/eink/`:
+  - `artwork/`: `ImageHeaderSniffer.kt`, `MonochromeLuminanceConverter.kt`.
+  - `preview/`: `KompaktPreviewSpec.kt` (`KompaktPreviewMode`, `KompaktViewportSpec`, `computeKompaktViewport`, summary formatters).
+  - `security/`: `EncryptedSharedPreferencesFactory.kt` (Keystore corruption recovery + `EphemeralMemorySharedPreferences` fallback).
+  - `storage/`: `BoundedMemoryCache.kt`, `SafeKey.kt`.
+  - `system/`: `LauncherIconManager.kt`, `PerformanceDiagnostics.kt` (`PerformanceSnapshot`).
+  - `ui/theme/`: `EInkTheme.kt` (`EInkColors`, `DayEInkColors`, `NightEInkColors`, `LocalEInkColors`, `EInkTypography`, `EInkTheme`).
+  - `ui/components/`: `EInkPrimitives.kt` (`rememberIsScreenInteractive`, `eInkClickable`, swipe modifiers, `EInkButton`, `EInkIconButton`, `EInkBackButton`, `EInkTopBar`, `EInkCollapseTitle`, `EInkCollapseTopBar`, `EInkSegmentedToggle`, `EInkPagerBar`, `EInkSeekBar`, `InstantPageFlipContainer`, `EInkPagedContainer`), `EInkIcons.kt` (`SettingsGearGlyph`, `CheckmarkGlyph`, `ChevronGlyph`, `BackArrowGlyph`, `VerticalChevronGlyph`, `PlayPauseGlyph`), `KompaktPreview.kt` (`LocalKompaktViewportSpec`, `KompaktPreviewContainer`), `EInkSettingsScaffold.kt` (`EInkSettingSection`, `SettingsVerticalRhythm`, `computeSettingsVerticalRhythm`, `formatPerformanceSummary`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`).
+- `test/kotlin/com/epod/eink/`: `artwork/MonochromeArtworkAndHeaderSnifferTest.kt`, `preview/KompaktPreviewSpecTest.kt`, `security/EncryptedSharedPreferencesFactoryTest.kt`, `storage/SafeKeyAndBoundedMemoryCacheTest.kt`, `system/LauncherIconManagerTest.kt`, `ui/components/EInkSettingsScaffoldTest.kt`.
+
+## Shared Library Invariants
+- **Zero Material / AppCompat**: Build UI strictly on `androidx.compose.foundation` (`BasicText`, `Box`, `Row`, `Column`, `Canvas`), strict `#FFFFFF`/`#000000` palette, `LocalOverscrollConfiguration provides null`, and `eInkClickable` (`indication = null`).
+- **Settings Layout (`EInkSettingsScaffold`)**: Never insert horizontal `EInkDivider`s between Settings or Dev Settings sections; always keep `Dev Settings` pinned as the last item in `EInkSettingsScaffold`.
+- **Launcher Icon Switching (`LauncherIconManager`)**: Always enable target `.LauncherIconLight`/`.LauncherIconDark` alias before disabling the previous one (`DONT_KILL_APP`).
+- **Ephemeral Auth Fallback**: `EncryptedSharedPreferencesFactory` must never fall back to plaintext disk prefs—use `EphemeralMemorySharedPreferences` when Keystore recovery fails.
+- **Standalone Verification**:
+  ```bash
+  cd core-eink && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
+  ```

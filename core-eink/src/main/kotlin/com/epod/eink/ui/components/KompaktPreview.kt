@@ -1,4 +1,4 @@
-package com.epod.reader.ui.components
+package com.epod.eink.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,8 +27,8 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.preview.KompaktViewportSpec
 import com.epod.eink.preview.computeKompaktViewport
-import com.epod.reader.ui.theme.EInkTheme
-import com.epod.reader.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 
 val LocalKompaktViewportSpec = compositionLocalOf<KompaktViewportSpec?> { null }
 

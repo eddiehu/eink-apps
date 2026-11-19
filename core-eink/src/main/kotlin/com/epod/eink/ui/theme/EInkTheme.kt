@@ -1,10 +1,13 @@
-package com.epod.podcasts.ui.theme
+package com.epod.eink.ui.theme
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.PlatformTextStyle
@@ -50,7 +53,7 @@ object EInkTypography {
         platformStyle = noFontPadding,
     )
 
-    val podcastLabel = TextStyle(
+    val sectionLabel = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
         fontSize = 12.sp,
@@ -59,11 +62,21 @@ object EInkTypography {
         platformStyle = noFontPadding,
     )
 
+    val podcastLabel = sectionLabel
+
     val episodeTitle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
         fontSize = 18.sp,
         lineHeight = 23.sp,
+        platformStyle = noFontPadding,
+    )
+
+    val heading = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
         platformStyle = noFontPadding,
     )
 
@@ -80,14 +93,6 @@ object EInkTypography {
         fontWeight = FontWeight.Medium,
         fontSize = 15.sp,
         lineHeight = 21.sp,
-        platformStyle = noFontPadding,
-    )
-
-    val heading = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 17.sp,
-        lineHeight = 22.sp,
         platformStyle = noFontPadding,
     )
 
@@ -129,8 +134,15 @@ fun EInkTheme(
     content: @Composable () -> Unit,
 ) {
     val palette = if (nightMode) NightEInkColors else DayEInkColors
+    val selectionColors = remember(palette.ink) {
+        TextSelectionColors(
+            handleColor = palette.ink,
+            backgroundColor = palette.ink.copy(alpha = 0.25f),
+        )
+    }
     CompositionLocalProvider(
         LocalEInkColors provides palette,
+        LocalTextSelectionColors provides selectionColors,
         LocalOverscrollConfiguration provides null,
     ) {
         content()

@@ -1,5 +1,8 @@
 package com.epod.reader.ui
 
+import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
+import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
+import com.epod.eink.ui.components.computeSettingsVerticalRhythm
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
@@ -15,11 +18,10 @@ import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.ui.screens.SETTINGS_MAX_SECTION_SPACING_DP
-import com.epod.reader.ui.screens.SETTINGS_MIN_SECTION_SPACING_DP
+import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
+import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
 import com.epod.reader.ui.screens.computeArticleRowLayout
 import com.epod.reader.ui.screens.computeFeedRowLayout
-import com.epod.reader.ui.screens.computeSettingsVerticalRhythm
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeBooksMcpApi
@@ -854,11 +856,19 @@ class ReaderViewModelTest {
     fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
         val estimatedRenderedItemsDp = 312f
 
-        val tallPhone = computeSettingsVerticalRhythm(availableHeightDp = 820f)
+        val tallPhone = computeSettingsVerticalRhythm(
+            availableHeightDp = 820f,
+            estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
+            gapCount = READER_SETTINGS_GAP_COUNT,
+        )
         assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
         assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
 
-        val kompaktGestureNav = computeSettingsVerticalRhythm(availableHeightDp = 461f)
+        val kompaktGestureNav = computeSettingsVerticalRhythm(
+            availableHeightDp = 461f,
+            estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
+            gapCount = READER_SETTINGS_GAP_COUNT,
+        )
         assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
         val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
             kompaktGestureNav.sectionSpacingDp * 5f +
@@ -866,7 +876,11 @@ class ReaderViewModelTest {
         assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461f)
 
         for (tightHeight in listOf(413f, 385f)) {
-            val kompaktNav = computeSettingsVerticalRhythm(availableHeightDp = tightHeight)
+            val kompaktNav = computeSettingsVerticalRhythm(
+                availableHeightDp = tightHeight,
+                estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
+                gapCount = READER_SETTINGS_GAP_COUNT,
+            )
             assertEquals(8f, kompaktNav.verticalPaddingDp, 0.001f)
             assertTrue(
                 "Expected spacing (${kompaktNav.sectionSpacingDp}) in 8..16 for $tightHeight",
@@ -878,7 +892,12 @@ class ReaderViewModelTest {
             assertTrue("Expected total ($totalDp) <= $tightHeight", totalDp <= tightHeight)
         }
 
-        val largeFont = computeSettingsVerticalRhythm(availableHeightDp = 413f, fontScale = 1.6f)
+        val largeFont = computeSettingsVerticalRhythm(
+            availableHeightDp = 413f,
+            fontScale = 1.6f,
+            estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
+            gapCount = READER_SETTINGS_GAP_COUNT,
+        )
         assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, largeFont.sectionSpacingDp, 0.001f)
     }
 
