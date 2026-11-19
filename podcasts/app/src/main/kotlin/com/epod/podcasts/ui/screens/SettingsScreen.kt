@@ -63,6 +63,8 @@ fun SettingsScreen(
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
+    darkAppIcon: Boolean = false,
+    onSetDarkAppIcon: (Boolean) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -119,6 +121,19 @@ fun SettingsScreen(
                     options = listOf("Off", "On"),
                     selectedIndex = if (nightMode) 1 else 0,
                     onSelect = { idx -> onSetNightMode(idx == 1) },
+                    minHeight = 40.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            EInkDivider(thickness = 1.dp)
+
+            // App Icon
+            SettingSection(title = "APP ICON") {
+                EInkSegmentedToggle(
+                    options = listOf("White", "Black"),
+                    selectedIndex = if (darkAppIcon) 1 else 0,
+                    onSelect = { idx -> onSetDarkAppIcon(idx == 1) },
                     minHeight = 40.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )

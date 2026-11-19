@@ -77,6 +77,7 @@ class FakeNetworkMonitor(
 
 class InMemoryAppPreferences(
     nightMode: Boolean = false,
+    darkAppIcon: Boolean = false,
     wifiOnlyDownloads: Boolean = true,
     postSessionsToFeed: Boolean = false,
     fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
@@ -100,6 +101,7 @@ class InMemoryAppPreferences(
     )
 
     private val _nightModeFlow = MutableStateFlow(nightMode)
+    private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _postSessionsToFeedFlow = MutableStateFlow(postSessionsToFeed)
     private val _fontFamilyFlow = MutableStateFlow(fontFamily)
@@ -125,6 +127,7 @@ class InMemoryAppPreferences(
     )
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
@@ -140,6 +143,10 @@ class InMemoryAppPreferences(
 
     override fun setNightMode(enabled: Boolean) {
         _nightModeFlow.value = enabled
+    }
+
+    override fun setDarkAppIcon(darkIcon: Boolean) {
+        _darkAppIconFlow.value = darkIcon
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {

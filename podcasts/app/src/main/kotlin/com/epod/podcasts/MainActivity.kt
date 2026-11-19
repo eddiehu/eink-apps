@@ -260,6 +260,8 @@ private fun PodcastsAppShell(
                             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
                             onOpenDevSettings = viewModel::openDevSettings,
                             onSignOut = viewModel::signOut,
+                            darkAppIcon = state.darkAppIcon,
+                            onSetDarkAppIcon = viewModel::setDarkAppIcon,
                         )
                     }
 

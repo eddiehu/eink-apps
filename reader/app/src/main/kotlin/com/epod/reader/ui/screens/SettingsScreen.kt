@@ -52,6 +52,8 @@ fun SettingsScreen(
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
+    darkAppIcon: Boolean = false,
+    onSetDarkAppIcon: (Boolean) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     var confirmSignOut by remember { mutableStateOf(false) }
@@ -101,14 +103,35 @@ fun SettingsScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(rhythm.sectionSpacingDp.dp),
             ) {
-                SettingSection(title = "NIGHT MODE") {
-                    EInkSegmentedToggle(
-                        options = listOf("Off", "On"),
-                        selectedIndex = if (nightMode) 1 else 0,
-                        onSelect = { idx -> onSetNightMode(idx == 1) },
-                        minHeight = 36.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SettingSection(
+                        title = "NIGHT MODE",
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        EInkSegmentedToggle(
+                            options = listOf("Off", "On"),
+                            selectedIndex = if (nightMode) 1 else 0,
+                            onSelect = { idx -> onSetNightMode(idx == 1) },
+                            minHeight = 36.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    SettingSection(
+                        title = "APP ICON",
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        EInkSegmentedToggle(
+                            options = listOf("White", "Black"),
+                            selectedIndex = if (darkAppIcon) 1 else 0,
+                            onSelect = { idx -> onSetDarkAppIcon(idx == 1) },
+                            minHeight = 36.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
 
                 SettingSection(title = "AUTO-DOWNLOAD") {
@@ -256,10 +279,11 @@ internal fun computeSettingsVerticalRhythm(
 @Composable
 internal fun SettingSection(
     title: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
     content: @Composable () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier) {
         BasicText(
             text = title,
             style = EInkTypography.sectionLabel.copy(color = colors.ink),

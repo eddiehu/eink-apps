@@ -368,6 +368,8 @@ private fun ReaderAppShell(
                             onClearUnpinnedCache = viewModel::clearUnpinnedCache,
                             onOpenDevSettings = viewModel::openDevSettings,
                             onSignOut = viewModel::signOut,
+                            darkAppIcon = state.darkAppIcon,
+                            onSetDarkAppIcon = viewModel::setDarkAppIcon,
                         )
                     }
 

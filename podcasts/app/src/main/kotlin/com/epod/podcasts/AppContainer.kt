@@ -10,6 +10,7 @@ import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.EpisodeDownloadManager
+import com.epod.podcasts.data.LauncherIconManager
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.NetworkMonitor
 import com.epod.podcasts.data.PodcastLocalStore
@@ -119,6 +120,7 @@ class AppContainer(context: Context) {
             }
             val httpWarm = launch { baseHttpClient }
             appPreferences
+            LauncherIconManager.apply(appContext, appPreferences.darkAppIconFlow.value)
             networkMonitor
             authWarm.join()
             dbWarm.join()

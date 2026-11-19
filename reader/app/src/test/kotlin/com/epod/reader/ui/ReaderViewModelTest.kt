@@ -878,6 +878,29 @@ class ReaderViewModelTest {
     }
 
     @Test
+    fun darkAppIconSetting_defaultsWhiteTogglesAndSurvivesSignOut() = runTest(testDispatcher) {
+        val harness = createHarness()
+        advanceUntilIdle()
+
+        assertFalse(harness.viewModel.uiState.value.darkAppIcon)
+
+        harness.viewModel.setDarkAppIcon(true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.darkAppIcon)
+        assertTrue(harness.preferences.darkAppIconFlow.value)
+
+        harness.viewModel.signOut()
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.darkAppIcon)
+        assertTrue(harness.preferences.darkAppIconFlow.value)
+
+        harness.viewModel.setDarkAppIcon(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.darkAppIcon)
+        assertFalse(harness.preferences.darkAppIconFlow.value)
+    }
+
+    @Test
     fun nighttimeScreenLockStandby_autoFlushesSessionWithoutReopen() = runTest(testDispatcher) {
         val epubFile = File(tempDir, "night_standby.epub")
         val longBody = (1..240).joinToString(" ") { "NightParagraphWord$it" }

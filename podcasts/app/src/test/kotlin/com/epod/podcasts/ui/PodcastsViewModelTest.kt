@@ -336,19 +336,31 @@ class PodcastsViewModelTest {
         assertTrue(vm.uiState.value.route is AppRoute.Settings)
 
         assertFalse(vm.uiState.value.nightMode)
+        assertFalse(vm.uiState.value.darkAppIcon)
         assertTrue(vm.uiState.value.wifiOnlyDownloads)
 
         vm.setNightMode(true)
+        vm.setDarkAppIcon(true)
         vm.setWifiOnlyDownloads(false)
         advanceUntilIdle()
 
         assertTrue(vm.uiState.value.nightMode)
+        assertTrue(vm.uiState.value.darkAppIcon)
         assertFalse(vm.uiState.value.wifiOnlyDownloads)
 
         // Back from Settings returns to Queue
         assertTrue(vm.navigateBack())
         advanceUntilIdle()
         assertEquals(AppRoute.Queue, vm.uiState.value.route)
+
+        // Dark app icon preference survives signOut and can be toggled back to White
+        vm.signOut()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.darkAppIcon)
+
+        vm.setDarkAppIcon(false)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.darkAppIcon)
     }
 
     @Test

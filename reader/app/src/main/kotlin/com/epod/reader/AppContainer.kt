@@ -11,6 +11,7 @@ import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AndroidNetworkMonitor
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
+import com.epod.reader.data.LauncherIconManager
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.NetworkMonitor
 import com.epod.reader.data.OutboxDao
@@ -139,6 +140,7 @@ class AppContainer(context: Context) {
             }
             val httpWarm = launch { okHttpClient }
             appPreferences
+            LauncherIconManager.apply(appContext, appPreferences.darkAppIconFlow.value)
             networkMonitor
             authWarm.join()
             dbWarm.join()

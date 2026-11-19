@@ -89,6 +89,7 @@ data class ReaderUiState(
     val syncProgress: SyncProgress = SyncProgress(),
     val syncError: String? = null,
     val nightMode: Boolean = false,
+    val darkAppIcon: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val postSessionsToFeed: Boolean = false,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
@@ -143,6 +144,7 @@ class ReaderViewModel(
             isLoggedIn = initialLoggedIn,
             route = if (initialLoggedIn) AppRoute.Home else AppRoute.Login,
             nightMode = preferences.nightModeFlow.value,
+            darkAppIcon = preferences.darkAppIconFlow.value,
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
@@ -270,6 +272,11 @@ class ReaderViewModel(
                         formatting = prefs.formatting,
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            preferences.darkAppIconFlow.collect { darkIcon ->
+                _uiState.update { it.copy(darkAppIcon = darkIcon) }
             }
         }
         viewModelScope.launch {
@@ -978,6 +985,7 @@ class ReaderViewModel(
     }
 
     fun setNightMode(enabled: Boolean) = preferences.setNightMode(enabled)
+    fun setDarkAppIcon(darkIcon: Boolean) = preferences.setDarkAppIcon(darkIcon)
     fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
     fun setPostSessionsToFeed(postToFeed: Boolean) = preferences.setPostSessionsToFeed(postToFeed)
     fun setFontFamily(family: ReaderFontFamily) = preferences.setFontFamily(family)
@@ -1017,6 +1025,7 @@ class ReaderViewModel(
                     isLoggedIn = false,
                     route = AppRoute.Login,
                     nightMode = preferences.nightModeFlow.value,
+                    darkAppIcon = preferences.darkAppIconFlow.value,
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
                     postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,

@@ -23,6 +23,7 @@ enum class KompaktPreviewMode {
 
 interface AppPreferences {
     val nightModeFlow: StateFlow<Boolean>
+    val darkAppIconFlow: StateFlow<Boolean>
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
     val postSessionsToFeedFlow: StateFlow<Boolean>
     val fontFamilyFlow: StateFlow<ReaderFontFamily>
@@ -41,6 +42,7 @@ interface AppPreferences {
     var persistedBookSessionJson: String?
 
     fun setNightMode(enabled: Boolean)
+    fun setDarkAppIcon(darkIcon: Boolean)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPostSessionsToFeed(postToFeed: Boolean)
     fun setFontFamily(family: ReaderFontFamily)
@@ -66,8 +68,9 @@ interface AppPreferences {
 }
 
 class SharedPrefsAppPreferences(context: Context) : AppPreferences {
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { sp ->
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { sp ->
             if (!sp.getBoolean(KEY_FORMATTING_DEFAULTS_V2, false)) {
                 sp.edit()
                     .putInt(KEY_FONT_SIZE_SP, ReaderFormatting.DEFAULT_FONT_SIZE_SP)
@@ -80,6 +83,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         }
 
     private val _nightModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_MODE, false))
+    private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     private val _postSessionsToFeedFlow = MutableStateFlow(prefs.getBoolean(KEY_POST_SESSIONS_TO_FEED, false))
     private val _fontFamilyFlow = MutableStateFlow(
@@ -124,6 +128,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     )
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
@@ -170,6 +175,12 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override fun setNightMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
         _nightModeFlow.value = enabled
+    }
+
+    override fun setDarkAppIcon(darkIcon: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_APP_ICON, darkIcon).apply()
+        _darkAppIconFlow.value = darkIcon
+        LauncherIconManager.apply(appContext, darkIcon)
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
@@ -259,6 +270,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     companion object {
         private const val PREFS_NAME = "epod_reader_preferences"
         private const val KEY_NIGHT_MODE = "night_mode"
+        private const val KEY_DARK_APP_ICON = "dark_app_icon"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_POST_SESSIONS_TO_FEED = "post_sessions_to_feed"
         private const val KEY_FONT_FAMILY = "font_family"

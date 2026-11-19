@@ -19,6 +19,7 @@ enum class KompaktPreviewMode {
 
 interface AppPreferences {
     val nightModeFlow: StateFlow<Boolean>
+    val darkAppIconFlow: StateFlow<Boolean>
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
     val playbackSpeedFlow: StateFlow<Float>
     val lastSyncEpochMsFlow: StateFlow<Long?>
@@ -29,6 +30,7 @@ interface AppPreferences {
     fun getSessionOwnerUserUuid(): String?
     fun setSessionOwnerUserUuid(uuid: String?)
     fun setNightMode(enabled: Boolean)
+    fun setDarkAppIcon(darkIcon: Boolean)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPlaybackSpeed(speed: Float)
     fun setLastSyncEpochMs(epochMs: Long?)
@@ -42,6 +44,7 @@ interface AppPreferences {
 
 class InMemoryAppPreferences(
     nightMode: Boolean = false,
+    darkAppIcon: Boolean = false,
     wifiOnlyDownloads: Boolean = true,
     playbackSpeed: Float = 1.0f,
     override var upNextServerModified: Long = 0L,
@@ -53,12 +56,14 @@ class InMemoryAppPreferences(
     private var sessionOwnerUuid: String? = sessionOwnerUserUuid?.takeIf { it.isNotBlank() }
 
     private val _nightModeFlow = MutableStateFlow(nightMode)
+    private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
@@ -73,6 +78,10 @@ class InMemoryAppPreferences(
 
     override fun setNightMode(enabled: Boolean) {
         _nightModeFlow.value = enabled
+    }
+
+    override fun setDarkAppIcon(darkIcon: Boolean) {
+        _darkAppIconFlow.value = darkIcon
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
@@ -98,10 +107,12 @@ class InMemoryAppPreferences(
 }
 
 class SharedPrefsAppPreferences(context: Context) : AppPreferences {
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _nightModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_MODE, false))
+    private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     private val _playbackSpeedFlow = MutableStateFlow(
         prefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 3.0f),
@@ -114,6 +125,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     )
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
@@ -141,6 +153,12 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override fun setNightMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
         _nightModeFlow.value = enabled
+    }
+
+    override fun setDarkAppIcon(darkIcon: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_APP_ICON, darkIcon).apply()
+        _darkAppIconFlow.value = darkIcon
+        LauncherIconManager.apply(appContext, darkIcon)
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
@@ -175,6 +193,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     companion object {
         private const val PREFS_NAME = "epod_podcasts_preferences"
         private const val KEY_NIGHT_MODE = "night_mode"
+        private const val KEY_DARK_APP_ICON = "dark_app_icon"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_PLAYBACK_SPEED = "playback_speed"
         private const val KEY_UP_NEXT_SERVER_MODIFIED = "up_next_server_modified"

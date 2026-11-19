@@ -79,6 +79,7 @@ data class PodcastsUiState(
     val session: AuthSession? = null,
     val route: AppRoute = AppRoute.Login,
     val nightMode: Boolean = false,
+    val darkAppIcon: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
@@ -145,6 +146,7 @@ class PodcastsViewModel(
         val nightMode: Boolean,
         val wifiOnly: Boolean,
         val playbackSpeed: Float,
+        val darkAppIcon: Boolean,
     )
 
     private data class MediaSnapshot(
@@ -173,8 +175,9 @@ class PodcastsViewModel(
         appPreferences.nightModeFlow,
         appPreferences.wifiOnlyDownloadsFlow,
         appPreferences.playbackSpeedFlow,
-    ) { session, nightMode, wifiOnly, speed ->
-        CoreSnapshot(session, nightMode, wifiOnly, speed)
+        appPreferences.darkAppIconFlow,
+    ) { session, nightMode, wifiOnly, speed, darkAppIcon ->
+        CoreSnapshot(session, nightMode, wifiOnly, speed, darkAppIcon)
     }.distinctUntilChanged()
 
     private val mediaFlow = combine(
@@ -215,6 +218,7 @@ class PodcastsViewModel(
             session = core.session,
             route = effectiveRoute,
             nightMode = core.nightMode,
+            darkAppIcon = core.darkAppIcon,
             wifiOnlyDownloads = core.wifiOnly,
             playbackSpeed = core.playbackSpeed,
             kompaktPreviewMode = kompaktPreviewMode,
@@ -234,6 +238,7 @@ class PodcastsViewModel(
             session = authStore.currentSession,
             route = _route.value,
             nightMode = appPreferences.nightModeFlow.value,
+            darkAppIcon = appPreferences.darkAppIconFlow.value,
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
@@ -690,6 +695,10 @@ class PodcastsViewModel(
 
     fun setNightMode(enabled: Boolean) {
         appPreferences.setNightMode(enabled)
+    }
+
+    fun setDarkAppIcon(darkIcon: Boolean) {
+        appPreferences.setDarkAppIcon(darkIcon)
     }
 
     fun setWifiOnlyDownloads(wifiOnly: Boolean) {
