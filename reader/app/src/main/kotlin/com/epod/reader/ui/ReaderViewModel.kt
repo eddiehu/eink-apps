@@ -94,6 +94,7 @@ data class ReaderUiState(
     val articleFilter: ArticleFilter = ArticleFilter.LATER,
     val feedUnseenPage: Int = 0,
     val feedSeenPage: Int = 0,
+    val feedItemsPerPage: Int = HomePaginationHelper.FEED_ITEMS_PER_PAGE,
     val laterPage: Int = 0,
     val archivePage: Int = 0,
     val booksPage: Int = 0,
@@ -484,15 +485,40 @@ class ReaderViewModel(
         _uiState.update { it.copy(articleFilter = filter) }
     }
 
+    fun setFeedItemsPerPage(itemsPerPage: Int) {
+        val clampedSize = itemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
+        _uiState.update { cur ->
+            val oldSize = cur.feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
+            if (oldSize == clampedSize) return@update cur
+            val reanchoredUnseen = HomePaginationHelper.clampPage(
+                page = (cur.feedUnseenPage * oldSize) / clampedSize,
+                itemCount = cur.feedUnseenArticles.size,
+                pageSize = clampedSize,
+            )
+            val reanchoredSeen = HomePaginationHelper.clampPage(
+                page = (cur.feedSeenPage * oldSize) / clampedSize,
+                itemCount = cur.feedSeenArticles.size,
+                pageSize = clampedSize,
+            )
+            cur.copy(
+                feedItemsPerPage = clampedSize,
+                feedUnseenPage = reanchoredUnseen,
+                feedSeenPage = reanchoredSeen,
+            )
+        }
+    }
+
     fun setFeedUnseenPage(targetPage: Int) {
         val state = _uiState.value
         val items = state.feedUnseenArticles
-        val clampedTarget = HomePaginationHelper.clampPage(targetPage, items.size, FEED_ITEMS_PER_PAGE)
+        val feedPageSize = state.feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
+        val clampedTarget = HomePaginationHelper.clampPage(targetPage, items.size, feedPageSize)
         val pageIds = HomePaginationHelper.feedUnseenPageIdsToMark(
             items = items,
             prevPage = state.feedUnseenPage,
             targetPage = clampedTarget,
             markSeenOnFlip = true,
+            pageSize = feedPageSize,
         )
         if (pageIds.isNotEmpty()) {
             _sessionSeenIds.update { it + pageIds }
@@ -514,7 +540,6 @@ class ReaderViewModel(
     fun advancePastFinalFeedSeenPage() {
         advancePastFinalPaginatedSlice(
             slice = HomeSlice.FEED_SEEN,
-            pageSize = FEED_ITEMS_PER_PAGE,
             canLoadMore = syncCoordinator.canLoadMoreFeedFlow.value,
             itemsSelector = { it.feedSeenArticles },
             hasUiUpdated = { prev, latest ->
@@ -559,7 +584,6 @@ class ReaderViewModel(
     fun advancePastFinalArchivePage() {
         advancePastFinalPaginatedSlice(
             slice = HomeSlice.ARCHIVE,
-            pageSize = SAVED_ARTICLES_PER_PAGE,
             canLoadMore = syncCoordinator.canLoadMoreArchiveFlow.value,
             itemsSelector = { it.archiveArticles },
             hasUiUpdated = { prev, latest -> latest.archiveArticles != prev.archiveArticles },
@@ -638,7 +662,6 @@ class ReaderViewModel(
 
     private fun advancePastFinalPaginatedSlice(
         slice: HomeSlice,
-        pageSize: Int,
         canLoadMore: Boolean,
         itemsSelector: (ReaderUiState) -> List<ReaderDocumentEntity>,
         hasUiUpdated: (ReaderUiState, ReaderUiState) -> Boolean,
@@ -648,7 +671,8 @@ class ReaderViewModel(
         val items = itemsSelector(state)
         if (!authStore.isLoggedIn || !canLoadMore || items.isEmpty()) return
         val boundaryPage = HomePaginationHelper.currentPage(state, slice)
-        val prevPageCount = HomePaginationHelper.homePageCount(items.size, pageSize)
+        val prevPageSize = HomePaginationHelper.pageSize(slice, state.feedItemsPerPage)
+        val prevPageCount = HomePaginationHelper.homePageCount(items.size, prevPageSize)
         val job = launchLoadMore() ?: return
         viewModelScope.launch {
             val added = job.await()
@@ -658,7 +682,8 @@ class ReaderViewModel(
                 }
             }
             val latest = _uiState.value
-            val newPageCount = HomePaginationHelper.homePageCount(itemsSelector(latest).size, pageSize)
+            val latestPageSize = HomePaginationHelper.pageSize(slice, latest.feedItemsPerPage)
+            val newPageCount = HomePaginationHelper.homePageCount(itemsSelector(latest).size, latestPageSize)
             if (newPageCount > prevPageCount &&
                 HomePaginationHelper.activeSlice(latest) == slice &&
                 HomePaginationHelper.currentPage(latest, slice) == boundaryPage
