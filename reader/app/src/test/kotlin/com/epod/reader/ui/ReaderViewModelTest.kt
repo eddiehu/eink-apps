@@ -12,6 +12,9 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.ui.screens.SETTINGS_MAX_SECTION_SPACING_DP
+import com.epod.reader.ui.screens.SETTINGS_MIN_SECTION_SPACING_DP
+import com.epod.reader.ui.screens.computeSettingsVerticalRhythm
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeBooksMcpApi
@@ -838,6 +841,39 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(learnedCpm, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
         assertEquals(learnedCpm, harness.preferences.readingCharsPerMinuteFlow.value, 0.01f)
+    }
+
+    @Test
+    fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
+        val estimatedRenderedItemsDp = 317f
+
+        val tallPhone = computeSettingsVerticalRhythm(availableHeightDp = 820f)
+        assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
+        assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
+
+        val kompaktGestureNav = computeSettingsVerticalRhythm(availableHeightDp = 461f)
+        assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
+        assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, kompaktGestureNav.sectionSpacingDp, 0.001f)
+        val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
+            kompaktGestureNav.sectionSpacingDp * 5f +
+            estimatedRenderedItemsDp
+        assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461f)
+
+        for (tightHeight in listOf(413f, 385f)) {
+            val kompaktNav = computeSettingsVerticalRhythm(availableHeightDp = tightHeight)
+            assertEquals(8f, kompaktNav.verticalPaddingDp, 0.001f)
+            assertTrue(
+                "Expected spacing (${kompaktNav.sectionSpacingDp}) in 8..16 for $tightHeight",
+                kompaktNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
+            )
+            val totalDp = kompaktNav.verticalPaddingDp * 2f +
+                kompaktNav.sectionSpacingDp * 5f +
+                estimatedRenderedItemsDp
+            assertTrue("Expected total ($totalDp) <= $tightHeight", totalDp <= tightHeight)
+        }
+
+        val largeFont = computeSettingsVerticalRhythm(availableHeightDp = 413f, fontScale = 1.6f)
+        assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, largeFont.sectionSpacingDp, 0.001f)
     }
 
     private fun buildMinimalEpubBytes(): ByteArray {
