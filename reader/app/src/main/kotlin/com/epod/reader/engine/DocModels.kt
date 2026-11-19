@@ -1,5 +1,7 @@
 package com.epod.reader.engine
 
+import java.util.Locale
+
 enum class InlineStyle {
     BOLD,
     ITALIC,
@@ -54,6 +56,12 @@ sealed interface DocBlock {
 
     data object HorizontalRule : DocBlock
 
+    data class ArticleMeta(
+        val text: RichText,
+    ) : DocBlock
+
+    data object ArticleHeaderRule : DocBlock
+
     data object PageBreak : DocBlock
 
     data class ImageBlock(
@@ -91,6 +99,8 @@ fun DocBlock.charLength(): Int = when (this) {
     is DocBlock.ListItem -> text.length.coerceAtLeast(1)
     is DocBlock.CodeBlock -> code.length.coerceAtLeast(1)
     DocBlock.HorizontalRule -> 1
+    is DocBlock.ArticleMeta -> text.length.coerceAtLeast(1)
+    DocBlock.ArticleHeaderRule -> 1
     DocBlock.PageBreak -> 0
     is DocBlock.ImageBlock -> 1
     is DocBlock.EmbedBlock -> 1
@@ -130,6 +140,58 @@ data class ParsedDocument(
         val blockLen = blocks[clampedIdx].charLength()
         return (blockStartOffsets[clampedIdx] + localCharOffset.coerceIn(0, blockLen))
             .coerceIn(0, totalChars)
+    }
+
+    /**
+     * Prepends a title + metadata + divider header for articles while deduplicating a matching
+     * leading H1/H2 heading and shifting [toc] block indices to stay aligned.
+     */
+    fun withArticleHeader(
+        title: String,
+        metaLine: String?,
+    ): ParsedDocument {
+        val cleanTitle = title.trim()
+        val cleanMeta = metaLine?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanTitle.isEmpty() && cleanMeta == null) return this
+
+        val normalizeHeading: (String) -> String = { raw ->
+            raw.lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
+        }
+        val firstBlock = blocks.firstOrNull()
+        val dropLeadingHeading = cleanTitle.isNotEmpty() &&
+            firstBlock is DocBlock.Heading &&
+            firstBlock.level <= 2 &&
+            normalizeHeading(firstBlock.text.plainText) == normalizeHeading(cleanTitle)
+
+        val bodyBlocks = if (dropLeadingHeading) blocks.drop(1) else blocks
+        val headerBlocks = buildList {
+            if (cleanTitle.isNotEmpty()) {
+                add(DocBlock.Heading(level = 1, text = RichText.plain(cleanTitle)))
+            }
+            if (cleanMeta != null) {
+                add(DocBlock.ArticleMeta(RichText.plain(cleanMeta)))
+            }
+            add(DocBlock.ArticleHeaderRule)
+        }
+
+        val shiftedToc = if (dropLeadingHeading) {
+            val delta = headerBlocks.size - 1
+            toc.mapNotNull { entry ->
+                if (entry.blockIndex == 0) null
+                else entry.copy(blockIndex = entry.blockIndex + delta)
+            }
+        } else {
+            val delta = headerBlocks.size
+            toc.map { entry -> entry.copy(blockIndex = entry.blockIndex + delta) }
+        }
+
+        return create(
+            docId = docId,
+            title = this.title,
+            author = author,
+            blocks = headerBlocks + bodyBlocks,
+            toc = shiftedToc,
+        )
     }
 
     companion object {

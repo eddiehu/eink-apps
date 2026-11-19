@@ -828,7 +828,10 @@ class ReaderViewModel(
                     downloaded
                 }
 
-                val parsed = downloadManager.loadParsedDocument(readyDoc)
+                val parsed = downloadManager.loadParsedDocument(
+                    doc = readyDoc,
+                    readingCharsPerMinute = _uiState.value.readingCharsPerMinute,
+                )
                 val latestEntity = withContext(ioDispatcher) { documentDao.getById(doc.id) ?: readyDoc }
                 _uiState.update { cur ->
                     if (cur.activeDoc?.id != doc.id) cur
@@ -863,7 +866,10 @@ class ReaderViewModel(
                             documentDao.getById(doc.id) ?: latestEntity
                         }
                         val refreshedParsed = try {
-                            downloadManager.loadParsedDocument(refreshedEntity)
+                            downloadManager.loadParsedDocument(
+                                doc = refreshedEntity,
+                                readingCharsPerMinute = _uiState.value.readingCharsPerMinute,
+                            )
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (_: Throwable) {
@@ -1451,7 +1457,12 @@ class ReaderViewModel(
                 runCatching { downloadManager.backfillMissingInlineImages(doc) }
                     .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
-            val refreshed = runCatching { downloadManager.loadParsedDocument(doc) }
+            val refreshed = runCatching {
+                downloadManager.loadParsedDocument(
+                    doc = doc,
+                    readingCharsPerMinute = _uiState.value.readingCharsPerMinute,
+                )
+            }
                 .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                 .getOrNull() ?: return@launch
             if (_uiState.value.activeDoc?.id == doc.id) {

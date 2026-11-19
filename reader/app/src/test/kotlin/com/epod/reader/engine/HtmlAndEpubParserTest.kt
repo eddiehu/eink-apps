@@ -1009,6 +1009,87 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun parsedDocument_withArticleHeaderPrependsTitleMetaRuleDeduplicatesLeadingHeadingAndShiftsToc() {
+        // 1. Matching leading H1 (with different case + extra whitespace) is dropped and TOC shifted by headerBlocks.size - 1
+        val h1Parsed = HtmlBlockParser.parseDocument(
+            docId = "art_h1",
+            title = "E-Ink Typography",
+            author = "Alice",
+            html = """
+                <h1>  e-ink   typography </h1>
+                <p>Opening paragraph.</p>
+                <h2>Section One</h2>
+                <p>Section body.</p>
+            """.trimIndent(),
+        )
+        val withH1Dedup = h1Parsed.withArticleHeader(
+            title = "E-Ink Typography",
+            metaLine = "Blog · Alice · Nov 18 · 4 min",
+        )
+        assertEquals(6, withH1Dedup.blocks.size)
+        assertEquals(DocBlock.Heading(1, RichText.plain("E-Ink Typography")), withH1Dedup.blocks[0])
+        assertEquals(DocBlock.ArticleMeta(RichText.plain("Blog · Alice · Nov 18 · 4 min")), withH1Dedup.blocks[1])
+        assertEquals(DocBlock.ArticleHeaderRule, withH1Dedup.blocks[2])
+        assertEquals("Opening paragraph.", (withH1Dedup.blocks[3] as DocBlock.Paragraph).text.plainText)
+        assertEquals("Section One", (withH1Dedup.blocks[4] as DocBlock.Heading).text.plainText)
+        assertEquals(1, withH1Dedup.toc.size)
+        assertEquals("Section One", withH1Dedup.toc[0].title)
+        assertEquals(4, withH1Dedup.toc[0].blockIndex)
+
+        // 2. Matching leading H2 is also deduplicated
+        val h2Parsed = HtmlBlockParser.parseDocument(
+            docId = "art_h2",
+            title = "Subheading Title",
+            author = null,
+            html = """<h2>Subheading Title</h2><p>Body.</p>""",
+        ).withArticleHeader(title = "Subheading Title", metaLine = "2 min")
+        assertEquals(4, h2Parsed.blocks.size)
+        assertEquals("Body.", (h2Parsed.blocks[3] as DocBlock.Paragraph).text.plainText)
+        assertTrue(h2Parsed.toc.isEmpty())
+
+        // 3. Non-matching leading H1 and matching leading H3 are preserved; all TOC indices shift by headerBlocks.size
+        val h3Parsed = HtmlBlockParser.parseDocument(
+            docId = "art_h3",
+            title = "Article Title",
+            author = null,
+            html = """<h3>Article Title</h3><p>Body.</p><h2>Next Section</h2><p>More.</p>""",
+        ).withArticleHeader(title = "Article Title", metaLine = "3 min")
+        assertEquals(7, h3Parsed.blocks.size)
+        assertEquals(DocBlock.Heading(3, RichText.plain("Article Title")), h3Parsed.blocks[3])
+        assertEquals(2, h3Parsed.toc.size)
+        assertEquals(3, h3Parsed.toc[0].blockIndex)
+        assertEquals(5, h3Parsed.toc[1].blockIndex)
+
+        val nonMatchingH1 = HtmlBlockParser.parseDocument(
+            docId = "art_diff_h1",
+            title = "Article Title",
+            author = null,
+            html = """<h1>Different Intro Heading</h1><p>Body.</p>""",
+        ).withArticleHeader(title = "Article Title", metaLine = null)
+        assertEquals(4, nonMatchingH1.blocks.size)
+        assertEquals(DocBlock.Heading(1, RichText.plain("Article Title")), nonMatchingH1.blocks[0])
+        assertEquals(DocBlock.ArticleHeaderRule, nonMatchingH1.blocks[1])
+        assertEquals("Different Intro Heading", (nonMatchingH1.blocks[2] as DocBlock.Heading).text.plainText)
+        assertEquals(2, nonMatchingH1.toc.single().blockIndex)
+
+        // 4. Blank title with non-blank meta omits Heading(1), preserves leading heading, shifts TOC by 2
+        val blankTitle = HtmlBlockParser.parseDocument(
+            docId = "art_blank_title",
+            title = "",
+            author = null,
+            html = """<h1>Lead</h1><p>Body.</p>""",
+        ).withArticleHeader(title = "   ", metaLine = "Feed · 1 min")
+        assertEquals(4, blankTitle.blocks.size)
+        assertEquals(DocBlock.ArticleMeta(RichText.plain("Feed · 1 min")), blankTitle.blocks[0])
+        assertEquals(DocBlock.ArticleHeaderRule, blankTitle.blocks[1])
+        assertEquals(2, blankTitle.toc.single().blockIndex)
+
+        // 5. Blank title + blank/null meta returns document unchanged
+        val untouched = h1Parsed.withArticleHeader(title = "  ", metaLine = "  ")
+        assertEquals(h1Parsed, untouched)
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

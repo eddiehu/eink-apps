@@ -52,25 +52,47 @@ object EInkFormatters {
         val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Feed" }
         val mins = estimateReadingMinutes(doc, charsPerMinute)
         val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
-        val dateSegment = if (publishedMs > 0L) {
-            val pubDate = Instant.ofEpochMilli(publishedMs).atOffset(ZoneOffset.UTC)
-            val safeNowMs = nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-            val nowYear = Instant.ofEpochMilli(safeNowMs).atOffset(ZoneOffset.UTC).year
-            val formatter = if (pubDate.year == nowYear) {
-                FEED_DATE_SAME_YEAR_FORMATTER
-            } else {
-                FEED_DATE_FULL_FORMATTER
-            }
-            formatter.format(pubDate)
-        } else {
-            null
-        }
+        val dateSegment = formatPublishedDateSegment(publishedMs, nowEpochMs)
         val suffix = if (isDownloading) " · DL…" else ""
         return if (dateSegment != null) {
             "$source · $dateSegment · $mins min$suffix"
         } else {
             "$source · $mins min$suffix"
         }
+    }
+
+    fun formatReaderArticleHeaderMeta(
+        doc: ReaderDocumentEntity,
+        charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): String {
+        val source = doc.sourceName.trim()
+        val author = doc.author.trim()
+        val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
+        val dateSegment = formatPublishedDateSegment(publishedMs, nowEpochMs)
+        val mins = estimateReadingMinutes(doc, charsPerMinute)
+        return buildList {
+            if (source.isNotEmpty()) add(source)
+            if (author.isNotEmpty() && !author.equals(source, ignoreCase = true)) add(author)
+            if (dateSegment != null) add(dateSegment)
+            add("$mins min")
+        }.joinToString(" · ")
+    }
+
+    private fun formatPublishedDateSegment(
+        publishedMs: Long,
+        nowEpochMs: Long,
+    ): String? {
+        if (publishedMs <= 0L) return null
+        val pubDate = Instant.ofEpochMilli(publishedMs).atOffset(ZoneOffset.UTC)
+        val safeNowMs = nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val nowYear = Instant.ofEpochMilli(safeNowMs).atOffset(ZoneOffset.UTC).year
+        val formatter = if (pubDate.year == nowYear) {
+            FEED_DATE_SAME_YEAR_FORMATTER
+        } else {
+            FEED_DATE_FULL_FORMATTER
+        }
+        return formatter.format(pubDate)
     }
 
     private fun estimateReadingMinutes(

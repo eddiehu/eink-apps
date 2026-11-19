@@ -1029,6 +1029,199 @@ class PageLayoutEngineTest {
         assertEquals("Pre-reserved 16:9 YouTube height must stay stable on backfill", beforeEmbed.heightPx, afterEmbed.heightPx)
     }
 
+    @Test
+    fun formatReaderArticleHeaderMeta_formatsSourceDistinctAuthorDateAndMinutes() {
+        val nov18_2026Ms = Instant.parse("2026-11-18T12:00:00Z").toEpochMilli()
+        val nov18_2025Ms = Instant.parse("2025-11-18T12:00:00Z").toEpochMilli()
+
+        val baseDoc = ReaderDocumentEntity(
+            id = "art_hdr_fmt_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Header Meta Test",
+            sourceName = "Stratechery",
+            author = "Ben Thompson",
+            charCount = 6_400,
+            feedPublishedAtMs = nov18_2026Ms,
+            addedAtMs = nov18_2025Ms,
+        )
+
+        assertEquals(
+            "Stratechery · Ben Thompson · Nov 18 · 5 min",
+            EInkFormatters.formatReaderArticleHeaderMeta(
+                doc = baseDoc,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms + 86_400_000L,
+            ),
+        )
+        assertEquals(
+            "Stratechery · Ben Thompson · Nov 18 · 3 min",
+            EInkFormatters.formatReaderArticleHeaderMeta(
+                doc = baseDoc,
+                charsPerMinute = 2_560f,
+                nowEpochMs = nov18_2026Ms + 86_400_000L,
+            ),
+        )
+
+        // Author matching source (case-insensitive, padded) is deduplicated
+        assertEquals(
+            "Stratechery · Nov 18 · 5 min",
+            EInkFormatters.formatReaderArticleHeaderMeta(
+                doc = baseDoc.copy(author = "  stratechery "),
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms,
+            ),
+        )
+
+        // Missing source still displays author; different UTC year uses MMM d, yyyy
+        assertEquals(
+            "Ben Thompson · Nov 18, 2025 · 5 min",
+            EInkFormatters.formatReaderArticleHeaderMeta(
+                doc = baseDoc.copy(sourceName = "  ", feedPublishedAtMs = nov18_2025Ms),
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms,
+            ),
+        )
+
+        // feedPublishedAtMs == 0 falls back to addedAtMs
+        assertEquals(
+            "Stratechery · Nov 18, 2025 · 5 min",
+            EInkFormatters.formatReaderArticleHeaderMeta(
+                doc = baseDoc.copy(author = "", feedPublishedAtMs = 0L, addedAtMs = nov18_2025Ms),
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms,
+            ),
+        )
+
+        // Missing source, author, and dates still returns reading time
+        assertEquals(
+            "5 min",
+            EInkFormatters.formatReaderArticleHeaderMeta(
+                doc = baseDoc.copy(sourceName = "", author = "", feedPublishedAtMs = 0L, addedAtMs = 0L),
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms,
+            ),
+        )
+    }
+
+    @Test
+    fun paginate_articleMetaUsesSansAndFullWidthRuleAndContentStampInvalidates() {
+        val recorder = RecordingParagraphMeasurer()
+        val recordingEngine = PageLayoutEngine(recorder)
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.MEDIUM,
+            justified = true,
+        )
+        val density = 1.5f
+        val doc = ParsedDocument.create(
+            docId = "art_header_layout",
+            title = "Designing E-Ink Readers",
+            author = "Alice",
+            blocks = listOf(
+                DocBlock.Heading(level = 1, text = RichText.plain("Designing E-Ink Readers")),
+                DocBlock.ArticleMeta(RichText.plain("Example Press · Alice · Nov 18 · 5 min")),
+                DocBlock.ArticleHeaderRule,
+                DocBlock.Paragraph(RichText.plain("First body paragraph below header divider.")),
+                DocBlock.HorizontalRule,
+            ),
+        )
+
+        val paginated = recordingEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+        )
+
+        val metaReq = recorder.capturedRequests.first {
+            it.text.plainText == "Example Press · Alice · Nov 18 · 5 min"
+        }
+        val bodyTextSizePx = (fmt.fontSizeSp * density).coerceAtLeast(10f)
+        assertEquals(ReaderFontFamily.SANS, metaReq.style.fontFamily)
+        assertEquals((bodyTextSizePx * 0.78f).coerceAtLeast(10f), metaReq.style.textSizePx, 0.01f)
+        assertEquals(1.3f, metaReq.style.lineHeightMultiplier, 0.001f)
+        assertFalse(metaReq.style.bold)
+        assertFalse(metaReq.style.italic)
+        assertFalse(metaReq.style.justify)
+        assertFalse(metaReq.style.centerAlign)
+
+        val hPadPx = (fmt.marginPreset.horizontalDp * density).roundToInt().coerceIn(8, 480 / 4)
+        val contentWidthPx = 480 - 2 * hPadPx
+        val rules = paginated.pages[0].items.filterIsInstance<PageSlice.RuleSlice>()
+        assertEquals(2, rules.size)
+        val headerRule = rules[0]
+        val bodyHr = rules[1]
+        assertEquals(hPadPx, headerRule.xPx)
+        assertEquals(contentWidthPx, headerRule.widthPx)
+        assertEquals((1f * density).roundToInt().coerceAtLeast(1), headerRule.heightPx)
+        assertTrue("Body HorizontalRule should remain narrower than full-width ArticleHeaderRule", bodyHr.widthPx < headerRule.widthPx)
+
+        // Long title + long meta at large font size reflows cleanly across pages without clipping
+        val largeFmt = fmt.copy(fontSizeSp = 28)
+        val longTitle = (1..24).joinToString(" ") { "LongHeaderWord$it" }
+        val longMeta = (1..16).joinToString(" · ") { "MetaSegment$it" }
+        val longHeaderDoc = ParsedDocument.create(
+            docId = "art_long_header",
+            title = longTitle,
+            author = null,
+            blocks = listOf(
+                DocBlock.Heading(level = 1, text = RichText.plain(longTitle)),
+                DocBlock.ArticleMeta(RichText.plain(longMeta)),
+                DocBlock.ArticleHeaderRule,
+                DocBlock.Paragraph(RichText.plain("Body paragraph after oversized header.")),
+            ),
+        )
+        val longPaginated = recordingEngine.paginate(
+            doc = longHeaderDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = largeFmt,
+            density = density,
+            scaledDensity = density,
+        )
+        val vPadLarge = (largeFmt.marginPreset.verticalDp * density).roundToInt().coerceIn(6, 800 / 6)
+        val maxBottomPx = 800 - vPadLarge
+        for (page in longPaginated.pages) {
+            assertTrue(page.contentBottomPx <= maxBottomPx)
+            for (slice in page.items) {
+                assertTrue(slice.yPx >= vPadLarge)
+                assertTrue(slice.yPx + slice.heightPx <= maxBottomPx)
+            }
+        }
+        assertEquals(longHeaderDoc.totalChars, longPaginated.pages.last().endCharOffset)
+
+        // Content stamp invalidates when ArticleMeta text changes even with identical character length
+        val doc5Min = ParsedDocument.create(
+            docId = "stamp_meta",
+            title = "Stamp",
+            author = null,
+            blocks = listOf(
+                DocBlock.Heading(1, RichText.plain("Stamp")),
+                DocBlock.ArticleMeta(RichText.plain("Source · 5 min")),
+                DocBlock.ArticleHeaderRule,
+            ),
+        )
+        val doc6Min = ParsedDocument.create(
+            docId = "stamp_meta",
+            title = "Stamp",
+            author = null,
+            blocks = listOf(
+                DocBlock.Heading(1, RichText.plain("Stamp")),
+                DocBlock.ArticleMeta(RichText.plain("Source · 6 min")),
+                DocBlock.ArticleHeaderRule,
+            ),
+        )
+        assertFalse(
+            PageLayoutEngine.computeContentStamp(doc5Min) ==
+                PageLayoutEngine.computeContentStamp(doc6Min),
+        )
+    }
+
     private fun assertNullOrEquals(expected: String?, actual: String?) {
         assertEquals(expected, actual)
     }

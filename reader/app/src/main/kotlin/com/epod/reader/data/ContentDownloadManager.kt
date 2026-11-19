@@ -11,6 +11,7 @@ import com.epod.reader.engine.HtmlBlockParser
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ResolvedImageAsset
 import com.epod.reader.engine.charLength
+import com.epod.reader.ui.components.EInkFormatters
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicLong
@@ -446,7 +447,11 @@ class ContentDownloadManager(
         }
     }
 
-    suspend fun loadParsedDocument(doc: ReaderDocumentEntity): ParsedDocument {
+    suspend fun loadParsedDocument(
+        doc: ReaderDocumentEntity,
+        readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+        nowEpochMs: Long = nowMs(),
+    ): ParsedDocument {
         val expectedGen = downloadGeneration.get()
         return withContext(ioDispatcher) {
             val ensured = if (hasValidLocalContent(doc)) {
@@ -480,12 +485,21 @@ class ContentDownloadManager(
                 result.document
             } else {
                 val html = readBoundedHtmlFile(contentFile, MAX_HTML_BYTES)
-                HtmlBlockParser.parseDocument(
+                val parsed = HtmlBlockParser.parseDocument(
                     docId = ensured.id,
                     title = ensured.title,
                     author = ensured.author.takeIf { it.isNotBlank() },
                     html = html,
                     imageResolver = { src -> resolveCachedArticleImage(ensured.id, src) },
+                )
+                val metaLine = EInkFormatters.formatReaderArticleHeaderMeta(
+                    doc = ensured,
+                    charsPerMinute = readingCharsPerMinute,
+                    nowEpochMs = nowEpochMs,
+                )
+                parsed.withArticleHeader(
+                    title = ensured.title,
+                    metaLine = metaLine,
                 )
             }
         }

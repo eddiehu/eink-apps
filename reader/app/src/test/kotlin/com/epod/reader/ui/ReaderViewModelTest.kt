@@ -39,6 +39,7 @@ import com.epod.reader.testutil.ReaderTestFixtures
 import com.epod.reader.testutil.TestSyncHarness
 import java.io.File
 import java.nio.file.Files
+import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -2326,6 +2327,104 @@ class ReaderViewModelTest {
         exhaustedHarness.viewModel.advancePastFinalFeedSeenPage()
         advanceUntilIdle()
         assertTrue(api.listCalls.isEmpty())
+    }
+
+    @Test
+    fun openDocument_prependsArticleHeaderOnPageZeroForArticlesAndLeavesBooksUntouched() = runTest(testDispatcher) {
+        val nov18_2026Ms = Instant.parse("2026-11-18T12:00:00Z").toEpochMilli()
+        val articleHtml = File(tempDir, "article_with_dup_h1.html").apply {
+            writeText(
+                """
+                <h1>Reader Header Feature</h1>
+                <p>First real body paragraph after header.</p>
+                <h2>Details</h2>
+                <p>Second body paragraph.</p>
+                """.trimIndent(),
+            )
+        }
+        val epubFile = File(tempDir, "plain_book.epub").apply {
+            writeBytes(buildMinimalEpubBytes())
+        }
+
+        val article = ReaderDocumentEntity(
+            id = "art_header_vm",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Reader Header Feature",
+            sourceName = "Tech Blog",
+            author = "Jane Doe",
+            charCount = 6_400,
+            feedPublishedAtMs = nov18_2026Ms,
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_no_header_vm",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Offline Book",
+            sourceName = "Library",
+            author = "Author",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(article, book),
+            nowMs = { nov18_2026Ms + 86_400_000L },
+        )
+        testScheduler.runCurrent()
+
+        harness.viewModel.openDocument(article)
+        advanceUntilIdle()
+
+        val articleParsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertEquals(
+            com.epod.reader.engine.DocBlock.Heading(1, com.epod.reader.engine.RichText.plain("Reader Header Feature")),
+            articleParsed.blocks[0],
+        )
+        assertTrue(articleParsed.blocks[1] is com.epod.reader.engine.DocBlock.ArticleMeta)
+        val expectedMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
+            doc = article,
+            charsPerMinute = harness.viewModel.uiState.value.readingCharsPerMinute,
+            nowEpochMs = nov18_2026Ms + 86_400_000L,
+        )
+        assertEquals(
+            expectedMeta,
+            (articleParsed.blocks[1] as com.epod.reader.engine.DocBlock.ArticleMeta).text.plainText,
+        )
+        assertEquals(com.epod.reader.engine.DocBlock.ArticleHeaderRule, articleParsed.blocks[2])
+        assertEquals(
+            "First real body paragraph after header.",
+            (articleParsed.blocks[3] as com.epod.reader.engine.DocBlock.Paragraph).text.plainText,
+        )
+
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 480,
+            viewportHeightPx = 700,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            footerReservePx = 0,
+        )
+        testScheduler.runCurrent()
+
+        val page0Items = harness.viewModel.uiState.value.paginatedDocument!!.pages[0].items
+        val page0Text = page0Items.filterIsInstance<com.epod.reader.engine.PageSlice.TextSlice>()
+        val page0Rules = page0Items.filterIsInstance<com.epod.reader.engine.PageSlice.RuleSlice>()
+        assertEquals("Reader Header Feature", page0Text[0].plainTextSlice)
+        assertTrue(page0Text[0].isHeading)
+        assertEquals(expectedMeta, page0Text[1].plainTextSlice)
+        assertEquals(1, page0Rules.size)
+        assertEquals(2, page0Rules[0].heightPx)
+        assertEquals("First real body paragraph after header.", page0Text[2].plainTextSlice)
+
+        // Books must NOT receive article header blocks
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        val bookParsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.DocBlock.ArticleMeta })
+        assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.DocBlock.ArticleHeaderRule })
     }
 
     private fun buildMinimalEpubBytes(): ByteArray =

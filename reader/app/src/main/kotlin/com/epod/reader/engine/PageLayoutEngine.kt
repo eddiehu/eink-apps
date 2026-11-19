@@ -444,6 +444,26 @@ class PageLayoutEngine(
                     explicitBreakStartPages.add(rawPages.size)
                 }
 
+                DocBlock.ArticleHeaderRule -> {
+                    val ruleHeightPx = (1f * density).roundToInt().coerceAtLeast(1)
+                    if (currentPage.items.isNotEmpty() && currentPage.cursorY + ruleHeightPx > contentBottomLimitPx) {
+                        commitCurrentPageAndReset()
+                    }
+                    val y = currentPage.cursorY
+                    currentPage.addSlice(
+                        slice = PageSlice.RuleSlice(
+                            blockIndex = blockIndex,
+                            xPx = contentLeftPx,
+                            yPx = y,
+                            widthPx = contentWidthPx,
+                            heightPx = ruleHeightPx,
+                        ),
+                        charStart = blockGlobalStart,
+                        charEnd = blockGlobalEnd,
+                        nextCursorY = y + ruleHeightPx + paragraphGapPx,
+                    )
+                }
+
                 is DocBlock.HorizontalRule -> {
                     val ruleHeightPx = (2f * density).roundToInt().coerceAtLeast(1)
                     val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
@@ -557,6 +577,7 @@ class PageLayoutEngine(
                 }
 
                 is DocBlock.Heading,
+                is DocBlock.ArticleMeta,
                 is DocBlock.Paragraph,
                 is DocBlock.Blockquote,
                 is DocBlock.ListItem,
@@ -933,7 +954,8 @@ class PageLayoutEngine(
         is DocBlock.Blockquote -> block.text.plainText
         is DocBlock.ListItem -> block.text.plainText
         is DocBlock.CodeBlock -> block.code
-        DocBlock.HorizontalRule, DocBlock.PageBreak, is DocBlock.ImageBlock -> ""
+        DocBlock.HorizontalRule, DocBlock.ArticleHeaderRule, DocBlock.PageBreak, is DocBlock.ImageBlock -> ""
+        is DocBlock.ArticleMeta -> block.text.plainText
         is DocBlock.EmbedBlock -> block.title.orEmpty()
     }
 
@@ -1006,6 +1028,25 @@ class PageLayoutEngine(
                     topGapPx = headingTopGapPx,
                     bottomGapPx = headingBottomGapPx,
                     isHeading = true,
+                )
+            }
+
+            is DocBlock.ArticleMeta -> {
+                TextBlockSpec(
+                    richText = block.text,
+                    style = BlockTextStyle(
+                        fontFamily = ReaderFontFamily.SANS,
+                        textSizePx = (bodyTextSizePx * 0.78f).coerceAtLeast(10f),
+                        lineHeightMultiplier = 1.3f,
+                        bold = false,
+                        italic = false,
+                        justify = false,
+                        centerAlign = false,
+                    ),
+                    textLeftPx = contentLeftPx,
+                    textWidthPx = contentWidthPx,
+                    topGapPx = 0,
+                    bottomGapPx = (bodyTextSizePx * 0.55f).roundToInt().coerceAtLeast(6),
                 )
             }
 
@@ -1169,6 +1210,8 @@ class PageLayoutEngine(
                     h = 31 * h + block.url.hashCode()
                     h = 31 * h + (block.thumbnailLocalPath?.hashCode() ?: 0)
                     h = 31 * h + (block.title?.hashCode() ?: 0)
+                } else if (block is DocBlock.ArticleMeta) {
+                    h = 31 * h + block.text.plainText.hashCode()
                 }
             }
             return h
