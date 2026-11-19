@@ -3,19 +3,19 @@
 ## Module Map (`reader/app/src/`)
 - Root (`main/kotlin/com/epod/reader/`): `ReaderApplication.kt`, `AppContainer.kt`, `MainActivity.kt`, `PerformanceDiagnostics.kt`.
 - `api/`: `AuthStore.kt`, `ReadwiseReaderApiClient.kt`, `ReadwiseMcpClient.kt`, `ReadwiseModels.kt`.
-- `data/`: `ReaderDatabase.kt` (`+ sync_outbox`), `SyncCoordinator.kt`, `ContentDownloadManager.kt`, `ReadingPaceTracker.kt`, `ReadingSessionTracker.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`, `LauncherIconManager.kt`, `NetworkMonitor.kt`.
+- `data/`: `ReaderDatabase.kt` (`+ sync_outbox`), `SyncCoordinator.kt`, `ContentDownloadManager.kt`, `ReadingPaceTracker.kt`, `ReadingSessionTracker.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`, `LauncherIconManager.kt`, `NetworkMonitor.kt`, `FeedSyncJobService.kt`.
 - `engine/`: `MarkupTokenizer.kt`, `HtmlBlockParser.kt`, `EpubParser.kt`, `PageLayoutEngine.kt`, `AndroidStaticLayoutMeasurer.kt`, `ReaderFormatting.kt`, `DocModels.kt`, `SafeKey.kt`.
 - `ui/`: `ReaderViewModel.kt`, `theme/EInkTheme.kt`, `components/` (`EInkPrimitives`, `EInkIcons`, `EInkFormatters`, `KompaktPreview`), `screens/` (`LoginScreen`, `HomeScreen`, `ReaderScreen`, `TocScreen`, `FormattingSheet`, `SettingsScreen`, `DevSettingsScreen`).
 - `res/font/`: Bundled `reader_serif_*` (Noto Serif), `reader_sans_*` (Noto Sans), `reader_mono_*` (Hack).
 - `test/kotlin/com/epod/reader/`: `ReadwiseApiAndMcpTest`, `LauncherIconManagerTest`, `ReadingPaceTrackerTest`, `ReadingSessionAndSyncTest`, `HtmlAndEpubParserTest`, `PageLayoutEngineTest`, `ReaderViewModelTest`, `testutil/ReaderTestFakes`.
 
 ## Readwise Dual-API & Sync Invariants
-- **REST v3 (`ReadwiseReaderApiClient`)**: Send `"Token <token>"` **only** to Readwise/same-origin hosts—never leak auth headers to S3 pre-signed URLs or third-party image CDNs. Honor HTTP `429 Retry-After` backoff.
+- **REST v3 (`ReadwiseReaderApiClient`)**: Send `"Token <token>"` **only** to Readwise/same-origin hosts—never leak auth headers to S3 pre-signed URLs or third-party image CDNs. Honor HTTP `429 Retry-After` backoff. Use `bulkUpdateDocuments` (`PATCH /api/v3/bulk_update/`) for batched `MARK_SEEN`/`MARK_UNSEEN` outbox writes.
 - **Books MCP (`ReadwiseMcpClient` → `https://mcp2.readwise.io/mcp`)**: Streamable HTTP JSON-RPC 2.0 + SSE (`protocolVersion = "2025-03-26"`). Cache `Mcp-Session-Id` and auto-reinitialize once on HTTP 400/404. Tools `books_update_books` and `books_create_sessions` require **numeric `Long` `book_id`**.
-- **Outbox & Offline Policy (`SyncCoordinator` + `ContentDownloadManager`)**:
-  - Guard all Room + `sync_outbox` mutations with `outboxMutex`. Deduplicate `UPDATE_PROGRESS` per `docId`; `ARCHIVE_ARTICLE` and `FINISH_BOOK` supersede prior pending `UPDATE_PROGRESS` rows.
-  - Auto-download 100% of `Later` articles, started Books (`readingProgress > 0` or `currently_reading`), and covers for all active Books. Fetch `Archive` bodies and `0%` `.epub`s on tap.
-  - Refresh expired 1-hour S3 `raw_source_url` once on HTTP 400/403 during EPUB download. Prune local files immediately on archive/finish.
+- **Outbox & Offline Policy (`SyncCoordinator` + `ContentDownloadManager` + `FeedSyncJobService`)**:
+  - Guard all Room + `sync_outbox` mutations with `outboxMutex`. Deduplicate `UPDATE_PROGRESS` and `MARK_SEEN`/`MARK_UNSEEN` per `docId`; `ARCHIVE_ARTICLE` and `FINISH_BOOK` supersede prior pending `UPDATE_PROGRESS` rows.
+  - Sync `feed` metadata (`withHtmlContent = false`, rolling 90-day window + GC) and keep incremental sync metadata-only (`withHtmlContent = false`). Auto-download 100% of `Later` articles, started Books (`readingProgress > 0` or `currently_reading`), and covers for all active Books; fetch `Feed` items, `Archive` bodies, and `0%` `.epub`s on tap (`Feed` HTML/images stay unpinned).
+  - Schedule 4-hour Wi-Fi + battery-not-low `JobScheduler` background sync (`FeedSyncJobService`) via `FeedSyncScheduler` when signed in. Refresh expired 1-hour S3 `raw_source_url` once on HTTP 400/403 during EPUB download; prune local files on archive/finish.
 
 ## Pagination & Typography Engine Invariants
 - **Parsing**: `MarkupTokenizer` → `HtmlBlockParser` / `EpubParser` (`XmlLite` depth cap 256, SVG `<image>` unwrapping, `DocBlock.PageBreak` between EPUB spine files). Extract raw EPUB assets on open; transcode monochrome `.v2.png` lazily per rendered page.

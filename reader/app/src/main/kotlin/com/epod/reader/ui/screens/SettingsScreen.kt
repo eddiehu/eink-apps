@@ -39,10 +39,12 @@ fun SettingsScreen(
     nightMode: Boolean,
     wifiOnlyDownloads: Boolean,
     postSessionsToFeed: Boolean,
+    feedMarkSeenOnFlip: Boolean = true,
     onBack: () -> Unit,
     onSetNightMode: (Boolean) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetPostSessionsToFeed: (Boolean) -> Unit,
+    onSetFeedMarkSeenOnFlip: (Boolean) -> Unit = {},
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -144,6 +146,15 @@ fun SettingsScreen(
                     )
                 }
 
+                SettingSection(title = "FEED MARK SEEN ON FLIP") {
+                    EInkSegmentedToggle(
+                        options = listOf("Off", "On"),
+                        selectedIndex = if (feedMarkSeenOnFlip) 1 else 0,
+                        onSelect = { idx -> onSetFeedMarkSeenOnFlip(idx == 1) },
+                        minHeight = 36.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 SettingSection(title = "ACCOUNT") {
                     if (!confirmSignOut) {
                         EInkButton(
@@ -214,7 +225,7 @@ internal data class SettingsVerticalRhythm(
     val sectionSpacingDp: Float,
 )
 
-internal const val SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 260f
+internal const val SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 316f
 internal const val SETTINGS_MIN_SECTION_SPACING_DP = 8f
 internal const val SETTINGS_MAX_SECTION_SPACING_DP = 16f
 
@@ -226,7 +237,7 @@ internal fun computeSettingsVerticalRhythm(
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
     val verticalPad = if (safeHeight < 430f) 8f else 12f
     val estimatedItemsHeight = SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP * safeScale
-    val gap = ((safeHeight - verticalPad * 2f - estimatedItemsHeight) / 4f)
+    val gap = ((safeHeight - verticalPad * 2f - estimatedItemsHeight) / 5f)
         .coerceIn(SETTINGS_MIN_SECTION_SPACING_DP, SETTINGS_MAX_SECTION_SPACING_DP)
     return SettingsVerticalRhythm(
         verticalPaddingDp = verticalPad,

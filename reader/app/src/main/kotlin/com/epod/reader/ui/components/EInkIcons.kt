@@ -196,6 +196,36 @@ fun CloudDownloadGlyph(
 }
 
 @Composable
+fun EyeGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(14.dp) else modifier) {
+        val stroke = (size.minDimension * 0.12f).coerceAtLeast(1.3.dp.toPx())
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val leftX = size.width * 0.08f
+        val rightX = size.width * 0.92f
+        val eyePath = Path().apply {
+            moveTo(leftX, cy)
+            quadraticTo(cx, 0f, rightX, cy)
+            quadraticTo(cx, size.height, leftX, cy)
+            close()
+        }
+        drawPath(
+            path = eyePath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(
+            color = color,
+            radius = size.minDimension * 0.15f,
+            center = Offset(cx, cy),
+        )
+    }
+}
+
+@Composable
 fun BookCoverFallback(
     title: String,
     author: String,

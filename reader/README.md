@@ -5,20 +5,24 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
 ## Highlights
 
 - **Secure Auth & Ephemeral Fallback**: Signs in with a Readwise token (`GET /api/v2/auth/`) via an unmasked input field with system paste and `[Paste]`. Tokens live in `EncryptedSharedPreferences` with automatic Keystore recovery and an ephemeral in-memory-only fallback (never written as plaintext to disk).
-- **Dual Readwise Sync & Offline Policy**: Syncs `Later`, `Archive`, and downloadable EPUBs via Reader REST v3, plus Books shelves and reading sessions via Readwise Books HTTP MCP (`https://mcp2.readwise.io/mcp`, JSON-RPC 2.0 + SSE).
+- **Dual Readwise Sync & Offline Policy**: Syncs `Feed` (90-day metadata-only window + 4-hour Wi-Fi background sync), `Later`, `Archive`, and downloadable EPUBs via Reader REST v3, plus Books shelves and reading sessions via Readwise Books HTTP MCP (`https://mcp2.readwise.io/mcp`, JSON-RPC 2.0 + SSE).
   - Auto-downloads 100% of `Later` articles, started Books (`>0%` or `currently_reading`), and cover art for all active Books.
-  - Fetches `Archive` bodies and unstarted (`0%`) `.epub` files on tap with HTTP `Range` resume and automatic S3 pre-signed URL refresh; prunes local files immediately when archived or marked finished.
-  - Shows a 5-second sync/download progress banner on Home (`0 Hz` when idle).
+  - Fetches `Feed` articles (unpinned cache), `Archive` bodies, and unstarted (`0%`) `.epub` files on tap with HTTP `Range` resume and automatic S3 pre-signed URL refresh; prunes local files immediately when archived or marked finished.
+  - Shows a 5-second sync/download progress banner on Home (`0 Hz` when idle) and batches Feed seen/unseen updates via `PATCH /api/v3/bulk_update/`.
 - **Native `StaticLayout` Reflow & Pagination**: Tokenizes HTML/EPUB into unified blocks (`MarkupTokenizer`, `HtmlBlockParser`, `EpubParser`) and paginates off the main thread using Android's C++ Minikin `StaticLayout` (`Noto Serif`, `Noto Sans`, `Hack` mono).
   - Applies a `0.9em` first-line indent to body paragraphs; left-aligned by default with optional inter-word justification and hyphenation when `Justify` is enabled.
-  - Renders full-width dithered inline images with centered captions, EPUB spine chapter breaks, normalized character-offset anchoring across reflows, and reserved final-page footer space for 2-step completion actions.
+  - Renders full-width dithered inline images with centered captions, EPUB spine chapter breaks, normalized character-offset anchoring across reflows, and reserved final-page footer space for completion or Feed triage actions.
 - **Reading Pace & Session Telemetry**: Adaptive character-based pace (`ReadingPaceTracker`) powers tappable `page x / y` and chapter/book time-left footer counters; `ReadingSessionTracker` records active awake screen time (`3m` idle cap, `>10m` session split, `<60s` discard).
-- **Carta 1300 E-Ink UI & Settings**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`), zero animations/ripples/overscroll, Rec. 601 + smoothstep S-curve monochrome `.v2.png` `RGB_565` artwork (lazy per-page EPUB inline transcoding, non-inverted in Night Mode), adaptive & fallback mipmap launcher icons with a White/Black toggle, and one-screen **Settings (`⚙`)** (Night Mode, Launcher Icon White/Black, Auto-Download network, Readwise Books Feed, Sign Out, `Dev Settings`). **Dev Settings** houses `Small Screen Preview (480×800)`, `Storage` breakdown, and `Performance` diagnostics.
+- **Carta 1300 E-Ink UI & Settings**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`), zero animations/ripples/overscroll, Rec. 601 + smoothstep S-curve monochrome `.v2.png` `RGB_565` artwork (lazy per-page EPUB inline transcoding, non-inverted in Night Mode), adaptive & fallback mipmap launcher icons with a White/Black toggle, and one-screen **Settings (`⚙`)** (Night Mode, Launcher Icon White/Black, Auto-Download network, Readwise Books Feed, Feed Mark Seen on Flip, Sign Out, `Dev Settings`). **Dev Settings** houses `Small Screen Preview (480×800)`, `Storage` breakdown, and `Performance` diagnostics.
 
 ## Controls & Reading Experience
 
-- **Home (`Articles` / `Books`)**: Fixed 6-row article pages (`Later | Archive`) or `2×2` cover grid (`Books (N)`), pull-down refresh, swipe or **Volume Up/Down** page flips, and `[x / y]` pill to jump to page 1.
-- **Reader Screen**: Extends page background seamlessly into display cutouts and hides the status bar while reading; tap left/right thirds, swipe, or press **Volume Up/Down** to turn pages; tap center or swipe down to reveal the status bar and top overlay (`< Back`, `TOC`, `Aa` live-preview formatting, 2-step `CheckmarkGlyph` completion).
+- **Home (`Feed | Later | Books`)**:
+  - **Feed**: Fixed 4-row pages with source, published date, reading time, 2-line snippet, and 1-bit `EyeGlyph` seen indicator (`Unseen` oldest-first / `Seen` newest-first). Turning forward past an `Unseen` page (or past the final `Unseen` page) marks those items seen when **Feed Mark Seen on Flip** is `On`, while keeping flipped items stable in-place during the active paging session.
+  - **Later**: Fixed 6-row article pages (`Later | Archive`).
+  - **Books**: `2×2` cover grid (`Books (N)`).
+  - Pull down to refresh, swipe or press **Volume Up/Down** to flip pages, and tap `[x / y]` to jump to page 1.
+- **Reader Screen**: Extends page background seamlessly into display cutouts and hides the status bar while reading; tap left/right thirds, swipe, or press **Volume Up/Down** to turn pages; tap center or swipe down to reveal the status bar and top overlay (`< Back`, `TOC`, `Aa` live-preview formatting, 2-step `CheckmarkGlyph` completion for `Later`/`Archive`/`Books`, or 1-tap **`Later` / `Save to Later`** in-place and **`Unseen` / `Mark Unseen`** for `Feed` items).
 
 ## Module Layout
 
@@ -31,7 +35,7 @@ reader/
 │       ├── api/               # ReadwiseReaderApiClient, ReadwiseMcpClient, AuthStore, ReadwiseModels
 │       ├── data/              # ReaderDatabase (+ sync_outbox), SyncCoordinator, ContentDownloadManager,
 │       │                      # ReadingPaceTracker, ReadingSessionTracker, MonochromeArtworkRepository,
-│       │                      # AppPreferences, LauncherIconManager, NetworkMonitor
+│       │                      # AppPreferences, LauncherIconManager, NetworkMonitor, FeedSyncJobService
 │       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EpubParser, PageLayoutEngine,
 │       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels, SafeKey
 │       └── ui/                # ReaderViewModel, theme/EInkTheme,

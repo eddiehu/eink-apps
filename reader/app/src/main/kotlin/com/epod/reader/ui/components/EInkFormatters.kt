@@ -5,6 +5,9 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -15,6 +18,8 @@ import kotlin.math.roundToInt
 object EInkFormatters {
 
     const val PAGER_BAR_RESERVE_DP = 47f
+    private val FEED_DATE_SAME_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+    private val FEED_DATE_FULL_FORMATTER = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
 
     fun formatProgressPercent(progress: Float): Int =
         (progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f)
@@ -28,6 +33,50 @@ object EInkFormatters {
         charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     ): String {
         val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Article" }
+        val mins = estimateReadingMinutes(doc, charsPerMinute)
+        val pct = formatProgressPercent(doc.readingProgress)
+        val suffix = when {
+            isDownloading -> " · DL…"
+            !doc.isDownloaded -> " · Cloud"
+            else -> ""
+        }
+        return "$source · $mins min · $pct%$suffix"
+    }
+
+    fun formatFeedMeta(
+        doc: ReaderDocumentEntity,
+        isDownloading: Boolean,
+        charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): String {
+        val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Feed" }
+        val mins = estimateReadingMinutes(doc, charsPerMinute)
+        val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
+        val dateSegment = if (publishedMs > 0L) {
+            val pubDate = Instant.ofEpochMilli(publishedMs).atOffset(ZoneOffset.UTC)
+            val safeNowMs = nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val nowYear = Instant.ofEpochMilli(safeNowMs).atOffset(ZoneOffset.UTC).year
+            val formatter = if (pubDate.year == nowYear) {
+                FEED_DATE_SAME_YEAR_FORMATTER
+            } else {
+                FEED_DATE_FULL_FORMATTER
+            }
+            formatter.format(pubDate)
+        } else {
+            null
+        }
+        val suffix = if (isDownloading) " · DL…" else ""
+        return if (dateSegment != null) {
+            "$source · $dateSegment · $mins min$suffix"
+        } else {
+            "$source · $mins min$suffix"
+        }
+    }
+
+    private fun estimateReadingMinutes(
+        doc: ReaderDocumentEntity,
+        charsPerMinute: Float,
+    ): Int {
         val estimatedChars = when {
             doc.charCount > 0 -> doc.charCount.toFloat()
             doc.wordCount > 0 -> doc.wordCount.toFloat() * ReadingPaceTracker.STANDARD_CHARS_PER_WORD
@@ -36,14 +85,7 @@ object EInkFormatters {
         }
         val safeCpm = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
             .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
-        val mins = (estimatedChars / safeCpm).roundToInt().coerceAtLeast(1)
-        val pct = formatProgressPercent(doc.readingProgress)
-        val suffix = when {
-            isDownloading -> " · DL…"
-            !doc.isDownloaded -> " · Cloud"
-            else -> ""
-        }
-        return "$source · $mins min · $pct%$suffix"
+        return (estimatedChars / safeCpm).roundToInt().coerceAtLeast(1)
     }
 
     fun formatBookStatusLabel(

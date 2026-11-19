@@ -4,6 +4,7 @@ import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.MutationTypes
 import com.epod.reader.data.NetworkState
@@ -17,6 +18,7 @@ import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.screens.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.reader.ui.screens.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.reader.ui.screens.computeArticleRowLayout
+import com.epod.reader.ui.screens.computeFeedRowLayout
 import com.epod.reader.ui.screens.computeSettingsVerticalRhythm
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.testutil.DeterministicTestMeasurer
@@ -147,6 +149,8 @@ class ReaderViewModelTest {
         advanceUntilIdle()
 
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals(HomeTab.FEED, harness.viewModel.uiState.value.selectedTab)
+        harness.viewModel.selectHomeTab(HomeTab.LATER)
         assertEquals(8, harness.viewModel.uiState.value.laterArticles.size)
         assertEquals(0, harness.viewModel.uiState.value.laterPage)
 
@@ -848,7 +852,7 @@ class ReaderViewModelTest {
 
     @Test
     fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
-        val estimatedRenderedItemsDp = 256f
+        val estimatedRenderedItemsDp = 312f
 
         val tallPhone = computeSettingsVerticalRhythm(availableHeightDp = 820f)
         assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
@@ -856,9 +860,8 @@ class ReaderViewModelTest {
 
         val kompaktGestureNav = computeSettingsVerticalRhythm(availableHeightDp = 461f)
         assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
-        assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, kompaktGestureNav.sectionSpacingDp, 0.001f)
         val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
-            kompaktGestureNav.sectionSpacingDp * 4f +
+            kompaktGestureNav.sectionSpacingDp * 5f +
             estimatedRenderedItemsDp
         assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461f)
 
@@ -870,7 +873,7 @@ class ReaderViewModelTest {
                 kompaktNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
             )
             val totalDp = kompaktNav.verticalPaddingDp * 2f +
-                kompaktNav.sectionSpacingDp * 4f +
+                kompaktNav.sectionSpacingDp * 5f +
                 estimatedRenderedItemsDp
             assertTrue("Expected total ($totalDp) <= $tightHeight", totalDp <= tightHeight)
         }
@@ -1154,6 +1157,336 @@ class ReaderViewModelTest {
         harness.viewModel.setLineHeightMultiplier(0.8f)
         advanceUntilIdle()
         assertEquals(1.0f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+    }
+
+    @Test
+    fun feedTabPersistenceAndSwitchSync_respectsFiveMinuteCooldown() = runTest(testDispatcher) {
+        val baseEpochMs = 1_763_500_000_000L
+        val clock: () -> Long = { baseEpochMs + testScheduler.currentTime }
+        val prefs = InMemoryAppPreferences()
+        val api = FakeReaderApi(validToken = "tok")
+
+        val harness1 = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            preferences = prefs,
+            nowMs = clock,
+        )
+        advanceUntilIdle()
+
+        assertEquals(HomeTab.FEED, harness1.viewModel.uiState.value.selectedTab)
+        assertEquals(HomeTabKey.FEED, prefs.selectedHomeTabFlow.value)
+
+        // Switching to Later persists HomeTabKey.LATER across ViewModel recreation
+        harness1.viewModel.selectHomeTab(HomeTab.LATER)
+        assertEquals(HomeTab.LATER, harness1.viewModel.uiState.value.selectedTab)
+        assertEquals(HomeTabKey.LATER, prefs.selectedHomeTabFlow.value)
+
+        val harness2 = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            preferences = prefs,
+            nowMs = clock,
+        )
+        advanceUntilIdle()
+        assertEquals(HomeTab.LATER, harness2.viewModel.uiState.value.selectedTab)
+
+        // Transitioning back to FEED with no prior sync triggers syncNow
+        val callsBeforeFirstFeed = api.listCalls.size
+        harness2.viewModel.selectHomeTab(HomeTab.FEED)
+        advanceUntilIdle()
+        val callsAfterFirstFeed = api.listCalls.size
+        assertTrue("Expected switching to Feed to trigger sync", callsAfterFirstFeed > callsBeforeFirstFeed)
+
+        // Immediate switch LATER -> FEED within 5-minute cooldown must NOT sync again
+        harness2.viewModel.selectHomeTab(HomeTab.LATER)
+        advanceTimeBy(60_000L)
+        harness2.viewModel.selectHomeTab(HomeTab.FEED)
+        advanceUntilIdle()
+        assertEquals(callsAfterFirstFeed, api.listCalls.size)
+
+        // After 5-minute cooldown elapses, switching LATER -> FEED triggers incremental sync
+        harness2.viewModel.selectHomeTab(HomeTab.LATER)
+        advanceTimeBy(4 * 60_000L + 1_000L)
+        harness2.viewModel.selectHomeTab(HomeTab.FEED)
+        advanceUntilIdle()
+        assertTrue("Expected sync after 5-min cooldown elapsed", api.listCalls.size > callsAfterFirstFeed)
+    }
+
+    @Test
+    fun feedTabSorting_unseenOldestFirstAndSeenNewestFirst() = runTest(testDispatcher) {
+        val docs = listOf(
+            ReaderDocumentEntity(
+                id = "u_new",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Unseen Newer",
+                isSeen = false,
+                feedPublishedAtMs = 3_000L,
+            ),
+            ReaderDocumentEntity(
+                id = "u_old",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Unseen Older",
+                isSeen = false,
+                feedPublishedAtMs = 1_000L,
+            ),
+            ReaderDocumentEntity(
+                id = "s_old",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Seen Older",
+                isSeen = true,
+                feedPublishedAtMs = 2_000L,
+            ),
+            ReaderDocumentEntity(
+                id = "s_new",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Seen Newer",
+                isSeen = true,
+                feedPublishedAtMs = 4_000L,
+            ),
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = docs,
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf("u_old", "u_new"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+        assertEquals(listOf("s_new", "s_old"), harness.viewModel.uiState.value.feedSeenArticles.map { it.id })
+    }
+
+    @Test
+    fun feedMarkSeenOnFlip_preservesSessionPageStabilityCoalescesOutboxAndClearsOnFinalPageOrReset() = runTest(testDispatcher) {
+        val feedDocs = (1..10).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Item $idx",
+                summary = "Summary $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok")
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = feedDocs,
+        )
+        advanceUntilIdle()
+
+        assertEquals(10, harness.viewModel.uiState.value.feedUnseenArticles.size)
+        assertEquals(0, harness.viewModel.uiState.value.feedUnseenPage)
+
+        // Flip page 0 -> 1: marks feed_1..feed_4 seen in DB + keeps them in sessionSeenIds so page 1 shows 5..8
+        harness.viewModel.setFeedUnseenPage(1)
+        advanceTimeBy(400L)
+        val stateAfterFlip1 = harness.viewModel.uiState.value
+        assertEquals(1, stateAfterFlip1.feedUnseenPage)
+        assertEquals(setOf("feed_1", "feed_2", "feed_3", "feed_4"), stateAfterFlip1.sessionSeenIds)
+        assertEquals(10, stateAfterFlip1.feedUnseenArticles.size)
+        assertEquals(listOf("feed_5", "feed_6", "feed_7", "feed_8"), stateAfterFlip1.feedUnseenArticles.subList(4, 8).map { it.id })
+        for (i in 1..4) {
+            assertTrue(harness.documentDao.getById("feed_$i")!!.isSeen)
+        }
+        assertTrue("Debounce should coalesce before 1500ms", api.bulkUpdateCalls.isEmpty())
+
+        // Flip page 1 -> 2 before debounce fires: marks feed_5..feed_8 seen and coalesces into 1 HTTP bulk_update
+        harness.viewModel.setFeedUnseenPage(2)
+        advanceTimeBy(1_500L)
+        advanceUntilIdle()
+
+        assertEquals(1, api.bulkUpdateCalls.size)
+        assertEquals(8, api.bulkUpdateCalls[0].size)
+        assertTrue(api.bulkUpdateCalls[0].all { it.seen == true })
+
+        // Flipping backward 2 -> 1 shows previously seen items in place
+        harness.viewModel.setFeedUnseenPage(1)
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.feedUnseenPage)
+        assertEquals(10, harness.viewModel.uiState.value.feedUnseenArticles.size)
+
+        // Resetting page pill [p / N] clears sessionSeenIds so only unseen feed_9..feed_10 remain
+        harness.viewModel.resetCurrentHomePageToZero()
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.feedUnseenPage)
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertEquals(listOf("feed_9", "feed_10"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+
+        // Volume Down on final Unseen page invokes advancePastFinalFeedUnseenPage -> marks 9..10 seen and clears Unseen
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
+        assertEquals(10, harness.viewModel.uiState.value.feedSeenArticles.size)
+        assertTrue(harness.documentDao.getById("feed_9")!!.isSeen)
+        assertTrue(harness.documentDao.getById("feed_10")!!.isSeen)
+        assertEquals(true, api.updatedSeen["feed_9"])
+        assertEquals(true, api.updatedSeen["feed_10"])
+    }
+
+    @Test
+    fun feedMarkSeenOnFlipDisabled_doesNotMarkItemsSeenOnPageFlipOrVolumeDown() = runTest(testDispatcher) {
+        val feedDocs = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_off_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Off $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok")
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = feedDocs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.setFeedMarkSeenOnFlip(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.feedMarkSeenOnFlip)
+
+        harness.viewModel.setFeedUnseenPage(1)
+        advanceTimeBy(2_000L)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertEquals(6, harness.viewModel.uiState.value.feedUnseenArticles.size)
+        assertTrue(api.bulkUpdateCalls.isEmpty())
+        for (i in 1..6) {
+            assertFalse(harness.documentDao.getById("feed_off_$i")!!.isSeen)
+        }
+    }
+
+    @Test
+    fun openFeedArticle_autoMarksSeenAndSupportsOneTapSaveToLaterAndMarkUnseen() = runTest(testDispatcher) {
+        val feed1 = ReaderDocumentEntity(
+            id = "feed_open_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Article One",
+            isSeen = false,
+            feedPublishedAtMs = 1_000L,
+        )
+        val feed2 = ReaderDocumentEntity(
+            id = "feed_open_2",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Article Two",
+            isSeen = false,
+            feedPublishedAtMs = 2_000L,
+        )
+        val api = FakeReaderApi(
+            validToken = "tok",
+            docById = mutableMapOf(
+                "feed_open_1" to ReaderApiDocument(
+                    id = "feed_open_1",
+                    title = "Feed Article One",
+                    location = "feed",
+                    category = "article",
+                    htmlContent = "<p>Body one for feed reading.</p>",
+                ),
+                "feed_open_2" to ReaderApiDocument(
+                    id = "feed_open_2",
+                    title = "Feed Article Two",
+                    location = "feed",
+                    category = "article",
+                    htmlContent = "<p>Body two for feed reading.</p>",
+                ),
+            ),
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = listOf(feed1, feed2),
+        )
+        advanceUntilIdle()
+
+        // 1. Opening feed_open_1 marks it seen, keeps it in sessionSeenIds across Back
+        harness.viewModel.openDocument(feed1)
+        advanceUntilIdle()
+        assertEquals(AppRoute.Reader("feed_open_1"), harness.viewModel.uiState.value.route)
+        assertTrue(harness.documentDao.getById("feed_open_1")!!.isSeen)
+        assertEquals(true, api.updatedSeen["feed_open_1"])
+        assertTrue("feed_open_1" in harness.viewModel.uiState.value.sessionSeenIds)
+
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.feedUnseenArticles.size)
+        assertTrue("feed_open_1" in harness.viewModel.uiState.value.sessionSeenIds)
+
+        // 2. Reopen and 1-tap Save to Later -> stays in ReaderScreen with location == LATER
+        harness.viewModel.openDocument(harness.documentDao.getById("feed_open_1")!!)
+        advanceUntilIdle()
+        harness.viewModel.saveActiveFeedArticleToLater()
+        advanceUntilIdle()
+
+        val afterSaveState = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Reader("feed_open_1"), afterSaveState.route)
+        assertEquals(DocumentLocations.LATER, afterSaveState.activeDoc?.location)
+        assertFalse(afterSaveState.activeDoc?.isFeed == true)
+        assertFalse(afterSaveState.showOverlay)
+        assertEquals(ConfirmAction.NONE, afterSaveState.confirmAction)
+        assertEquals(DocumentLocations.LATER, harness.documentDao.getById("feed_open_1")!!.location)
+        assertEquals("later", api.updatedLocations["feed_open_1"])
+        assertEquals(1, afterSaveState.laterArticles.size)
+        assertEquals(listOf("feed_open_2"), afterSaveState.feedUnseenArticles.map { it.id })
+
+        // 3. Open feed_open_2 and 1-tap Mark Unseen -> returns immediately to Home with isSeen == false
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        harness.viewModel.openDocument(feed2)
+        advanceUntilIdle()
+        assertTrue(harness.documentDao.getById("feed_open_2")!!.isSeen)
+
+        harness.viewModel.markActiveFeedArticleUnseen()
+        advanceUntilIdle()
+
+        val afterUnseenState = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Home, afterUnseenState.route)
+        assertNull(afterUnseenState.activeDoc)
+        assertFalse("feed_open_2" in afterUnseenState.sessionSeenIds)
+        assertFalse(harness.documentDao.getById("feed_open_2")!!.isSeen)
+        assertEquals(false, api.updatedSeen["feed_open_2"])
+        assertEquals(listOf("feed_open_2"), afterUnseenState.feedUnseenArticles.map { it.id })
+    }
+
+    @Test
+    fun feedRowLayout_fitsFourRowsWithTwoLineSnippetsOnKompaktViewports() {
+        val viewports = listOf(
+            650f,     // tall phone
+            437.33f,  // KompaktPreview (533dp - header/footer)
+            413.33f,  // Mudita Kompakt with status bar
+            374.33f,  // Mudita Kompakt with sync banner
+            365.33f,  // 3-button nav
+        )
+        for (availableHeightDp in viewports) {
+            val spec = computeFeedRowLayout(availableHeightDp = availableHeightDp)
+            assertEquals("Expected 2-line snippet for height $availableHeightDp", 2, spec.snippetMaxLines)
+            assertTrue(
+                "Expected no overflow for height $availableHeightDp (spec=$spec)",
+                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + 71f <= spec.slotHeightDp + 0.01f,
+            )
+        }
+
+        val largeScaleSpec = computeFeedRowLayout(
+            availableHeightDp = 413.33f,
+            fontScale = 1.35f,
+        )
+        assertEquals(1, largeScaleSpec.snippetMaxLines)
+        assertTrue(
+            largeScaleSpec.verticalPaddingDp * 2f + largeScaleSpec.rowGapDp * 2f + 54f * 1.35f <=
+                largeScaleSpec.slotHeightDp + 0.01f,
+        )
     }
 
     private fun buildMinimalEpubBytes(): ByteArray {

@@ -100,6 +100,8 @@ fun ReaderScreen(
     onRequestConfirmAction: (ConfirmAction?) -> Unit,
     onConfirmPendingAction: () -> Unit,
     onCancelConfirmAction: () -> Unit,
+    onSaveFeedToLater: () -> Unit = {},
+    onMarkFeedUnseen: () -> Unit = {},
     onRetryLoad: () -> Unit,
     onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
@@ -301,6 +303,8 @@ fun ReaderScreen(
                                 onRequestConfirm = { onRequestConfirmAction(null) },
                                 onConfirm = onConfirmPendingAction,
                                 onCancel = onCancelConfirmAction,
+                                onSaveFeedToLater = onSaveFeedToLater,
+                                onMarkFeedUnseen = onMarkFeedUnseen,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
@@ -342,6 +346,8 @@ fun ReaderScreen(
                         onRequestConfirm = { onRequestConfirmAction(null) },
                         onConfirm = onConfirmPendingAction,
                         onCancel = onCancelConfirmAction,
+                        onSaveFeedToLater = onSaveFeedToLater,
+                        onMarkFeedUnseen = onMarkFeedUnseen,
                     )
 
                     if (showFormattingSheet) {
@@ -455,6 +461,8 @@ private fun FinalPageInlineActionBar(
     onRequestConfirm: () -> Unit,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
+    onSaveFeedToLater: () -> Unit,
+    onMarkFeedUnseen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -469,7 +477,30 @@ private fun FinalPageInlineActionBar(
         modifier = modifier.background(colors.background),
         contentAlignment = Alignment.Center,
     ) {
-        if (confirmAction == ConfirmAction.NONE) {
+        if (doc.isFeed) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                EInkButton(
+                    text = "Save to Later",
+                    onClick = onSaveFeedToLater,
+                    filled = true,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                EInkButton(
+                    text = "Mark Unseen",
+                    onClick = onMarkFeedUnseen,
+                    filled = false,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else if (confirmAction == ConfirmAction.NONE) {
             EInkButton(
                 text = buttonLabel,
                 onClick = onRequestConfirm,
@@ -523,11 +554,14 @@ private fun ReaderTopOverlayBar(
     onRequestConfirm: () -> Unit,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
+    onSaveFeedToLater: () -> Unit,
+    onMarkFeedUnseen: () -> Unit,
 ) {
     val colors = EInkTheme.colors
     val compactLabelStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
+    val isFeedDoc = doc?.isFeed == true
 
-    if (confirmAction != ConfirmAction.NONE && doc != null) {
+    if (!isFeedDoc && confirmAction != ConfirmAction.NONE && doc != null) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -569,6 +603,7 @@ private fun ReaderTopOverlayBar(
         }
         EInkDivider(thickness = 2.dp)
     } else {
+        val compactHorizPad = if (isFeedDoc) 8.dp else 10.dp
         EInkTopBar(
             leftContent = {
                 EInkBackButton(
@@ -584,7 +619,7 @@ private fun ReaderTopOverlayBar(
                         onClick = onOpenToc,
                         minHeight = 32.dp,
                         borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = compactHorizPad, vertical = 4.dp),
                         textStyle = compactLabelStyle,
                     )
                 }
@@ -595,24 +630,45 @@ private fun ReaderTopOverlayBar(
                     filled = showFormattingSheet,
                     minHeight = 32.dp,
                     borderWidth = 2.dp,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = compactHorizPad, vertical = 4.dp),
                     textStyle = compactLabelStyle,
                 )
-                EInkIconButton(
-                    contentDescription = when {
-                        doc?.isBook == true -> "Mark book finished"
-                        doc?.isArchived == true -> "Move article to Later"
-                        else -> "Archive article"
-                    },
-                    onClick = onRequestConfirm,
-                    enabled = doc != null,
-                    buttonSize = 32.dp,
-                    modifier = Modifier.size(32.dp),
-                ) { fgColor ->
-                    CheckmarkGlyph(
-                        color = fgColor,
-                        modifier = Modifier.size(16.dp),
+                if (isFeedDoc) {
+                    EInkButton(
+                        text = "Later",
+                        contentDescription = "Save to Later",
+                        onClick = onSaveFeedToLater,
+                        minHeight = 32.dp,
+                        borderWidth = 2.dp,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        textStyle = compactLabelStyle,
                     )
+                    EInkButton(
+                        text = "Unseen",
+                        contentDescription = "Mark Unseen",
+                        onClick = onMarkFeedUnseen,
+                        minHeight = 32.dp,
+                        borderWidth = 2.dp,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        textStyle = compactLabelStyle,
+                    )
+                } else {
+                    EInkIconButton(
+                        contentDescription = when {
+                            doc?.isBook == true -> "Mark book finished"
+                            doc?.isArchived == true -> "Move article to Later"
+                            else -> "Archive article"
+                        },
+                        onClick = onRequestConfirm,
+                        enabled = doc != null,
+                        buttonSize = 32.dp,
+                        modifier = Modifier.size(32.dp),
+                    ) { fgColor ->
+                        CheckmarkGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             },
         )

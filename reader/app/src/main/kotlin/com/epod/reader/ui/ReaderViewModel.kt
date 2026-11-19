@@ -11,6 +11,7 @@ import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.KompaktPreviewMode
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.ReaderDocumentDao
@@ -51,8 +52,14 @@ sealed interface AppRoute {
 }
 
 enum class HomeTab {
-    ARTICLES,
+    FEED,
+    LATER,
     BOOKS,
+}
+
+enum class FeedFilter {
+    UNSEEN,
+    SEEN,
 }
 
 enum class ArticleFilter {
@@ -76,11 +83,17 @@ data class ReaderUiState(
     val isLoggedIn: Boolean = false,
     val route: AppRoute = AppRoute.Login,
     val loginState: LoginUiState = LoginUiState(),
-    val selectedTab: HomeTab = HomeTab.ARTICLES,
+    val selectedTab: HomeTab = HomeTab.FEED,
+    val feedFilter: FeedFilter = FeedFilter.UNSEEN,
     val articleFilter: ArticleFilter = ArticleFilter.LATER,
+    val feedUnseenPage: Int = 0,
+    val feedSeenPage: Int = 0,
     val laterPage: Int = 0,
     val archivePage: Int = 0,
     val booksPage: Int = 0,
+    val feedUnseenArticles: List<ReaderDocumentEntity> = emptyList(),
+    val feedSeenArticles: List<ReaderDocumentEntity> = emptyList(),
+    val sessionSeenIds: Set<String> = emptySet(),
     val laterArticles: List<ReaderDocumentEntity> = emptyList(),
     val archiveArticles: List<ReaderDocumentEntity> = emptyList(),
     val activeBooks: List<ReaderDocumentEntity> = emptyList(),
@@ -92,6 +105,7 @@ data class ReaderUiState(
     val darkAppIcon: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val postSessionsToFeed: Boolean = false,
+    val feedMarkSeenOnFlip: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val formatting: ReaderFormatting = ReaderFormatting(),
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
@@ -139,14 +153,17 @@ class ReaderViewModel(
 ) : ViewModel() {
 
     private val initialLoggedIn = authStore.isLoggedIn
+    private val _sessionSeenIds = MutableStateFlow<Set<String>>(emptySet())
     private val _uiState = MutableStateFlow(
         ReaderUiState(
             isLoggedIn = initialLoggedIn,
             route = if (initialLoggedIn) AppRoute.Home else AppRoute.Login,
+            selectedTab = preferences.selectedHomeTabFlow.value.toHomeTab(),
             nightMode = preferences.nightModeFlow.value,
             darkAppIcon = preferences.darkAppIconFlow.value,
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
+            feedMarkSeenOnFlip = preferences.feedMarkSeenOnFlipFlow.value,
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             formatting = preferences.formattingFlow.value,
             footerMetricMode = preferences.footerMetricModeFlow.value,
@@ -163,6 +180,7 @@ class ReaderViewModel(
     private var paginateJob: Job? = null
     private var progressPersistJob: Job? = null
     private var lockedSessionSplitJob: Job? = null
+    private var feedSeenFlushJob: Job? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
 
     init {
@@ -197,21 +215,43 @@ class ReaderViewModel(
 
     private fun observeDocumentsAndSync() {
         viewModelScope.launch {
+            val feedFlow = combine(
+                documentDao.observeFeedArticles(),
+                _sessionSeenIds,
+            ) { feedDocs, sessionSeen ->
+                feedDocs to sessionSeen
+            }
+            val statusFlow = combine(
+                downloadManager.activeDownloadsFlow,
+                syncCoordinator.isSyncingFlow,
+            ) { downloads, syncing ->
+                downloads to syncing
+            }
             combine(
+                feedFlow,
                 documentDao.observeArticles(DocumentLocations.LATER),
                 documentDao.observeArticles(DocumentLocations.ARCHIVE),
                 documentDao.observeActiveBooks(),
-                downloadManager.activeDownloadsFlow,
-                syncCoordinator.isSyncingFlow,
-            ) { later, archive, books, downloads, syncing ->
-                LibrarySnapshot(later, archive, books, downloads, syncing)
+                statusFlow,
+            ) { (feedDocs, sessionSeen), later, archive, books, (downloads, syncing) ->
+                LibrarySnapshot(feedDocs, sessionSeen, later, archive, books, downloads, syncing)
             }.collect { snap ->
                 _uiState.update { cur ->
+                    val feedUnseen = snap.feedDocs.filter { !it.isSeen || it.id in snap.sessionSeenIds }
+                    val feedSeen = snap.feedDocs
+                        .filter { it.isSeen }
+                        .sortedWith(
+                            compareByDescending<ReaderDocumentEntity> { it.feedPublishedAtMs }
+                                .thenBy { it.id },
+                        )
+                    val feedUnseenTotal = homePageCount(feedUnseen.size, FEED_ITEMS_PER_PAGE)
+                    val feedSeenTotal = homePageCount(feedSeen.size, FEED_ITEMS_PER_PAGE)
                     val laterTotal = homePageCount(snap.later.size, ARTICLES_PER_PAGE)
                     val archiveTotal = homePageCount(snap.archive.size, ARTICLES_PER_PAGE)
                     val booksTotal = homePageCount(snap.books.size, BOOKS_PER_PAGE)
                     val candidateActiveDoc = cur.activeDoc?.let { active ->
-                        snap.later.firstOrNull { it.id == active.id }
+                        snap.feedDocs.firstOrNull { it.id == active.id }
+                            ?: snap.later.firstOrNull { it.id == active.id }
                             ?: snap.archive.firstOrNull { it.id == active.id }
                             ?: snap.books.firstOrNull { it.id == active.id }
                             ?: active
@@ -227,9 +267,14 @@ class ReaderViewModel(
                         candidateActiveDoc
                     }
                     cur.copy(
+                        feedUnseenArticles = feedUnseen,
+                        feedSeenArticles = feedSeen,
+                        sessionSeenIds = snap.sessionSeenIds,
                         laterArticles = snap.later,
                         archiveArticles = snap.archive,
                         activeBooks = snap.books,
+                        feedUnseenPage = cur.feedUnseenPage.coerceIn(0, feedUnseenTotal - 1),
+                        feedSeenPage = cur.feedSeenPage.coerceIn(0, feedSeenTotal - 1),
                         laterPage = cur.laterPage.coerceIn(0, laterTotal - 1),
                         archivePage = cur.archivePage.coerceIn(0, archiveTotal - 1),
                         booksPage = cur.booksPage.coerceIn(0, booksTotal - 1),
@@ -272,6 +317,11 @@ class ReaderViewModel(
                         formatting = prefs.formatting,
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            preferences.feedMarkSeenOnFlipFlow.collect { markSeen ->
+                _uiState.update { it.copy(feedMarkSeenOnFlip = markSeen) }
             }
         }
         viewModelScope.launch {
@@ -357,11 +407,93 @@ class ReaderViewModel(
     }
 
     fun selectHomeTab(tab: HomeTab) {
+        val prevTab = _uiState.value.selectedTab
+        if (prevTab != tab) {
+            clearFeedSessionSeenAndFlush()
+        }
+        preferences.setSelectedHomeTab(tab.toPreferenceKey())
         _uiState.update { it.copy(selectedTab = tab) }
+        if (prevTab != tab && tab == HomeTab.FEED && authStore.isLoggedIn) {
+            val now = nowMs()
+            if (lastForegroundSyncAttemptMs == 0L || now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS) {
+                lastForegroundSyncAttemptMs = now
+                syncNow(forceFull = false)
+            }
+        }
+    }
+
+    fun selectFeedFilter(filter: FeedFilter) {
+        val prevFilter = _uiState.value.feedFilter
+        if (prevFilter != filter) {
+            clearFeedSessionSeenAndFlush()
+        }
+        _uiState.update { it.copy(feedFilter = filter) }
     }
 
     fun selectArticleFilter(filter: ArticleFilter) {
         _uiState.update { it.copy(articleFilter = filter) }
+    }
+
+    fun setFeedUnseenPage(targetPage: Int) {
+        val state = _uiState.value
+        val items = state.feedUnseenArticles
+        val totalPages = homePageCount(items.size, FEED_ITEMS_PER_PAGE)
+        val clampedTarget = targetPage.coerceIn(0, totalPages - 1)
+        val prevPage = state.feedUnseenPage.coerceIn(0, totalPages - 1)
+
+        if (clampedTarget > prevPage && state.feedMarkSeenOnFlip && items.isNotEmpty()) {
+            val startIdx = prevPage * FEED_ITEMS_PER_PAGE
+            val endIdx = minOf((prevPage + 1) * FEED_ITEMS_PER_PAGE, items.size)
+            if (startIdx < endIdx) {
+                val pageIds = items.subList(startIdx, endIdx).map { it.id }
+                _sessionSeenIds.update { it + pageIds }
+                viewModelScope.launch {
+                    syncCoordinator.markArticlesSeen(pageIds, flushImmediately = false)
+                }
+                scheduleFeedSeenFlush()
+            }
+        }
+        _uiState.update {
+            it.copy(
+                feedUnseenPage = clampedTarget,
+                sessionSeenIds = _sessionSeenIds.value,
+            )
+        }
+    }
+
+    fun setFeedSeenPage(page: Int) {
+        _uiState.update { cur ->
+            val maxPage = homePageCount(cur.feedSeenArticles.size, FEED_ITEMS_PER_PAGE) - 1
+            cur.copy(feedSeenPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun advancePastFinalFeedUnseenPage() {
+        val state = _uiState.value
+        if (state.feedUnseenArticles.isEmpty() || !state.feedMarkSeenOnFlip) return
+        val totalPages = homePageCount(state.feedUnseenArticles.size, FEED_ITEMS_PER_PAGE)
+        val activePage = state.feedUnseenPage.coerceIn(0, totalPages - 1)
+        val startIdx = activePage * FEED_ITEMS_PER_PAGE
+        val finalPageIds = if (startIdx < state.feedUnseenArticles.size) {
+            state.feedUnseenArticles.subList(startIdx, state.feedUnseenArticles.size).map { it.id }
+        } else {
+            emptyList()
+        }
+        feedSeenFlushJob?.cancel()
+        feedSeenFlushJob = null
+        _sessionSeenIds.value = emptySet()
+        _uiState.update {
+            it.copy(
+                feedUnseenPage = 0,
+                sessionSeenIds = emptySet(),
+            )
+        }
+        viewModelScope.launch {
+            if (finalPageIds.isNotEmpty()) {
+                syncCoordinator.markArticlesSeen(finalPageIds, flushImmediately = true)
+            }
+            syncCoordinator.flushOutbox()
+        }
     }
 
     fun setLaterPage(page: Int) {
@@ -388,7 +520,14 @@ class ReaderViewModel(
     fun resetCurrentHomePageToZero() {
         val state = _uiState.value
         when (state.selectedTab) {
-            HomeTab.ARTICLES -> when (state.articleFilter) {
+            HomeTab.FEED -> when (state.feedFilter) {
+                FeedFilter.UNSEEN -> {
+                    clearFeedSessionSeenAndFlush()
+                    _uiState.update { it.copy(feedUnseenPage = 0) }
+                }
+                FeedFilter.SEEN -> setFeedSeenPage(0)
+            }
+            HomeTab.LATER -> when (state.articleFilter) {
                 ArticleFilter.LATER -> setLaterPage(0)
                 ArticleFilter.ARCHIVE -> setArchivePage(0)
             }
@@ -398,6 +537,7 @@ class ReaderViewModel(
 
     fun syncNow(forceFull: Boolean = false) {
         if (!authStore.isLoggedIn) return
+        clearFeedSessionSeenAndFlush(flushOutbox = false)
         lastForegroundSyncAttemptMs = nowMs()
         viewModelScope.launch {
             syncCoordinator.syncAll(forceFullSync = forceFull)
@@ -438,6 +578,13 @@ class ReaderViewModel(
             viewModelScope.launch { syncCoordinator.recordCompletedSession(closedPrevSession) }
         }
 
+        if (doc.isFeed) {
+            _sessionSeenIds.update { it + doc.id }
+            viewModelScope.launch {
+                syncCoordinator.markArticlesSeen(listOf(doc.id), flushImmediately = true)
+            }
+        }
+
         _uiState.update {
             it.copy(
                 route = AppRoute.Reader(doc.id),
@@ -453,6 +600,7 @@ class ReaderViewModel(
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
                 tocPage = 0,
+                sessionSeenIds = _sessionSeenIds.value,
             )
         }
 
@@ -687,13 +835,7 @@ class ReaderViewModel(
         val state = _uiState.value
         val doc = state.activeDoc ?: return
         val action = state.confirmAction.takeIf { it != ConfirmAction.NONE } ?: defaultConfirmActionFor(doc)
-        cancelLockedSessionSplitTimer()
-        loadDocumentJob?.cancel()
-        paginateJob?.cancel()
-        progressPersistJob?.cancel()
-        progressPersistJob = null
-        readingPaceTracker.clearSession()
-        pageLayoutEngine.clearCache()
+        cancelReaderJobsAndCaches()
 
         _uiState.update {
             it.copy(
@@ -724,14 +866,55 @@ class ReaderViewModel(
         }
     }
 
+    fun saveActiveFeedArticleToLater() {
+        val doc = _uiState.value.activeDoc ?: return
+        if (!doc.isFeed) return
+        _sessionSeenIds.update { it - doc.id }
+        _uiState.update { cur ->
+            if (cur.activeDoc?.id != doc.id) {
+                cur.copy(sessionSeenIds = _sessionSeenIds.value)
+            } else {
+                cur.copy(
+                    activeDoc = doc.copy(location = DocumentLocations.LATER, isSeen = true),
+                    showOverlay = false,
+                    confirmAction = ConfirmAction.NONE,
+                    sessionSeenIds = _sessionSeenIds.value,
+                )
+            }
+        }
+        viewModelScope.launch {
+            syncCoordinator.moveArticleToLater(doc.id)
+        }
+    }
+
+    fun markActiveFeedArticleUnseen() {
+        val doc = _uiState.value.activeDoc ?: return
+        if (!doc.isFeed) return
+        cancelReaderJobsAndCaches()
+        sessionTracker.onArticleOpened()
+        _sessionSeenIds.update { it - doc.id }
+        _uiState.update {
+            it.copy(
+                route = AppRoute.Home,
+                activeDoc = null,
+                parsedDocument = null,
+                paginatedDocument = null,
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                isLoadingDocument = false,
+                isDownloadingDocument = false,
+                documentLoadError = null,
+                sessionSeenIds = _sessionSeenIds.value,
+            )
+        }
+        viewModelScope.launch {
+            syncCoordinator.markArticleUnseen(doc.id)
+        }
+    }
+
     fun closeReaderToHome() {
-        cancelLockedSessionSplitTimer()
-        loadDocumentJob?.cancel()
-        paginateJob?.cancel()
-        progressPersistJob?.cancel()
-        progressPersistJob = null
-        readingPaceTracker.clearSession()
-        pageLayoutEngine.clearCache()
+        cancelReaderJobsAndCaches()
 
         val state = _uiState.value
         val doc = state.activeDoc
@@ -764,6 +947,16 @@ class ReaderViewModel(
                 syncCoordinator.flushOutbox()
             }
         }
+    }
+
+    private fun cancelReaderJobsAndCaches() {
+        cancelLockedSessionSplitTimer()
+        loadDocumentJob?.cancel()
+        paginateJob?.cancel()
+        progressPersistJob?.cancel()
+        progressPersistJob = null
+        readingPaceTracker.clearSession()
+        pageLayoutEngine.clearCache()
     }
 
     fun openToc() {
@@ -862,7 +1055,11 @@ class ReaderViewModel(
         return when (state.route) {
             AppRoute.Home -> {
                 when (state.selectedTab) {
-                    HomeTab.ARTICLES -> when (state.articleFilter) {
+                    HomeTab.FEED -> when (state.feedFilter) {
+                        FeedFilter.UNSEEN -> setFeedUnseenPage(state.feedUnseenPage - 1)
+                        FeedFilter.SEEN -> setFeedSeenPage(state.feedSeenPage - 1)
+                    }
+                    HomeTab.LATER -> when (state.articleFilter) {
                         ArticleFilter.LATER -> setLaterPage(state.laterPage - 1)
                         ArticleFilter.ARCHIVE -> setArchivePage(state.archivePage - 1)
                     }
@@ -887,7 +1084,22 @@ class ReaderViewModel(
         return when (state.route) {
             AppRoute.Home -> {
                 when (state.selectedTab) {
-                    HomeTab.ARTICLES -> when (state.articleFilter) {
+                    HomeTab.FEED -> when (state.feedFilter) {
+                        FeedFilter.UNSEEN -> {
+                            val totalPages = homePageCount(state.feedUnseenArticles.size, FEED_ITEMS_PER_PAGE)
+                            val activePage = state.feedUnseenPage.coerceIn(0, totalPages - 1)
+                            if (activePage >= totalPages - 1 &&
+                                state.feedUnseenArticles.isNotEmpty() &&
+                                state.feedMarkSeenOnFlip
+                            ) {
+                                advancePastFinalFeedUnseenPage()
+                            } else {
+                                setFeedUnseenPage(activePage + 1)
+                            }
+                        }
+                        FeedFilter.SEEN -> setFeedSeenPage(state.feedSeenPage + 1)
+                    }
+                    HomeTab.LATER -> when (state.articleFilter) {
                         ArticleFilter.LATER -> setLaterPage(state.laterPage + 1)
                         ArticleFilter.ARCHIVE -> setArchivePage(state.archivePage + 1)
                     }
@@ -954,6 +1166,9 @@ class ReaderViewModel(
         readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
         progressPersistJob?.cancel()
         progressPersistJob = null
+        val hadPendingFeedSeenFlush = feedSeenFlushJob?.isActive == true
+        feedSeenFlushJob?.cancel()
+        feedSeenFlushJob = null
 
         val state = _uiState.value
         val doc = state.activeDoc
@@ -981,6 +1196,10 @@ class ReaderViewModel(
                 syncCoordinator.recordCompletedSession(closedSession)
                 syncCoordinator.flushOutbox()
             }
+        } else if (hadPendingFeedSeenFlush) {
+            viewModelScope.launch {
+                syncCoordinator.flushOutbox()
+            }
         }
     }
 
@@ -988,6 +1207,7 @@ class ReaderViewModel(
     fun setDarkAppIcon(darkIcon: Boolean) = preferences.setDarkAppIcon(darkIcon)
     fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
     fun setPostSessionsToFeed(postToFeed: Boolean) = preferences.setPostSessionsToFeed(postToFeed)
+    fun setFeedMarkSeenOnFlip(enabled: Boolean) = preferences.setFeedMarkSeenOnFlip(enabled)
     fun setFontFamily(family: ReaderFontFamily) = preferences.setFontFamily(family)
     fun setFontSizeSp(sizeSp: Int) = preferences.setFontSizeSp(sizeSp)
     fun setLineHeightMultiplier(multiplier: Float) = preferences.setLineHeightMultiplier(multiplier)
@@ -1015,6 +1235,9 @@ class ReaderViewModel(
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
+        feedSeenFlushJob?.cancel()
+        feedSeenFlushJob = null
+        _sessionSeenIds.value = emptySet()
         readingPaceTracker.clearSession()
         lastForegroundSyncAttemptMs = 0L
         viewModelScope.launch {
@@ -1024,10 +1247,12 @@ class ReaderViewModel(
                 ReaderUiState(
                     isLoggedIn = false,
                     route = AppRoute.Login,
+                    selectedTab = preferences.selectedHomeTabFlow.value.toHomeTab(),
                     nightMode = preferences.nightModeFlow.value,
                     darkAppIcon = preferences.darkAppIconFlow.value,
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
                     postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
+                    feedMarkSeenOnFlip = preferences.feedMarkSeenOnFlipFlow.value,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     formatting = preferences.formattingFlow.value,
                     footerMetricMode = preferences.footerMetricModeFlow.value,
@@ -1145,7 +1370,33 @@ class ReaderViewModel(
         else -> ConfirmAction.ARCHIVE_ARTICLE
     }
 
+    private fun clearFeedSessionSeenAndFlush(flushOutbox: Boolean = true) {
+        val hadPendingDebounce = feedSeenFlushJob?.isActive == true
+        feedSeenFlushJob?.cancel()
+        feedSeenFlushJob = null
+        val hadSessionSeen = _sessionSeenIds.value.isNotEmpty()
+        if (hadSessionSeen) {
+            _sessionSeenIds.value = emptySet()
+            _uiState.update { it.copy(feedUnseenPage = 0, sessionSeenIds = emptySet()) }
+        }
+        if (flushOutbox && (hadSessionSeen || hadPendingDebounce)) {
+            viewModelScope.launch {
+                syncCoordinator.flushOutbox()
+            }
+        }
+    }
+
+    private fun scheduleFeedSeenFlush() {
+        feedSeenFlushJob?.cancel()
+        feedSeenFlushJob = viewModelScope.launch {
+            delay(FEED_SEEN_FLUSH_DEBOUNCE_MS)
+            syncCoordinator.flushOutbox()
+        }
+    }
+
     private data class LibrarySnapshot(
+        val feedDocs: List<ReaderDocumentEntity>,
+        val sessionSeenIds: Set<String>,
         val later: List<ReaderDocumentEntity>,
         val archive: List<ReaderDocumentEntity>,
         val books: List<ReaderDocumentEntity>,
@@ -1187,12 +1438,26 @@ class ReaderViewModel(
     }
 
     companion object {
+        const val FEED_ITEMS_PER_PAGE = 4
         const val ARTICLES_PER_PAGE = 6
         const val BOOKS_PER_PAGE = 4
         private const val PROGRESS_PERSIST_DEBOUNCE_MS = 400L
+        private const val FEED_SEEN_FLUSH_DEBOUNCE_MS = 1_500L
         private const val FOREGROUND_SYNC_COOLDOWN_MS = 5 * 60_000L
 
         fun homePageCount(itemCount: Int, pageSize: Int): Int =
             if (itemCount <= 0) 1 else (itemCount + pageSize - 1) / pageSize
     }
+}
+
+private fun HomeTabKey.toHomeTab(): HomeTab = when (this) {
+    HomeTabKey.FEED -> HomeTab.FEED
+    HomeTabKey.LATER -> HomeTab.LATER
+    HomeTabKey.BOOKS -> HomeTab.BOOKS
+}
+
+private fun HomeTab.toPreferenceKey(): HomeTabKey = when (this) {
+    HomeTab.FEED -> HomeTabKey.FEED
+    HomeTab.LATER -> HomeTabKey.LATER
+    HomeTab.BOOKS -> HomeTabKey.BOOKS
 }

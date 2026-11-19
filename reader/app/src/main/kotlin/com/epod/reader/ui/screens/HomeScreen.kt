@@ -50,6 +50,7 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.ui.ArticleFilter
+import com.epod.reader.ui.FeedFilter
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.BookCoverFallback
@@ -61,6 +62,7 @@ import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EInkIconButton
 import com.epod.reader.ui.components.EInkSegmentedToggle
 import com.epod.reader.ui.components.EInkTopBar
+import com.epod.reader.ui.components.EyeGlyph
 import com.epod.reader.ui.components.InstantPageFlipContainer
 import com.epod.reader.ui.components.SettingsGearGlyph
 import com.epod.reader.ui.components.eInkClickable
@@ -76,20 +78,31 @@ private const val SYNC_PROGRESS_POLL_INTERVAL_MS = 5_000L
 @Composable
 fun HomeScreen(
     selectedTab: HomeTab,
+    feedFilter: FeedFilter = FeedFilter.UNSEEN,
     articleFilter: ArticleFilter,
+    feedUnseenArticles: List<ReaderDocumentEntity> = emptyList(),
+    feedSeenArticles: List<ReaderDocumentEntity> = emptyList(),
     laterArticles: List<ReaderDocumentEntity>,
     archiveArticles: List<ReaderDocumentEntity>,
     activeBooks: List<ReaderDocumentEntity>,
+    feedUnseenPage: Int = 0,
+    feedSeenPage: Int = 0,
     laterPage: Int,
     archivePage: Int,
     booksPage: Int,
+    sessionSeenIds: Set<String> = emptySet(),
+    feedMarkSeenOnFlip: Boolean = true,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     isSyncing: Boolean,
     syncProgress: SyncProgress = SyncProgress(),
     syncError: String?,
     onSelectTab: (HomeTab) -> Unit,
+    onSelectFeedFilter: (FeedFilter) -> Unit = {},
     onSelectArticleFilter: (ArticleFilter) -> Unit,
+    onFeedUnseenPageChange: (Int) -> Unit = {},
+    onFeedSeenPageChange: (Int) -> Unit = {},
+    onAdvancePastFinalFeedUnseenPage: () -> Unit = {},
     onLaterPageChange: (Int) -> Unit,
     onArchivePageChange: (Int) -> Unit,
     onBooksPageChange: (Int) -> Unit,
@@ -124,6 +137,19 @@ fun HomeScreen(
         showRefreshingToast = false
     }
 
+    val activeFeedItems = when (feedFilter) {
+        FeedFilter.UNSEEN -> feedUnseenArticles
+        FeedFilter.SEEN -> feedSeenArticles
+    }
+    val currentFeedPage = when (feedFilter) {
+        FeedFilter.UNSEEN -> feedUnseenPage
+        FeedFilter.SEEN -> feedSeenPage
+    }
+    val feedTotalPages = ReaderViewModel.homePageCount(
+        activeFeedItems.size,
+        ReaderViewModel.FEED_ITEMS_PER_PAGE,
+    )
+
     val activeArticles = when (articleFilter) {
         ArticleFilter.LATER -> laterArticles
         ArticleFilter.ARCHIVE -> archiveArticles
@@ -142,7 +168,8 @@ fun HomeScreen(
     )
 
     val (activePage, activeTotalPages) = when (selectedTab) {
-        HomeTab.ARTICLES -> currentArticlePage.coerceIn(0, articlesTotalPages - 1) to articlesTotalPages
+        HomeTab.FEED -> currentFeedPage.coerceIn(0, feedTotalPages - 1) to feedTotalPages
+        HomeTab.LATER -> currentArticlePage.coerceIn(0, articlesTotalPages - 1) to articlesTotalPages
         HomeTab.BOOKS -> booksPage.coerceIn(0, booksTotalPages - 1) to booksTotalPages
     }
 
@@ -154,7 +181,23 @@ fun HomeScreen(
         EInkTopBar(
             leftContent = {
                 when (selectedTab) {
-                    HomeTab.ARTICLES -> {
+                    HomeTab.FEED -> {
+                        EInkSegmentedToggle(
+                            options = listOf("Unseen", "Seen"),
+                            selectedIndex = if (feedFilter == FeedFilter.UNSEEN) 0 else 1,
+                            onSelect = { idx ->
+                                onSelectFeedFilter(
+                                    if (idx == 0) FeedFilter.UNSEEN else FeedFilter.SEEN,
+                                )
+                            },
+                            minHeight = 32.dp,
+                            horizontalPadding = 12.dp,
+                            useEqualWeights = false,
+                            textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                        )
+                    }
+
+                    HomeTab.LATER -> {
                         EInkSegmentedToggle(
                             options = listOf("Later", "Archive"),
                             selectedIndex = if (articleFilter == ArticleFilter.LATER) 0 else 1,
@@ -210,7 +253,8 @@ fun HomeScreen(
         )
 
         val currentListIsEmpty = when (selectedTab) {
-            HomeTab.ARTICLES -> activeArticles.isEmpty()
+            HomeTab.FEED -> activeFeedItems.isEmpty()
+            HomeTab.LATER -> activeArticles.isEmpty()
             HomeTab.BOOKS -> activeBooks.isEmpty()
         }
         val showTopSyncBanner = !currentListIsEmpty &&
@@ -235,7 +279,60 @@ fun HomeScreen(
                 ),
         ) {
             when (selectedTab) {
-                HomeTab.ARTICLES -> {
+                HomeTab.FEED -> {
+                    val onPageChange = when (feedFilter) {
+                        FeedFilter.UNSEEN -> onFeedUnseenPageChange
+                        FeedFilter.SEEN -> onFeedSeenPageChange
+                    }
+                    val swipePastEndHandler = if (
+                        feedFilter == FeedFilter.UNSEEN &&
+                        feedMarkSeenOnFlip &&
+                        activeFeedItems.isNotEmpty()
+                    ) {
+                        onAdvancePastFinalFeedUnseenPage
+                    } else {
+                        null
+                    }
+                    InstantPageFlipContainer(
+                        currentPage = activePage,
+                        totalPages = feedTotalPages,
+                        onPageChange = onPageChange,
+                        onSwipePastEnd = swipePastEndHandler,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (activeFeedItems.isEmpty()) {
+                            if (isSyncing || displayedSyncProgress.active) {
+                                HomeSyncEmptyState(
+                                    progress = displayedSyncProgress,
+                                    fallbackMessage = "Syncing Readwise feed…",
+                                )
+                            } else {
+                                HomeEmptyState(
+                                    message = when {
+                                        !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                                        feedFilter == FeedFilter.UNSEEN -> "All caught up.\nPull down to refresh."
+                                        else -> "No seen feed items.\nPull down to refresh."
+                                    },
+                                )
+                            }
+                        } else {
+                            val startIdx = activePage * ReaderViewModel.FEED_ITEMS_PER_PAGE
+                            val pageItems = activeFeedItems.subList(
+                                startIdx,
+                                minOf(startIdx + ReaderViewModel.FEED_ITEMS_PER_PAGE, activeFeedItems.size),
+                            )
+                            FeedFixedFourRowPage(
+                                items = pageItems,
+                                sessionSeenIds = sessionSeenIds,
+                                activeDownloads = activeDownloads,
+                                readingCharsPerMinute = readingCharsPerMinute,
+                                onOpenDocument = onOpenDocument,
+                            )
+                        }
+                    }
+                }
+
+                HomeTab.LATER -> {
                     val onPageChange = when (articleFilter) {
                         ArticleFilter.LATER -> onLaterPageChange
                         ArticleFilter.ARCHIVE -> onArchivePageChange
@@ -545,6 +642,172 @@ internal fun computeArticleRowLayout(
     }
 }
 
+internal data class FeedRowLayoutSpec(
+    val slotHeightDp: Float,
+    val snippetMaxLines: Int,
+    val verticalPaddingDp: Float,
+    val rowGapDp: Float,
+)
+
+internal fun computeFeedRowLayout(
+    availableHeightDp: Float,
+    fontScale: Float = 1f,
+    rowsPerPage: Int = ReaderViewModel.FEED_ITEMS_PER_PAGE,
+): FeedRowLayoutSpec {
+    val safeRows = rowsPerPage.coerceAtLeast(1)
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    val dividerTotalDp = (safeRows - 1).toFloat()
+    val slotHeightDp = ((availableHeightDp - dividerTotalDp) / safeRows.toFloat()).coerceAtLeast(0f)
+    // 1 line title (20sp) + 1 line meta (17sp) + 2 lines snippet (34sp) = 71sp
+    val twoLineSnippetTextDp = 71f * safeScale
+    // 1 line title (20sp) + 1 line meta (17sp) + 1 line snippet (17sp) = 54sp
+    val oneLineSnippetTextDp = 54f * safeScale
+    return when {
+        slotHeightDp >= twoLineSnippetTextDp + 18f -> FeedRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            snippetMaxLines = 2,
+            verticalPaddingDp = 6f,
+            rowGapDp = 3f,
+        )
+        slotHeightDp >= twoLineSnippetTextDp + 8f -> FeedRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            snippetMaxLines = 2,
+            verticalPaddingDp = 2f,
+            rowGapDp = 2f,
+        )
+        slotHeightDp >= oneLineSnippetTextDp + 8f -> FeedRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            snippetMaxLines = 1,
+            verticalPaddingDp = 2f,
+            rowGapDp = 2f,
+        )
+        else -> FeedRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            snippetMaxLines = 1,
+            verticalPaddingDp = 1f,
+            rowGapDp = 1f,
+        )
+    }
+}
+
+@Composable
+private fun FeedFixedFourRowPage(
+    items: List<ReaderDocumentEntity>,
+    sessionSeenIds: Set<String>,
+    activeDownloads: Set<String>,
+    readingCharsPerMinute: Float,
+    onOpenDocument: (ReaderDocumentEntity) -> Unit,
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val rowLayout = computeFeedRowLayout(
+            availableHeightDp = maxHeight.value,
+            fontScale = density.fontScale,
+        )
+        val snippetMaxLines = rowLayout.snippetMaxLines
+        val verticalPadding = rowLayout.verticalPaddingDp.dp
+        val rowGap = rowLayout.rowGapDp.dp
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            for (slot in 0 until ReaderViewModel.FEED_ITEMS_PER_PAGE) {
+                if (slot > 0) {
+                    EInkDivider(thickness = 1.dp)
+                }
+                val doc = items.getOrNull(slot)
+                if (doc != null) {
+                    FeedArticleRow(
+                        doc = doc,
+                        isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
+                        isDownloading = doc.id in activeDownloads,
+                        readingCharsPerMinute = readingCharsPerMinute,
+                        snippetMaxLines = snippetMaxLines,
+                        verticalPadding = verticalPadding,
+                        rowGap = rowGap,
+                        onOpenDocument = { onOpenDocument(doc) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                } else {
+                    Spacer(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedArticleRow(
+    doc: ReaderDocumentEntity,
+    isSeenDisplay: Boolean,
+    isDownloading: Boolean,
+    readingCharsPerMinute: Float,
+    snippetMaxLines: Int,
+    verticalPadding: Dp,
+    rowGap: Dp,
+    onOpenDocument: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    Box(
+        modifier = modifier
+            .eInkClickable(onClick = onOpenDocument)
+            .padding(horizontal = 12.dp, vertical = verticalPadding),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+        ) {
+            BasicText(
+                text = doc.title.ifBlank { "Untitled Article" },
+                style = EInkTypography.rowTitle.copy(
+                    color = colors.ink,
+                    fontWeight = if (isSeenDisplay) FontWeight.Normal else FontWeight.Bold,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (isSeenDisplay) {
+                    EyeGlyph(
+                        color = colors.ink,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                BasicText(
+                    text = EInkFormatters.formatFeedMeta(doc, isDownloading, readingCharsPerMinute),
+                    style = EInkTypography.caption.copy(
+                        color = colors.ink,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (doc.summary.isNotBlank()) {
+                BasicText(
+                    text = doc.summary,
+                    style = EInkTypography.caption.copy(
+                        color = colors.ink,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    maxLines = snippetMaxLines.coerceIn(1, 2),
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ArticlesFixedSixRowPage(
     items: List<ReaderDocumentEntity>,
@@ -806,7 +1069,8 @@ private fun HomeBottomTabBar(
             .background(colors.background),
     ) {
         val tabs = listOf(
-            HomeTab.ARTICLES to "Articles",
+            HomeTab.FEED to "Feed",
+            HomeTab.LATER to "Later",
             HomeTab.BOOKS to "Books",
         )
         tabs.forEachIndexed { index, (tab, label) ->

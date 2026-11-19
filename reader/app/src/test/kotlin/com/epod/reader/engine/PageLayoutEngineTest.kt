@@ -783,4 +783,61 @@ class PageLayoutEngineTest {
             pagesAt12.pageCount < pagesAt20.pageCount,
         )
     }
+
+    @Test
+    fun formatFeedMeta_formatsSourcePublishedDateMinutesAndActiveDownload() {
+        val nov18_2026Ms = 1_795_003_200_000L // 2026-11-18T12:00:00Z
+        val nov18_2025Ms = 1_763_467_200_000L // 2025-11-18T12:00:00Z
+
+        val sameYearFeed = ReaderDocumentEntity(
+            id = "feed_fmt_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Entry",
+            sourceName = "Stratechery",
+            charCount = 6_400,
+            feedPublishedAtMs = nov18_2026Ms,
+            isDownloaded = false,
+        )
+        assertEquals(
+            "Stratechery · Nov 18 · 5 min",
+            EInkFormatters.formatFeedMeta(
+                doc = sameYearFeed,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms + 86_400_000L,
+            ),
+        )
+        assertEquals(
+            "Stratechery · Nov 18 · 5 min · DL…",
+            EInkFormatters.formatFeedMeta(
+                doc = sameYearFeed,
+                isDownloading = true,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms + 86_400_000L,
+            ),
+        )
+
+        val priorYearFeed = sameYearFeed.copy(feedPublishedAtMs = nov18_2025Ms, sourceName = "", author = "Ben")
+        assertEquals(
+            "Ben · Nov 18, 2025 · 5 min",
+            EInkFormatters.formatFeedMeta(
+                doc = priorYearFeed,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms,
+            ),
+        )
+
+        val noDateFeed = sameYearFeed.copy(feedPublishedAtMs = 0L, addedAtMs = 0L)
+        assertEquals(
+            "Stratechery · 5 min",
+            EInkFormatters.formatFeedMeta(
+                doc = noDateFeed,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms,
+            ),
+        )
+    }
 }
