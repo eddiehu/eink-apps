@@ -94,6 +94,7 @@ internal class CatalogReconciler(
         mcpBooks: List<ReadwiseBook>?,
         archiveHeadTruncated: Boolean = false,
         fullSyncFeedQueryCutoffMs: Long? = null,
+        feedAndArchiveIncrementalOnly: Boolean = false,
     ): ReconcileOutcome {
         val existingById = documentDao.getAll().associateBy { it.id }
         val remainingOutbox = outboxDao.getAllOrdered()
@@ -150,6 +151,20 @@ internal class CatalogReconciler(
 
         val removedIds = if (isFullSync) {
             existingById.entries.mapNotNull { (id, local) ->
+                val incrementalExpiredFeed = feedAndArchiveIncrementalOnly &&
+                    local.isArticle &&
+                    local.location == DocumentLocations.FEED &&
+                    id !in remoteIdsSeen &&
+                    isExpiredFeedArticle(local, feedCutoffMs)
+                if (incrementalExpiredFeed) {
+                    expiredFeedIds.add(id)
+                }
+                val preserveIncrementalArchiveOrFeed = feedAndArchiveIncrementalOnly &&
+                    local.isArticle &&
+                    (local.location == DocumentLocations.ARCHIVE || local.location == DocumentLocations.FEED) &&
+                    !incrementalExpiredFeed &&
+                    id !in expiredFeedIds &&
+                    id !in movedOutArticleIds
                 val preserveTruncatedArchive = archiveHeadTruncated &&
                     local.isArticle &&
                     local.location == DocumentLocations.ARCHIVE &&
@@ -170,6 +185,7 @@ internal class CatalogReconciler(
                     id !in expiredFeedIds &&
                     id !in movedOutArticleIds
                 if (id !in remoteIdsSeen &&
+                    !preserveIncrementalArchiveOrFeed &&
                     !preserveTruncatedArchive &&
                     !preserveOlderFeedHistory &&
                     pendingMutationsByDoc[id].isNullOrEmpty()

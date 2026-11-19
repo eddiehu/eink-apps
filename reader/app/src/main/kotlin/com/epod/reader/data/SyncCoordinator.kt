@@ -137,6 +137,12 @@ class SyncCoordinator(
                         isInitialBootstrap ||
                         lastFullSyncMs <= 0L ||
                         (syncStartedMs - lastFullSyncMs >= FULL_SYNC_INTERVAL_MS)
+                    val sweepFeedAndArchiveFull = forceFullSync ||
+                        !preferences.hasCompletedFeedBackfill ||
+                        lastSyncIso == null ||
+                        lastSyncMs <= 0L ||
+                        isInitialBootstrap
+                    val feedAndArchiveIncrementalOnly = isFullSync && !sweepFeedAndArchiveFull
 
                     val canAutoDownload = networkMonitor.canDownload(
                         wifiOnly = preferences.wifiOnlyDownloadsFlow.value,
@@ -156,14 +162,18 @@ class SyncCoordinator(
                                 documentDao.getPendingAutoDownloadCandidates().any { it.isArticle }
                             )
 
-                        // 2a. Full catalog sweep across Feed (30-day metadata-only), Later, EPUBs/Books, and bounded Archive head
-                        val feedDocs = listWithSyncProgress(
-                            message = "Syncing Feed…",
-                            isInitialSync = isInitialBootstrap,
-                            location = DocumentLocations.FEED,
-                            updatedAfter = ReadwiseTimestamps.formatEpochMs(feedWindowCutoffMs),
-                            withHtmlContent = false,
-                        )
+                        // 2a. Full sweep of Later, EPUBs/Books, and (on bootstrap/force-full) Feed + Archive head
+                        val feedDocs = if (sweepFeedAndArchiveFull) {
+                            listWithSyncProgress(
+                                message = "Syncing Feed…",
+                                isInitialSync = isInitialBootstrap,
+                                location = DocumentLocations.FEED,
+                                updatedAfter = ReadwiseTimestamps.formatEpochMs(feedWindowCutoffMs),
+                                withHtmlContent = false,
+                            )
+                        } else {
+                            emptyList()
+                        }
 
                         val laterDocs = listWithSyncProgress(
                             message = "Syncing Later articles…",
@@ -192,11 +202,6 @@ class SyncCoordinator(
                                 doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
                             }
                         }
-                        for (doc in feedDocs) {
-                            if (reconciler.isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
-                                mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.FEED)
-                            }
-                        }
                         for (doc in epubDocs) {
                             if (doc.id.isNotBlank()) {
                                 mergedRemoteEpubs[doc.id] = doc
@@ -209,37 +214,78 @@ class SyncCoordinator(
                             }
                         }
 
-                        // On first login, populate Feed, Later articles & Books immediately before paging Archive history
-                        if (isInitialBootstrap && isSessionValid(callerEpoch)) {
-                            outboxMutex.withLock {
-                                if (isSessionValid(callerEpoch)) {
-                                    val earlyBatch = reconciler.reconcileCatalogBatch(
-                                        remoteArticles = mergedRemoteArticles.values,
-                                        remoteEpubs = mergedRemoteEpubs.values,
-                                        mcpBooks = mcpBooks,
-                                        existingById = emptyMap(),
-                                        pendingMutationsByDoc = emptyMap(),
-                                        feedCutoffMs = feedWindowCutoffMs,
-                                    )
-                                    if (earlyBatch.upserts.isNotEmpty()) {
-                                        documentDao.upsertAll(earlyBatch.upserts)
+                        if (sweepFeedAndArchiveFull) {
+                            for (doc in feedDocs) {
+                                if (reconciler.isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
+                                    mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.FEED)
+                                }
+                            }
+
+                            // On first login, populate Feed, Later articles & Books immediately before paging Archive history
+                            if (isInitialBootstrap && isSessionValid(callerEpoch)) {
+                                outboxMutex.withLock {
+                                    if (isSessionValid(callerEpoch)) {
+                                        val earlyBatch = reconciler.reconcileCatalogBatch(
+                                            remoteArticles = mergedRemoteArticles.values,
+                                            remoteEpubs = mergedRemoteEpubs.values,
+                                            mcpBooks = mcpBooks,
+                                            existingById = emptyMap(),
+                                            pendingMutationsByDoc = emptyMap(),
+                                            feedCutoffMs = feedWindowCutoffMs,
+                                        )
+                                        if (earlyBatch.upserts.isNotEmpty()) {
+                                            documentDao.upsertAll(earlyBatch.upserts)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        val fetchedArchiveBatch = listBatchWithSyncProgress(
-                            message = "Syncing Archive…",
-                            isInitialSync = isInitialBootstrap,
-                            location = DocumentLocations.ARCHIVE,
-                            withHtmlContent = false,
-                            maxPages = INITIAL_ARCHIVE_SYNC_PAGES,
-                        )
-                        archiveBatch = fetchedArchiveBatch
+                            val fetchedArchiveBatch = listBatchWithSyncProgress(
+                                message = "Syncing Archive…",
+                                isInitialSync = isInitialBootstrap,
+                                location = DocumentLocations.ARCHIVE,
+                                withHtmlContent = false,
+                                maxPages = INITIAL_ARCHIVE_SYNC_PAGES,
+                            )
+                            archiveBatch = fetchedArchiveBatch
 
-                        for (doc in fetchedArchiveBatch.documents) {
-                            if (reconciler.isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
-                                mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
+                            for (doc in fetchedArchiveBatch.documents) {
+                                if (reconciler.isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
+                                    mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
+                                }
+                            }
+                        } else {
+                            // Routine 24h full sync: keep Feed & Archive incremental via updatedAfter delta call
+                            val updatedAfter = ReadwiseTimestamps.formatEpochMs(
+                                (lastSyncMs - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L),
+                            )
+                            val deltaDocs = listWithSyncProgress(
+                                message = "Syncing Readwise updates…",
+                                isInitialSync = false,
+                                updatedAfter = updatedAfter,
+                                withHtmlContent = false,
+                            )
+                            for (doc in deltaDocs) {
+                                if (reconciler.isArticleCandidate(doc)) {
+                                    when (doc.location?.trim()?.lowercase()) {
+                                        DocumentLocations.LATER -> {
+                                            // Full Later sweep above is authoritative
+                                        }
+                                        DocumentLocations.FEED -> {
+                                            if (doc.id !in mergedRemoteArticles) {
+                                                mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.FEED)
+                                            }
+                                        }
+                                        DocumentLocations.ARCHIVE -> {
+                                            if (doc.id !in mergedRemoteArticles) {
+                                                mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
+                                            }
+                                        }
+                                        else -> {
+                                            movedOutArticleIds.add(doc.id)
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -312,6 +358,7 @@ class SyncCoordinator(
                             mcpBooks = mcpBooks,
                             archiveHeadTruncated = archiveBatch?.nextPageCursor != null,
                             fullSyncFeedQueryCutoffMs = fullSyncFeedQueryCutoffMs,
+                            feedAndArchiveIncrementalOnly = feedAndArchiveIncrementalOnly,
                         )
                         val syncCompletedMs = nowMs()
                         preferences.setLastSyncEpochMs(syncCompletedMs)

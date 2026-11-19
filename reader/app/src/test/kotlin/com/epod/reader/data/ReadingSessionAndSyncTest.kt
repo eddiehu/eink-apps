@@ -1945,7 +1945,8 @@ class ReadingSessionAndSyncTest {
             assertEquals("Pending MOVE_TO_LATER must beat remote archive location", DocumentLocations.LATER, docDao.getById("arch_205")!!.location)
             assertEquals(299, docDao.observeArticles(DocumentLocations.ARCHIVE).first().size)
 
-            // (c) 24h full sync preserves older paged-in ARCHIVE rows (201..300) & deeper cursor while pruning deleted LATER item
+            // (c) Routine 24h sync keeps Archive incremental while pruning deleted LATER item and preserving 201..300 & deeper cursor;
+            // forceFullSync = true bounds Archive head fetch to 2 pages and still preserves 201..300 & deeper cursor.
             // Also simulate preSyncOutbox moving arch_205 to Later upstream + 1 finished EPUB in Archive diluting page counts
             val movedArch205 = remoteArchive.first { it.id == "arch_205" }.copy(
                 location = "later",
@@ -1966,14 +1967,24 @@ class ReadingSessionAndSyncTest {
             api.listCalls.clear()
             assertTrue(coordinator.syncAll())
 
-            val fullSyncArchiveCalls = api.listCalls.filter { it.location == DocumentLocations.ARCHIVE }
-            assertEquals("24h full sync must still bound Archive head fetch to 2 pages", 2, fullSyncArchiveCalls.size)
+            val routineArchiveCalls = api.listCalls.filter { it.location == DocumentLocations.ARCHIVE }
+            assertEquals("Routine 24h sync must keep Archive incremental (0 Archive head calls)", 0, routineArchiveCalls.size)
+            assertEquals(1, api.listCalls.count { it.location == null && it.category == null && it.updatedAfter != null })
             assertNull("Deleted LATER item must be pruned on 24h full sync", docDao.getById("later_deleted_upstream"))
             assertFalse(harness.downloadManager.articleHtmlFile("later_deleted_upstream").exists())
             assertEquals("Moved arch_205 must remain in LATER", DocumentLocations.LATER, docDao.getById("arch_205")!!.location)
             assertNotNull("Paged-in older Archive row arch_250 must survive 24h full sync", docDao.getById("arch_250"))
             assertNotNull("Paged-in older Archive row arch_300 must survive 24h full sync", docDao.getById("arch_300"))
             assertEquals("24h full sync must NOT rewind deeper archiveNextPageCursor", "cursor_after_arch_300", prefs.archiveNextPageCursor)
+            assertTrue(coordinator.canLoadMoreArchiveFlow.value)
+
+            api.listCalls.clear()
+            assertTrue(coordinator.syncAll(forceFullSync = true))
+            val fullSyncArchiveCalls = api.listCalls.filter { it.location == DocumentLocations.ARCHIVE }
+            assertEquals("Force full sync must bound Archive head fetch to 2 pages", 2, fullSyncArchiveCalls.size)
+            assertNotNull("Paged-in older Archive row arch_250 must survive force full sync", docDao.getById("arch_250"))
+            assertNotNull("Paged-in older Archive row arch_300 must survive force full sync", docDao.getById("arch_300"))
+            assertEquals("Force full sync must NOT rewind deeper archiveNextPageCursor", "cursor_after_arch_300", prefs.archiveNextPageCursor)
             assertTrue(coordinator.canLoadMoreArchiveFlow.value)
 
             // (e) HTTP 400 stale cursor recovery re-walks from startCursor = null (advancing past EPUB-diluted 299 local articles!), loads final 20 items (301..320), and marks exhausted
@@ -2097,14 +2108,23 @@ class ReadingSessionAndSyncTest {
             assertTrue(coordinator.syncAll(forceFullSync = false))
             assertNotNull("Lazily loaded >30d Feed doc must survive incremental sync", docDao.getById("feed_old_100"))
 
-            // Delete recent <30d item feed_recent_1 upstream and run 24h full sync
+            // Delete recent <30d item feed_recent_1 upstream: routine 24h sync keeps Feed incremental (preserves feed_recent_1 + horizon),
+            // while forceFullSync = true sweeps 30d Feed and prunes deleted <30d item while preserving >30d horizon + cursor
             api.feedDocs = api.feedDocs.filterNot { it.id == "feed_recent_1" }
             now += 25L * 3_600_000L
+            api.listCalls.clear()
             assertTrue(coordinator.syncAll())
-            assertNull("Deleted <30d Feed item inside full-sync window must be pruned", docDao.getById("feed_recent_1"))
-            assertNotNull("Lazily loaded >30d Feed item outside 30d query window must survive 24h full sync", docDao.getById("feed_old_41"))
-            assertNotNull("Oldest loaded >30d Feed item must survive 24h full sync", docDao.getById("feed_old_100"))
-            assertEquals("24h full sync must preserve feedNextPageCursor", "cursor_after_feed_old_100", prefs.feedNextPageCursor)
+            assertTrue("Routine 24h sync must not full-sweep location=feed", api.listCalls.none { it.location == DocumentLocations.FEED })
+            assertNotNull("Routine 24h incremental Feed must preserve un-expired feed_recent_1", docDao.getById("feed_recent_1"))
+            assertNotNull("Lazily loaded >30d Feed item must survive routine 24h sync", docDao.getById("feed_old_41"))
+            assertNotNull("Oldest loaded >30d Feed item must survive routine 24h sync", docDao.getById("feed_old_100"))
+            assertEquals("Routine 24h sync must preserve feedNextPageCursor", "cursor_after_feed_old_100", prefs.feedNextPageCursor)
+
+            assertTrue(coordinator.syncAll(forceFullSync = true))
+            assertNull("Deleted <30d Feed item inside force-full-sync window must be pruned", docDao.getById("feed_recent_1"))
+            assertNotNull("Lazily loaded >30d Feed item outside 30d query window must survive force-full sync", docDao.getById("feed_old_41"))
+            assertNotNull("Oldest loaded >30d Feed item must survive force-full sync", docDao.getById("feed_old_100"))
+            assertEquals("Force-full sync must preserve feedNextPageCursor", "cursor_after_feed_old_100", prefs.feedNextPageCursor)
 
             // Normal subsequent loadMoreFeedPage() step: 1 API call loads remaining 60 items (101..160) and marks exhausted
             api.listCalls.clear()
@@ -2271,15 +2291,15 @@ class ReadingSessionAndSyncTest {
             val savedHorizon = exhaustPrefs.oldestLoadedFeedCutoffMs
             assertTrue(savedHorizon > 0L)
 
-            // Fix 4 + Fix 1 (Archive): Grow remote archive to 240 items (>200) and run 24h full sync:
-            // - feed_missing_saved_at (savedAt == null, addedAtMs == now, remoteUpdatedAtMs == now-45d) MUST survive 24h full sync!
+            // Fix 4 + Fix 1 (Archive): Grow remote archive to 240 items (>200) and run force-full sync:
+            // - feed_missing_saved_at (savedAt == null, addedAtMs == now, remoteUpdatedAtMs == now-45d) MUST survive force-full sync!
             // - archiveHistoryExhausted MUST unstick from true -> false with cursor_after_ex_arch_200!
             exhaustApi.archiveDocs = (1..240).map { idx ->
                 val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - idx * 60_000L)
                 ReaderApiDocument(id = "ex_arch_$idx", title = "Ex $idx", category = "article", location = "archive", savedAt = iso, updatedAt = iso)
             }
             now += 25L * 3_600_000L
-            assertTrue(exCoordinator.syncAll())
+            assertTrue(exCoordinator.syncAll(forceFullSync = true))
             assertNotNull(
                 "Older Feed doc missing savedAt/createdAt must survive 24h full sync via remoteUpdatedAtMs",
                 exhaustDao.getById("feed_missing_saved_at"),
@@ -2518,6 +2538,293 @@ class ReadingSessionAndSyncTest {
             assertTrue(colorCover.exists())
             assertFalse(orphanMono.exists())
             assertFalse(orphanColor.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun syncCoordinator_routine24hFullSyncSweepsLaterAndBooksWhileKeepingFeedAndArchiveIncremental() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("routine_24h_incremental_feed_archive_test").toFile()
+        try {
+            val now = com.epod.reader.api.ReadwiseTimestamps.parseEpochMs("2026-10-01T12:00:00Z")
+            val dayMs = 24L * 3_600_000L
+            val lastSyncMs = now - 4L * 3_600_000L
+            val lastFullSyncMs = now - 25L * 3_600_000L
+
+            val authStore = InMemoryAuthStore("tok_routine_24h")
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(lastSyncMs),
+                lastFullSyncEpochMs = lastFullSyncMs,
+                hasCompletedFeedBackfill = true,
+                archiveNextPageCursor = "cursor_keep_archive",
+                archivePaginationInitialized = true,
+                archiveHistoryExhausted = false,
+                feedNextPageCursor = "cursor_keep_feed",
+                feedPaginationInitialized = true,
+                feedHistoryExhausted = true,
+                oldestLoadedFeedCutoffMs = now - 60L * dayMs,
+            )
+
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "later_keep",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Keep Later",
+                        addedAtMs = now - 2L * dayMs,
+                        sortTimestampMs = now - 2L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "later_hard_deleted",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Hard Deleted Later",
+                        addedAtMs = now - 2L * dayMs,
+                        sortTimestampMs = now - 2L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "book_keep",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        readwiseBookId = "rw_keep",
+                        shelf = "later",
+                        title = "Keep Book",
+                        addedAtMs = now - 3L * dayMs,
+                        sortTimestampMs = now - 3L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "book_hard_deleted",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        readwiseBookId = "rw_deleted",
+                        shelf = "later",
+                        title = "Hard Deleted Book",
+                        addedAtMs = now - 3L * dayMs,
+                        sortTimestampMs = now - 3L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "feed_recent_keep",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Recent Unchanged Feed",
+                        addedAtMs = now - 5L * dayMs,
+                        feedPublishedAtMs = now - 5L * dayMs,
+                        remoteUpdatedAtMs = now - 5L * dayMs,
+                        sortTimestampMs = now - 5L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "feed_paged_old_keep",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Paged Older Feed",
+                        addedAtMs = now - 45L * dayMs,
+                        feedPublishedAtMs = now - 45L * dayMs,
+                        remoteUpdatedAtMs = now - 45L * dayMs,
+                        sortTimestampMs = now - 45L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "feed_expired_unpaged",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Expired Unpaged Feed",
+                        addedAtMs = now - 70L * dayMs,
+                        feedPublishedAtMs = now - 70L * dayMs,
+                        remoteUpdatedAtMs = now - 70L * dayMs,
+                        sortTimestampMs = now - 70L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "feed_moved_new",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Feed Moved To New",
+                        addedAtMs = now - 2L * dayMs,
+                        feedPublishedAtMs = now - 2L * dayMs,
+                        remoteUpdatedAtMs = now - 2L * dayMs,
+                        sortTimestampMs = now - 2L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "arch_old_paged_keep",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Old Paged Archive",
+                        addedAtMs = now - 90L * dayMs,
+                        remoteUpdatedAtMs = now - 90L * dayMs,
+                        sortTimestampMs = now - 90L * dayMs,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "arch_moved_new",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Archive Moved To New",
+                        addedAtMs = now - 10L * dayMs,
+                        remoteUpdatedAtMs = now - 10L * dayMs,
+                        sortTimestampMs = now - 10L * dayMs,
+                    ),
+                ),
+            )
+
+            val recentFeedIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 2L * 3_600_000L)
+            val overlapFeedIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(lastSyncMs - 90_000L)
+            val recentArchIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 3_600_000L)
+            val oldIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 10L * dayMs)
+            val api = FakeReaderApi(
+                laterDocs = listOf(
+                    ReaderApiDocument(
+                        id = "later_keep",
+                        title = "Keep Later",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Later body</p>",
+                        savedAt = oldIso,
+                        updatedAt = oldIso,
+                    ),
+                ),
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "book_keep",
+                        title = "Keep Book",
+                        category = "epub",
+                        location = "later",
+                        savedAt = oldIso,
+                        updatedAt = oldIso,
+                    ),
+                ),
+                feedDocs = listOf(
+                    ReaderApiDocument(
+                        id = "feed_recent_keep",
+                        title = "Recent Unchanged Feed",
+                        category = "rss",
+                        location = "feed",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive(
+                            com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 5L * dayMs),
+                        ),
+                        savedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 5L * dayMs),
+                        updatedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 5L * dayMs),
+                    ),
+                    ReaderApiDocument(
+                        id = "feed_new_recent",
+                        title = "New Feed Within 4h",
+                        category = "rss",
+                        location = "feed",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive(recentFeedIso),
+                        savedAt = recentFeedIso,
+                        updatedAt = recentFeedIso,
+                    ),
+                    ReaderApiDocument(
+                        id = "feed_updated_overlap",
+                        title = "Feed Inside 2m Overlap",
+                        category = "rss",
+                        location = "feed",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive(overlapFeedIso),
+                        savedAt = overlapFeedIso,
+                        updatedAt = overlapFeedIso,
+                    ),
+                ),
+                archiveDocs = listOf(
+                    ReaderApiDocument(
+                        id = "arch_old_paged_keep",
+                        title = "Old Paged Archive",
+                        category = "article",
+                        location = "archive",
+                        savedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 90L * dayMs),
+                        updatedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 90L * dayMs),
+                    ),
+                    ReaderApiDocument(
+                        id = "arch_new_recent",
+                        title = "New Archive Within 4h",
+                        category = "article",
+                        location = "archive",
+                        savedAt = recentArchIso,
+                        updatedAt = recentArchIso,
+                    ),
+                ),
+                otherDocs = listOf(
+                    ReaderApiDocument(
+                        id = "feed_moved_new",
+                        title = "Feed Moved To New",
+                        category = "rss",
+                        location = "new",
+                        updatedAt = recentArchIso,
+                    ),
+                    ReaderApiDocument(
+                        id = "arch_moved_new",
+                        title = "Archive Moved To New",
+                        category = "article",
+                        location = "new",
+                        updatedAt = recentArchIso,
+                    ),
+                ),
+            )
+            val mcp = FakeBooksMcpApi(
+                initialBooks = mutableListOf(
+                    ReadwiseBook(
+                        id = "rw_keep",
+                        title = "Keep Book",
+                        shelf = "later",
+                        readerDocId = "book_keep",
+                    ),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                preferences = prefs,
+                readerApi = api,
+                mcpApi = mcp,
+                nowMs = { now },
+            )
+            val deletedLaterHtml = harness.downloadManager.articleHtmlFile("later_hard_deleted")
+            com.epod.eink.storage.SafeKey.writeTextAtomically(deletedLaterHtml, "<p>Deleted</p>")
+            val deletedBookEpub = harness.downloadManager.bookEpubFile("book_hard_deleted")
+            com.epod.eink.storage.SafeKey.writeTextAtomically(deletedBookEpub, "deleted-epub")
+
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
+
+            // 1. No location=feed or location=archive head sweeps; single updatedAfter = lastSyncMs - 2m delta call instead
+            assertTrue("Routine 24h sync must NOT call location=feed", api.listCalls.none { it.location == DocumentLocations.FEED })
+            assertTrue("Routine 24h sync must NOT call location=archive", api.listCalls.none { it.location == DocumentLocations.ARCHIVE })
+            assertEquals(1, api.listCalls.count { it.location == DocumentLocations.LATER })
+            assertEquals(1, api.listCalls.count { it.category == "epub" })
+
+            val deltaCalls = api.listCalls.filter { it.location == null && it.category == null }
+            assertEquals(1, deltaCalls.size)
+            assertFalse(deltaCalls[0].withHtmlContent)
+            assertEquals(
+                com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(lastSyncMs - 120_000L),
+                deltaCalls[0].updatedAfter,
+            )
+
+            // 2. Later & Books are still full-swept so hard-deleted items and their cached files are pruned
+            assertNotNull(docDao.getById("later_keep"))
+            assertNull("Hard-deleted Later article must be pruned on routine 24h sync", docDao.getById("later_hard_deleted"))
+            assertFalse(deletedLaterHtml.exists())
+
+            assertNotNull(docDao.getById("book_keep"))
+            assertNull("Hard-deleted Book must be pruned on routine 24h sync", docDao.getById("book_hard_deleted"))
+            assertFalse(deletedBookEpub.exists())
+
+            // 3. Feed & Archive preserve existing <horizon items, expire >horizon Feed (resetting exhaustion), prune moved-out items, and upsert recent delta updates
+            assertNotNull(docDao.getById("feed_recent_keep"))
+            assertNotNull(docDao.getById("feed_paged_old_keep"))
+            assertNotNull(docDao.getById("feed_new_recent"))
+            assertNotNull(docDao.getById("feed_updated_overlap"))
+            assertNull("Expired unpaged >horizon Feed item must be pruned", docDao.getById("feed_expired_unpaged"))
+            assertFalse("Expiring Feed item on routine 24h sync must reset feedHistoryExhausted", prefs.feedHistoryExhausted)
+            assertNull("Feed item moved to new must be pruned", docDao.getById("feed_moved_new"))
+
+            assertNotNull("Paged-in older Archive row must survive routine 24h sync", docDao.getById("arch_old_paged_keep"))
+            assertNotNull(docDao.getById("arch_new_recent"))
+            assertNull("Archive item moved to new must be pruned", docDao.getById("arch_moved_new"))
+            assertEquals("cursor_keep_archive", prefs.archiveNextPageCursor)
+            assertFalse(prefs.archiveHistoryExhausted)
+            assertEquals(now, prefs.lastFullSyncEpochMs)
         } finally {
             tempDir.deleteRecursively()
         }
