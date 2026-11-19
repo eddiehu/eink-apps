@@ -3,34 +3,33 @@ package com.epod.reader.api
 import com.epod.reader.testutil.InMemoryAuthStore
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import org.junit.After
+import okhttp3.mockwebserver.QueueDispatcher
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ReadwiseApiAndMcpTest {
 
-    private lateinit var server: MockWebServer
-    private lateinit var okHttp: OkHttpClient
-
     @Before
-    fun setUp() {
-        server = MockWebServer()
-        server.start()
-        okHttp = OkHttpClient.Builder().build()
-    }
-
-    @After
-    fun tearDown() {
-        server.shutdown()
+    fun resetServerState() {
+        server.dispatcher = QueueDispatcher()
+        while (server.takeRequest(0, TimeUnit.MILLISECONDS) != null) {
+            // Drain any leftover recorded requests
+        }
     }
 
     @Test
@@ -50,12 +49,14 @@ class ReadwiseApiAndMcpTest {
 
     @Test
     fun readerApiClient_verifyPaginationRateLimitAndUpdate() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
         val auth = InMemoryAuthStore("rw_tok_abc")
         val recordedDelays = ArrayList<Long>()
         val client = ReadwiseReaderApiClient(
             callFactory = okHttp,
             authStore = auth,
             baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
             sleepFn = { ms -> recordedDelays.add(ms) },
         )
 
@@ -150,52 +151,69 @@ class ReadwiseApiAndMcpTest {
 
     @Test
     fun readerApiClient_downloadResumesRangeAndIsolatesAuthHeaderByOrigin() = runTest {
-        val cdnServer = MockWebServer()
-        cdnServer.start()
-        try {
-            val auth = InMemoryAuthStore("secret_rw_token")
-            val client = ReadwiseReaderApiClient(
-                callFactory = okHttp,
-                authStore = auth,
-                baseUrl = server.url("/").toString(),
-            )
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("secret_rw_token")
+        val client = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = auth,
+            baseUrl = "https://readwise.test",
+            ioDispatcher = ioDispatcher,
+            sleepFn = {},
+        )
 
-            val tempDir = Files.createTempDirectory("reader_dl_test").toFile()
+        val tempDir = Files.createTempDirectory("reader_dl_test").toFile()
+        try {
             val destFile = File(tempDir, "book.epub")
             val partFile = File(tempDir, "book.epub.part")
             partFile.writeBytes("HELLO_".toByteArray())
 
-            cdnServer.enqueue(
+            server.enqueue(
                 MockResponse()
                     .setResponseCode(206)
                     .setBody("WORLD"),
             )
 
             val downloaded = client.downloadToFile(
-                url = cdnServer.url("/s3/presigned-book.epub").toString(),
+                url = server.url("/s3/presigned-book.epub").toString(),
                 destFile = destFile,
                 resumePartFile = partFile,
             )
 
-            val s3Req = cdnServer.takeRequest()
+            val s3Req = server.takeRequest()
             // Must NOT leak Readwise Authorization token to external S3/CDN host
             assertNull(s3Req.getHeader("Authorization"))
             assertEquals("bytes=6-", s3Req.getHeader("Range"))
             assertEquals("HELLO_WORLD", downloaded.readText())
             assertFalse(partFile.exists())
-            tempDir.deleteRecursively()
+
+            // HTTP 416 Range Not Satisfiable resets .part and retries clean GET
+            partFile.writeBytes("STALE_BYTES".toByteArray())
+            server.enqueue(MockResponse().setResponseCode(416))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("FRESH_EPUB"))
+
+            val retried = client.downloadToFile(
+                url = server.url("/s3/reset-book.epub").toString(),
+                destFile = destFile,
+                resumePartFile = partFile,
+            )
+            assertEquals("FRESH_EPUB", retried.readText())
+            assertFalse(partFile.exists())
+            assertEquals("bytes=11-", server.takeRequest().getHeader("Range"))
+            assertNull(server.takeRequest().getHeader("Range"))
         } finally {
-            cdnServer.shutdown()
+            tempDir.deleteRecursively()
         }
     }
 
     @Test
     fun mcpClient_handlesSessionHandshakeSseSessionExpiryAndSchemaFallback() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
         val auth = InMemoryAuthStore("mcp_secret")
         val mcp = ReadwiseMcpClient(
             callFactory = okHttp,
             authStore = auth,
             endpointUrl = server.url("/mcp").toString(),
+            ioDispatcher = ioDispatcher,
         )
 
         // 1. Initialize + notifications/initialized + SSE listBooks
@@ -299,6 +317,7 @@ class ReadwiseApiAndMcpTest {
 
     @Test
     fun readerApiClient_enforcesIncludeAuthFalseHttps443DomainCheckAndDownloadMaxBytes() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
         val auth = InMemoryAuthStore("rw_secret_token")
         val seenAuthHeaders = ArrayList<Pair<String, String?>>()
         val interceptingFactory = okhttp3.Call.Factory { request ->
@@ -309,6 +328,8 @@ class ReadwiseApiAndMcpTest {
             callFactory = interceptingFactory,
             authStore = auth,
             baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            sleepFn = {},
         )
 
         // 1. includeAuth = false on same-origin URL must NOT attach Authorization
@@ -331,6 +352,8 @@ class ReadwiseApiAndMcpTest {
             },
             authStore = auth,
             baseUrl = "https://readwise.io",
+            ioDispatcher = ioDispatcher,
+            sleepFn = {},
         )
         runCatching { probeClient.fetchRawBytes("http://readwise.io/leak.png", includeAuth = true) }
         runCatching { probeClient.fetchRawBytes("https://sub.readwise.io:8443/leak.png", includeAuth = true) }
@@ -356,8 +379,147 @@ class ReadwiseApiAndMcpTest {
             assertTrue(failed.exceptionOrNull() is java.io.IOException)
             assertFalse("Oversized .part file must be deleted on overflow", partFile.exists())
             assertFalse(destFile.exists())
+
+            // 4. fetchRawBytes enforces maxBytes overflow
+            server.enqueue(MockResponse().setResponseCode(200).setBody("0123456789ABCDEF"))
+            val rawOverflow = runCatching {
+                client.fetchRawBytes(url = server.url("/huge.png").toString(), maxBytes = 8, includeAuth = false)
+            }
+            assertTrue(rawOverflow.exceptionOrNull() is java.io.IOException)
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun readerApiClient_handlesFetchDocumentByIdAnd429RetryExhaustion() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("rw_tok")
+        val delays = ArrayList<Long>()
+        val client = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = auth,
+            baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            maxRateLimitRetries = 2,
+            sleepFn = { ms -> delays.add(ms) },
+        )
+
+        // Blank ID returns null without network call
+        assertNull(client.fetchDocumentById("   "))
+
+        // 404 returns null
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertNull(client.fetchDocumentById("missing_id"))
+        server.takeRequest()
+
+        // 200 returns matched doc with query flags
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"count":1,"results":[{"id":"doc_99","title":"Target Doc","category":"epub"}]}"""),
+        )
+        val fetched = client.fetchDocumentById("doc_99", withHtmlContent = true, withRawSourceUrl = true)
+        assertNotNull(fetched)
+        assertEquals("Target Doc", fetched!!.title)
+        val req = server.takeRequest()
+        assertTrue(req.path!!.contains("id=doc_99"))
+        assertTrue(req.path!!.contains("withHtmlContent=true"))
+        assertTrue(req.path!!.contains("withRawSourceUrl=true"))
+
+        // 429 retry exhaustion throws ReadwiseApiException(429) after maxRateLimitRetries
+        repeat(3) {
+            server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "1"))
+        }
+        val err = runCatching { client.listDocuments(location = "later") }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(err)
+        assertEquals(429, err!!.statusCode)
+        assertEquals(listOf(1_000L, 1_000L), delays)
+        repeat(3) { server.takeRequest() }
+    }
+
+    @Test
+    fun mcpClient_updateBookUsesSchemaFallbackAndPropagatesPersistentIsError() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("mcp_tok")
+        val mcp = ReadwiseMcpClient(
+            callFactory = okHttp,
+            authStore = auth,
+            endpointUrl = server.url("/mcp").toString(),
+            ioDispatcher = ioDispatcher,
+        )
+
+        // Init + notification
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Mcp-Session-Id", "sess_upd")
+                .setBody("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+
+        // Primary batch updateBook returns isError=true -> falls back to flat itemObj and succeeds
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"books array not expected"}]}}"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"id":"42","title":"Dune","shelf":"finished","num_pages":412}}}"""),
+        )
+
+        val updated = mcp.updateBook(bookId = "42", shelf = "finished", pageCount = 412)
+        assertNotNull(updated)
+        assertEquals("finished", updated!!.shelf)
+        assertEquals(412, updated.pageCount)
+
+        server.takeRequest() // init
+        server.takeRequest() // notif
+        val primaryReq = server.takeRequest()
+        assertTrue(primaryReq.body.readUtf8().contains("books_update_books"))
+        val fallbackReq = server.takeRequest()
+        val fallbackBody = fallbackReq.body.readUtf8()
+        assertTrue(fallbackBody.contains("\"shelf\":\"finished\""))
+        assertFalse(fallbackBody.contains("\"books\":["))
+
+        // Persistent isError=true on both primary and fallback throws ReadwiseMcpException
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"jsonrpc":"2.0","id":4,"result":{"isError":true,"content":[{"type":"text","text":"Book not found"}]}}"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"jsonrpc":"2.0","id":5,"result":{"isError":true,"content":[{"type":"text","text":"Book not found"}]}}"""),
+        )
+        val mcpErr = runCatching { mcp.updateBook(bookId = "missing", shelf = "finished") }.exceptionOrNull() as? ReadwiseMcpException
+        assertNotNull(mcpErr)
+        assertTrue(mcpErr!!.message.orEmpty().contains("Book not found"))
+        server.takeRequest()
+        server.takeRequest()
+    }
+
+    companion object {
+        private lateinit var server: MockWebServer
+        private lateinit var okHttp: OkHttpClient
+
+        @JvmStatic
+        @BeforeClass
+        fun setUpClass() {
+            server = MockWebServer()
+            server.start()
+            okHttp = OkHttpClient.Builder().build()
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun tearDownClass() {
+            runCatching { server.shutdown() }
+            okHttp.dispatcher.executorService.shutdown()
+            okHttp.connectionPool.evictAll()
         }
     }
 }

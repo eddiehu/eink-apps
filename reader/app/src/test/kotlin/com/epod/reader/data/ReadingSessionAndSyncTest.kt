@@ -1,6 +1,7 @@
 package com.epod.reader.data
 
 import com.epod.reader.api.ReaderApiDocument
+import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.testutil.FakeBooksMcpApi
@@ -13,7 +14,9 @@ import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.ReaderTestFixtures
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,13 +92,35 @@ class ReadingSessionAndSyncTest {
         assertEquals(0.30f, secondSession.endProgress, 0.001f)
         assertEquals(2, emitted.size)
 
-        // 4. Articles never start book sessions
+        // 4. Screen lock >10m splits prior session cleanly on unlock
+        tracker.onBookOpened("doc_b2", "rw_b2", initialProgress = 0.0f, pageCount = 100)
+        clockMs += 90_000L
+        tracker.onPageTurn(0.10f)
+        tracker.onScreenInteractive(false)
+        clockMs += 11 * 60_000L // >10m locked gap
+        val splitAfterLock = tracker.onScreenInteractive(true)
+        assertNotNull(splitAfterLock)
+        assertEquals(90, splitAfterLock!!.durationSeconds)
+        assertEquals("doc_b2", tracker.activeDocId)
+
+        // 5. Book-to-book switch emits prior book session when >=60s
+        clockMs += 75_000L
+        tracker.onPageTurn(0.20f)
+        val switchedOut = tracker.onBookOpened("doc_b3", "rw_b3", initialProgress = 0.0f, pageCount = 150)
+        assertNotNull(switchedOut)
+        assertEquals("doc_b2", switchedOut!!.docId)
+        assertEquals(75, switchedOut.durationSeconds)
+        assertEquals("doc_b3", tracker.activeDocId)
+
+        // 6. Articles never start book sessions
         tracker.onArticleOpened()
         assertNull(tracker.activeDocId)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun syncCoordinator_reconcilesBooksAutoDownloadsDeduplicatesOutboxAndPrunesOnFinish() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("sync_test").toFile()
         try {
             var now = 1_700_000_000_000L
@@ -225,6 +250,7 @@ class ReadingSessionAndSyncTest {
             val artworkRepo = MonochromeArtworkRepository(
                 coversDir = File(tempDir, "covers"),
                 readerApi = fakeReaderApi,
+                ioDispatcher = ioDispatcher,
             )
             val downloadManager = ContentDownloadManager(
                 filesRootDir = File(tempDir, "files"),
@@ -232,6 +258,7 @@ class ReadingSessionAndSyncTest {
                 readerApi = fakeReaderApi,
                 documentDao = docDao,
                 artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
             )
 
             lateinit var coordinator: SyncCoordinator
@@ -247,6 +274,7 @@ class ReadingSessionAndSyncTest {
                 preferences = prefs,
                 networkMonitor = network,
                 sessionTracker = sessionTracker,
+                ioDispatcher = ioDispatcher,
                 nowMs = { now },
             )
 
@@ -327,8 +355,10 @@ class ReadingSessionAndSyncTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun syncCoordinator_handlesIncrementalSyncTransientMcpRetryUpstreamPruningAndConcurrentSignOut() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("sync_hardening_test").toFile()
         try {
             var now = 1_750_000_000_000L
@@ -406,13 +436,18 @@ class ReadingSessionAndSyncTest {
                 binaryAssets = mutableMapOf("https://s3.example.com/active.epub" to epubBytes),
             )
             val mcp = FakeBooksMcpApi()
-            val artworkRepo = MonochromeArtworkRepository(coversDir = File(tempDir, "covers"), readerApi = api)
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(tempDir, "covers"),
+                readerApi = api,
+                ioDispatcher = ioDispatcher,
+            )
             val downloadManager = ContentDownloadManager(
                 filesRootDir = File(tempDir, "files"),
                 cacheRootDir = File(tempDir, "cache"),
                 readerApi = api,
                 documentDao = docDao,
                 artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
             )
             val coordinator = SyncCoordinator(
                 authStore = authStore,
@@ -425,6 +460,7 @@ class ReadingSessionAndSyncTest {
                 preferences = prefs,
                 networkMonitor = network,
                 sessionTracker = ReadingSessionTracker(nowMs = { now }),
+                ioDispatcher = ioDispatcher,
                 nowMs = { now },
             )
 
@@ -513,13 +549,208 @@ class ReadingSessionAndSyncTest {
             assertTrue(outboxDao.getAllOrdered().isEmpty())
             assertEquals(1, mcp.createdBooks.size)
 
-            // 5. Sign-out mid-sync aborts sync writes and leaves local DB empty
+            // 5. Upstream book finish prunes cached EPUB, and moveArticleToLater updates location + outbox
+            mcp.initialBooks.add(
+                ReadwiseBook(
+                    id = "rw_book_active_upstream",
+                    title = "Active Book",
+                    shelf = "finished",
+                    readerDocId = "book_active",
+                ),
+            )
+            val bookActiveEpub = downloadManager.bookEpubFile("book_active")
+            bookActiveEpub.writeBytes(epubBytes)
+            docDao.upsert(
+                docDao.getById("book_active")!!.copy(
+                    shelf = "currently_reading",
+                    location = DocumentLocations.LATER,
+                    isDownloaded = true,
+                    localContentPath = bookActiveEpub.absolutePath,
+                ),
+            )
+            assertTrue(bookActiveEpub.exists())
+
+            // Re-sync: upstream finished book prunes .epub and keeps unchanged art_on_tap_arch in DB
+            api.laterDocs = emptyList()
+            api.otherDocs = emptyList()
+            now += 60_000L
+            assertTrue(coordinator.syncAll())
+            assertFalse("Upstream finished book must prune .epub", downloadManager.bookEpubFile("book_active").exists())
+            assertNotNull("Incremental sync must not delete unchanged rows", docDao.getById("art_on_tap_arch"))
+
+            coordinator.moveArticleToLater("art_on_tap_arch")
+            assertEquals(DocumentLocations.LATER, docDao.getById("art_on_tap_arch")!!.location)
+            assertEquals("later", api.updatedLocations["art_on_tap_arch"])
+
+            // 6. Concurrent archive-during-sync preserves local archive mutation
+            api.laterDocs = listOf(
+                ReaderApiDocument(
+                    id = "art_concurrent",
+                    title = "Concurrent Archive",
+                    category = "article",
+                    location = "later",
+                    htmlContent = "<p>Concurrent</p>",
+                    updatedAt = "2025-06-16T12:00:00Z",
+                ),
+            )
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = "art_concurrent",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Concurrent Archive",
+                ),
+            )
+            var archivedMidSync = false
+            api.onListHook = { _, _, _ ->
+                if (!archivedMidSync) {
+                    archivedMidSync = true
+                    coordinator.archiveArticle("art_concurrent")
+                }
+            }
+            now += 60_000L
+            assertTrue(coordinator.syncAll(forceFullSync = true))
+            assertEquals(DocumentLocations.ARCHIVE, docDao.getById("art_concurrent")!!.location)
+            assertEquals("archive", api.updatedLocations["art_concurrent"])
+
+            // 7. Sign-out mid-sync aborts sync writes and leaves local DB empty
             api.onListHook = { _, _, _ ->
                 authStore.clear()
             }
             assertFalse(coordinator.syncAll(forceFullSync = true))
             coordinator.signOutAndClearLocalData()
             assertTrue(docDao.getAll().isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun downloadManager_skipsMeteredWifiOnlyRefreshesExpiredS3UrlAndRejectsCorruptEpub() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("dl_policy_test").toFile()
+        try {
+            var now = 1_750_100_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
+
+            val validEpubFile = File(tempDir, "valid.epub")
+            ReaderTestFixtures.writeZip(
+                validEpubFile,
+                mapOf(
+                    "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
+                    "content.opf" to """<package version="3.0"><metadata><dc:title>Refreshed</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""".toByteArray(),
+                    "c1.xhtml" to "<html><body><p>OK</p></body></html>".toByteArray(),
+                ),
+            )
+            val validBytes = validEpubFile.readBytes()
+
+            val baseApi = FakeReaderApi(
+                laterDocs = listOf(
+                    ReaderApiDocument(
+                        id = "art_metered",
+                        title = "Metered Skip",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Body</p>",
+                        updatedAt = "2025-06-16T10:00:00Z",
+                    ),
+                ),
+                docById = mutableMapOf(
+                    "book_s3" to ReaderApiDocument(
+                        id = "book_s3",
+                        title = "S3 Refresh Book",
+                        category = "epub",
+                        rawSourceUrl = "https://s3.example.com/fresh.epub",
+                    ),
+                    "book_corrupt" to ReaderApiDocument(
+                        id = "book_corrupt",
+                        title = "Corrupt Book",
+                        category = "epub",
+                        rawSourceUrl = "https://s3.example.com/corrupt.epub",
+                    ),
+                ),
+                binaryAssets = mutableMapOf(
+                    "https://s3.example.com/fresh.epub" to validBytes,
+                    "https://s3.example.com/corrupt.epub" to "NOT_A_ZIP_ARCHIVE".toByteArray(),
+                ),
+            )
+            val apiWithExpiredUrl = object : com.epod.reader.api.ReaderApi by baseApi {
+                override suspend fun downloadToFile(
+                    url: String,
+                    destFile: File,
+                    resumePartFile: File,
+                    maxBytes: Long,
+                ): File {
+                    if (url == "https://s3.example.com/expired.epub") {
+                        throw ReadwiseApiException(403, "Pre-signed URL expired")
+                    }
+                    return baseApi.downloadToFile(url, destFile, resumePartFile, maxBytes)
+                }
+            }
+
+            val artworkRepo = MonochromeArtworkRepository(File(tempDir, "covers"), apiWithExpiredUrl, ioDispatcher = ioDispatcher)
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = apiWithExpiredUrl,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+            val coordinator = SyncCoordinator(
+                authStore = authStore,
+                readerApi = apiWithExpiredUrl,
+                booksMcpApi = FakeBooksMcpApi(),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                downloadManager = downloadManager,
+                artworkRepository = artworkRepo,
+                preferences = prefs,
+                networkMonitor = network,
+                sessionTracker = ReadingSessionTracker(nowMs = { now }),
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+            )
+
+            // 1. wifiOnlyDownloads=true on metered connection skips auto-download
+            assertTrue(coordinator.syncAll())
+            val meteredDoc = docDao.getById("art_metered")!!
+            assertFalse("Metered connection with wifiOnlyDownloads must skip auto-download", meteredDoc.isDownloaded)
+
+            // 2. S3 403 refreshes pre-signed URL via fetchDocumentById and succeeds
+            val s3Doc = ReaderDocumentEntity(
+                id = "book_s3",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                title = "S3 Refresh Book",
+            )
+            docDao.upsert(s3Doc)
+            val downloaded = downloadManager.downloadBookEpub(
+                s3Doc,
+                preloadedRawSourceUrl = "https://s3.example.com/expired.epub",
+            )
+            assertNotNull(downloaded)
+            assertTrue(downloaded!!.isDownloaded)
+            assertTrue(downloadManager.bookEpubFile("book_s3").exists())
+
+            // 3. Corrupt non-ZIP EPUB throws and cleans up destination file
+            val corruptDoc = ReaderDocumentEntity(
+                id = "book_corrupt",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                title = "Corrupt Book",
+            )
+            docDao.upsert(corruptDoc)
+            val corruptErr = runCatching {
+                downloadManager.downloadBookEpub(corruptDoc)
+            }.exceptionOrNull()
+            assertTrue(corruptErr is IllegalStateException)
+            assertFalse(downloadManager.bookEpubFile("book_corrupt").exists())
         } finally {
             tempDir.deleteRecursively()
         }

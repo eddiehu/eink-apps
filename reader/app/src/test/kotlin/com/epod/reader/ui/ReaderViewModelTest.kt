@@ -515,6 +515,14 @@ class ReaderViewModelTest {
         val ch2Probe = (ch2PageObj.endCharOffset - 1).coerceAtLeast(ch2PageObj.startCharOffset)
         assertEquals(1, resolveActiveTocIndex(parsed.toc, parsed, ch2Probe))
 
+        harness.viewModel.openToc()
+        harness.viewModel.jumpToTocEntry(parsed.toc[2])
+        val ch3PageIdx = harness.viewModel.uiState.value.currentReaderPage
+        assertTrue("Expected Chapter 3 to land past Chapter 2, got $ch3PageIdx vs $ch2PageIdx", ch3PageIdx > ch2PageIdx)
+        val ch3PageObj = harness.viewModel.uiState.value.paginatedDocument!!.pages[ch3PageIdx]
+        val ch3Probe = (ch3PageObj.endCharOffset - 1).coerceAtLeast(ch3PageObj.startCharOffset)
+        assertEquals(2, resolveActiveTocIndex(parsed.toc, parsed, ch3Probe))
+
         // Rapid page turns debounce DB writes by 400ms (#17)
         val dbProgressBeforeTurn = harness.documentDao.getById("book_multi")!!.readingProgress
         harness.viewModel.nextReaderPage()
@@ -558,6 +566,120 @@ class ReaderViewModelTest {
         val sessions = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
         assertEquals("Expected single continuous 70s session across screen lock", 1, sessions.size)
         assertTrue(sessions[0].payloadJson.contains("\"durationSeconds\":70"))
+    }
+
+    @Test
+    fun navigationHierarchy_moveToLater_cancelledDebounceAndSignOut() = runTest(testDispatcher) {
+        val longBody = (1..80).joinToString(" ") { "DebounceWord$it" }
+        val laterHtml = File(tempDir, "later_nav.html").apply {
+            writeText("<p>$longBody</p>")
+        }
+        val archivedHtml = File(tempDir, "arch_nav.html").apply {
+            writeText("<p>Archived body.</p>")
+        }
+        val epubFile = File(tempDir, "nav_book.epub").apply {
+            writeBytes(buildMinimalEpubBytes())
+        }
+
+        val laterDoc = ReaderDocumentEntity(
+            id = "art_nav_later",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Nav",
+            localContentPath = laterHtml.absolutePath,
+            isDownloaded = true,
+        )
+        val archivedDoc = ReaderDocumentEntity(
+            id = "art_nav_arch",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Arch Nav",
+            localContentPath = archivedHtml.absolutePath,
+            isDownloaded = true,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_nav",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book Nav",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+        )
+
+        val authStore = InMemoryAuthStore("tok")
+        val api = FakeReaderApi(validToken = "tok")
+        val harness = createHarness(
+            authStore = authStore,
+            readerApi = api,
+            initialDocs = listOf(laterDoc, archivedDoc, bookDoc),
+        )
+        advanceUntilIdle()
+
+        // 1. Settings -> DevSettings -> navigateBack() -> Settings -> Home
+        harness.viewModel.openSettings()
+        assertEquals(AppRoute.Settings, harness.viewModel.uiState.value.route)
+        harness.viewModel.openDevSettings()
+        assertEquals(AppRoute.DevSettings, harness.viewModel.uiState.value.route)
+        harness.viewModel.navigateBack()
+        assertEquals(AppRoute.Settings, harness.viewModel.uiState.value.route)
+        harness.viewModel.navigateBack()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+
+        // 2. Reader overlay/formatting/confirm navigateBack hierarchy
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.requestConfirmAction()
+        assertEquals(ConfirmAction.FINISH_BOOK, harness.viewModel.uiState.value.confirmAction)
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+
+        harness.viewModel.navigateBack() // Dismiss ConfirmAction
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.toggleFormattingSheet()
+        assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+        harness.viewModel.navigateBack() // Dismiss FormattingSheet
+        assertFalse(harness.viewModel.uiState.value.showFormattingSheet)
+        harness.viewModel.navigateBack() // Dismiss Overlay
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        harness.viewModel.navigateBack() // Close Reader -> Home
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+
+        // 3. 400ms debounced goToReaderPage cancelled cleanly on confirmPendingAction (#17)
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
+        harness.viewModel.goToReaderPage(0)
+        harness.viewModel.nextReaderPage()
+        // Confirm archive before 400ms debounce fires -> must cancel debounce and leave readingProgress = 1f
+        advanceTimeBy(150L)
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        val archivedLater = harness.documentDao.getById("art_nav_later")!!
+        assertEquals(DocumentLocations.ARCHIVE, archivedLater.location)
+        assertEquals(1f, archivedLater.readingProgress, 0.0001f)
+
+        // 4. ConfirmAction.MOVE_TO_LATER moves archived article back to Later
+        harness.viewModel.openDocument(archivedDoc)
+        advanceUntilIdle()
+        harness.viewModel.requestConfirmAction()
+        assertEquals(ConfirmAction.MOVE_TO_LATER, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals(DocumentLocations.LATER, harness.documentDao.getById("art_nav_arch")?.location)
+        assertEquals("later", api.updatedLocations["art_nav_arch"])
+
+        // 5. signOut clears token, DB, and routes to Login
+        harness.viewModel.signOut()
+        advanceUntilIdle()
+        assertFalse(authStore.isLoggedIn)
+        assertTrue(harness.documentDao.getAll().isEmpty())
+        assertEquals(AppRoute.Login, harness.viewModel.uiState.value.route)
     }
 
     private fun buildMinimalEpubBytes(): ByteArray {

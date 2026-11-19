@@ -20,7 +20,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -141,13 +140,6 @@ class ReadwiseMcpClient(
         Unit
     }
 
-    suspend fun resetSession() {
-        sessionMutex.withLock {
-            sessionId = null
-            initializedForToken = null
-        }
-    }
-
     private suspend fun callToolWithSchemaFallback(
         toolName: String,
         primaryArgs: JsonObject,
@@ -168,7 +160,7 @@ class ReadwiseMcpClient(
         toolName: String,
         arguments: JsonObject = JsonObject(emptyMap()),
     ): JsonElement? {
-        val token = requireToken()
+        val token = authStore.requireToken()
         ensureInitialized(token)
 
         return try {
@@ -258,7 +250,7 @@ class ReadwiseMcpClient(
     private fun sendNotification(token: String, payload: JsonObject) {
         val requestBuilder = Request.Builder()
             .url(endpointUrl)
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(payload.toString().toRequestBody(READWISE_JSON_MEDIA_TYPE))
             .header("Authorization", TokenStorage.formatAuthHeader(token))
             .header("Content-Type", "application/json")
             .header("Accept", ACCEPT_STREAMABLE_HTTP)
@@ -280,7 +272,7 @@ class ReadwiseMcpClient(
         val activeSession = sessionId
         val requestBuilder = Request.Builder()
             .url(endpointUrl)
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(payload.toString().toRequestBody(READWISE_JSON_MEDIA_TYPE))
             .header("Authorization", TokenStorage.formatAuthHeader(token))
             .header("Content-Type", "application/json")
             .header("Accept", ACCEPT_STREAMABLE_HTTP)
@@ -405,10 +397,6 @@ class ReadwiseMcpClient(
         return null
     }
 
-    private fun requireToken(): String =
-        authStore.currentToken?.takeIf { it.isNotBlank() }
-            ?: throw ReadwiseApiException(401, "Missing Readwise access token")
-
     private class McpSessionExpiredException(message: String) : Exception(message)
 
     companion object {
@@ -422,7 +410,5 @@ class ReadwiseMcpClient(
         const val TOOL_CREATE_BOOKS = "books_create_books"
         const val TOOL_UPDATE_BOOKS = "books_update_books"
         const val TOOL_CREATE_SESSIONS = "books_create_sessions"
-
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

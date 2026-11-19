@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +32,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +61,8 @@ import com.epod.reader.ui.components.eInkHorizontalSwipe
 import com.epod.reader.ui.components.eInkVerticalSwipe
 import com.epod.reader.ui.theme.EInkTheme
 import com.epod.reader.ui.theme.EInkTypography
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ReaderScreen(
@@ -96,6 +101,7 @@ fun ReaderScreen(
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightMode: (Boolean) -> Unit,
+    peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     modifier: Modifier = Modifier,
 ) {
@@ -168,21 +174,52 @@ fun ReaderScreen(
                         .mapNotNull { it.localPath }
                         .distinct()
 
+                    val warmBitmaps = remember(pageImagePaths) {
+                        buildMap {
+                            for (path in pageImagePaths) {
+                                peekInlineImageBitmap(path)?.let { bmp ->
+                                    put(path, bmp.asImageBitmap())
+                                }
+                            }
+                        }
+                    }
+
                     val decodedImages by produceState<Map<String, ImageBitmap>>(
-                        initialValue = emptyMap(),
+                        initialValue = warmBitmaps,
                         key1 = pageImagePaths,
                     ) {
                         if (pageImagePaths.isEmpty()) {
                             value = emptyMap()
                         } else {
-                            val loaded = HashMap<String, ImageBitmap>(pageImagePaths.size)
-                            for (path in pageImagePaths) {
-                                loadInlineImageBitmap(path)?.let { bmp ->
-                                    loaded[path] = bmp.asImageBitmap()
+                            val missingPaths = pageImagePaths.filterNot { it in warmBitmaps }
+                            if (missingPaths.isEmpty()) {
+                                value = warmBitmaps
+                            } else {
+                                val loadedMissing = withContext(Dispatchers.IO) {
+                                    buildMap {
+                                        for (path in missingPaths) {
+                                            loadInlineImageBitmap(path)?.let { bmp ->
+                                                put(path, bmp.asImageBitmap())
+                                            }
+                                        }
+                                    }
+                                }
+                                value = warmBitmaps + loadedMissing
+                            }
+                        }
+                    }
+
+                    val pageAccessibilitySummary = remember(currentPageData) {
+                        currentPageData.items
+                            .mapNotNull { slice ->
+                                when (slice) {
+                                    is PageSlice.TextSlice -> slice.plainTextSlice.trim().takeIf { it.isNotEmpty() }
+                                    is PageSlice.ImageSlice -> slice.alt?.trim()?.takeIf { it.isNotEmpty() }
+                                    is PageSlice.RuleSlice -> null
                                 }
                             }
-                            value = loaded
-                        }
+                            .joinToString("\n")
+                            .ifBlank { "Empty page" }
                     }
 
                     Box(
@@ -209,7 +246,11 @@ fun ReaderScreen(
                             },
                     ) {
                         val inkArgb = colors.ink.toArgb()
-                        Canvas(modifier = Modifier.fillMaxSize()) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .semantics { contentDescription = pageAccessibilitySummary },
+                        ) {
                             val nativeCanvas = drawContext.canvas.nativeCanvas
                             for (slice in currentPageData.items) {
                                 when (slice) {
@@ -425,6 +466,8 @@ private fun FinalPageInlineActionBar(
                     text = promptLabel,
                     style = EInkTypography.button.copy(color = colors.ink),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 EInkButton(
                     text = "Yes",
@@ -526,6 +569,7 @@ private fun ReaderTopOverlayBar(
                 }
                 EInkButton(
                     text = "Aa",
+                    contentDescription = "Formatting options",
                     onClick = onToggleFormatting,
                     filled = showFormattingSheet,
                     minHeight = 32.dp,

@@ -74,6 +74,8 @@ fun TocScreen(
                     text = "Contents (${toc.size})",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (toc.isNotEmpty() && tocTotalPages > 1) {
                     val safePage = tocPage.coerceIn(0, tocTotalPages - 1)

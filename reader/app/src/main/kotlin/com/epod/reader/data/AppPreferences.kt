@@ -56,9 +56,6 @@ interface AppPreferences {
         const val MIN_LINE_HEIGHT = ReaderFormatting.MIN_LINE_HEIGHT
         const val MAX_LINE_HEIGHT = ReaderFormatting.MAX_LINE_HEIGHT
         const val DEFAULT_LINE_HEIGHT = ReaderFormatting.DEFAULT_LINE_HEIGHT
-
-        val FONT_SIZE_PRESETS: List<Int> = listOf(14, 16, 18, 20, 22, 24, 26)
-        val LINE_HEIGHT_PRESETS: List<Float> = listOf(1.2f, 1.35f, 1.45f, 1.6f, 1.8f)
     }
 }
 

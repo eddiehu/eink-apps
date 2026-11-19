@@ -11,7 +11,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -112,7 +111,7 @@ class ReadwiseReaderApiClient(
         withRawSourceUrl: Boolean,
         pageCursor: String?,
     ): ReaderListResponse = withContext(ioDispatcher) {
-        val token = requireToken()
+        val token = authStore.requireToken()
         val urlBuilder = "$normalizedBaseUrl/api/v3/list/".toHttpUrl().newBuilder()
         if (!location.isNullOrBlank()) urlBuilder.addQueryParameter("location", location)
         if (!category.isNullOrBlank()) urlBuilder.addQueryParameter("category", category)
@@ -177,7 +176,7 @@ class ReadwiseReaderApiClient(
         withRawSourceUrl: Boolean,
     ): ReaderApiDocument? = withContext(ioDispatcher) {
         if (docId.isBlank()) return@withContext null
-        val token = requireToken()
+        val token = authStore.requireToken()
         val urlBuilder = "$normalizedBaseUrl/api/v3/list/".toHttpUrl().newBuilder()
             .addQueryParameter("id", docId)
         if (withHtmlContent) urlBuilder.addQueryParameter("withHtmlContent", "true")
@@ -214,7 +213,7 @@ class ReadwiseReaderApiClient(
         val normalizedLocation = location?.trim()?.takeIf { it.isNotEmpty() }
         if (clampedProgress == null && normalizedLocation == null) return@withContext
 
-        val token = requireToken()
+        val token = authStore.requireToken()
         val payload = ReaderUpdateRequest(
             readingProgress = clampedProgress,
             location = normalizedLocation,
@@ -227,7 +226,7 @@ class ReadwiseReaderApiClient(
 
         val request = Request.Builder()
             .url(url)
-            .patch(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .patch(jsonBody.toRequestBody(READWISE_JSON_MEDIA_TYPE))
             .header("Authorization", TokenStorage.formatAuthHeader(token))
             .header("Accept", "application/json")
             .build()
@@ -399,12 +398,7 @@ class ReadwiseReaderApiClient(
         }
     }
 
-    private fun requireToken(): String =
-        authStore.currentToken?.takeIf { it.isNotBlank() }
-            ?: throw ReadwiseApiException(401, "Missing Readwise access token")
-
     companion object {
         const val DEFAULT_BASE_URL = "https://readwise.io"
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

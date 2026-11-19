@@ -33,8 +33,6 @@ interface TokenStorage {
     }
 }
 
-typealias AuthStore = TokenStorage
-
 class EncryptedPrefsAuthStore(context: Context) : TokenStorage {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences

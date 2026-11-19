@@ -120,7 +120,8 @@ fun Modifier.eInkHorizontalSwipe(
         val thresholdPx = threshold.toPx()
         detectHorizontalDragGestures(
             onDragStart = { totalDragX = 0f },
-            onHorizontalDrag = { _, dragAmount ->
+            onHorizontalDrag = { change, dragAmount ->
+                change.consume()
                 totalDragX += dragAmount
             },
             onDragCancel = { totalDragX = 0f },
@@ -313,6 +314,9 @@ fun EInkTopBar(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             content = leftContent,
         )

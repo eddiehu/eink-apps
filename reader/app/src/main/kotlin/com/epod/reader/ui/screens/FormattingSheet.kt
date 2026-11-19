@@ -90,6 +90,7 @@ fun FormattingSheet(
                 ) {
                     EInkButton(
                         text = "-",
+                        contentDescription = "Decrease font size",
                         onClick = { onSetFontSizeSp(formatting.fontSizeSp - 2) },
                         enabled = formatting.fontSizeSp > AppPreferences.MIN_FONT_SIZE_SP,
                         minHeight = 34.dp,
@@ -108,6 +109,7 @@ fun FormattingSheet(
                     )
                     EInkButton(
                         text = "+",
+                        contentDescription = "Increase font size",
                         onClick = { onSetFontSizeSp(formatting.fontSizeSp + 2) },
                         enabled = formatting.fontSizeSp < AppPreferences.MAX_FONT_SIZE_SP,
                         minHeight = 34.dp,
@@ -127,6 +129,7 @@ fun FormattingSheet(
                 ) {
                     EInkButton(
                         text = "-",
+                        contentDescription = "Decrease line spacing",
                         onClick = {
                             val next = (((formatting.lineHeightMultiplier - 0.15f) * 100f).roundToInt() / 100f)
                                 .coerceIn(AppPreferences.MIN_LINE_HEIGHT, AppPreferences.MAX_LINE_HEIGHT)
@@ -149,6 +152,7 @@ fun FormattingSheet(
                     )
                     EInkButton(
                         text = "+",
+                        contentDescription = "Increase line spacing",
                         onClick = {
                             val next = (((formatting.lineHeightMultiplier + 0.15f) * 100f).roundToInt() / 100f)
                                 .coerceIn(AppPreferences.MIN_LINE_HEIGHT, AppPreferences.MAX_LINE_HEIGHT)

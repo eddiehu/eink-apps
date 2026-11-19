@@ -18,6 +18,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.MediaType.Companion.toMediaType
+
+internal val READWISE_JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+internal fun TokenStorage.requireToken(): String =
+    currentToken?.takeIf { it.isNotBlank() }
+        ?: throw ReadwiseApiException(401, "Missing Readwise access token")
 
 @OptIn(ExperimentalSerializationApi::class)
 val ReadwiseJson: Json = Json {
@@ -69,9 +76,6 @@ data class ReaderApiDocument(
         if (words <= 0) return 0
         return (words / 220.0).roundToInt().coerceAtLeast(1)
     }
-
-    val publishedDateText: String?
-        get() = (publishedDate as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
     companion object {
         private val FIRST_INT_REGEX = Regex("\\d+")

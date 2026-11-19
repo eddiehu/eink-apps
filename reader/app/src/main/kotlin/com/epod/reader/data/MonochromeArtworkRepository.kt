@@ -7,7 +7,6 @@ import com.epod.reader.engine.ImageHeaderSniffer
 import com.epod.reader.engine.SafeKey
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -148,7 +147,7 @@ class MonochromeArtworkRepository(
                 if (raw != null) {
                     val mono = imageTranscoder(raw, MAX_COVER_WIDTH_PX, MAX_COVER_HEIGHT_PX)
                     if (mono != null && mono.isNotEmpty()) {
-                        writeAtomically(cachedFile, mono)
+                        SafeKey.writeBytesAtomically(cachedFile, mono)
                         return@withLock cachedFile
                     }
                 }
@@ -159,7 +158,7 @@ class MonochromeArtworkRepository(
                 if (raw != null && raw.isNotEmpty()) {
                     val mono = imageTranscoder(raw, MAX_COVER_WIDTH_PX, MAX_COVER_HEIGHT_PX)
                     if (mono != null && mono.isNotEmpty()) {
-                        writeAtomically(cachedFile, mono)
+                        SafeKey.writeBytesAtomically(cachedFile, mono)
                         return@withLock cachedFile
                     }
                 }
@@ -195,7 +194,7 @@ class MonochromeArtworkRepository(
         if (rawBytes.isEmpty()) return null
         val transcoded = imageTranscoder(rawBytes, maxWidthPx, maxHeightPx) ?: return null
         if (transcoded.isEmpty()) return null
-        writeAtomically(destFile, transcoded)
+        SafeKey.writeBytesAtomically(destFile, transcoded)
         return destFile
     }
 
@@ -212,7 +211,7 @@ class MonochromeArtworkRepository(
         if (sibling.exists() && sibling.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong()) return sibling
         val raw = readBoundedFileBytes(sourceFile) ?: return null
         val transcoded = imageTranscoder(raw, maxWidthPx, maxHeightPx) ?: return sourceFile
-        writeAtomically(sibling, transcoded)
+        SafeKey.writeBytesAtomically(sibling, transcoded)
         if (sibling != sourceFile) {
             sourceFile.delete()
         }
@@ -259,21 +258,6 @@ class MonochromeArtworkRepository(
         val len = file.length()
         if (len <= 0L || len > maxBytes.toLong()) return null
         return runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() && it.size <= maxBytes }
-    }
-
-    private fun writeAtomically(dest: File, bytes: ByteArray) {
-        dest.parentFile?.mkdirs()
-        val temp = File(dest.parentFile, "${dest.name}.tmp")
-        FileOutputStream(temp).use { fos ->
-            fos.write(bytes)
-            fos.flush()
-            runCatching { fos.fd.sync() }
-        }
-        if (dest.exists()) dest.delete()
-        if (!temp.renameTo(dest)) {
-            temp.copyTo(dest, overwrite = true)
-            temp.delete()
-        }
     }
 
     companion object {

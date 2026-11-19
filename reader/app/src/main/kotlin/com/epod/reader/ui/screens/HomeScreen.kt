@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,6 +24,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -33,12 +35,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.reader.data.ReaderDocumentEntity
@@ -321,51 +325,81 @@ private fun ArticlesFixedSixRowPage(
     activeDownloads: Set<String>,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
-    val colors = EInkTheme.colors
-    Column(modifier = Modifier.fillMaxSize()) {
-        for (slot in 0 until ReaderViewModel.ARTICLES_PER_PAGE) {
-            if (slot > 0) {
-                EInkDivider(thickness = 1.dp)
-            }
-            val doc = items.getOrNull(slot)
-            if (doc != null) {
-                val isDownloading = doc.id in activeDownloads
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .eInkClickable(onClick = { onOpenDocument(doc) })
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        BasicText(
-                            text = EInkFormatters.formatArticleMeta(doc, isDownloading),
-                            style = EInkTypography.caption.copy(
-                                color = colors.ink,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        BasicText(
-                            text = doc.title.ifBlank { "Untitled Article" },
-                            style = EInkTypography.rowTitle.copy(color = colors.ink),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val slotHeight = (maxHeight - 5.dp) / ReaderViewModel.ARTICLES_PER_PAGE
+        val twoLineRequiredHeight = with(density) { 57.sp.toDp() } + 11.dp
+        val tightLayout = slotHeight < twoLineRequiredHeight
+        val titleMaxLines = if (tightLayout) 1 else 2
+        val verticalPadding = if (tightLayout) 4.dp else 6.dp
+        val rowGap = if (tightLayout) 2.dp else 3.dp
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            for (slot in 0 until ReaderViewModel.ARTICLES_PER_PAGE) {
+                if (slot > 0) {
+                    EInkDivider(thickness = 1.dp)
                 }
-            } else {
-                Spacer(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                )
+                val doc = items.getOrNull(slot)
+                if (doc != null) {
+                    ArticleUniformRow(
+                        doc = doc,
+                        isDownloading = doc.id in activeDownloads,
+                        titleMaxLines = titleMaxLines,
+                        verticalPadding = verticalPadding,
+                        rowGap = rowGap,
+                        onOpenDocument = { onOpenDocument(doc) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                } else {
+                    Spacer(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun ArticleUniformRow(
+    doc: ReaderDocumentEntity,
+    isDownloading: Boolean,
+    titleMaxLines: Int,
+    verticalPadding: Dp,
+    rowGap: Dp,
+    onOpenDocument: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    Box(
+        modifier = modifier
+            .eInkClickable(onClick = onOpenDocument)
+            .padding(horizontal = 12.dp, vertical = verticalPadding),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(rowGap),
+        ) {
+            BasicText(
+                text = EInkFormatters.formatArticleMeta(doc, isDownloading),
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BasicText(
+                text = doc.title.ifBlank { "Untitled Article" },
+                style = EInkTypography.rowTitle.copy(color = colors.ink),
+                maxLines = titleMaxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -399,13 +433,15 @@ private fun BooksTwoByTwoGridPage(
                             .fillMaxHeight(),
                     ) {
                         if (book != null) {
-                            BookGridCell(
-                                book = book,
-                                isDownloading = book.id in activeDownloads,
-                                onClick = { onOpenDocument(book) },
-                                peekCachedCover = peekCachedCover,
-                                loadCoverBitmap = loadCoverBitmap,
-                            )
+                            key(book.id) {
+                                BookGridCell(
+                                    book = book,
+                                    isDownloading = book.id in activeDownloads,
+                                    onClick = { onOpenDocument(book) },
+                                    peekCachedCover = peekCachedCover,
+                                    loadCoverBitmap = loadCoverBitmap,
+                                )
+                            }
                         }
                     }
                 }
@@ -429,9 +465,7 @@ private fun BookGridCell(
         key2 = book.localCoverPath,
         key3 = book.coverUrl,
     ) {
-        if (value == null) {
-            value = loadCoverBitmap(book)
-        }
+        value = peekCachedCover(book.id) ?: loadCoverBitmap(book)
     }
 
     Column(

@@ -246,5 +246,91 @@ class PageLayoutEngineTest {
         smallEngine.evictExcept("s2")
         assertSame(s2Cached, smallEngine.paginate(small2, 480, 800, fmt))
         assertFalse(s1Cached === smallEngine.paginate(small1, 480, 800, fmt))
+
+        // maxCachedLayouts eviction even when char budget is ample
+        val entryLimitedEngine = PageLayoutEngine(countingMeasurer, maxCachedLayouts = 2, maxCachedChars = 100_000)
+        val d1 = ParsedDocument.create("d1", "D1", null, listOf(DocBlock.Paragraph(RichText.plain("one"))))
+        val d2 = ParsedDocument.create("d2", "D2", null, listOf(DocBlock.Paragraph(RichText.plain("two"))))
+        val d3 = ParsedDocument.create("d3", "D3", null, listOf(DocBlock.Paragraph(RichText.plain("three"))))
+        val l1 = entryLimitedEngine.paginate(d1, 480, 800, fmt)
+        entryLimitedEngine.paginate(d2, 480, 800, fmt)
+        entryLimitedEngine.paginate(d3, 480, 800, fmt)
+        assertFalse(l1 === entryLimitedEngine.paginate(d1, 480, 800, fmt))
+    }
+
+    @Test
+    fun paginate_handlesAllBlockKindsHeadingOrphanPreventionAndEmptyDocument() {
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.SMALL,
+            justified = false,
+        )
+
+        // 1. Empty blocks list yields 1 clean empty final page at 100% progress
+        val emptyDoc = ParsedDocument.create("empty", "Empty", null, emptyList())
+        val emptyPaginated = engine.paginate(emptyDoc, 480, 800, fmt)
+        assertEquals(1, emptyPaginated.pageCount)
+        assertTrue(emptyPaginated.pages[0].items.isEmpty())
+        assertTrue(emptyPaginated.pages[0].isFinalPage)
+        assertEquals(1f, emptyPaginated.progressForPage(0), 0.0001f)
+
+        // 2. Render all block kinds: ImageBlock (intrinsic + 0x0 fallback), Blockquote, nested ListItem, CodeBlock, Rule
+        val richBlocks = listOf(
+            DocBlock.Blockquote(RichText.plain("A thoughtful quotation.")),
+            DocBlock.ListItem(prefix = "•", text = RichText.plain("Top item"), depth = 0),
+            DocBlock.ListItem(prefix = "1.", text = RichText.plain("Nested item"), depth = 1),
+            DocBlock.CodeBlock("val x = 42"),
+            DocBlock.HorizontalRule,
+            DocBlock.ImageBlock(src = "intrinsic.png", alt = "Chart", localPath = "/tmp/chart.png", intrinsicWidth = 400, intrinsicHeight = 200),
+            DocBlock.ImageBlock(src = "unknown.png", alt = "Fallback", localPath = "/tmp/unknown.png", intrinsicWidth = 0, intrinsicHeight = 0),
+        )
+        val richDoc = ParsedDocument.create("rich", "Rich", null, richBlocks)
+        val richPaginated = engine.paginate(richDoc, 400, 1200, fmt, finalPageFooterReservePx = 0)
+        val allSlices = richPaginated.pages.flatMap { it.items }
+        assertTrue(allSlices.any { it is PageSlice.RuleSlice })
+        val imgSlices = allSlices.filterIsInstance<PageSlice.ImageSlice>()
+        assertEquals(2, imgSlices.size)
+        assertEquals("Chart", imgSlices[0].alt)
+        assertTrue(imgSlices[0].widthPx > imgSlices[0].heightPx) // 2:1 aspect preserved
+        assertTrue(imgSlices[1].widthPx > 0 && imgSlices[1].heightPx > 0) // 0x0 fallback sized cleanly
+        val nestedSlice = allSlices.filterIsInstance<PageSlice.TextSlice>()
+            .first { it.plainTextSlice.contains("Nested item") }
+        val topSlice = allSlices.filterIsInstance<PageSlice.TextSlice>()
+            .first { it.plainTextSlice.contains("Top item") }
+        assertTrue("Nested list item must indent further than depth 0", nestedSlice.xPx > topSlice.xPx)
+
+        // 3. Heading orphan prevention: heading near page bottom moves with its following paragraph to page 2
+        val filler = DocBlock.Paragraph(
+            RichText.plain((1..28).joinToString(" ") { "Filler$it" }),
+        )
+        val orphanBlocks = listOf(
+            filler,
+            DocBlock.Heading(2, RichText.plain("Orphan Guarded Heading")),
+            DocBlock.Paragraph(RichText.plain("Body immediately following heading that must stay attached.")),
+        )
+        val orphanDoc = ParsedDocument.create("orphan", "Orphan", null, orphanBlocks)
+        val singleFillerPage = engine.paginate(
+            ParsedDocument.create("f_only", "F", null, listOf(filler)),
+            viewportWidthPx = 320,
+            viewportHeightPx = 360,
+            formatting = fmt,
+            finalPageFooterReservePx = 0,
+        )
+        // Adjust height slightly above filler's bottom so heading alone would fit, but heading + body needs page 2
+        val tightHeight = singleFillerPage.pages[0].contentBottomPx + 45
+        val orphanPaginated = engine.paginate(orphanDoc, 320, tightHeight, fmt, finalPageFooterReservePx = 0)
+        assertTrue(orphanPaginated.pageCount >= 2)
+        assertFalse(
+            "Heading must not be stranded alone at bottom of page 0",
+            orphanPaginated.pages[0].items.filterIsInstance<PageSlice.TextSlice>()
+                .any { it.plainTextSlice.contains("Orphan Guarded Heading") },
+        )
+        assertTrue(
+            "Heading must appear with its body on page 1",
+            orphanPaginated.pages[1].items.filterIsInstance<PageSlice.TextSlice>()
+                .any { it.plainTextSlice.contains("Orphan Guarded Heading") },
+        )
     }
 }

@@ -280,6 +280,7 @@ private fun ReaderAppShell(
                             onSetMarginPreset = viewModel::setMarginPreset,
                             onSetJustified = viewModel::setJustified,
                             onSetNightMode = viewModel::setNightMode,
+                            peekInlineImageBitmap = viewModel::peekLocalFileBitmap,
                             loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
                         )
                     }

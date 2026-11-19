@@ -1,6 +1,7 @@
 package com.epod.reader.engine
 
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
@@ -44,5 +45,24 @@ object SafeKey {
             "Resolved directory escaped parent directory"
         }
         return candidate
+    }
+
+    fun writeBytesAtomically(dest: File, bytes: ByteArray) {
+        dest.parentFile?.mkdirs()
+        val temp = File(dest.parentFile, "${dest.name}.tmp")
+        FileOutputStream(temp).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+        if (dest.exists()) dest.delete()
+        if (!temp.renameTo(dest)) {
+            temp.copyTo(dest, overwrite = true)
+            temp.delete()
+        }
+    }
+
+    fun writeTextAtomically(dest: File, content: String) {
+        writeBytesAtomically(dest, content.toByteArray(StandardCharsets.UTF_8))
     }
 }

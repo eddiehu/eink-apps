@@ -10,7 +10,6 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ResolvedImageAsset
 import com.epod.reader.engine.SafeKey
 import java.io.File
-import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CoroutineDispatcher
@@ -148,7 +147,7 @@ class ContentDownloadManager(
                     }
                 }
 
-                writeTextAtomically(destHtmlFile, htmlContent)
+                SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
 
                 documentDao.updateDownloadState(
                     id = doc.id,
@@ -413,22 +412,6 @@ class ContentDownloadManager(
                 zip.size() > 0
             }
         }.getOrDefault(false)
-    }
-
-    private fun writeTextAtomically(dest: File, content: String) {
-        dest.parentFile?.mkdirs()
-        val tmp = File(dest.parentFile, "${dest.name}.tmp")
-        val bytes = content.toByteArray(StandardCharsets.UTF_8)
-        FileOutputStream(tmp).use { fos ->
-            fos.write(bytes)
-            fos.flush()
-            runCatching { fos.fd.sync() }
-        }
-        if (dest.exists()) dest.delete()
-        if (!tmp.renameTo(dest)) {
-            tmp.copyTo(dest, overwrite = true)
-            tmp.delete()
-        }
     }
 
     private fun escapeBasicHtml(raw: String): String =

@@ -2,7 +2,10 @@ package com.epod.reader.engine
 
 import com.epod.reader.testutil.ReaderTestFixtures
 import java.io.File
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -321,8 +324,8 @@ class HtmlAndEpubParserTest {
         val tempDir = Files.createTempDirectory("epub_bounds_test").toFile()
         try {
             val epubFile = File(tempDir, "dotted_cover.epub")
-            val deepOpen = "<div>".repeat(600)
-            val deepClose = "</div>".repeat(600)
+            val deepOpen = "<div>".repeat(1_200)
+            val deepClose = "</div>".repeat(1_200)
             writeZip(
                 epubFile,
                 mapOf(
@@ -350,12 +353,92 @@ class HtmlAndEpubParserTest {
             assertEquals("cover.img", cover!!.name)
             assertTrue(cover.exists())
 
-            // Deeply nested nav XML (>256 levels) parses without StackOverflowError
+            // Deeply nested nav XML (>1,000 levels) parses without StackOverflowError
             val parsed = EpubParser.parse("doc_dot", epubFile, cacheRoot)
             assertEquals("Deep Nav Book", parsed.document.title)
+
+            // Oversized cover stream (>16 MB) is rejected cleanly by extractCoverOnly
+            val hugeCoverEpub = File(tempDir, "huge_cover.epub")
+            ZipOutputStream(hugeCoverEpub.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("META-INF/container.xml"))
+                zos.write("""<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("content.opf"))
+                zos.write(
+                    """
+                    <package version="3.0">
+                      <metadata><dc:title>Huge Cover</dc:title></metadata>
+                      <manifest>
+                        <item id="cov" href="cover.png" media-type="image/png" properties="cover-image"/>
+                        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine><itemref idref="c1"/></spine>
+                    </package>
+                    """.trimIndent().toByteArray(),
+                )
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("ch1.xhtml"))
+                zos.write("<html><body><p>Hi</p></body></html>".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("cover.png"))
+                val zeroChunk = ByteArray(65_536)
+                repeat(258) { // ~16.9 MB > MAX_SINGLE_ASSET_BYTES (16 MB)
+                    zos.write(zeroChunk)
+                }
+                zos.closeEntry()
+            }
+            assertNull(EpubParser.extractCoverOnly("doc_huge_cov", hugeCoverEpub, cacheRoot))
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun imageHeaderSniffer_parsesJpegGifAndWebpDimensions() {
+        // 1. GIF89a (640x480 LE)
+        val gif = "GIF89a".toByteArray(StandardCharsets.US_ASCII) +
+            byteArrayOf(0x80.toByte(), 0x02, 0xE0.toByte(), 0x01)
+        assertEquals(640 to 480, ImageHeaderSniffer.sniffBytes(gif))
+
+        // 2. JPEG SOF0 (800x600 BE) after APP0 segment
+        val jpeg = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(),
+            0xFF.toByte(), 0xE0.toByte(), 0x00, 0x04, 0x00, 0x00,
+            0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08,
+            0x02, 0x58, // height = 600
+            0x03, 0x20, // width = 800
+            0x03, 0x01, 0x11, 0x00,
+        )
+        assertEquals(800 to 600, ImageHeaderSniffer.sniffBytes(jpeg))
+
+        // 3. WebP VP8 (480x720)
+        val vp8 = ByteArray(30)
+        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 0)
+        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 8)
+        "VP8 ".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 12)
+        vp8[26] = 0xE0.toByte(); vp8[27] = 0x01 // 480
+        vp8[28] = 0xD0.toByte(); vp8[29] = 0x02 // 720
+        assertEquals(480 to 720, ImageHeaderSniffer.sniffBytes(vp8))
+
+        // 4. WebP VP8L (320x240)
+        val vp8l = ByteArray(30)
+        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 0)
+        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 8)
+        "VP8L".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 12)
+        vp8l[21] = 0x3F
+        vp8l[22] = 0xC1.toByte()
+        vp8l[23] = 0x3B
+        vp8l[24] = 0x00
+        assertEquals(320 to 240, ImageHeaderSniffer.sniffBytes(vp8l))
+
+        // 5. WebP VP8X (1024x768)
+        val vp8x = ByteArray(30)
+        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 0)
+        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 8)
+        "VP8X".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 12)
+        vp8x[24] = 0xFF.toByte(); vp8x[25] = 0x03; vp8x[26] = 0x00 // 1 + 1023 = 1024
+        vp8x[27] = 0xFF.toByte(); vp8x[28] = 0x02; vp8x[29] = 0x00 // 1 + 767 = 768
+        assertEquals(1024 to 768, ImageHeaderSniffer.sniffBytes(vp8x))
     }
 
     companion object {
