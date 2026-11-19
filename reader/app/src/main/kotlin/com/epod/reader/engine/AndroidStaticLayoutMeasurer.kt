@@ -9,7 +9,6 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.style.LeadingMarginSpan
 import android.text.style.MetricAffectingSpan
 import android.text.style.UnderlineSpan
 import androidx.annotation.FontRes
@@ -70,19 +69,22 @@ class AndroidStaticLayoutMeasurer(
             createTextPaint(effectiveFamily, baseStyle, request.style.textSizePx)
         }
 
-        val firstLineIndentPx = request.style.firstLineIndentPx
-            .coerceIn(0, (width / 2).coerceAtLeast(0))
         val spannable = buildSpannable(
             rich = request.text,
             baseFamily = effectiveFamily,
             baseStyle = baseStyle,
-            firstLineIndentPx = firstLineIndentPx,
         )
-        val justify = request.style.justify && !request.style.isCodeBlock
+        val justify = request.style.justify && !request.style.isCodeBlock && !request.style.centerAlign
 
         val layout = StaticLayout.Builder
             .obtain(spannable, 0, spannable.length, paint, width)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setAlignment(
+                if (request.style.centerAlign) {
+                    Layout.Alignment.ALIGN_CENTER
+                } else {
+                    Layout.Alignment.ALIGN_NORMAL
+                },
+            )
             .setLineSpacing(0f, request.style.lineHeightMultiplier)
             .setIncludePad(true)
             .setBreakStrategy(
@@ -173,19 +175,8 @@ class AndroidStaticLayoutMeasurer(
         rich: RichText,
         baseFamily: ReaderFontFamily,
         baseStyle: Int,
-        firstLineIndentPx: Int = 0,
     ): SpannableStringBuilder {
         val ssb = SpannableStringBuilder(rich.plainText)
-        if (firstLineIndentPx > 0 && ssb.isNotEmpty()) {
-            val nlIdx = ssb.indexOf('\n')
-            val firstParaEnd = if (nlIdx >= 0) nlIdx + 1 else ssb.length
-            ssb.setSpan(
-                LeadingMarginSpan.Standard(firstLineIndentPx, 0),
-                0,
-                firstParaEnd,
-                Spanned.SPAN_INCLUSIVE_EXCLUSIVE,
-            )
-        }
         val len = ssb.length
         for (span in rich.spans) {
             val s = span.start.coerceIn(0, len)

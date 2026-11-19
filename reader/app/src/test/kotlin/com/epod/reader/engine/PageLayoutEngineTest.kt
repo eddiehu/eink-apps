@@ -529,7 +529,7 @@ class PageLayoutEngineTest {
     }
 
     @Test
-    fun paginate_indentsParagraphFirstLineOnlyAndPreservesCharOffsets() {
+    fun paginate_flushLeftParagraphsWithExpandedGapAndPreservesCharOffsets() {
         val capturedRequests = ArrayList<MeasureRequest>()
         val recordingMeasurer = object : ParagraphMeasurer {
             private val delegate = DeterministicTestMeasurer()
@@ -549,23 +549,19 @@ class PageLayoutEngineTest {
         )
         val scaledDensity = 1.5f
         val expectedBodyPx = fmt.fontSizeSp * scaledDensity
-        val expectedIndentPx = (expectedBodyPx * PARAGRAPH_FIRST_LINE_INDENT_EM).roundToInt()
+        val expectedParagraphGapPx = (expectedBodyPx * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(8)
 
-        // Continuous non-space run guarantees exact hard-limit line-length comparison on line 0 vs lines 1..N
+        // Continuous non-space run guarantees exact hard-limit line-length comparison on line 0 vs line 1
         val paragraphPlain = "A".repeat(160)
         val blocks = listOf(
-            DocBlock.Heading(1, RichText.plain("Opening Heading")),
             DocBlock.Paragraph(RichText.plain(paragraphPlain)),
-            DocBlock.Blockquote(RichText.plain("Quoted passage without extra first-line indent.")),
-            DocBlock.ListItem(prefix = "•", text = RichText.plain("Bullet item text"), depth = 0),
-            DocBlock.CodeBlock("fun demo() = 1"),
+            DocBlock.Paragraph(RichText.plain("Second paragraph below.")),
         )
         val doc = ParsedDocument.create(
-            docId = "indent_spec",
-            title = "Indent Spec",
+            docId = "flush_left_spec",
+            title = "Flush Left Spec",
             author = "Tester",
             blocks = blocks,
-            toc = listOf(TocEntry("Opening Heading", blockIndex = 0, charOffset = 0)),
         )
 
         val paginated = localEngine.paginate(
@@ -578,75 +574,135 @@ class PageLayoutEngineTest {
             finalPageFooterReservePx = 0,
         )
 
-        assertEquals(5, capturedRequests.size)
-        // 0: Heading, 1: Paragraph, 2: Blockquote, 3: ListItem, 4: CodeBlock
-        assertEquals(0, capturedRequests[0].style.firstLineIndentPx)
-        assertEquals(expectedIndentPx, capturedRequests[1].style.firstLineIndentPx)
-        assertTrue(expectedIndentPx > 0)
-        assertEquals(0, capturedRequests[2].style.firstLineIndentPx)
-        assertEquals(0, capturedRequests[3].style.firstLineIndentPx)
-        assertEquals(0, capturedRequests[4].style.firstLineIndentPx)
+        assertEquals(2, capturedRequests.size)
+        assertFalse(capturedRequests[0].style.centerAlign)
+        assertFalse(capturedRequests[1].style.centerAlign)
+        assertTrue(capturedRequests[0].style.justify)
 
-        // Verify zero synthetic leading spaces in plainText, totalChars, and slice offsets
-        val expectedTotalChars = blocks.sumOf { it.charLength() }
-        assertEquals(expectedTotalChars, doc.totalChars)
-        assertEquals(expectedTotalChars, paginated.totalChars)
-        assertEquals(paragraphPlain, capturedRequests[1].text.plainText)
-        assertFalse(capturedRequests[1].text.plainText.startsWith(" "))
-
-        val paraSlice = paginated.pages
-            .flatMap { it.items }
-            .filterIsInstance<PageSlice.TextSlice>()
-            .first { it.blockIndex == 1 }
-        val mp = paraSlice.measuredParagraph
+        val slices = paginated.pages[0].items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(2, slices.size)
+        val mp = slices[0].measuredParagraph
         assertTrue("Expected at least 3 wrapped lines", mp.lineCount >= 3)
         val line0Chars = mp.getLineCharEnd(0) - mp.getLineCharStart(0)
         val line1Chars = mp.getLineCharEnd(1) - mp.getLineCharStart(1)
-        assertTrue(
-            "Indented first line ($line0Chars chars) must fit fewer chars than unindented continuation line ($line1Chars chars)",
-            line0Chars < line1Chars,
+        assertEquals(
+            "Flush-left line 0 must fit as many uniform tokens as line 1",
+            line1Chars,
+            line0Chars,
         )
-        assertEquals(0, mp.getLineCharStart(0))
-        assertEquals(paragraphPlain, paraSlice.plainTextSlice)
+        assertEquals(paragraphPlain, slices[0].plainTextSlice)
+        assertEquals(
+            "Consecutive paragraphs must use PARAGRAPH_GAP_EM = 0.85f gap",
+            expectedParagraphGapPx,
+            slices[1].yPx - (slices[0].yPx + slices[0].heightPx),
+        )
+        assertEquals(blocks.sumOf { it.charLength() }, paginated.totalChars)
+    }
 
-        // Split a multi-line paragraph across two pages: page 0 starts at line 0 (indented), page 1 continues at firstLine > 0
-        val longSplitPlain = "B".repeat(320)
-        val splitDoc = ParsedDocument.create(
-            docId = "indent_split",
-            title = "Split",
-            author = null,
-            blocks = listOf(DocBlock.Paragraph(RichText.plain(longSplitPlain))),
+    @Test
+    fun paginate_scalesContentImagesToColumnWidthCapsTinyIconsAndCentersCaptions() {
+        val capturedRequests = ArrayList<MeasureRequest>()
+        val recordingMeasurer = object : ParagraphMeasurer {
+            private val delegate = DeterministicTestMeasurer()
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                capturedRequests.add(request)
+                return delegate.measure(request)
+            }
+        }
+        val localEngine = PageLayoutEngine(recordingMeasurer)
+
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 20,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.SMALL,
+            justified = true,
         )
-        val splitPaginated = localEngine.paginate(
-            doc = splitDoc,
-            viewportWidthPx = 320,
-            viewportHeightPx = 220,
+        val density = 1.0f
+        val viewportW = 1080
+        val viewportH = 1800
+        val hPad = fmt.marginPreset.horizontalDp
+        val contentWidth = viewportW - 2 * hPad
+
+        // 1. Cached 480x320 inline image must upscale >2x to fill full contentWidthPx
+        // 2. Caption right after image uses tight imageCaptionGapPx above and full paragraphGapPx below
+        val imageAndCaptionDoc = ParsedDocument.create(
+            docId = "img_caption_doc",
+            title = "Images",
+            author = null,
+            blocks = listOf(
+                DocBlock.ImageBlock(src = "cached.png", intrinsicWidth = 480, intrinsicHeight = 320),
+                DocBlock.Paragraph(RichText.plain("Figure 1: Full-width monochrome diagram."), isCaption = true),
+                DocBlock.Paragraph(RichText.plain("Body paragraph continuing after the caption.")),
+            ),
+        )
+        val paginated = localEngine.paginate(
+            doc = imageAndCaptionDoc,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
             formatting = fmt,
-            density = 1.5f,
-            scaledDensity = scaledDensity,
+            density = density,
+            scaledDensity = density,
             finalPageFooterReservePx = 0,
         )
-        assertTrue("Expected paragraph to split across at least 2 pages", splitPaginated.pageCount >= 2)
-        val p0Slice = splitPaginated.pages[0].items.single() as PageSlice.TextSlice
-        val p1Slice = splitPaginated.pages[1].items.single() as PageSlice.TextSlice
-        assertEquals(0, p0Slice.firstLine)
-        assertEquals(0, splitPaginated.pages[0].startCharOffset)
-        assertTrue(p1Slice.firstLine > 0)
-        assertEquals(p0Slice.lastLine + 1, p1Slice.firstLine)
-        assertEquals(splitPaginated.pages[0].endCharOffset, splitPaginated.pages[1].startCharOffset)
-        val p1FirstLineChars = p1Slice.measuredParagraph.getLineCharEnd(p1Slice.firstLine) -
-            p1Slice.measuredParagraph.getLineCharStart(p1Slice.firstLine)
-        val p0FirstLineChars = p0Slice.measuredParagraph.getLineCharEnd(0) -
-            p0Slice.measuredParagraph.getLineCharStart(0)
-        assertTrue(
-            "Continuation page first line ($p1FirstLineChars chars) must use full unindented width (> $p0FirstLineChars chars)",
-            p1FirstLineChars > p0FirstLineChars,
+
+        val page0Items = paginated.pages[0].items
+        assertEquals(3, page0Items.size)
+        val imgSlice = page0Items[0] as PageSlice.ImageSlice
+        val captionSlice = page0Items[1] as PageSlice.TextSlice
+        val bodySlice = page0Items[2] as PageSlice.TextSlice
+
+        assertEquals(hPad, imgSlice.xPx)
+        assertEquals(contentWidth, imgSlice.widthPx)
+        assertEquals((contentWidth * 320f / 480f).roundToInt(), imgSlice.heightPx)
+
+        val expectedBodyPx = fmt.fontSizeSp * density
+        val expectedCaptionGap = (expectedBodyPx * IMAGE_CAPTION_GAP_EM).roundToInt().coerceAtLeast(4)
+        val expectedParagraphGap = (expectedBodyPx * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(8)
+
+        assertEquals(expectedCaptionGap, captionSlice.yPx - (imgSlice.yPx + imgSlice.heightPx))
+        assertEquals(expectedParagraphGap, bodySlice.yPx - (captionSlice.yPx + captionSlice.heightPx))
+
+        val captionStyle = capturedRequests[0].style
+        assertTrue(captionStyle.centerAlign)
+        assertFalse(captionStyle.justify)
+        assertTrue(captionStyle.italic)
+        assertEquals((expectedBodyPx * 0.88f).coerceAtLeast(10f), captionStyle.textSizePx, 0.01f)
+
+        val bodyStyle = capturedRequests[1].style
+        assertFalse(bodyStyle.centerAlign)
+        assertTrue(bodyStyle.justify)
+        assertFalse(bodyStyle.italic)
+        assertEquals(expectedBodyPx, bodyStyle.textSizePx, 0.01f)
+
+        // 3. Tiny <64x64 icon stays capped at 2x, and very tall portrait image stays within maxImgHeight
+        val edgeImagesDoc = ParsedDocument.create(
+            docId = "img_edges_doc",
+            title = "Edges",
+            author = null,
+            blocks = listOf(
+                DocBlock.ImageBlock(src = "icon.png", intrinsicWidth = 24, intrinsicHeight = 24),
+                DocBlock.ImageBlock(src = "tall.png", intrinsicWidth = 400, intrinsicHeight = 3000),
+            ),
         )
-        val joinedSlices = splitPaginated.pages
-            .flatMap { it.items }
-            .filterIsInstance<PageSlice.TextSlice>()
-            .joinToString("") { it.plainTextSlice }
-        assertEquals(longSplitPlain, joinedSlices)
-        assertEquals(longSplitPlain.length, splitPaginated.pages.last().endCharOffset)
+        val edgesPaginated = localEngine.paginate(
+            doc = edgeImagesDoc,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val edgeSlices = edgesPaginated.pages.flatMap { it.items }.filterIsInstance<PageSlice.ImageSlice>()
+        assertEquals(2, edgeSlices.size)
+        assertEquals(48, edgeSlices[0].widthPx)
+        assertEquals(48, edgeSlices[0].heightPx)
+
+        val vPad = fmt.marginPreset.verticalDp
+        val fullBudget = viewportH - 2 * vPad
+        val maxImgHeight = (fullBudget * 0.88f).roundToInt().coerceAtLeast(48)
+        assertTrue(edgeSlices[1].heightPx <= maxImgHeight)
+        assertTrue(edgeSlices[1].widthPx < contentWidth)
     }
 }

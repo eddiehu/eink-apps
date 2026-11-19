@@ -56,7 +56,9 @@ object HtmlBlockParser {
         var ignoredTagStack = ArrayList<String>()
 
         val listStack = ArrayList<ListContext>()
-        var inFigcaption = false
+        var figureDepth = 0
+        var figcaptionDepth = 0
+        val captionTagStack = ArrayList<Pair<String, Boolean>>()
 
         var inTable = false
         var inTableCell = false
@@ -159,6 +161,15 @@ object HtmlBlockParser {
             if (preDepth > 0) return
             val rich = buildNormalizedRichText() ?: return
 
+            val isCaption = figcaptionDepth > 0 ||
+                captionTagStack.any { it.second } ||
+                (
+                    figureDepth > 0 &&
+                        blockquoteDepth == 0 &&
+                        captionTagStack.any { it.first == "p" } &&
+                        blocks.lastOrNull() is DocBlock.ImageBlock
+                    )
+
             when {
                 activeBlockKind == ActiveBlockKind.HEADING -> {
                     val level = activeHeadingLevel.coerceIn(1, 6)
@@ -186,12 +197,17 @@ object HtmlBlockParser {
                     val depth = (listStack.size - 1).coerceAtLeast(0)
                     blocks.add(DocBlock.ListItem(prefix = prefix, text = rich, depth = depth))
                 }
-                inFigcaption -> {
+                isCaption -> {
                     val italicSpans = buildList {
                         add(InlineStyleSpan(0, rich.length, InlineStyle.ITALIC))
                         addAll(rich.spans)
                     }
-                    blocks.add(DocBlock.Paragraph(RichText(rich.plainText, mergeAdjacentSpans(italicSpans))))
+                    blocks.add(
+                        DocBlock.Paragraph(
+                            text = RichText(rich.plainText, mergeAdjacentSpans(italicSpans)),
+                            isCaption = true,
+                        ),
+                    )
                 }
                 blockquoteDepth > 0 -> {
                     blocks.add(DocBlock.Blockquote(rich))
@@ -348,6 +364,12 @@ object HtmlBlockParser {
                                     if (listStack.isEmpty()) {
                                         activeBlockKind = ActiveBlockKind.PARAGRAPH
                                     }
+                                    if ((tag == "p" || tag == "div") && !token.isSelfClosing) {
+                                        if (tag == "p" && captionTagStack.lastOrNull()?.first == "p") {
+                                            captionTagStack.removeAt(captionTagStack.lastIndex)
+                                        }
+                                        captionTagStack.add(tag to hasCaptionClassToken(token.attrs["class"]))
+                                    }
                                 }
                             }
                             "blockquote" -> {
@@ -394,10 +416,15 @@ object HtmlBlockParser {
                             }
                             "figure" -> {
                                 flushActiveBlock()
+                                if (!token.isSelfClosing) {
+                                    figureDepth++
+                                }
                             }
                             "figcaption" -> {
                                 flushActiveBlock()
-                                inFigcaption = true
+                                if (!token.isSelfClosing) {
+                                    figcaptionDepth++
+                                }
                             }
                             "img", "image" -> {
                                 val rawSrc = (
@@ -455,14 +482,28 @@ object HtmlBlockParser {
                                 flushActiveBlock()
                                 activeBlockKind = ActiveBlockKind.PARAGRAPH
                             }
-                            "p", "div", "section", "article", "main", "header", "address", "dd", "dt", "figure" -> {
+                            "p", "div", "section", "article", "main", "header", "address", "dd", "dt" -> {
+                                if (!inTableCell && preDepth == 0) {
+                                    flushActiveBlock()
+                                    if (tag == "p" || tag == "div") {
+                                        val matchIdx = captionTagStack.indexOfLast { it.first == tag }
+                                        if (matchIdx >= 0) {
+                                            while (captionTagStack.size > matchIdx) {
+                                                captionTagStack.removeAt(captionTagStack.lastIndex)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            "figure" -> {
                                 if (!inTableCell && preDepth == 0) {
                                     flushActiveBlock()
                                 }
+                                figureDepth = (figureDepth - 1).coerceAtLeast(0)
                             }
                             "figcaption" -> {
                                 flushActiveBlock()
-                                inFigcaption = false
+                                figcaptionDepth = (figcaptionDepth - 1).coerceAtLeast(0)
                             }
                             "blockquote" -> {
                                 flushActiveBlock()
@@ -556,6 +597,24 @@ object HtmlBlockParser {
         return merged.sortedWith(compareBy<InlineStyleSpan> { it.start }.thenBy { it.end })
     }
 
+    private fun hasCaptionClassToken(classAttr: String?): Boolean {
+        if (classAttr.isNullOrBlank()) return false
+        var start = -1
+        for (i in 0..classAttr.length) {
+            val isSep = (i == classAttr.length) || classAttr[i].isWhitespace()
+            if (isSep) {
+                if (start >= 0) {
+                    val token = classAttr.substring(start, i).lowercase()
+                    if (token in CAPTION_CLASS_TOKENS) return true
+                    start = -1
+                }
+            } else if (start < 0) {
+                start = i
+            }
+        }
+        return false
+    }
+
     private fun Char.isTrimWhitespace(): Boolean =
         this == ' ' || this == '\t' || this == '\r' || this == '\n' || this == '\u000C'
 
@@ -591,6 +650,16 @@ object HtmlBlockParser {
     private val BLOCK_LEVEL_TAGS = setOf(
         "p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6",
         "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "table", "tr",
+    )
+
+    private val CAPTION_CLASS_TOKENS = setOf(
+        "image-caption",
+        "wp-caption-text",
+        "figcaption",
+        "figure-caption",
+        "caption-text",
+        "photo-caption",
+        "media-caption",
     )
 }
 

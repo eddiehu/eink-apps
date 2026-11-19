@@ -35,6 +35,7 @@ sealed interface DocBlock {
 
     data class Paragraph(
         val text: RichText,
+        val isCaption: Boolean = false,
     ) : DocBlock
 
     data class Blockquote(

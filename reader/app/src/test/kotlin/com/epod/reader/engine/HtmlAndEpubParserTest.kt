@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -82,7 +83,9 @@ class HtmlAndEpubParserTest {
 
         val figCap = blocks[8] as DocBlock.Paragraph
         assertEquals("Figure 1: Contrast curve", figCap.text.plainText)
+        assertTrue(figCap.isCaption)
         assertTrue(figCap.text.spans.any { it.style == InlineStyle.ITALIC })
+        assertFalse(p.isCaption)
 
         val tableHeader = blocks[9] as DocBlock.Paragraph
         val tableRow = blocks[10] as DocBlock.Paragraph
@@ -94,6 +97,63 @@ class HtmlAndEpubParserTest {
         assertTrue("Skip Nav" !in fullText)
         assertTrue("evil" !in fullText)
         assertTrue("Copyright ignored" !in fullText)
+    }
+
+    @Test
+    fun htmlBlockParser_detectsCaptionClassesAndFigureParagraphsWithoutFalsePositives() {
+        val html = """
+            <html><body>
+              <img src="https://img.example.com/a.png" alt="A">
+              <p class="lead image-caption">Caption via class token.</p>
+              <p>Following body paragraph must reset caption state.</p>
+              <figure>
+                <img src="https://img.example.com/b.png" alt="B">
+                <p><em>Credit</em></p>
+                <p>Second paragraph inside figure is not directly after image.</p>
+              </figure>
+              <div class="captioned-image-container">
+                <img src="https://img.example.com/c.png" alt="C">
+                <p>Normal body</p>
+              </div>
+              <div class="wp-caption-text"><p>Nested WP caption.</p></div>
+            </body></html>
+        """.trimIndent()
+
+        val blocks = HtmlBlockParser.parseBlocks(html).blocks
+        val paragraphs = blocks.filterIsInstance<DocBlock.Paragraph>()
+        assertEquals(6, paragraphs.size)
+
+        val classCaption = paragraphs[0]
+        assertEquals("Caption via class token.", classCaption.text.plainText)
+        assertTrue(classCaption.isCaption)
+        assertEquals(
+            listOf(InlineStyleSpan(0, classCaption.text.length, InlineStyle.ITALIC)),
+            classCaption.text.spans,
+        )
+
+        val bodyAfterClassCaption = paragraphs[1]
+        assertEquals("Following body paragraph must reset caption state.", bodyAfterClassCaption.text.plainText)
+        assertFalse(bodyAfterClassCaption.isCaption)
+
+        val figureCredit = paragraphs[2]
+        assertEquals("Credit", figureCredit.text.plainText)
+        assertTrue(figureCredit.isCaption)
+        assertEquals(
+            listOf(InlineStyleSpan(0, figureCredit.text.length, InlineStyle.ITALIC)),
+            figureCredit.text.spans,
+        )
+
+        val figureSecondP = paragraphs[3]
+        assertEquals("Second paragraph inside figure is not directly after image.", figureSecondP.text.plainText)
+        assertFalse(figureSecondP.isCaption)
+
+        val containerBody = paragraphs[4]
+        assertEquals("Normal body", containerBody.text.plainText)
+        assertFalse(containerBody.isCaption)
+
+        val wpCaption = paragraphs[5]
+        assertEquals("Nested WP caption.", wpCaption.text.plainText)
+        assertTrue(wpCaption.isCaption)
     }
 
     @Test

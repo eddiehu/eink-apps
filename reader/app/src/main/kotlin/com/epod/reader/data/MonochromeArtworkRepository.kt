@@ -263,8 +263,8 @@ class MonochromeArtworkRepository(
     companion object {
         const val MAX_COVER_WIDTH_PX = 480
         const val MAX_COVER_HEIGHT_PX = 720
-        const val MAX_INLINE_WIDTH_PX = 480
-        const val MAX_INLINE_HEIGHT_PX = 800
+        const val MAX_INLINE_WIDTH_PX = 1080
+        const val MAX_INLINE_HEIGHT_PX = 1620
         const val MAX_IMAGE_DOWNLOAD_BYTES = 8 * 1024 * 1024
         const val PNG_SUFFIX = ".v2.png"
 

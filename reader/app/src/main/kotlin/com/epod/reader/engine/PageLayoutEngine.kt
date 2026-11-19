@@ -3,7 +3,8 @@ package com.epod.reader.engine
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-internal const val PARAGRAPH_FIRST_LINE_INDENT_EM = 0.9f
+internal const val PARAGRAPH_GAP_EM = 0.85f
+internal const val IMAGE_CAPTION_GAP_EM = 0.38f
 
 data class BlockTextStyle(
     val fontFamily: ReaderFontFamily,
@@ -13,7 +14,7 @@ data class BlockTextStyle(
     val italic: Boolean = false,
     val justify: Boolean = false,
     val isCodeBlock: Boolean = false,
-    val firstLineIndentPx: Int = 0,
+    val centerAlign: Boolean = false,
 )
 
 data class MeasureRequest(
@@ -332,7 +333,8 @@ class PageLayoutEngine(
 
         val bodyTextSizePx = (formatting.fontSizeSp * scaledDensity).coerceAtLeast(10f)
         val bodyLineApproxPx = ceil(bodyTextSizePx * formatting.lineHeightMultiplier).toInt().coerceAtLeast(12)
-        val paragraphGapPx = (bodyTextSizePx * 0.55f).roundToInt().coerceAtLeast(6)
+        val paragraphGapPx = (bodyTextSizePx * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(8)
+        val imageCaptionGapPx = (bodyTextSizePx * IMAGE_CAPTION_GAP_EM).roundToInt().coerceAtLeast(4)
         val headingTopGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
         val headingBottomGapPx = (bodyTextSizePx * 0.35f).roundToInt().coerceAtLeast(4)
 
@@ -415,7 +417,7 @@ class PageLayoutEngine(
 
                 is DocBlock.ImageBlock -> {
                     val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
-                    val maxImgHeight = (fullPageBudgetPx * 0.78f).roundToInt().coerceAtLeast(48)
+                    val maxImgHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
                     val (drawW, drawH) = computeImageDimensions(
                         intrinsicW = block.intrinsicWidth,
                         intrinsicH = block.intrinsicHeight,
@@ -429,6 +431,7 @@ class PageLayoutEngine(
                     }
                     val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
                     val x = contentLeftPx + (contentWidthPx - drawW) / 2
+                    val followedByCaption = (doc.blocks.getOrNull(blockIndex + 1) as? DocBlock.Paragraph)?.isCaption == true
                     currentPage.addSlice(
                         slice = PageSlice.ImageSlice(
                             blockIndex = blockIndex,
@@ -442,7 +445,7 @@ class PageLayoutEngine(
                         ),
                         charStart = blockGlobalStart,
                         charEnd = blockGlobalEnd,
-                        nextCursorY = y + drawH + paragraphGapPx,
+                        nextCursorY = y + drawH + (if (followedByCaption) imageCaptionGapPx else paragraphGapPx),
                     )
                 }
 
@@ -842,7 +845,12 @@ class PageLayoutEngine(
         val baseH = if (intrinsicH > 0) intrinsicH else (maxWidthPx * 3) / 4
         val scaleW = maxWidthPx.toFloat() / baseW.toFloat()
         val scaleH = maxHeightPx.toFloat() / baseH.toFloat()
-        val scale = minOf(scaleW, scaleH, 2.0f)
+        val isTinyIcon = intrinsicW in 1..63 && intrinsicH in 1..63
+        val scale = if (isTinyIcon) {
+            minOf(scaleW, scaleH, 2.0f)
+        } else {
+            minOf(scaleW, scaleH)
+        }
         val w = (baseW * scale).roundToInt().coerceIn(24, maxWidthPx)
         val h = (baseH * scale).roundToInt().coerceIn(24, maxHeightPx)
         return w to h
@@ -885,23 +893,38 @@ class PageLayoutEngine(
             }
 
             is DocBlock.Paragraph -> {
-                val paragraphIndentPx = (bodyTextSizePx * PARAGRAPH_FIRST_LINE_INDENT_EM)
-                    .roundToInt()
-                    .coerceIn(0, contentWidthPx / 3)
-                TextBlockSpec(
-                    richText = block.text,
-                    style = BlockTextStyle(
-                        fontFamily = formatting.fontFamily,
-                        textSizePx = bodyTextSizePx,
-                        lineHeightMultiplier = formatting.lineHeightMultiplier,
-                        justify = formatting.justified,
-                        firstLineIndentPx = paragraphIndentPx,
-                    ),
-                    textLeftPx = contentLeftPx,
-                    textWidthPx = contentWidthPx,
-                    topGapPx = 0,
-                    bottomGapPx = paragraphGapPx,
-                )
+                if (block.isCaption) {
+                    TextBlockSpec(
+                        richText = block.text,
+                        style = BlockTextStyle(
+                            fontFamily = formatting.fontFamily,
+                            textSizePx = (bodyTextSizePx * 0.88f).coerceAtLeast(10f),
+                            lineHeightMultiplier = formatting.lineHeightMultiplier,
+                            italic = true,
+                            justify = false,
+                            centerAlign = true,
+                        ),
+                        textLeftPx = contentLeftPx,
+                        textWidthPx = contentWidthPx,
+                        topGapPx = 0,
+                        bottomGapPx = paragraphGapPx,
+                    )
+                } else {
+                    TextBlockSpec(
+                        richText = block.text,
+                        style = BlockTextStyle(
+                            fontFamily = formatting.fontFamily,
+                            textSizePx = bodyTextSizePx,
+                            lineHeightMultiplier = formatting.lineHeightMultiplier,
+                            justify = formatting.justified,
+                            centerAlign = false,
+                        ),
+                        textLeftPx = contentLeftPx,
+                        textWidthPx = contentWidthPx,
+                        topGapPx = 0,
+                        bottomGapPx = paragraphGapPx,
+                    )
+                }
             }
 
             is DocBlock.Blockquote -> {
