@@ -2,9 +2,12 @@ package com.epod.reader.ui.theme
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.PlatformTextStyle
@@ -113,8 +116,15 @@ fun EInkTheme(
     content: @Composable () -> Unit,
 ) {
     val palette = if (nightMode) NightEInkColors else DayEInkColors
+    val selectionColors = remember(palette.ink) {
+        TextSelectionColors(
+            handleColor = palette.ink,
+            backgroundColor = palette.ink.copy(alpha = 0.25f),
+        )
+    }
     CompositionLocalProvider(
         LocalEInkColors provides palette,
+        LocalTextSelectionColors provides selectionColors,
         LocalOverscrollConfiguration provides null,
     ) {
         content()
