@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -58,6 +59,7 @@ import com.epod.reader.ui.components.EInkDivider
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EInkIconButton
 import com.epod.reader.ui.components.EInkTopBar
+import com.epod.reader.ui.components.LocalKompaktViewportSpec
 import com.epod.reader.ui.components.eInkClickable
 import com.epod.reader.ui.components.eInkHorizontalSwipe
 import com.epod.reader.ui.components.eInkVerticalSwipe
@@ -109,6 +111,7 @@ fun ReaderScreen(
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     modifier: Modifier = Modifier,
+    overlayTopInset: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
     val density = LocalDensity.current
@@ -310,14 +313,24 @@ fun ReaderScreen(
             }
 
             if (showOverlay) {
+                val effectiveOverlayTopInset =
+                    if (LocalKompaktViewportSpec.current?.isActive == true) 0.dp else overlayTopInset
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .background(colors.background)
                         .pointerInput(Unit) {
                             detectTapGestures { /* Consume overlay taps */ }
                         },
                 ) {
+                    if (effectiveOverlayTopInset > 0.dp) {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(effectiveOverlayTopInset),
+                        )
+                    }
                     ReaderTopOverlayBar(
                         doc = doc,
                         hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),

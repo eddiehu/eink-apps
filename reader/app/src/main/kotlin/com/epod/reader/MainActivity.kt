@@ -4,27 +4,40 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -54,6 +67,17 @@ class MainActivity : ComponentActivity() {
         val activityCreateRealtimeMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
 
         val container = (application as ReaderApplication).container
         val viewModelFactory = ReaderViewModel.Factory.fromContainer(container)
@@ -67,10 +91,10 @@ class MainActivity : ComponentActivity() {
                     ReaderApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
                     runCatching { reportFullyDrawn() }
                 },
-                onApplySystemBars = { nightMode, backgroundArgb, immersiveReader ->
+                onApplySystemBars = { nightMode, backgroundArgb, showStatusBar ->
                     @Suppress("DEPRECATION")
                     run {
-                        window.statusBarColor = backgroundArgb
+                        window.statusBarColor = android.graphics.Color.TRANSPARENT
                         window.navigationBarColor = backgroundArgb
                     }
                     val controller = WindowInsetsControllerCompat(window, window.decorView)
@@ -78,10 +102,10 @@ class MainActivity : ComponentActivity() {
                     controller.isAppearanceLightNavigationBars = !nightMode
                     controller.systemBarsBehavior =
                         WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    if (immersiveReader) {
-                        controller.hide(WindowInsetsCompat.Type.statusBars())
-                    } else {
+                    if (showStatusBar) {
                         controller.show(WindowInsetsCompat.Type.statusBars())
+                    } else {
+                        controller.hide(WindowInsetsCompat.Type.statusBars())
                     }
                 },
             )
@@ -120,7 +144,7 @@ class MainActivity : ComponentActivity() {
 private fun ReaderAppShell(
     viewModel: ReaderViewModel,
     onFirstFrameDrawn: () -> Unit,
-    onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int, immersiveReader: Boolean) -> Unit,
+    onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int, showStatusBar: Boolean) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -187,22 +211,39 @@ private fun ReaderAppShell(
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
         val immersive = state.isImmersiveReader
+        val showStatusBar = state.isStatusBarVisible
 
-        LaunchedEffect(state.nightMode, bgArgb, immersive) {
-            onApplySystemBars(state.nightMode, bgArgb, immersive)
+        LaunchedEffect(state.nightMode, bgArgb, showStatusBar) {
+            onApplySystemBars(state.nightMode, bgArgb, showStatusBar)
         }
 
         BackHandler(enabled = state.route != AppRoute.Login && state.route != AppRoute.Home) {
             viewModel.navigateBack()
         }
 
+        val hostDensity = LocalDensity.current
+        val cutoutTopPx = WindowInsets.displayCutout.getTop(hostDensity)
+        val liveStatusBarTopPx = WindowInsets.statusBars.getTop(hostDensity)
+        @OptIn(ExperimentalLayoutApi::class)
+        val staticStatusBarTopPx = WindowInsets.statusBarsIgnoringVisibility.getTop(hostDensity)
+        var cachedStatusBarTopPx by remember { mutableIntStateOf(0) }
+        val observedStatusBarTopPx = maxOf(liveStatusBarTopPx, staticStatusBarTopPx)
+        if (observedStatusBarTopPx > cachedStatusBarTopPx) {
+            cachedStatusBarTopPx = observedStatusBarTopPx
+        }
+        val effectiveStatusBarTopPx = maxOf(observedStatusBarTopPx, cachedStatusBarTopPx)
+        val readerOverlayTopInset = with(hostDensity) {
+            (effectiveStatusBarTopPx - cutoutTopPx).coerceAtLeast(0).toDp()
+        }
+
         val insetsModifier = if (immersive) {
             Modifier
+                .displayCutoutPadding()
                 .navigationBarsPadding()
                 .imePadding()
         } else {
             Modifier
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                 .navigationBarsPadding()
                 .imePadding()
         }
@@ -291,6 +332,7 @@ private fun ReaderAppShell(
                             onCycleFooterMetricMode = viewModel::cycleFooterMetricMode,
                             peekInlineImageBitmap = viewModel::peekLocalFileBitmap,
                             loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
+                            overlayTopInset = readerOverlayTopInset,
                         )
                     }
 

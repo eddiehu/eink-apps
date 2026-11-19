@@ -115,6 +115,9 @@ data class ReaderUiState(
 
     val isImmersiveReader: Boolean
         get() = route is AppRoute.Reader
+
+    val isStatusBarVisible: Boolean
+        get() = route !is AppRoute.Reader || showOverlay
 }
 
 class ReaderViewModel(

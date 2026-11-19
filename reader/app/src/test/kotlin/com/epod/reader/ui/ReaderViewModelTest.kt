@@ -498,10 +498,15 @@ class ReaderViewModelTest {
         harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
-        // Immersive reader stays invariant across overlay toggles (#14)
+        // Immersive reader stays invariant across overlay toggles (#14), while status bar reveals with overlay
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
         val parsed = harness.viewModel.uiState.value.parsedDocument!!
         assertEquals(3, parsed.toc.size)
@@ -509,7 +514,9 @@ class ReaderViewModelTest {
         // Jump to Chapter 2 and Chapter 3 (#1): must land on page > 0 and resolve exact active TOC index!
         harness.viewModel.openToc()
         assertEquals(AppRoute.Toc("book_multi"), harness.viewModel.uiState.value.route)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.jumpToTocEntry(parsed.toc[1])
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         val ch2PageIdx = harness.viewModel.uiState.value.currentReaderPage
         assertTrue("Expected Chapter 2 to land past page 0, got $ch2PageIdx", ch2PageIdx > 0)
         val ch2PageObj = harness.viewModel.uiState.value.paginatedDocument!!.pages[ch2PageIdx]
@@ -617,34 +624,49 @@ class ReaderViewModelTest {
         advanceUntilIdle()
 
         // 1. Settings -> DevSettings -> navigateBack() -> Settings -> Home
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.openSettings()
         assertEquals(AppRoute.Settings, harness.viewModel.uiState.value.route)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.openDevSettings()
         assertEquals(AppRoute.DevSettings, harness.viewModel.uiState.value.route)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.navigateBack()
         assertEquals(AppRoute.Settings, harness.viewModel.uiState.value.route)
         harness.viewModel.navigateBack()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
 
-        // 2. Reader overlay/formatting/confirm navigateBack hierarchy
+        // 2. Reader overlay/formatting/confirm navigateBack hierarchy + status bar visibility
         harness.viewModel.openDocument(bookDoc)
         advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+        harness.viewModel.toggleFormattingSheet()
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+        harness.viewModel.hideReaderOverlay()
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.toggleReaderOverlay()
         harness.viewModel.requestConfirmAction()
         assertEquals(ConfirmAction.FINISH_BOOK, harness.viewModel.uiState.value.confirmAction)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
 
         harness.viewModel.navigateBack() // Dismiss ConfirmAction
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         harness.viewModel.toggleFormattingSheet()
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.navigateBack() // Dismiss FormattingSheet
         assertFalse(harness.viewModel.uiState.value.showFormattingSheet)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.navigateBack() // Dismiss Overlay
         assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.navigateBack() // Close Reader -> Home
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
 
         // 3. 400ms debounced goToReaderPage cancelled cleanly on confirmPendingAction (#17)
         harness.viewModel.openDocument(laterDoc)
