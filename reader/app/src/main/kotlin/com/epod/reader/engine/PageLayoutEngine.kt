@@ -120,6 +120,20 @@ data class PaginatedDocument(
         return chapterStartPages.firstOrNull { it > idx } ?: pages.size
     }
 
+    fun currentChapterStartPage(pageIndex: Int): Int {
+        if (pages.isEmpty()) return 0
+        val idx = pageIndex.coerceIn(0, pages.lastIndex)
+        return chapterStartPages.lastOrNull { it <= idx }?.coerceIn(0, idx) ?: 0
+    }
+
+    fun chapterPagePosition(pageIndex: Int): Pair<Int, Int> {
+        if (pages.isEmpty()) return 1 to 1
+        val idx = pageIndex.coerceIn(0, pages.lastIndex)
+        val start = currentChapterStartPage(idx)
+        val endExclusive = nextChapterStartPage(idx).coerceIn(start + 1, pages.size)
+        return ((idx - start) + 1) to (endExclusive - start)
+    }
+
     fun pagesLeftInChapter(pageIndex: Int): Int {
         if (pages.isEmpty()) return 0
         val idx = pageIndex.coerceIn(0, pages.lastIndex)

@@ -1,6 +1,10 @@
 package com.epod.reader.engine
 
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.ui.components.EInkFormatters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -362,9 +366,60 @@ class PageLayoutEngineTest {
         assertEquals(listOf(0, 1), paginated.chapterStartPages)
         assertEquals(1, paginated.pagesLeftInBook(0))
         assertEquals(0, paginated.pagesLeftInChapter(0))
+        assertEquals(1 to 1, paginated.chapterPagePosition(0))
         assertEquals(0, paginated.pagesLeftInBook(1))
         assertEquals(0, paginated.pagesLeftInChapter(1))
+        assertEquals(1 to 1, paginated.chapterPagePosition(1))
         assertTrue(paginated.remainingCharsInChapter(0) < paginated.remainingCharsInBook(0))
+
+        val bookEntity = ReaderDocumentEntity(
+            id = "book_pb",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book",
+        )
+        val articleEntity = bookEntity.copy(kind = DocumentKinds.ARTICLE)
+
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = bookEntity,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+            ).startsWith("page 1 / 2 in book · "),
+        )
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = bookEntity,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+            ).contains(" left in book · "),
+        )
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = bookEntity,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER,
+            ).startsWith("page 1 / 1 in chapter · "),
+        )
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = bookEntity,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
+            ).contains(" left in chapter · "),
+        )
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = articleEntity,
+                paginated = paginated,
+                pageIndex = 1,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+            ).startsWith("page 2 / 2 · "),
+        )
 
         // Verify 4-way book footer mode rotation
         var mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK

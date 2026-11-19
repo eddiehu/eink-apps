@@ -635,7 +635,7 @@ private fun ReaderBottomStatusStrip(
             .height(28.dp)
             .background(colors.background)
             .eInkClickable(
-                contentDescription = "Reading progress: $rightLabel. Tap to switch remaining pages or time.",
+                contentDescription = "Reading progress: $rightLabel. Tap to cycle page and time metrics.",
                 onClick = onCycleMode,
             )
             .padding(horizontal = 12.dp),

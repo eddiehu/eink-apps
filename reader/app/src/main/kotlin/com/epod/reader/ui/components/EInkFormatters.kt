@@ -73,8 +73,9 @@ object EInkFormatters {
 
         val metricText = when (effectiveMode) {
             ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK -> {
-                val left = paginated.pagesLeftInBook(safeIdx)
-                if (isBook) "$left pg left in book" else "$left pg left"
+                val cur = safeIdx + 1
+                val total = paginated.pageCount.coerceAtLeast(1)
+                if (isBook) "page $cur / $total in book" else "page $cur / $total"
             }
 
             ReaderFooterMetricMode.TIME_LEFT_IN_BOOK -> {
@@ -84,14 +85,14 @@ object EInkFormatters {
             }
 
             ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER -> {
-                val left = paginated.pagesLeftInChapter(safeIdx)
-                "$left pg left in ch"
+                val (chCur, chTotal) = paginated.chapterPagePosition(safeIdx)
+                "page $chCur / $chTotal in chapter"
             }
 
             ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER -> {
                 val remChars = paginated.remainingCharsInChapter(safeIdx)
                 val dur = formatRemainingDuration(remChars, charsPerMinute)
-                "$dur left in ch"
+                "$dur left in chapter"
             }
         }
         return "$metricText · $pct%"
