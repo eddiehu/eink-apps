@@ -1,0 +1,928 @@
+package com.epod.reader.ui
+
+import android.graphics.Bitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.epod.reader.AppContainer
+import com.epod.reader.api.ReaderApi
+import com.epod.reader.api.TokenStorage
+import com.epod.reader.data.AppPreferences
+import com.epod.reader.data.ContentDownloadManager
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.KompaktPreviewMode
+import com.epod.reader.data.MarginPreset
+import com.epod.reader.data.MonochromeArtworkRepository
+import com.epod.reader.data.ReaderDocumentDao
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReaderFontFamily
+import com.epod.reader.data.ReaderFormatting
+import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.StorageStats
+import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.TocEntry
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface AppRoute {
+    data object Login : AppRoute
+    data object Home : AppRoute
+    data class Reader(val docId: String) : AppRoute
+    data class Toc(val docId: String) : AppRoute
+    data object Settings : AppRoute
+    data object DevSettings : AppRoute
+}
+
+enum class HomeTab {
+    ARTICLES,
+    BOOKS,
+}
+
+enum class ArticleFilter {
+    LATER,
+    ARCHIVE,
+}
+
+enum class ConfirmAction {
+    NONE,
+    ARCHIVE_ARTICLE,
+    MOVE_TO_LATER,
+    FINISH_BOOK,
+}
+
+data class LoginUiState(
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+data class ReaderUiState(
+    val isLoggedIn: Boolean = false,
+    val route: AppRoute = AppRoute.Login,
+    val loginState: LoginUiState = LoginUiState(),
+    val selectedTab: HomeTab = HomeTab.ARTICLES,
+    val articleFilter: ArticleFilter = ArticleFilter.LATER,
+    val laterPage: Int = 0,
+    val archivePage: Int = 0,
+    val booksPage: Int = 0,
+    val laterArticles: List<ReaderDocumentEntity> = emptyList(),
+    val archiveArticles: List<ReaderDocumentEntity> = emptyList(),
+    val activeBooks: List<ReaderDocumentEntity> = emptyList(),
+    val activeDownloads: Set<String> = emptySet(),
+    val isSyncing: Boolean = false,
+    val syncError: String? = null,
+    val nightMode: Boolean = false,
+    val wifiOnlyDownloads: Boolean = true,
+    val postSessionsToFeed: Boolean = false,
+    val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    val formatting: ReaderFormatting = ReaderFormatting(),
+    val storageStats: StorageStats = StorageStats(0, 0, 0L, 0L, 0L),
+    val activeDoc: ReaderDocumentEntity? = null,
+    val isDownloadingDocument: Boolean = false,
+    val isLoadingDocument: Boolean = false,
+    val documentLoadError: String? = null,
+    val parsedDocument: ParsedDocument? = null,
+    val paginatedDocument: PaginatedDocument? = null,
+    val currentReaderPage: Int = 0,
+    val anchoredProgress: Float = 0f,
+    val showOverlay: Boolean = false,
+    val showFormattingSheet: Boolean = false,
+    val confirmAction: ConfirmAction = ConfirmAction.NONE,
+    val tocPage: Int = 0,
+    val tocTotalPages: Int = 1,
+) {
+    val isPaginatedScreen: Boolean
+        get() = route is AppRoute.Home || route is AppRoute.Reader || route is AppRoute.Toc
+
+    val isImmersiveReader: Boolean
+        get() = route is AppRoute.Reader && !showOverlay
+}
+
+class ReaderViewModel(
+    private val authStore: TokenStorage,
+    private val readerApi: ReaderApi,
+    private val preferences: AppPreferences,
+    private val documentDao: ReaderDocumentDao,
+    private val syncCoordinator: SyncCoordinator,
+    private val downloadManager: ContentDownloadManager,
+    private val artworkRepository: MonochromeArtworkRepository,
+    private val sessionTracker: ReadingSessionTracker,
+    private val pageLayoutEngine: PageLayoutEngine,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : ViewModel() {
+
+    private val initialLoggedIn = authStore.isLoggedIn
+    private val _uiState = MutableStateFlow(
+        ReaderUiState(
+            isLoggedIn = initialLoggedIn,
+            route = if (initialLoggedIn) AppRoute.Home else AppRoute.Login,
+            nightMode = preferences.nightModeFlow.value,
+            wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
+            postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
+            kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
+            formatting = preferences.formattingFlow.value,
+        ),
+    )
+    val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    private var isScreenInteractive: Boolean = true
+    private var loadDocumentJob: Job? = null
+    private var paginateJob: Job? = null
+
+    init {
+        observeAuthState()
+        observeDocumentsAndSync()
+        observePreferences()
+    }
+
+    private fun observeAuthState() {
+        viewModelScope.launch {
+            authStore.tokenFlow.collect { token ->
+                val loggedIn = !token.isNullOrBlank()
+                _uiState.update { cur ->
+                    val nextRoute = when {
+                        !loggedIn -> AppRoute.Login
+                        cur.route == AppRoute.Login -> AppRoute.Home
+                        else -> cur.route
+                    }
+                    cur.copy(isLoggedIn = loggedIn, route = nextRoute)
+                }
+            }
+        }
+    }
+
+    private fun observeDocumentsAndSync() {
+        viewModelScope.launch {
+            combine(
+                documentDao.observeArticles(DocumentLocations.LATER),
+                documentDao.observeArticles(DocumentLocations.ARCHIVE),
+                documentDao.observeActiveBooks(),
+                downloadManager.activeDownloadsFlow,
+                syncCoordinator.isSyncingFlow,
+            ) { later, archive, books, downloads, syncing ->
+                LibrarySnapshot(later, archive, books, downloads, syncing)
+            }.collect { snap ->
+                _uiState.update { cur ->
+                    val laterTotal = homePageCount(snap.later.size, ARTICLES_PER_PAGE)
+                    val archiveTotal = homePageCount(snap.archive.size, ARTICLES_PER_PAGE)
+                    val booksTotal = homePageCount(snap.books.size, BOOKS_PER_PAGE)
+                    val updatedActiveDoc = cur.activeDoc?.let { active ->
+                        snap.later.firstOrNull { it.id == active.id }
+                            ?: snap.archive.firstOrNull { it.id == active.id }
+                            ?: snap.books.firstOrNull { it.id == active.id }
+                            ?: active
+                    }
+                    cur.copy(
+                        laterArticles = snap.later,
+                        archiveArticles = snap.archive,
+                        activeBooks = snap.books,
+                        laterPage = cur.laterPage.coerceIn(0, laterTotal - 1),
+                        archivePage = cur.archivePage.coerceIn(0, archiveTotal - 1),
+                        booksPage = cur.booksPage.coerceIn(0, booksTotal - 1),
+                        activeDownloads = snap.downloads,
+                        isSyncing = snap.syncing,
+                        activeDoc = updatedActiveDoc,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            syncCoordinator.lastSyncErrorFlow.collect { err ->
+                _uiState.update { it.copy(syncError = err) }
+            }
+        }
+    }
+
+    private fun observePreferences() {
+        viewModelScope.launch {
+            combine(
+                preferences.nightModeFlow,
+                preferences.wifiOnlyDownloadsFlow,
+                preferences.postSessionsToFeedFlow,
+                preferences.kompaktPreviewModeFlow,
+                preferences.formattingFlow,
+            ) { night, wifi, postFeed, preview, formatting ->
+                PrefSnapshot(night, wifi, postFeed, preview, formatting)
+            }.collect { prefs ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        nightMode = prefs.nightMode,
+                        wifiOnlyDownloads = prefs.wifiOnlyDownloads,
+                        postSessionsToFeed = prefs.postSessionsToFeed,
+                        kompaktPreviewMode = prefs.kompaktPreviewMode,
+                        formatting = prefs.formatting,
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearLoginError() {
+        if (_uiState.value.loginState.errorMessage != null) {
+            _uiState.update { it.copy(loginState = it.loginState.copy(errorMessage = null)) }
+        }
+    }
+
+    fun signIn(rawToken: String) {
+        val cleaned = TokenStorage.sanitizeToken(rawToken)
+        if (cleaned.isBlank()) {
+            _uiState.update {
+                it.copy(loginState = LoginUiState(isSubmitting = false, errorMessage = "Enter a Readwise access token."))
+            }
+            return
+        }
+        if (_uiState.value.loginState.isSubmitting) return
+
+        _uiState.update {
+            it.copy(loginState = LoginUiState(isSubmitting = true, errorMessage = null))
+        }
+
+        viewModelScope.launch {
+            val result = runCatching { readerApi.verifyToken(cleaned) }
+            result.fold(
+                onSuccess = { valid ->
+                    if (valid) {
+                        authStore.saveToken(cleaned)
+                        _uiState.update {
+                            it.copy(
+                                isLoggedIn = true,
+                                route = AppRoute.Home,
+                                loginState = LoginUiState(isSubmitting = false, errorMessage = null),
+                            )
+                        }
+                        syncNow()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                loginState = LoginUiState(
+                                    isSubmitting = false,
+                                    errorMessage = "Invalid Readwise token. Check readwise.io/access_token.",
+                                ),
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            loginState = LoginUiState(
+                                isSubmitting = false,
+                                errorMessage = err.message ?: "Unable to verify token. Check connection.",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun selectHomeTab(tab: HomeTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectArticleFilter(filter: ArticleFilter) {
+        _uiState.update { it.copy(articleFilter = filter) }
+    }
+
+    fun setLaterPage(page: Int) {
+        _uiState.update { cur ->
+            val maxPage = homePageCount(cur.laterArticles.size, ARTICLES_PER_PAGE) - 1
+            cur.copy(laterPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setArchivePage(page: Int) {
+        _uiState.update { cur ->
+            val maxPage = homePageCount(cur.archiveArticles.size, ARTICLES_PER_PAGE) - 1
+            cur.copy(archivePage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setBooksPage(page: Int) {
+        _uiState.update { cur ->
+            val maxPage = homePageCount(cur.activeBooks.size, BOOKS_PER_PAGE) - 1
+            cur.copy(booksPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun resetCurrentHomePageToZero() {
+        val state = _uiState.value
+        when (state.selectedTab) {
+            HomeTab.ARTICLES -> when (state.articleFilter) {
+                ArticleFilter.LATER -> setLaterPage(0)
+                ArticleFilter.ARCHIVE -> setArchivePage(0)
+            }
+            HomeTab.BOOKS -> setBooksPage(0)
+        }
+    }
+
+    fun syncNow() {
+        if (!authStore.isLoggedIn) return
+        viewModelScope.launch {
+            syncCoordinator.syncAll()
+            refreshStorageStats()
+        }
+    }
+
+    fun openDocument(doc: ReaderDocumentEntity) {
+        loadDocumentJob?.cancel()
+        paginateJob?.cancel()
+
+        val previousDoc = _uiState.value.activeDoc
+        if (previousDoc != null && previousDoc.id != doc.id && _uiState.value.route is AppRoute.Reader) {
+            flushActiveProgressToOutbox(previousDoc.id, _uiState.value.anchoredProgress)
+        }
+
+        val closedPrevSession = if (doc.kind == DocumentKinds.BOOK) {
+            sessionTracker.onBookOpened(
+                docId = doc.id,
+                readwiseBookId = doc.readwiseBookId,
+                initialProgress = doc.readingProgress,
+                pageCount = doc.pageCount.takeIf { it > 0 },
+                isScreenInteractive = isScreenInteractive,
+            )
+        } else {
+            sessionTracker.onArticleOpened()
+        }
+        if (closedPrevSession != null) {
+            viewModelScope.launch { syncCoordinator.recordCompletedSession(closedPrevSession) }
+        }
+
+        _uiState.update {
+            it.copy(
+                route = AppRoute.Reader(doc.id),
+                activeDoc = doc,
+                isDownloadingDocument = !doc.isDownloaded,
+                isLoadingDocument = true,
+                documentLoadError = null,
+                parsedDocument = null,
+                paginatedDocument = null,
+                currentReaderPage = 0,
+                anchoredProgress = doc.readingProgress.coerceIn(0f, 1f),
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                tocPage = 0,
+            )
+        }
+
+        loadDocumentJob = viewModelScope.launch {
+            try {
+                val freshDoc = withContext(ioDispatcher) { documentDao.getById(doc.id) ?: doc }
+                val readyDoc = if (downloadManager.hasValidLocalContent(freshDoc)) {
+                    _uiState.update { it.copy(activeDoc = freshDoc, isDownloadingDocument = false) }
+                    freshDoc
+                } else {
+                    _uiState.update { it.copy(activeDoc = freshDoc, isDownloadingDocument = true) }
+                    val downloaded = syncCoordinator.downloadDocumentNow(doc.id)
+                        ?: throw IllegalStateException("Download failed for ${freshDoc.title}")
+                    _uiState.update { it.copy(activeDoc = downloaded, isDownloadingDocument = false) }
+                    downloaded
+                }
+
+                val parsed = downloadManager.loadParsedDocument(readyDoc)
+                val latestEntity = withContext(ioDispatcher) { documentDao.getById(doc.id) ?: readyDoc }
+                _uiState.update { cur ->
+                    if (cur.activeDoc?.id != doc.id) cur
+                    else cur.copy(
+                        activeDoc = latestEntity,
+                        parsedDocument = parsed,
+                        isDownloadingDocument = false,
+                        isLoadingDocument = false,
+                        documentLoadError = null,
+                    )
+                }
+            } catch (err: Exception) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                _uiState.update { cur ->
+                    if (cur.activeDoc?.id != doc.id) cur
+                    else cur.copy(
+                        isDownloadingDocument = false,
+                        isLoadingDocument = false,
+                        documentLoadError = err.message ?: "Unable to load document.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryOpenActiveDocument() {
+        val doc = _uiState.value.activeDoc ?: return
+        openDocument(doc)
+    }
+
+    fun paginateReaderViewport(
+        viewportWidthPx: Int,
+        viewportHeightPx: Int,
+        density: Float,
+        scaledDensity: Float,
+        footerReservePx: Int,
+    ) {
+        val state = _uiState.value
+        val parsed = state.parsedDocument ?: return
+        if (viewportWidthPx <= 0 || viewportHeightPx <= 0) return
+
+        val formatting = state.formatting
+        val targetProgress = state.anchoredProgress
+
+        paginateJob?.cancel()
+        paginateJob = viewModelScope.launch {
+            val paginated = withContext(defaultDispatcher) {
+                pageLayoutEngine.paginate(
+                    doc = parsed,
+                    viewportWidthPx = viewportWidthPx,
+                    viewportHeightPx = viewportHeightPx,
+                    formatting = formatting,
+                    density = density,
+                    scaledDensity = scaledDensity,
+                    finalPageFooterReservePx = footerReservePx,
+                )
+            }
+            val resolvedPage = paginated.pageIndexForProgress(targetProgress)
+            _uiState.update { cur ->
+                if (cur.parsedDocument?.docId != parsed.docId) cur
+                else cur.copy(
+                    paginatedDocument = paginated,
+                    currentReaderPage = resolvedPage,
+                )
+            }
+            val doc = _uiState.value.activeDoc
+            if (doc != null && doc.id == parsed.docId && doc.isBook && doc.pageCount <= 0) {
+                sessionTracker.updateBookMetadata(doc.readwiseBookId, paginated.pageCount)
+            }
+        }
+    }
+
+    fun goToReaderPage(pageIndex: Int) {
+        val state = _uiState.value
+        val paginated = state.paginatedDocument ?: return
+        val doc = state.activeDoc ?: return
+        val total = paginated.pageCount.coerceAtLeast(1)
+        val clamped = pageIndex.coerceIn(0, total - 1)
+        val newProgress = paginated.progressForPage(clamped)
+
+        _uiState.update {
+            it.copy(
+                currentReaderPage = clamped,
+                anchoredProgress = newProgress,
+            )
+        }
+
+        if (doc.isBook) {
+            val splitSession = sessionTracker.onPageTurn(newProgress)
+            if (splitSession != null) {
+                viewModelScope.launch { syncCoordinator.recordCompletedSession(splitSession) }
+            }
+        }
+        viewModelScope.launch {
+            syncCoordinator.recordReadingProgress(doc.id, newProgress, enqueueSync = false)
+        }
+    }
+
+    fun nextReaderPage() {
+        val cur = _uiState.value
+        val total = cur.paginatedDocument?.pageCount ?: return
+        if (cur.currentReaderPage < total - 1) {
+            goToReaderPage(cur.currentReaderPage + 1)
+        }
+    }
+
+    fun prevReaderPage() {
+        val cur = _uiState.value
+        if (cur.paginatedDocument == null) return
+        if (cur.currentReaderPage > 0) {
+            goToReaderPage(cur.currentReaderPage - 1)
+        }
+    }
+
+    fun toggleReaderOverlay() {
+        _uiState.update { cur ->
+            val next = !cur.showOverlay
+            cur.copy(
+                showOverlay = next,
+                showFormattingSheet = if (next) cur.showFormattingSheet else false,
+                confirmAction = if (next) cur.confirmAction else ConfirmAction.NONE,
+            )
+        }
+    }
+
+    fun hideReaderOverlay() {
+        _uiState.update {
+            it.copy(
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+            )
+        }
+    }
+
+    fun toggleFormattingSheet() {
+        _uiState.update { cur ->
+            cur.copy(
+                showOverlay = true,
+                showFormattingSheet = !cur.showFormattingSheet,
+                confirmAction = ConfirmAction.NONE,
+            )
+        }
+    }
+
+    fun requestConfirmAction(action: ConfirmAction? = null) {
+        val doc = _uiState.value.activeDoc ?: return
+        val resolved = action ?: defaultConfirmActionFor(doc)
+        _uiState.update {
+            it.copy(
+                confirmAction = resolved,
+                showFormattingSheet = false,
+            )
+        }
+    }
+
+    fun cancelConfirmAction() {
+        _uiState.update { it.copy(confirmAction = ConfirmAction.NONE) }
+    }
+
+    fun confirmPendingAction() {
+        val state = _uiState.value
+        val doc = state.activeDoc ?: return
+        val action = state.confirmAction.takeIf { it != ConfirmAction.NONE } ?: defaultConfirmActionFor(doc)
+        loadDocumentJob?.cancel()
+        paginateJob?.cancel()
+
+        _uiState.update {
+            it.copy(
+                route = AppRoute.Home,
+                activeDoc = null,
+                parsedDocument = null,
+                paginatedDocument = null,
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                isLoadingDocument = false,
+                isDownloadingDocument = false,
+                documentLoadError = null,
+            )
+        }
+
+        viewModelScope.launch {
+            when (action) {
+                ConfirmAction.ARCHIVE_ARTICLE -> syncCoordinator.archiveArticle(doc.id)
+                ConfirmAction.MOVE_TO_LATER -> syncCoordinator.moveArticleToLater(doc.id)
+                ConfirmAction.FINISH_BOOK -> syncCoordinator.markBookFinished(doc.id)
+                ConfirmAction.NONE -> Unit
+            }
+            refreshStorageStats()
+        }
+    }
+
+    fun closeReaderToHome() {
+        loadDocumentJob?.cancel()
+        paginateJob?.cancel()
+
+        val state = _uiState.value
+        val doc = state.activeDoc
+        val progress = state.anchoredProgress
+        val closedSession = sessionTracker.closeSession()
+
+        _uiState.update {
+            it.copy(
+                route = AppRoute.Home,
+                activeDoc = null,
+                parsedDocument = null,
+                paginatedDocument = null,
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                isLoadingDocument = false,
+                isDownloadingDocument = false,
+                documentLoadError = null,
+            )
+        }
+
+        viewModelScope.launch {
+            if (doc != null) {
+                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = true)
+            }
+            if (closedSession != null) {
+                syncCoordinator.recordCompletedSession(closedSession)
+            }
+            if (doc != null || closedSession != null) {
+                syncCoordinator.flushOutbox()
+            }
+        }
+    }
+
+    fun openToc() {
+        val doc = _uiState.value.activeDoc ?: return
+        if (!doc.isBook) return
+        _uiState.update {
+            it.copy(
+                route = AppRoute.Toc(doc.id),
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+            )
+        }
+    }
+
+    fun setTocPage(page: Int) {
+        _uiState.update { cur ->
+            val maxPage = (cur.tocTotalPages - 1).coerceAtLeast(0)
+            cur.copy(tocPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setTocTotalPages(totalPages: Int) {
+        val safe = totalPages.coerceAtLeast(1)
+        _uiState.update { cur ->
+            cur.copy(
+                tocTotalPages = safe,
+                tocPage = cur.tocPage.coerceIn(0, safe - 1),
+            )
+        }
+    }
+
+    fun jumpToTocEntry(entry: TocEntry) {
+        val state = _uiState.value
+        val docId = state.activeDoc?.id ?: return
+        val paginated = state.paginatedDocument
+        val targetPage = paginated?.pageIndexForCharOffset(entry.charOffset) ?: 0
+        _uiState.update {
+            it.copy(
+                route = AppRoute.Reader(docId),
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+            )
+        }
+        if (paginated != null) {
+            goToReaderPage(targetPage)
+        }
+    }
+
+    fun openSettings() {
+        refreshStorageStats()
+        _uiState.update { it.copy(route = AppRoute.Settings) }
+    }
+
+    fun openDevSettings() {
+        refreshStorageStats()
+        _uiState.update { it.copy(route = AppRoute.DevSettings) }
+    }
+
+    fun navigateBack() {
+        val state = _uiState.value
+        when (val r = state.route) {
+            AppRoute.Login, AppRoute.Home -> Unit
+            AppRoute.Settings -> _uiState.update { it.copy(route = AppRoute.Home) }
+            AppRoute.DevSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
+            is AppRoute.Toc -> _uiState.update {
+                it.copy(
+                    route = AppRoute.Reader(r.docId),
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                )
+            }
+            is AppRoute.Reader -> {
+                when {
+                    state.confirmAction != ConfirmAction.NONE -> cancelConfirmAction()
+                    state.showFormattingSheet -> _uiState.update { it.copy(showFormattingSheet = false) }
+                    state.showOverlay -> hideReaderOverlay()
+                    else -> closeReaderToHome()
+                }
+            }
+        }
+    }
+
+    fun onVolumeUpPressed(): Boolean {
+        val state = _uiState.value
+        return when (state.route) {
+            AppRoute.Home -> {
+                when (state.selectedTab) {
+                    HomeTab.ARTICLES -> when (state.articleFilter) {
+                        ArticleFilter.LATER -> setLaterPage(state.laterPage - 1)
+                        ArticleFilter.ARCHIVE -> setArchivePage(state.archivePage - 1)
+                    }
+                    HomeTab.BOOKS -> setBooksPage(state.booksPage - 1)
+                }
+                true
+            }
+            is AppRoute.Reader -> {
+                prevReaderPage()
+                true
+            }
+            is AppRoute.Toc -> {
+                setTocPage(state.tocPage - 1)
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun onVolumeDownPressed(): Boolean {
+        val state = _uiState.value
+        return when (state.route) {
+            AppRoute.Home -> {
+                when (state.selectedTab) {
+                    HomeTab.ARTICLES -> when (state.articleFilter) {
+                        ArticleFilter.LATER -> setLaterPage(state.laterPage + 1)
+                        ArticleFilter.ARCHIVE -> setArchivePage(state.archivePage + 1)
+                    }
+                    HomeTab.BOOKS -> setBooksPage(state.booksPage + 1)
+                }
+                true
+            }
+            is AppRoute.Reader -> {
+                nextReaderPage()
+                true
+            }
+            is AppRoute.Toc -> {
+                setTocPage(state.tocPage + 1)
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun onScreenInteractiveChanged(interactive: Boolean) {
+        isScreenInteractive = interactive
+        val session = sessionTracker.onScreenInteractive(interactive)
+        if (session != null) {
+            viewModelScope.launch { syncCoordinator.recordCompletedSession(session) }
+        }
+    }
+
+    fun onForegroundStart() {
+        val state = _uiState.value
+        if (state.route is AppRoute.Reader) {
+            val doc = state.activeDoc
+            if (doc != null && doc.isBook && sessionTracker.activeDocId == null) {
+                sessionTracker.onBookOpened(
+                    docId = doc.id,
+                    readwiseBookId = doc.readwiseBookId,
+                    initialProgress = state.anchoredProgress,
+                    pageCount = doc.pageCount.takeIf { it > 0 },
+                    isScreenInteractive = isScreenInteractive,
+                )
+            }
+        }
+        if (authStore.isLoggedIn) {
+            syncNow()
+        }
+    }
+
+    fun onBackgroundStop() {
+        val state = _uiState.value
+        val doc = state.activeDoc
+        val closedSession = sessionTracker.closeSession()
+        if (state.route is AppRoute.Reader && doc != null) {
+            val progress = state.anchoredProgress
+            viewModelScope.launch {
+                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = true)
+                if (closedSession != null) {
+                    syncCoordinator.recordCompletedSession(closedSession)
+                }
+                syncCoordinator.flushOutbox()
+            }
+        } else if (closedSession != null) {
+            viewModelScope.launch {
+                syncCoordinator.recordCompletedSession(closedSession)
+            }
+        }
+    }
+
+    fun setNightMode(enabled: Boolean) = preferences.setNightMode(enabled)
+    fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
+    fun setPostSessionsToFeed(postToFeed: Boolean) = preferences.setPostSessionsToFeed(postToFeed)
+    fun setFontFamily(family: ReaderFontFamily) = preferences.setFontFamily(family)
+    fun setFontSizeSp(sizeSp: Int) = preferences.setFontSizeSp(sizeSp)
+    fun setLineHeightMultiplier(multiplier: Float) = preferences.setLineHeightMultiplier(multiplier)
+    fun setMarginPreset(preset: MarginPreset) = preferences.setMarginPreset(preset)
+    fun setJustified(justified: Boolean) = preferences.setJustified(justified)
+    fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
+
+    fun refreshStorageStats() {
+        viewModelScope.launch {
+            val stats = downloadManager.computeStorageStats()
+            _uiState.update { it.copy(storageStats = stats) }
+        }
+    }
+
+    fun clearUnpinnedCache() {
+        viewModelScope.launch {
+            syncCoordinator.clearUnpinnedCache()
+            refreshStorageStats()
+        }
+    }
+
+    fun signOut() {
+        loadDocumentJob?.cancel()
+        paginateJob?.cancel()
+        viewModelScope.launch {
+            syncCoordinator.signOutAndClearLocalData()
+            pageLayoutEngine.clearCache()
+            _uiState.update {
+                ReaderUiState(
+                    isLoggedIn = false,
+                    route = AppRoute.Login,
+                    nightMode = preferences.nightModeFlow.value,
+                    wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
+                    postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
+                    kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
+                    formatting = preferences.formattingFlow.value,
+                )
+            }
+        }
+    }
+
+    fun peekCachedCoverBitmap(docId: String): Bitmap? =
+        artworkRepository.peekCachedBitmapOrNull(docId)
+
+    suspend fun loadCoverBitmap(doc: ReaderDocumentEntity): Bitmap? =
+        artworkRepository.getCoverBitmap(
+            cacheKey = doc.id,
+            remoteUrl = doc.coverUrl,
+            localCoverPath = doc.localCoverPath,
+        )
+
+    suspend fun loadInlineImageBitmap(localPath: String): Bitmap? =
+        artworkRepository.decodeLocalFileBitmap(localPath)
+
+    override fun onCleared() {
+        val closed = sessionTracker.closeSession()
+        if (closed != null) {
+            // Best-effort non-blocking persist is handled on stop/close; nothing else to hold
+        }
+        super.onCleared()
+    }
+
+    private fun flushActiveProgressToOutbox(docId: String, progress: Float) {
+        viewModelScope.launch {
+            syncCoordinator.recordReadingProgress(docId, progress, enqueueSync = true)
+        }
+    }
+
+    private fun defaultConfirmActionFor(doc: ReaderDocumentEntity): ConfirmAction = when {
+        doc.isBook -> ConfirmAction.FINISH_BOOK
+        doc.isArchived -> ConfirmAction.MOVE_TO_LATER
+        else -> ConfirmAction.ARCHIVE_ARTICLE
+    }
+
+    private data class LibrarySnapshot(
+        val later: List<ReaderDocumentEntity>,
+        val archive: List<ReaderDocumentEntity>,
+        val books: List<ReaderDocumentEntity>,
+        val downloads: Set<String>,
+        val syncing: Boolean,
+    )
+
+    private data class PrefSnapshot(
+        val nightMode: Boolean,
+        val wifiOnlyDownloads: Boolean,
+        val postSessionsToFeed: Boolean,
+        val kompaktPreviewMode: KompaktPreviewMode,
+        val formatting: ReaderFormatting,
+    )
+
+    class Factory(
+        private val container: AppContainer,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return ReaderViewModel(
+                authStore = container.authStore,
+                readerApi = container.readerApi,
+                preferences = container.appPreferences,
+                documentDao = container.documentDao,
+                syncCoordinator = container.syncCoordinator,
+                downloadManager = container.contentDownloadManager,
+                artworkRepository = container.artworkRepository,
+                sessionTracker = container.sessionTracker,
+                pageLayoutEngine = container.pageLayoutEngine,
+            ) as T
+        }
+
+        companion object {
+            fun fromContainer(container: AppContainer): Factory = Factory(container)
+        }
+    }
+
+    companion object {
+        const val ARTICLES_PER_PAGE = 6
+        const val BOOKS_PER_PAGE = 4
+
+        fun homePageCount(itemCount: Int, pageSize: Int): Int =
+            if (itemCount <= 0) 1 else (itemCount + pageSize - 1) / pageSize
+    }
+}

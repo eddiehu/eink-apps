@@ -1,0 +1,190 @@
+package com.epod.reader.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import com.epod.reader.engine.TocEntry
+import com.epod.reader.ui.components.EInkBackButton
+import com.epod.reader.ui.components.EInkButton
+import com.epod.reader.ui.components.EInkDivider
+import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.EInkPagedContainer
+import com.epod.reader.ui.components.EInkTopBar
+import com.epod.reader.ui.components.eInkClickable
+import com.epod.reader.ui.theme.EInkTheme
+import com.epod.reader.ui.theme.EInkTypography
+
+@Composable
+fun TocScreen(
+    toc: List<TocEntry>,
+    currentCharOffset: Int,
+    tocPage: Int,
+    tocTotalPages: Int,
+    onBack: () -> Unit,
+    onTocPageChange: (Int) -> Unit,
+    onTocTotalPagesChange: (Int) -> Unit,
+    onSelectEntry: (TocEntry) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val textMeasurer = rememberTextMeasurer(cacheSize = 256)
+
+    val activeTocIndex = remember(toc, currentCharOffset) {
+        toc.indexOfLast { it.charOffset <= currentCharOffset }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        EInkTopBar(
+            leftContent = {
+                EInkBackButton(
+                    label = "Back",
+                    onClick = onBack,
+                    textStyle = EInkTypography.headerTitle,
+                )
+            },
+            rightContent = {
+                BasicText(
+                    text = "Contents (${toc.size})",
+                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                    maxLines = 1,
+                )
+                if (toc.isNotEmpty() && tocTotalPages > 1) {
+                    val safePage = tocPage.coerceIn(0, tocTotalPages - 1)
+                    EInkButton(
+                        text = "${safePage + 1} / $tocTotalPages",
+                        onClick = { if (tocPage > 0) onTocPageChange(0) },
+                        minHeight = 32.dp,
+                        borderWidth = 2.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        textStyle = EInkTypography.caption.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
+                }
+            },
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            if (toc.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = "No table of contents available.",
+                        style = EInkTypography.body.copy(
+                            color = colors.ink,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                }
+            } else {
+                EInkPagedContainer(
+                    currentPage = tocPage,
+                    onPageChange = onTocPageChange,
+                    showPagerBar = false,
+                    onTotalPagesChanged = onTocTotalPagesChange,
+                    paginate = { availableWidth, availableHeight ->
+                        val widthPx = with(density) { availableWidth.roundToPx() }
+                        val heightPx = with(density) { availableHeight.roundToPx() }
+                        val basePadPx = with(density) { 2 * 14.dp.roundToPx() }
+                        val verticalPadPx = with(density) { 2 * 10.dp.roundToPx() }
+                        val minRowHeightPx = with(density) { 46.dp.roundToPx() }
+                        val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
+                        val minTextWidthPx = with(density) { 80.dp.roundToPx() }
+
+                        val itemHeightsPx = remember(toc, widthPx, fontScale) {
+                            toc.map { entry ->
+                                val indentPx = with(density) { (entry.depth.coerceIn(0, 3) * 12).dp.roundToPx() }
+                                val textWidthPx = (widthPx - basePadPx - indentPx).coerceAtLeast(minTextWidthPx)
+                                val titleHeight = textMeasurer.measure(
+                                    text = AnnotatedString(entry.title.ifBlank { "Chapter" }),
+                                    style = EInkTypography.rowTitle,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    constraints = Constraints(maxWidth = textWidthPx),
+                                ).size.height
+                                maxOf(minRowHeightPx, verticalPadPx + titleHeight) + dividerPx
+                            }
+                        }
+
+                        remember(toc, itemHeightsPx, heightPx) {
+                            EInkFormatters.paginateItemsByHeight(
+                                items = toc.withIndex().toList(),
+                                availableHeightPx = heightPx,
+                            ) { indexed ->
+                                itemHeightsPx[indexed.index]
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) { pageItems, _, _ ->
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        pageItems.forEach { indexed ->
+                            val entry = indexed.value
+                            val isActive = indexed.index == activeTocIndex
+                            val indentDp = (entry.depth.coerceIn(0, 3) * 12).dp
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 46.dp)
+                                    .background(if (isActive) colors.ink else colors.background)
+                                    .eInkClickable(onClick = { onSelectEntry(entry) })
+                                    .padding(
+                                        start = 14.dp + indentDp,
+                                        end = 14.dp,
+                                        top = 10.dp,
+                                        bottom = 10.dp,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BasicText(
+                                    text = entry.title.ifBlank { "Chapter ${indexed.index + 1}" },
+                                    style = EInkTypography.rowTitle.copy(
+                                        color = if (isActive) colors.background else colors.ink,
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            EInkDivider(thickness = 1.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

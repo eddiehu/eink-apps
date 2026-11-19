@@ -1,0 +1,1088 @@
+package com.epod.reader.engine
+
+import com.epod.reader.data.SafeKey
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+
+data class EpubParseResult(
+    val document: ParsedDocument,
+    val isbn: String?,
+    val extractedCoverFile: File?,
+)
+
+object EpubParser {
+
+    private const val MAX_SINGLE_ASSET_BYTES = 16L * 1024L * 1024L
+    private const val MAX_TOTAL_EXTRACTED_BYTES = 64L * 1024L * 1024L
+    private const val MAX_XHTML_BYTES = 8 * 1024 * 1024
+
+    fun parse(
+        docId: String,
+        epubFile: File,
+        assetCacheRootDir: File,
+        fallbackTitle: String? = null,
+        fallbackAuthor: String? = null,
+        imagePostProcessor: ((File) -> File?)? = null,
+    ): EpubParseResult {
+        val docAssetDir = SafeKey.resolveChildDir(assetCacheRootDir, docId)
+        docAssetDir.mkdirs()
+        val canonicalAssetRoot = docAssetDir.canonicalPath
+
+        ZipFile(epubFile).use { zip ->
+            val entryIndex = ZipEntryIndex(zip)
+
+            // 1. Locate OPF package file via META-INF/container.xml (or fallback scan)
+            val opfPath = findOpfPath(zip, entryIndex)
+                ?: throw IllegalArgumentException("No OPF package document found in EPUB: ${epubFile.name}")
+            val opfXml = entryIndex.readUtf8Text(opfPath, MAX_XHTML_BYTES)
+                ?: throw IllegalArgumentException("Cannot read OPF package at $opfPath")
+            val opfDir = parentZipDir(opfPath)
+
+            // 2. Parse OPF metadata, manifest, and spine
+            val opfData = parseOpfPackage(opfXml, opfDir)
+            val resolvedTitle = opfData.title?.takeIf { it.isNotBlank() }
+                ?: fallbackTitle?.takeIf { it.isNotBlank() }
+                ?: epubFile.nameWithoutExtension
+            val resolvedAuthor = opfData.creator?.takeIf { it.isNotBlank() }
+                ?: fallbackAuthor?.takeIf { it.isNotBlank() }
+
+            var totalExtractedBytes = 0L
+            val extractedAssetsCache = HashMap<String, ResolvedImageAsset>()
+
+            fun extractImageEntry(zipPath: String): ResolvedImageAsset? {
+                val normalized = normalizeZipPath(zipPath)
+                if (normalized.isEmpty()) return null
+                extractedAssetsCache[normalized]?.let { return it }
+
+                val entry = entryIndex.find(normalized) ?: return null
+                if (entry.isDirectory) return null
+                if (entry.size > MAX_SINGLE_ASSET_BYTES) return null
+
+                val safeRelPath = normalized.split('/')
+                    .filter { it.isNotEmpty() && it != "." && it != ".." }
+                    .joinToString("_") { seg ->
+                        seg.replace(UNSAFE_FILENAME_REGEX, "_")
+                    }
+                    .takeLast(120)
+                    .ifEmpty { "asset.bin" }
+
+                val outFile = File(docAssetDir, safeRelPath)
+                val outCanonical = outFile.canonicalPath
+                if (!outCanonical.startsWith("$canonicalAssetRoot${File.separator}")) {
+                    throw SecurityException("Zip-slip path rejected: $zipPath")
+                }
+
+                if (!outFile.exists() || outFile.length() == 0L) {
+                    var copied = 0L
+                    zip.getInputStream(entry).use { input ->
+                        FileOutputStream(outFile).use { fos ->
+                            val buf = ByteArray(8_192)
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r < 0) break
+                                copied += r
+                                if (copied > MAX_SINGLE_ASSET_BYTES ||
+                                    (totalExtractedBytes + copied) > MAX_TOTAL_EXTRACTED_BYTES
+                                ) {
+                                    fos.close()
+                                    outFile.delete()
+                                    return null
+                                }
+                                fos.write(buf, 0, r)
+                            }
+                            fos.flush()
+                        }
+                    }
+                    totalExtractedBytes += copied
+                }
+
+                val finalFile = imagePostProcessor?.invoke(outFile) ?: outFile
+                val dims = ImageHeaderSniffer.sniffFile(finalFile)
+                val asset = ResolvedImageAsset(
+                    resolvedSrc = normalized,
+                    localPath = finalFile.absolutePath,
+                    intrinsicWidth = dims?.first ?: 0,
+                    intrinsicHeight = dims?.second ?: 0,
+                )
+                extractedAssetsCache[normalized] = asset
+                return asset
+            }
+
+            // 3. Resolve & extract cover image if present
+            val coverZipPath = resolveCoverZipPath(opfData, entryIndex)
+            val extractedCoverFile = coverZipPath?.let { path ->
+                extractImageEntry(path)?.localPath?.let(::File)?.takeIf { it.exists() }
+            }
+
+            // 4. Parse spine chapters in reading order
+            val allBlocks = ArrayList<DocBlock>()
+            val chapterStartMap = LinkedHashMap<String, AnchorPosition>()
+            val chapterAnchorMap = LinkedHashMap<String, AnchorPosition>()
+            val fallbackHeadingToc = ArrayList<TocEntry>()
+
+            for (spineIdRef in opfData.spineIdRefs) {
+                val item = opfData.manifestById[spineIdRef] ?: continue
+                if (!item.isHtmlLike()) continue
+                val chapterPath = item.zipPath
+                val rawChapterHtml = entryIndex.readUtf8Text(chapterPath, MAX_XHTML_BYTES) ?: continue
+                val chapterHtml = unwrapSvgCoverImages(rawChapterHtml)
+                val chapterDir = parentZipDir(chapterPath)
+
+                val baseBlockIdx = allBlocks.size
+                chapterStartMap[chapterPath] = AnchorPosition(baseBlockIdx, 0)
+                chapterStartMap[chapterPath.lowercase()] = AnchorPosition(baseBlockIdx, 0)
+
+                val parsedChapter = HtmlBlockParser.parseBlocks(chapterHtml) { rawImgSrc ->
+                    if (rawImgSrc.startsWith("http://", ignoreCase = true) ||
+                        rawImgSrc.startsWith("https://", ignoreCase = true) ||
+                        rawImgSrc.startsWith("data:", ignoreCase = true)
+                    ) {
+                        null
+                    } else {
+                        val cleanHref = stripFragmentAndQuery(decodeUrlComponent(rawImgSrc))
+                        val imgZipPath = resolveRelativeZipPath(chapterDir, cleanHref)
+                        extractImageEntry(imgZipPath)
+                    }
+                }
+
+                allBlocks.addAll(parsedChapter.blocks)
+                for ((anchorId, localPos) in parsedChapter.anchors) {
+                    val globalPos = AnchorPosition(
+                        blockIndex = baseBlockIdx + localPos.blockIndex,
+                        charOffset = localPos.charOffset,
+                    )
+                    chapterAnchorMap["$chapterPath#$anchorId"] = globalPos
+                    chapterAnchorMap["${chapterPath.lowercase()}#$anchorId"] = globalPos
+                }
+                for (h in parsedChapter.headingsToc) {
+                    fallbackHeadingToc.add(
+                        h.copy(blockIndex = baseBlockIdx + h.blockIndex),
+                    )
+                }
+            }
+
+            val maxBlockIdx = (allBlocks.size - 1).coerceAtLeast(0)
+            for ((chPath, startPos) in chapterStartMap.entries.toList()) {
+                chapterStartMap[chPath] = startPos.copy(
+                    blockIndex = startPos.blockIndex.coerceIn(0, maxBlockIdx),
+                )
+            }
+
+            // 5. Resolve TOC: EPUB3 <nav epub:type="toc"> -> EPUB2 .ncx -> Spine headings
+            val resolvedToc = resolveToc(
+                opfData = opfData,
+                entryIndex = entryIndex,
+                chapterStartMap = chapterStartMap,
+                chapterAnchorMap = chapterAnchorMap,
+                maxBlockIndex = maxBlockIdx,
+            ).ifEmpty { fallbackHeadingToc }
+
+            val document = ParsedDocument.create(
+                docId = docId,
+                title = resolvedTitle,
+                author = resolvedAuthor,
+                blocks = allBlocks,
+                toc = resolvedToc,
+            )
+            return EpubParseResult(
+                document = document,
+                isbn = opfData.isbn,
+                extractedCoverFile = extractedCoverFile,
+            )
+        }
+    }
+
+    fun extractCoverOnly(
+        docId: String,
+        epubFile: File,
+        assetCacheRootDir: File,
+        imagePostProcessor: ((File) -> File?)? = null,
+    ): File? = runCatching {
+        val docAssetDir = SafeKey.resolveChildDir(assetCacheRootDir, docId)
+        docAssetDir.mkdirs()
+        val canonicalRoot = docAssetDir.canonicalPath
+        ZipFile(epubFile).use { zip ->
+            val entryIndex = ZipEntryIndex(zip)
+            val opfPath = findOpfPath(zip, entryIndex) ?: return null
+            val opfXml = entryIndex.readUtf8Text(opfPath, MAX_XHTML_BYTES) ?: return null
+            val opfData = parseOpfPackage(opfXml, parentZipDir(opfPath))
+            val coverPath = resolveCoverZipPath(opfData, entryIndex) ?: return null
+            val entry = entryIndex.find(coverPath) ?: return null
+            if (entry.isDirectory || entry.size > MAX_SINGLE_ASSET_BYTES) return null
+
+            val ext = coverPath.substringAfterLast('.', "img").lowercase().take(5)
+            val outFile = File(docAssetDir, "cover.$ext")
+            if (!outFile.canonicalPath.startsWith("$canonicalRoot${File.separator}")) return null
+            zip.getInputStream(entry).use { input ->
+                FileOutputStream(outFile).use { fos ->
+                    input.copyTo(fos)
+                }
+            }
+            imagePostProcessor?.invoke(outFile) ?: outFile
+        }
+    }.getOrNull()
+
+    private fun findOpfPath(zip: ZipFile, index: ZipEntryIndex): String? {
+        val containerXml = index.readUtf8Text("META-INF/container.xml", 256 * 1024)
+        if (containerXml != null) {
+            val rootFileTag = XmlLite.parseElements(containerXml)
+                .firstOrNull { it.localName == "rootfile" && !it.isClosing }
+            val fullPath = rootFileTag?.attr("full-path")?.trim()
+            if (!fullPath.isNullOrEmpty()) {
+                val normalized = normalizeZipPath(decodeUrlComponent(fullPath))
+                if (index.find(normalized) != null) return normalized
+            }
+        }
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val e = entries.nextElement()
+            if (!e.isDirectory && e.name.endsWith(".opf", ignoreCase = true)) {
+                return normalizeZipPath(e.name)
+            }
+        }
+        return null
+    }
+
+    private fun parseOpfPackage(opfXml: String, opfDir: String): OpfPackageData {
+        var title: String? = null
+        var creator: String? = null
+        var isbn: String? = null
+        var metaCoverId: String? = null
+        var spineTocId: String? = null
+        val manifestById = LinkedHashMap<String, ManifestItem>()
+        val primarySpine = ArrayList<String>()
+        val nonLinearSpine = ArrayList<String>()
+
+        val elements = XmlLite.parseTree(opfXml)
+        fun walk(node: XmlNode) {
+            when (node.localName) {
+                "title" -> {
+                    if (title.isNullOrBlank()) {
+                        title = node.textContent().trim().takeIf { it.isNotEmpty() }
+                    }
+                }
+                "creator" -> {
+                    if (creator.isNullOrBlank()) {
+                        creator = node.textContent().trim().takeIf { it.isNotEmpty() }
+                    }
+                }
+                "identifier" -> {
+                    val rawId = node.textContent().trim()
+                    val cleanedIsbn = extractIsbnCandidate(rawId, node.attrs)
+                    if (cleanedIsbn != null && isbn == null) {
+                        isbn = cleanedIsbn
+                    }
+                }
+                "meta" -> {
+                    val nameAttr = node.attr("name")?.lowercase()
+                    val contentAttr = node.attr("content")?.trim()
+                    if (nameAttr == "cover" && !contentAttr.isNullOrEmpty()) {
+                        metaCoverId = contentAttr
+                    }
+                }
+                "item" -> {
+                    val id = node.attr("id")?.trim()
+                    val href = node.attr("href")?.trim()
+                    if (!id.isNullOrEmpty() && !href.isNullOrEmpty()) {
+                        val cleanHref = stripFragmentAndQuery(decodeUrlComponent(href))
+                        val zipPath = resolveRelativeZipPath(opfDir, cleanHref)
+                        val mediaType = node.attr("media-type")?.trim()?.lowercase().orEmpty()
+                        val properties = node.attr("properties")
+                            ?.trim()
+                            ?.lowercase()
+                            ?.split(WHITESPACE_REGEX)
+                            ?.filter { it.isNotEmpty() }
+                            ?.toSet()
+                            .orEmpty()
+                        manifestById[id] = ManifestItem(
+                            id = id,
+                            href = href,
+                            zipPath = zipPath,
+                            mediaType = mediaType,
+                            properties = properties,
+                        )
+                    }
+                }
+                "spine" -> {
+                    spineTocId = node.attr("toc")?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                "itemref" -> {
+                    val idref = node.attr("idref")?.trim()
+                    if (!idref.isNullOrEmpty()) {
+                        val linear = node.attr("linear")?.trim()?.lowercase()
+                        if (linear == "no") {
+                            nonLinearSpine.add(idref)
+                        } else {
+                            primarySpine.add(idref)
+                        }
+                    }
+                }
+            }
+            for (child in node.children) {
+                walk(child)
+            }
+        }
+        elements.forEach(::walk)
+
+        val finalSpine = if (primarySpine.isNotEmpty()) primarySpine else nonLinearSpine
+        return OpfPackageData(
+            title = title,
+            creator = creator,
+            isbn = isbn,
+            metaCoverId = metaCoverId,
+            spineTocId = spineTocId,
+            manifestById = manifestById,
+            spineIdRefs = finalSpine,
+        )
+    }
+
+    private fun resolveCoverZipPath(opfData: OpfPackageData, index: ZipEntryIndex): String? {
+        val items = opfData.manifestById.values
+
+        // 1. EPUB3 properties="cover-image"
+        items.firstOrNull { "cover-image" in it.properties && it.isImageLike() }
+            ?.let { return it.zipPath }
+
+        // 2. EPUB2 <meta name="cover" content="..."/>
+        val metaId = opfData.metaCoverId
+        if (!metaId.isNullOrEmpty()) {
+            val item = opfData.manifestById[metaId]
+                ?: items.firstOrNull { it.href == metaId || it.zipPath.endsWith("/$metaId") }
+            if (item != null) {
+                if (item.isImageLike()) return item.zipPath
+                if (item.isHtmlLike()) {
+                    extractFirstImageFromHtmlWrapper(item.zipPath, index)?.let { return it }
+                }
+            }
+        }
+
+        // 3. Heuristic: image item whose id or href mentions "cover"
+        items.firstOrNull { item ->
+            item.isImageLike() && (
+                item.id.contains("cover", ignoreCase = true) ||
+                    item.href.contains("cover", ignoreCase = true)
+                )
+        }?.let { return it.zipPath }
+
+        // 4. First spine XHTML named "cover" containing an image
+        val firstSpineItem = opfData.spineIdRefs.firstOrNull()?.let { opfData.manifestById[it] }
+        if (firstSpineItem != null && firstSpineItem.href.contains("cover", ignoreCase = true)) {
+            extractFirstImageFromHtmlWrapper(firstSpineItem.zipPath, index)?.let { return it }
+        }
+
+        return null
+    }
+
+    private fun extractFirstImageFromHtmlWrapper(htmlZipPath: String, index: ZipEntryIndex): String? {
+        val html = index.readUtf8Text(htmlZipPath, 512 * 1024) ?: return null
+        val dir = parentZipDir(htmlZipPath)
+        for (el in XmlLite.parseElements(html)) {
+            if (!el.isClosing && (el.localName == "img" || el.localName == "image")) {
+                val rawHref = el.attr("src") ?: el.attr("href") ?: el.attr("xlink:href")
+                if (!rawHref.isNullOrBlank()) {
+                    val resolved = resolveRelativeZipPath(dir, stripFragmentAndQuery(decodeUrlComponent(rawHref)))
+                    if (index.find(resolved) != null) return resolved
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resolveToc(
+        opfData: OpfPackageData,
+        entryIndex: ZipEntryIndex,
+        chapterStartMap: Map<String, AnchorPosition>,
+        chapterAnchorMap: Map<String, AnchorPosition>,
+        maxBlockIndex: Int,
+    ): List<TocEntry> {
+        // 1. Prefer EPUB3 <nav epub:type="toc">
+        val navItem = opfData.manifestById.values.firstOrNull { "nav" in it.properties }
+        if (navItem != null) {
+            val navHtml = entryIndex.readUtf8Text(navItem.zipPath, MAX_XHTML_BYTES)
+            if (navHtml != null) {
+                val navEntries = parseEpub3NavToc(
+                    navHtml = navHtml,
+                    navDir = parentZipDir(navItem.zipPath),
+                    chapterStartMap = chapterStartMap,
+                    chapterAnchorMap = chapterAnchorMap,
+                    maxBlockIndex = maxBlockIndex,
+                )
+                if (navEntries.isNotEmpty()) return navEntries
+            }
+        }
+
+        // 2. Fallback to EPUB2 .ncx
+        val ncxItem = opfData.spineTocId?.let { opfData.manifestById[it] }
+            ?: opfData.manifestById.values.firstOrNull {
+                it.mediaType == "application/x-dtbncx+xml" || it.zipPath.endsWith(".ncx", ignoreCase = true)
+            }
+        if (ncxItem != null) {
+            val ncxXml = entryIndex.readUtf8Text(ncxItem.zipPath, MAX_XHTML_BYTES)
+            if (ncxXml != null) {
+                val ncxEntries = parseEpub2NcxToc(
+                    ncxXml = ncxXml,
+                    ncxDir = parentZipDir(ncxItem.zipPath),
+                    chapterStartMap = chapterStartMap,
+                    chapterAnchorMap = chapterAnchorMap,
+                    maxBlockIndex = maxBlockIndex,
+                )
+                if (ncxEntries.isNotEmpty()) return ncxEntries
+            }
+        }
+
+        return emptyList()
+    }
+
+    private fun parseEpub3NavToc(
+        navHtml: String,
+        navDir: String,
+        chapterStartMap: Map<String, AnchorPosition>,
+        chapterAnchorMap: Map<String, AnchorPosition>,
+        maxBlockIndex: Int,
+    ): List<TocEntry> {
+        val roots = XmlLite.parseTree(navHtml)
+        val allNavs = ArrayList<XmlNode>()
+        fun collectNavs(node: XmlNode) {
+            if (node.localName == "nav") allNavs.add(node)
+            node.children.forEach(::collectNavs)
+        }
+        roots.forEach(::collectNavs)
+
+        val tocNav = allNavs.firstOrNull { nav ->
+            val epubType = nav.attr("epub:type") ?: nav.attr("type") ?: ""
+            val role = nav.attr("role") ?: ""
+            epubType.split(WHITESPACE_REGEX).any { it.equals("toc", ignoreCase = true) } ||
+                role.equals("doc-toc", ignoreCase = true)
+        } ?: allNavs.firstOrNull() ?: return emptyList()
+
+        val out = ArrayList<TocEntry>()
+        fun walkList(node: XmlNode, depth: Int) {
+            for (child in node.children) {
+                when (child.localName) {
+                    "ol", "ul" -> walkList(child, depth)
+                    "li" -> {
+                        val linkNode = child.children.firstOrNull { it.localName == "a" }
+                            ?: child.findFirstDescendant { it.localName == "a" && it.parentLocalName != "li" }
+                        if (linkNode != null) {
+                            val title = linkNode.textContent().replace(WHITESPACE_REGEX, " ").trim()
+                            val href = linkNode.attr("href")?.trim()
+                            if (title.isNotEmpty() && !href.isNullOrEmpty()) {
+                                val pos = resolveHrefToPosition(
+                                    baseDir = navDir,
+                                    rawHref = href,
+                                    chapterStartMap = chapterStartMap,
+                                    chapterAnchorMap = chapterAnchorMap,
+                                    maxBlockIndex = maxBlockIndex,
+                                )
+                                if (pos != null) {
+                                    out.add(
+                                        TocEntry(
+                                            title = title,
+                                            blockIndex = pos.blockIndex,
+                                            charOffset = pos.charOffset,
+                                            depth = depth,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        for (sub in child.children) {
+                            if (sub.localName == "ol" || sub.localName == "ul") {
+                                walkList(sub, depth + 1)
+                            }
+                        }
+                    }
+                    else -> walkList(child, depth)
+                }
+            }
+        }
+        walkList(tocNav, 0)
+        return out
+    }
+
+    private fun parseEpub2NcxToc(
+        ncxXml: String,
+        ncxDir: String,
+        chapterStartMap: Map<String, AnchorPosition>,
+        chapterAnchorMap: Map<String, AnchorPosition>,
+        maxBlockIndex: Int,
+    ): List<TocEntry> {
+        val roots = XmlLite.parseTree(ncxXml)
+        val navMap = roots.firstNotNullOfOrNull { root ->
+            if (root.localName == "navmap") root else root.findFirstDescendant { it.localName == "navmap" }
+        } ?: return emptyList()
+
+        val out = ArrayList<TocEntry>()
+        fun walkNavPoint(point: XmlNode, depth: Int) {
+            val labelNode = point.children.firstOrNull { it.localName == "navlabel" }
+            val labelText = (
+                labelNode?.findFirstDescendant { it.localName == "text" }?.textContent()
+                    ?: labelNode?.textContent()
+                )?.replace(WHITESPACE_REGEX, " ")?.trim()
+            val contentSrc = point.children.firstOrNull { it.localName == "content" }?.attr("src")?.trim()
+
+            if (!labelText.isNullOrEmpty() && !contentSrc.isNullOrEmpty()) {
+                val pos = resolveHrefToPosition(
+                    baseDir = ncxDir,
+                    rawHref = contentSrc,
+                    chapterStartMap = chapterStartMap,
+                    chapterAnchorMap = chapterAnchorMap,
+                    maxBlockIndex = maxBlockIndex,
+                )
+                if (pos != null) {
+                    out.add(
+                        TocEntry(
+                            title = labelText,
+                            blockIndex = pos.blockIndex,
+                            charOffset = pos.charOffset,
+                            depth = depth,
+                        ),
+                    )
+                }
+            }
+            for (child in point.children) {
+                if (child.localName == "navpoint") {
+                    walkNavPoint(child, depth + 1)
+                }
+            }
+        }
+
+        for (child in navMap.children) {
+            if (child.localName == "navpoint") {
+                walkNavPoint(child, 0)
+            }
+        }
+        return out
+    }
+
+    private fun resolveHrefToPosition(
+        baseDir: String,
+        rawHref: String,
+        chapterStartMap: Map<String, AnchorPosition>,
+        chapterAnchorMap: Map<String, AnchorPosition>,
+        maxBlockIndex: Int,
+    ): AnchorPosition? {
+        val clean = HtmlEntities.decode(rawHref.trim())
+        val hashIdx = clean.indexOf('#')
+        val pathPart = if (hashIdx >= 0) clean.substring(0, hashIdx) else clean
+        val fragment = if (hashIdx >= 0) decodeUrlComponent(clean.substring(hashIdx + 1)).trim() else null
+
+        val targetZipPath = resolveRelativeZipPath(baseDir, stripFragmentAndQuery(decodeUrlComponent(pathPart)))
+        if (targetZipPath.isEmpty()) return null
+
+        if (!fragment.isNullOrEmpty()) {
+            val exact = chapterAnchorMap["$targetZipPath#$fragment"]
+                ?: chapterAnchorMap["${targetZipPath.lowercase()}#$fragment"]
+            if (exact != null) {
+                return exact.copy(blockIndex = exact.blockIndex.coerceIn(0, maxBlockIndex))
+            }
+        }
+
+        val chapterStart = chapterStartMap[targetZipPath]
+            ?: chapterStartMap[targetZipPath.lowercase()]
+        return chapterStart?.copy(blockIndex = chapterStart.blockIndex.coerceIn(0, maxBlockIndex))
+    }
+
+    private fun unwrapSvgCoverImages(html: String): String {
+        if (!html.contains("<svg", ignoreCase = true)) return html
+        return SVG_IMAGE_WRAPPER_REGEX.replace(html) { match ->
+            val href = match.groupValues[1]
+            "<img src=\"$href\" />"
+        }
+    }
+
+    private fun extractIsbnCandidate(raw: String, attrs: Map<String, String>): String? {
+        val scheme = attrs.entries.firstOrNull { it.key.endsWith("scheme") }?.value?.lowercase().orEmpty()
+        val stripped = raw.removePrefix("urn:isbn:").removePrefix("URN:ISBN:")
+            .replace("-", "")
+            .replace(" ", "")
+            .trim()
+        val isIsbn13 = stripped.length == 13 && stripped.all(Char::isDigit) &&
+            (stripped.startsWith("978") || stripped.startsWith("979"))
+        val isIsbn10 = stripped.length == 10 &&
+            stripped.substring(0, 9).all(Char::isDigit) &&
+            (stripped[9].isDigit() || stripped[9] == 'X' || stripped[9] == 'x')
+        return if (isIsbn13 || (isIsbn10 && (scheme.contains("isbn") || raw.contains("isbn", ignoreCase = true)))) {
+            stripped.uppercase()
+        } else {
+            null
+        }
+    }
+
+    internal fun parentZipDir(zipPath: String): String {
+        val norm = normalizeZipPath(zipPath)
+        val slash = norm.lastIndexOf('/')
+        return if (slash >= 0) norm.substring(0, slash) else ""
+    }
+
+    internal fun resolveRelativeZipPath(baseDir: String, relativeHref: String): String {
+        val normHref = relativeHref.replace('\\', '/').trim()
+        if (normHref.isEmpty()) return normalizeZipPath(baseDir)
+        val combined = if (normHref.startsWith("/") || baseDir.isEmpty()) {
+            normHref.trimStart('/')
+        } else {
+            "$baseDir/$normHref"
+        }
+        return normalizeZipPath(combined)
+    }
+
+    internal fun normalizeZipPath(rawPath: String): String {
+        val parts = ArrayList<String>()
+        for (seg in rawPath.replace('\\', '/').split('/')) {
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts.add(seg)
+            }
+        }
+        return parts.joinToString("/")
+    }
+
+    private fun stripFragmentAndQuery(href: String): String {
+        var end = href.length
+        val hash = href.indexOf('#')
+        if (hash in 0 until end) end = hash
+        val q = href.indexOf('?')
+        if (q in 0 until end) end = q
+        return href.substring(0, end)
+    }
+
+    private fun decodeUrlComponent(raw: String): String {
+        if (!raw.contains('%')) return raw
+        return runCatching {
+            URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+        }.getOrDefault(raw)
+    }
+
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val UNSAFE_FILENAME_REGEX = Regex("[^A-Za-z0-9._-]")
+    private val SVG_IMAGE_WRAPPER_REGEX = Regex(
+        "<svg[^>]*>\\s*(?:<[^>]+>\\s*)*?<image[^>]+(?:xlink:href|href)\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>\\s*(?:</image>)?\\s*(?:</[^>]+>\\s*)*?</svg>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+
+    private data class ManifestItem(
+        val id: String,
+        val href: String,
+        val zipPath: String,
+        val mediaType: String,
+        val properties: Set<String>,
+    ) {
+        fun isHtmlLike(): Boolean =
+            mediaType.contains("html") ||
+                mediaType.contains("xml") && (
+                    zipPath.endsWith(".xhtml", true) ||
+                        zipPath.endsWith(".html", true) ||
+                        zipPath.endsWith(".htm", true)
+                    ) ||
+                zipPath.endsWith(".xhtml", true) ||
+                zipPath.endsWith(".html", true) ||
+                zipPath.endsWith(".htm", true)
+
+        fun isImageLike(): Boolean =
+            mediaType.startsWith("image/") && !mediaType.contains("svg") ||
+                zipPath.endsWith(".jpg", true) ||
+                zipPath.endsWith(".jpeg", true) ||
+                zipPath.endsWith(".png", true) ||
+                zipPath.endsWith(".webp", true) ||
+                zipPath.endsWith(".gif", true)
+    }
+
+    private data class OpfPackageData(
+        val title: String?,
+        val creator: String?,
+        val isbn: String?,
+        val metaCoverId: String?,
+        val spineTocId: String?,
+        val manifestById: Map<String, ManifestItem>,
+        val spineIdRefs: List<String>,
+    )
+
+    private class ZipEntryIndex(private val zip: ZipFile) {
+        private val exactMap = HashMap<String, ZipEntry>()
+        private val lowerMap = HashMap<String, ZipEntry>()
+
+        init {
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                val norm = normalizeZipPath(entry.name)
+                exactMap[norm] = entry
+                lowerMap.putIfAbsent(norm.lowercase(), entry)
+            }
+        }
+
+        fun find(path: String): ZipEntry? {
+            val norm = normalizeZipPath(path)
+            return exactMap[norm] ?: lowerMap[norm.lowercase()]
+        }
+
+        fun readUtf8Text(path: String, maxBytes: Int): String? {
+            val entry = find(path) ?: return null
+            if (entry.isDirectory) return null
+            return zip.getInputStream(entry).use { input ->
+                val bytes = readBoundedBytes(input, maxBytes) ?: return null
+                // Strip UTF-8 BOM if present
+                if (bytes.size >= 3 &&
+                    (bytes[0].toInt() and 0xFF) == 0xEF &&
+                    (bytes[1].toInt() and 0xFF) == 0xBB &&
+                    (bytes[2].toInt() and 0xFF) == 0xBF
+                ) {
+                    String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8)
+                } else {
+                    String(bytes, StandardCharsets.UTF_8)
+                }
+            }
+        }
+
+        private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+            val buf = ByteArray(8_192)
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val r = input.read(buf)
+                if (r < 0) break
+                total += r
+                if (total > maxBytes) return null
+                out.write(buf, 0, r)
+            }
+            return out.toByteArray()
+        }
+    }
+}
+
+internal object ImageHeaderSniffer {
+    fun sniffFile(file: File): Pair<Int, Int>? = runCatching {
+        if (!file.exists() || file.length() < 10L) return null
+        val maxHeaderRead = minOf(file.length(), 65_536L).toInt()
+        val header = ByteArray(maxHeaderRead)
+        file.inputStream().use { input ->
+            var offset = 0
+            while (offset < maxHeaderRead) {
+                val r = input.read(header, offset, maxHeaderRead - offset)
+                if (r <= 0) break
+                offset += r
+            }
+            sniffBytes(header, offset)
+        }
+    }.getOrNull()
+
+    fun sniffBytes(bytes: ByteArray, length: Int = bytes.size): Pair<Int, Int>? {
+        if (length < 10) return null
+
+        // PNG
+        if (length >= 24 &&
+            (bytes[0].toInt() and 0xFF) == 0x89 &&
+            bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'N'.code.toByte() &&
+            bytes[3] == 'G'.code.toByte()
+        ) {
+            val w = readInt32BE(bytes, 16)
+            val h = readInt32BE(bytes, 20)
+            if (w > 0 && h > 0) return w to h
+        }
+
+        // GIF
+        if (bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte()
+        ) {
+            val w = readUInt16LE(bytes, 6)
+            val h = readUInt16LE(bytes, 8)
+            if (w > 0 && h > 0) return w to h
+        }
+
+        // JPEG
+        if ((bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8) {
+            var pos = 2
+            while (pos + 8 < length) {
+                if ((bytes[pos].toInt() and 0xFF) != 0xFF) {
+                    pos++
+                    continue
+                }
+                while (pos < length && (bytes[pos].toInt() and 0xFF) == 0xFF) {
+                    pos++
+                }
+                if (pos >= length) break
+                val marker = bytes[pos].toInt() and 0xFF
+                pos++
+                if (marker == 0xD8 || marker == 0xD9 || marker in 0xD0..0xD7 || marker == 0x01) {
+                    continue
+                }
+                if (pos + 2 > length) break
+                val segLen = readUInt16BE(bytes, pos)
+                if (segLen < 2) break
+                if (marker in listOf(0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF)) {
+                    if (pos + 7 <= length) {
+                        val h = readUInt16BE(bytes, pos + 3)
+                        val w = readUInt16BE(bytes, pos + 5)
+                        if (w > 0 && h > 0) return w to h
+                    }
+                    break
+                }
+                pos += segLen
+            }
+        }
+
+        // WebP
+        if (length >= 30 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) {
+            val chunk = String(bytes, 12, 4, StandardCharsets.US_ASCII)
+            when (chunk) {
+                "VP8X" -> {
+                    val w = 1 + ((bytes[24].toInt() and 0xFF) or ((bytes[25].toInt() and 0xFF) shl 8) or ((bytes[26].toInt() and 0xFF) shl 16))
+                    val h = 1 + ((bytes[27].toInt() and 0xFF) or ((bytes[28].toInt() and 0xFF) shl 8) or ((bytes[29].toInt() and 0xFF) shl 16))
+                    if (w > 0 && h > 0) return w to h
+                }
+                "VP8 " -> {
+                    val w = readUInt16LE(bytes, 26) and 0x3FFF
+                    val h = readUInt16LE(bytes, 28) and 0x3FFF
+                    if (w > 0 && h > 0) return w to h
+                }
+                "VP8L" -> {
+                    val b0 = bytes[21].toInt() and 0xFF
+                    val b1 = bytes[22].toInt() and 0xFF
+                    val b2 = bytes[23].toInt() and 0xFF
+                    val b3 = bytes[24].toInt() and 0xFF
+                    val w = 1 + (b0 or ((b1 and 0x3F) shl 8))
+                    val h = 1 + ((b1 ushr 6) or (b2 shl 2) or ((b3 and 0x0F) shl 10))
+                    if (w > 0 && h > 0) return w to h
+                }
+            }
+        }
+
+        return null
+    }
+
+    private fun readInt32BE(b: ByteArray, o: Int): Int =
+        ((b[o].toInt() and 0xFF) shl 24) or
+            ((b[o + 1].toInt() and 0xFF) shl 16) or
+            ((b[o + 2].toInt() and 0xFF) shl 8) or
+            (b[o + 3].toInt() and 0xFF)
+
+    private fun readUInt16BE(b: ByteArray, o: Int): Int =
+        ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
+
+    private fun readUInt16LE(b: ByteArray, o: Int): Int =
+        (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
+}
+
+private data class XmlElementToken(
+    val rawName: String,
+    val localName: String,
+    val isClosing: Boolean,
+    val isSelfClosing: Boolean,
+    val attrs: Map<String, String>,
+    val text: String? = null,
+) {
+    fun attr(name: String): String? =
+        attrs[name.lowercase()] ?: attrs[name.substringAfterLast(':').lowercase()]
+}
+
+private class XmlNode(
+    val localName: String,
+    val parentLocalName: String?,
+    val attrs: Map<String, String>,
+) {
+    val children = ArrayList<XmlNode>()
+    val ownText = StringBuilder()
+
+    fun attr(name: String): String? =
+        attrs[name.lowercase()] ?: attrs[name.substringAfterLast(':').lowercase()]
+
+    fun textContent(): String {
+        if (children.isEmpty()) return ownText.toString()
+        val sb = StringBuilder(ownText)
+        for (child in children) {
+            sb.append(child.textContent())
+        }
+        return sb.toString()
+    }
+
+    fun findFirstDescendant(predicate: (XmlNode) -> Boolean): XmlNode? {
+        for (child in children) {
+            if (predicate(child)) return child
+            child.findFirstDescendant(predicate)?.let { return it }
+        }
+        return null
+    }
+}
+
+private object XmlLite {
+    private val VOID_HTML_TAGS = setOf(
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "param", "source", "track", "wbr",
+    )
+
+    fun parseElements(xml: String): List<XmlElementToken> {
+        val out = ArrayList<XmlElementToken>()
+        tokenize(xml) { out.add(it) }
+        return out
+    }
+
+    fun parseTree(xml: String): List<XmlNode> {
+        val roots = ArrayList<XmlNode>()
+        val stack = ArrayList<XmlNode>()
+
+        tokenize(xml) { tok ->
+            if (tok.text != null) {
+                stack.lastOrNull()?.ownText?.append(tok.text)
+                return@tokenize
+            }
+            if (!tok.isClosing) {
+                val node = XmlNode(
+                    localName = tok.localName,
+                    parentLocalName = stack.lastOrNull()?.localName,
+                    attrs = tok.attrs,
+                )
+                val parent = stack.lastOrNull()
+                if (parent != null) {
+                    parent.children.add(node)
+                } else {
+                    roots.add(node)
+                }
+                if (!tok.isSelfClosing && tok.localName !in VOID_HTML_TAGS) {
+                    stack.add(node)
+                }
+            } else {
+                val idx = stack.indexOfLast { it.localName == tok.localName }
+                if (idx >= 0) {
+                    while (stack.size > idx) {
+                        stack.removeAt(stack.lastIndex)
+                    }
+                }
+            }
+        }
+        return roots
+    }
+
+    private inline fun tokenize(xml: String, onToken: (XmlElementToken) -> Unit) {
+        val len = xml.length
+        var i = 0
+        while (i < len) {
+            val lt = xml.indexOf('<', startIndex = i)
+            if (lt < 0) {
+                val tail = HtmlEntities.decode(xml.substring(i))
+                if (tail.isNotEmpty()) {
+                    onToken(XmlElementToken("", "", false, false, emptyMap(), text = tail))
+                }
+                break
+            }
+            if (lt > i) {
+                val txt = HtmlEntities.decode(xml.substring(i, lt))
+                if (txt.isNotEmpty()) {
+                    onToken(XmlElementToken("", "", false, false, emptyMap(), text = txt))
+                }
+            }
+            if (lt + 1 >= len) break
+
+            if (xml.startsWith("<!--", startIndex = lt)) {
+                val end = xml.indexOf("-->", startIndex = lt + 4)
+                i = if (end >= 0) end + 3 else len
+                continue
+            }
+            if (xml.startsWith("<![CDATA[", startIndex = lt, ignoreCase = true)) {
+                val end = xml.indexOf("]]>", startIndex = lt + 9)
+                val cdata = if (end >= 0) xml.substring(lt + 9, end) else xml.substring(lt + 9)
+                onToken(XmlElementToken("", "", false, false, emptyMap(), text = cdata))
+                i = if (end >= 0) end + 3 else len
+                continue
+            }
+            val next = xml[lt + 1]
+            if (next == '?' || next == '!') {
+                val gt = xml.indexOf('>', startIndex = lt + 2)
+                i = if (gt >= 0) gt + 1 else len
+                continue
+            }
+
+            val isClosing = (next == '/')
+            var c = if (isClosing) lt + 2 else lt + 1
+            while (c < len && xml[c].isWhitespace()) c++
+            val nameStart = c
+            while (c < len && (xml[c].isLetterOrDigit() || xml[c] == '-' || xml[c] == '_' || xml[c] == ':' || xml[c] == '.')) {
+                c++
+            }
+            if (c == nameStart) {
+                i = lt + 1
+                continue
+            }
+            val rawName = xml.substring(nameStart, c).lowercase()
+            val localName = rawName.substringAfterLast(':')
+
+            var isSelfClosing = false
+            val attrs = LinkedHashMap<String, String>()
+            while (c < len) {
+                while (c < len && xml[c].isWhitespace()) c++
+                if (c >= len) break
+                if (xml[c] == '>') {
+                    c++
+                    break
+                }
+                if (xml[c] == '/' && c + 1 < len && xml[c + 1] == '>') {
+                    isSelfClosing = true
+                    c += 2
+                    break
+                }
+                val aStart = c
+                while (c < len && !xml[c].isWhitespace() && xml[c] != '=' && xml[c] != '>' &&
+                    !(xml[c] == '/' && c + 1 < len && xml[c + 1] == '>')
+                ) {
+                    c++
+                }
+                if (c == aStart) {
+                    c++
+                    continue
+                }
+                val attrKey = xml.substring(aStart, c).lowercase()
+                while (c < len && xml[c].isWhitespace()) c++
+                var attrVal = ""
+                if (c < len && xml[c] == '=') {
+                    c++
+                    while (c < len && xml[c].isWhitespace()) c++
+                    if (c < len) {
+                        val q = xml[c]
+                        if (q == '"' || q == '\'') {
+                            c++
+                            val vStart = c
+                            val closeQ = xml.indexOf(q, startIndex = c)
+                            if (closeQ >= 0) {
+                                attrVal = HtmlEntities.decode(xml.substring(vStart, closeQ))
+                                c = closeQ + 1
+                            } else {
+                                attrVal = HtmlEntities.decode(xml.substring(vStart))
+                                c = len
+                            }
+                        } else {
+                            val vStart = c
+                            while (c < len && !xml[c].isWhitespace() && xml[c] != '>') c++
+                            attrVal = HtmlEntities.decode(xml.substring(vStart, c))
+                        }
+                    }
+                }
+                if (!isClosing && attrKey.isNotEmpty()) {
+                    attrs[attrKey] = attrVal
+                }
+            }
+
+            onToken(
+                XmlElementToken(
+                    rawName = rawName,
+                    localName = localName,
+                    isClosing = isClosing,
+                    isSelfClosing = isSelfClosing,
+                    attrs = if (attrs.isEmpty()) emptyMap() else attrs,
+                ),
+            )
+            i = c
+        }
+    }
+}
