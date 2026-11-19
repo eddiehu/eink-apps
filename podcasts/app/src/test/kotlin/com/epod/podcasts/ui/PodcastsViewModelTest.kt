@@ -337,15 +337,18 @@ class PodcastsViewModelTest {
 
         assertFalse(vm.uiState.value.nightMode)
         assertFalse(vm.uiState.value.darkAppIcon)
+        assertFalse(vm.uiState.value.nonEInkMode)
         assertTrue(vm.uiState.value.wifiOnlyDownloads)
 
         vm.setNightMode(true)
         vm.setDarkAppIcon(true)
+        vm.setNonEInkMode(true)
         vm.setWifiOnlyDownloads(false)
         advanceUntilIdle()
 
         assertTrue(vm.uiState.value.nightMode)
         assertTrue(vm.uiState.value.darkAppIcon)
+        assertTrue(vm.uiState.value.nonEInkMode)
         assertFalse(vm.uiState.value.wifiOnlyDownloads)
 
         // Back from Settings returns to Queue
@@ -353,14 +356,17 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.Queue, vm.uiState.value.route)
 
-        // Dark app icon preference survives signOut and can be toggled back to White
+        // Dark app icon and Non E-Ink mode survive signOut and can be toggled back
         vm.signOut()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.darkAppIcon)
+        assertTrue(vm.uiState.value.nonEInkMode)
 
         vm.setDarkAppIcon(false)
+        vm.setNonEInkMode(false)
         advanceUntilIdle()
         assertFalse(vm.uiState.value.darkAppIcon)
+        assertFalse(vm.uiState.value.nonEInkMode)
     }
 
     @Test
@@ -880,6 +886,40 @@ class PodcastsViewModelTest {
             advanceUntilIdle()
             assertNull(vm.uiState.value.loginState.errorMessage)
         }
+
+    @Test
+    fun `toggling nonEInkMode reloads active podcast artwork in new mode`() = runTest(testDispatcher) {
+        val ep1 = sampleEpisode("ep-1", 0, podcastUuid = "pod-color-1")
+        val prefs = InMemoryAppPreferences()
+        val monoBmp = allocateTestBitmap()
+        val colorBmp = allocateTestBitmap()
+        val loadModes = mutableListOf<Boolean>()
+        val (vm, _, _) = createHarness(
+            scope = this,
+            initialQueue = listOf(ep1),
+            prefs = prefs,
+            cachedArtworkLookup = { null },
+            artworkLoader = { _, _ ->
+                val isColor = prefs.nonEInkModeFlow.value
+                loadModes.add(isColor)
+                if (isColor) colorBmp else monoBmp
+            },
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf(false), loadModes)
+        assertTrue(vm.artworkBitmapFlow.value === monoBmp)
+
+        vm.setNonEInkMode(true)
+        advanceUntilIdle()
+        assertEquals(listOf(false, true), loadModes)
+        assertTrue(vm.artworkBitmapFlow.value === colorBmp)
+
+        vm.setNonEInkMode(false)
+        advanceUntilIdle()
+        assertEquals(listOf(false, true, false), loadModes)
+        assertTrue(vm.artworkBitmapFlow.value === monoBmp)
+    }
 
     private fun allocateTestBitmap(): Bitmap {
         val unsafeClass = Class.forName("sun.misc.Unsafe")

@@ -422,6 +422,64 @@ class ChapterExtractorAndShowNotesTest {
     }
 
     @Test
+    fun `MonochromeArtworkRepository isolates color and mono caches and prunes both suffixes`() = runTest {
+        val tmpDir = Files.createTempDirectory("art_color_cache_test").toFile()
+        try {
+            var isColorMode = false
+            var online = true
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytes = {
+                    if (online) byteArrayOf(7, 8, 9) else throw java.io.IOException("offline")
+                }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tmpDir,
+                api = api,
+                colorModeProvider = { isColorMode },
+                imageTranscoder = { raw -> raw + byteArrayOf(0x01) },
+                colorImageTranscoder = { raw -> raw + byteArrayOf(0x02) },
+            )
+
+            // 1. Monochrome mode stores .v2.png
+            val monoBytes = repo.getArtworkPngBytes("pod-1")
+            assertEquals(listOf<Byte>(7, 8, 9, 1), monoBytes?.toList())
+            val monoFile = repo.cachedFileFor("pod-1", colorMode = false)
+            assertTrue(monoFile.name.endsWith(".v2.png"))
+            assertTrue(monoFile.exists())
+
+            // 2. Toggle color mode while offline falls back to .v2.png without creating .color.png
+            isColorMode = true
+            online = false
+            val colorFile = repo.cachedFileFor("pod-1", colorMode = true)
+            assertTrue(colorFile.name.endsWith(".color.png"))
+            val fallbackBytes = repo.getArtworkPngBytes("pod-1")
+            assertEquals(listOf<Byte>(7, 8, 9, 1), fallbackBytes?.toList())
+            assertTrue(!colorFile.exists())
+
+            // 3. Back online: color mode fetches and stores .color.png separately in RAM and disk
+            online = true
+            val colorBytes = repo.getArtworkPngBytes("pod-1")
+            assertEquals(listOf<Byte>(7, 8, 9, 2), colorBytes?.toList())
+            assertTrue(colorFile.exists())
+            assertEquals(listOf<Byte>(7, 8, 9, 2), repo.getCachedPngBytesOrNull("pod-1")?.toList())
+
+            isColorMode = false
+            assertEquals(listOf<Byte>(7, 8, 9, 1), repo.getCachedPngBytesOrNull("pod-1")?.toList())
+
+            // 4. Orphan pruning retains both .v2.png and .color.png for active pod-1 and removes both for pod-orphan
+            val orphanMono = repo.cachedFileFor("pod-orphan", colorMode = false).apply { writeBytes(byteArrayOf(1)) }
+            val orphanColor = repo.cachedFileFor("pod-orphan", colorMode = true).apply { writeBytes(byteArrayOf(2)) }
+            repo.pruneOrphanedArtwork(setOf("pod-1"))
+            assertTrue(monoFile.exists())
+            assertTrue(colorFile.exists())
+            assertTrue(!orphanMono.exists())
+            assertTrue(!orphanColor.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `ShowNotesParser handles 100KB unclosed tags linearly and preserves multiline li and headings`() {
         val maliciousUnclosed = "<".repeat(40_000) +
             "<!-- unclosed comment " + "a".repeat(30_000) +

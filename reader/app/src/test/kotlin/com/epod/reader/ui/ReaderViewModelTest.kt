@@ -1276,13 +1276,13 @@ class ReaderViewModelTest {
     }
 
     @Test
-    fun feedMarkSeenOnFlipDisabled_doesNotMarkItemsSeenOnPageFlipOrVolumeDown() = runTest(testDispatcher) {
+    fun feedMarkSeenOnFlip_isAlwaysActiveOnVolumeDownAndPageFlip() = runTest(testDispatcher) {
         val feedDocs = (1..6).map { idx ->
             ReaderDocumentEntity(
-                id = "feed_off_$idx",
+                id = "feed_always_$idx",
                 kind = DocumentKinds.ARTICLE,
                 location = DocumentLocations.FEED,
-                title = "Feed Off $idx",
+                title = "Feed Always $idx",
                 isSeen = false,
                 feedPublishedAtMs = idx * 1_000L,
             )
@@ -1295,21 +1295,16 @@ class ReaderViewModelTest {
         )
         advanceUntilIdle()
 
-        harness.viewModel.setFeedMarkSeenOnFlip(false)
-        advanceUntilIdle()
-        assertFalse(harness.viewModel.uiState.value.feedMarkSeenOnFlip)
-
         harness.viewModel.setFeedUnseenPage(1)
         advanceTimeBy(2_000L)
         advanceUntilIdle()
+        assertEquals(setOf("feed_always_1", "feed_always_2", "feed_always_3", "feed_always_4"), harness.viewModel.uiState.value.sessionSeenIds)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
 
-        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
-        assertEquals(6, harness.viewModel.uiState.value.feedUnseenArticles.size)
-        assertTrue(api.bulkUpdateCalls.isEmpty())
+        assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
         for (i in 1..6) {
-            assertFalse(harness.documentDao.getById("feed_off_$i")!!.isSeen)
+            assertTrue(harness.documentDao.getById("feed_always_$i")!!.isSeen)
         }
     }
 
@@ -1429,18 +1424,18 @@ class ReaderViewModelTest {
     }
 
     @Test
-    fun animateGifsAndScreenInteractive_updatesUiStateAndPersistsPreference() = runTest(testDispatcher) {
+    fun nonEInkModeAndScreenInteractive_updatesUiStateAndPersistsPreference() = runTest(testDispatcher) {
         val harness = createHarness()
         advanceUntilIdle()
 
-        assertFalse(harness.viewModel.uiState.value.animateGifs)
-        assertFalse(harness.preferences.animateGifsFlow.value)
+        assertFalse(harness.viewModel.uiState.value.nonEInkMode)
+        assertFalse(harness.preferences.nonEInkModeFlow.value)
         assertTrue(harness.viewModel.uiState.value.isScreenInteractive)
 
-        harness.viewModel.setAnimateGifs(true)
+        harness.viewModel.setNonEInkMode(true)
         advanceUntilIdle()
-        assertTrue(harness.viewModel.uiState.value.animateGifs)
-        assertTrue(harness.preferences.animateGifsFlow.value)
+        assertTrue(harness.viewModel.uiState.value.nonEInkMode)
+        assertTrue(harness.preferences.nonEInkModeFlow.value)
 
         harness.viewModel.onScreenInteractiveChanged(false)
         assertFalse(harness.viewModel.uiState.value.isScreenInteractive)
@@ -1448,10 +1443,10 @@ class ReaderViewModelTest {
         harness.viewModel.onScreenInteractiveChanged(true)
         assertTrue(harness.viewModel.uiState.value.isScreenInteractive)
 
-        harness.viewModel.setAnimateGifs(false)
+        harness.viewModel.setNonEInkMode(false)
         advanceUntilIdle()
-        assertFalse(harness.viewModel.uiState.value.animateGifs)
-        assertFalse(harness.preferences.animateGifsFlow.value)
+        assertFalse(harness.viewModel.uiState.value.nonEInkMode)
+        assertFalse(harness.preferences.nonEInkModeFlow.value)
     }
 
     @Test

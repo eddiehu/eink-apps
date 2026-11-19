@@ -80,6 +80,7 @@ data class PodcastsUiState(
     val route: AppRoute = AppRoute.Login,
     val nightMode: Boolean = false,
     val darkAppIcon: Boolean = false,
+    val nonEInkMode: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
@@ -140,6 +141,7 @@ class PodcastsViewModel(
 
     private var loadedArtworkPodcastUuid: String? =
         if (initialArtworkBitmap != null) initialPodcastUuid else null
+    private var loadedArtworkColorMode: Boolean = appPreferences.nonEInkModeFlow.value
 
     private data class CoreSnapshot(
         val session: AuthSession?,
@@ -147,6 +149,7 @@ class PodcastsViewModel(
         val wifiOnly: Boolean,
         val playbackSpeed: Float,
         val darkAppIcon: Boolean,
+        val nonEInkMode: Boolean,
     )
 
     private data class MediaSnapshot(
@@ -168,16 +171,22 @@ class PodcastsViewModel(
         val podcastUuid: String,
         val fallbackArtUrl: String?,
         val isLoggedIn: Boolean,
+        val nonEInkMode: Boolean,
     )
 
     private val coreFlow = combine(
-        authStore.sessionFlow,
-        appPreferences.nightModeFlow,
-        appPreferences.wifiOnlyDownloadsFlow,
-        appPreferences.playbackSpeedFlow,
-        appPreferences.darkAppIconFlow,
-    ) { session, nightMode, wifiOnly, speed, darkAppIcon ->
-        CoreSnapshot(session, nightMode, wifiOnly, speed, darkAppIcon)
+        combine(
+            authStore.sessionFlow,
+            appPreferences.nightModeFlow,
+            appPreferences.wifiOnlyDownloadsFlow,
+            appPreferences.playbackSpeedFlow,
+            appPreferences.darkAppIconFlow,
+        ) { session, nightMode, wifiOnly, speed, darkAppIcon ->
+            CoreSnapshot(session, nightMode, wifiOnly, speed, darkAppIcon, false)
+        },
+        appPreferences.nonEInkModeFlow,
+    ) { core, nonEInkMode ->
+        core.copy(nonEInkMode = nonEInkMode)
     }.distinctUntilChanged()
 
     private val mediaFlow = combine(
@@ -219,6 +228,7 @@ class PodcastsViewModel(
             route = effectiveRoute,
             nightMode = core.nightMode,
             darkAppIcon = core.darkAppIcon,
+            nonEInkMode = core.nonEInkMode,
             wifiOnlyDownloads = core.wifiOnly,
             playbackSpeed = core.playbackSpeed,
             kompaktPreviewMode = kompaktPreviewMode,
@@ -239,6 +249,7 @@ class PodcastsViewModel(
             route = _route.value,
             nightMode = appPreferences.nightModeFlow.value,
             darkAppIcon = appPreferences.darkAppIconFlow.value,
+            nonEInkMode = appPreferences.nonEInkModeFlow.value,
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
@@ -259,13 +270,14 @@ class PodcastsViewModel(
             }
         }
 
-        // Reset Now Playing top bar mode whenever active episode changes; auto-load chapters/notes & monochrome artwork.
+        // Reset Now Playing top bar mode whenever active episode changes; auto-load chapters/notes & artwork.
         viewModelScope.launch {
             combine(
                 playerController.playbackStateFlow,
                 syncCoordinator.nowPlayingFlow,
                 authStore.sessionFlow,
-            ) { playback, queueHead, session ->
+                appPreferences.nonEInkModeFlow,
+            ) { playback, queueHead, session, nonEInkMode ->
                 val activeUuid = playback.episodeUuid ?: queueHead?.uuid
                 val podcastUuid = playback.podcastUuid.ifBlank { queueHead?.podcastUuid.orEmpty() }
                 val fallbackArtUrl = queueHead?.artworkUrl
@@ -274,8 +286,9 @@ class PodcastsViewModel(
                     podcastUuid = podcastUuid,
                     fallbackArtUrl = fallbackArtUrl,
                     isLoggedIn = session != null,
+                    nonEInkMode = nonEInkMode,
                 )
-            }.distinctUntilChanged().collect { (activeUuid, podcastUuid, fallbackArtUrl, isLoggedIn) ->
+            }.distinctUntilChanged().collect { (activeUuid, podcastUuid, fallbackArtUrl, isLoggedIn, nonEInkMode) ->
                 if (activeUuid != lastObservedEpisodeUuid) {
                     lastObservedEpisodeUuid = activeUuid
                     _topBarMode.value = NowPlayingTopBarMode.Default
@@ -303,9 +316,12 @@ class PodcastsViewModel(
                 } else if (isLoggedIn && activeUuid != null && _notesState.value.episodeUuid != activeUuid) {
                     resolveEpisodeForUuid(activeUuid)?.let(::loadNotesAndChapters)
                 }
-                if (podcastUuid.isNotBlank() && podcastUuid != loadedArtworkPodcastUuid) {
+                if (podcastUuid.isNotBlank() &&
+                    (podcastUuid != loadedArtworkPodcastUuid || nonEInkMode != loadedArtworkColorMode)
+                ) {
                     artworkLoadJob?.cancel()
                     loadedArtworkPodcastUuid = podcastUuid
+                    loadedArtworkColorMode = nonEInkMode
                     val cachedBmp = cachedArtworkLookup(podcastUuid)
                     if (cachedBmp != null) {
                         _artworkBitmap.value = podcastUuid to cachedBmp
@@ -313,7 +329,7 @@ class PodcastsViewModel(
                         _artworkBitmap.value = podcastUuid to null
                         artworkLoadJob = viewModelScope.launch {
                             val bmp = runCatching { artworkLoader(podcastUuid, fallbackArtUrl) }.getOrNull()
-                            if (loadedArtworkPodcastUuid == podcastUuid) {
+                            if (loadedArtworkPodcastUuid == podcastUuid && loadedArtworkColorMode == nonEInkMode) {
                                 _artworkBitmap.value = podcastUuid to bmp
                             }
                         }
@@ -699,6 +715,10 @@ class PodcastsViewModel(
 
     fun setDarkAppIcon(darkIcon: Boolean) {
         appPreferences.setDarkAppIcon(darkIcon)
+    }
+
+    fun setNonEInkMode(enabled: Boolean) {
+        appPreferences.setNonEInkMode(enabled)
     }
 
     fun setWifiOnlyDownloads(wifiOnly: Boolean) {

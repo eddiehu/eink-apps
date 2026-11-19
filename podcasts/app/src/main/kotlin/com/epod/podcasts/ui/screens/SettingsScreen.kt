@@ -28,9 +28,11 @@ fun SettingsScreen(
     nightMode: Boolean,
     wifiOnlyDownloads: Boolean,
     accountEmail: String,
+    nonEInkMode: Boolean = false,
     onBack: () -> Unit,
     onSetNightMode: (Boolean) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
+    onSetNonEInkMode: (Boolean) -> Unit = {},
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -61,18 +63,22 @@ fun SettingsScreen(
         onBack = onBack,
         onSetNightMode = onSetNightMode,
         onSetDarkAppIcon = onSetDarkAppIcon,
+        nonEInkMode = nonEInkMode,
+        onSetNonEInkMode = onSetNonEInkMode,
         onOpenDevSettings = onOpenDevSettings,
         onSignOut = onSignOut,
         modifier = modifier,
         wifiOnlyDownloads = wifiOnlyDownloads,
         onSetWifiOnlyDownloads = onSetWifiOnlyDownloads,
-        twoColumnAppearanceRow = false,
-        controlMinHeight = 40.dp,
-        labelGap = 6.dp,
-        useAdaptiveVerticalRhythm = false,
+        twoColumnAppearanceRow = true,
+        controlMinHeight = 36.dp,
+        labelGap = 4.dp,
+        useAdaptiveVerticalRhythm = true,
+        estimatedContentHeightDp = if (isUnrestrictedBattery) 340f else 382f,
+        adaptiveGapCount = 5,
         accountSubtitle = accountEmail.ifBlank { "Signed in" },
         appSpecificSections = {
-            EInkSettingSection(title = "BACKGROUND ACTIVITY", labelGap = 6.dp) {
+            EInkSettingSection(title = "BACKGROUND ACTIVITY", labelGap = 4.dp) {
                 BasicText(
                     text = if (isUnrestrictedBattery) "Status: Unrestricted \u2713" else "Status: Restricted",
                     style = EInkTypography.body.copy(color = colors.ink),
@@ -96,7 +102,7 @@ fun SettingsScreen(
                             }
                         },
                         filled = false,
-                        minHeight = 40.dp,
+                        minHeight = 36.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

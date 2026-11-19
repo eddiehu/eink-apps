@@ -81,6 +81,7 @@ class AppContainer(context: Context) {
         MonochromeArtworkRepository(
             coversDir = File(appContext.filesDir, "covers"),
             readerApi = readerApi,
+            colorModeProvider = { appPreferences.nonEInkModeFlow.value },
         )
     }
 

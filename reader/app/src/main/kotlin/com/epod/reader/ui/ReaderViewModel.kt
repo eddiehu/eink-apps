@@ -107,8 +107,7 @@ data class ReaderUiState(
     val darkAppIcon: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val postSessionsToFeed: Boolean = false,
-    val feedMarkSeenOnFlip: Boolean = true,
-    val animateGifs: Boolean = false,
+    val nonEInkMode: Boolean = false,
     val isScreenInteractive: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val formatting: ReaderFormatting = ReaderFormatting(),
@@ -167,8 +166,7 @@ class ReaderViewModel(
             darkAppIcon = preferences.darkAppIconFlow.value,
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
-            feedMarkSeenOnFlip = preferences.feedMarkSeenOnFlipFlow.value,
-            animateGifs = preferences.animateGifsFlow.value,
+            nonEInkMode = preferences.nonEInkModeFlow.value,
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             formatting = preferences.formattingFlow.value,
             footerMetricMode = preferences.footerMetricModeFlow.value,
@@ -184,6 +182,7 @@ class ReaderViewModel(
     @Volatile
     private var suppressFeedUnseenUntilCleared: Boolean = false
     private var loadDocumentJob: Job? = null
+    private var reloadImagesJob: Job? = null
     private var paginateJob: Job? = null
     private var progressPersistJob: Job? = null
     private var lockedSessionSplitJob: Job? = null
@@ -359,21 +358,19 @@ class ReaderViewModel(
         }
         viewModelScope.launch {
             combine(
-                preferences.feedMarkSeenOnFlipFlow,
                 preferences.darkAppIconFlow,
                 preferences.footerMetricModeFlow,
                 preferences.readingCharsPerMinuteFlow,
-                preferences.animateGifsFlow,
-            ) { markSeen, darkIcon, footerMode, cpm, animateGifs ->
-                SecondaryPrefSnapshot(markSeen, darkIcon, footerMode, cpm, animateGifs)
+                preferences.nonEInkModeFlow,
+            ) { darkIcon, footerMode, cpm, nonEInkMode ->
+                SecondaryPrefSnapshot(darkIcon, footerMode, cpm, nonEInkMode)
             }.collect { prefs ->
                 _uiState.update { cur ->
                     cur.copy(
-                        feedMarkSeenOnFlip = prefs.feedMarkSeenOnFlip,
                         darkAppIcon = prefs.darkAppIcon,
                         footerMetricMode = prefs.footerMetricMode,
                         readingCharsPerMinute = prefs.readingCharsPerMinute,
-                        animateGifs = prefs.animateGifs,
+                        nonEInkMode = prefs.nonEInkMode,
                     )
                 }
             }
@@ -477,7 +474,7 @@ class ReaderViewModel(
             items = items,
             prevPage = state.feedUnseenPage,
             targetPage = clampedTarget,
-            markSeenOnFlip = state.feedMarkSeenOnFlip,
+            markSeenOnFlip = true,
         )
         if (pageIds.isNotEmpty()) {
             _sessionSeenIds.update { it + pageIds }
@@ -498,7 +495,7 @@ class ReaderViewModel(
 
     fun advancePastFinalFeedUnseenPage() {
         val state = _uiState.value
-        if (state.feedUnseenArticles.isEmpty() || !state.feedMarkSeenOnFlip) return
+        if (state.feedUnseenArticles.isEmpty()) return
         val finalPageIds = HomePaginationHelper.finalFeedUnseenPageIds(state)
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
@@ -551,7 +548,6 @@ class ReaderViewModel(
         if (delta > 0 &&
             slice == HomeSlice.FEED_UNSEEN &&
             state.feedUnseenArticles.isNotEmpty() &&
-            state.feedMarkSeenOnFlip &&
             HomePaginationHelper.isAtFinalFeedUnseenPage(state)
         ) {
             advancePastFinalFeedUnseenPage()
@@ -577,6 +573,7 @@ class ReaderViewModel(
     fun openDocument(doc: ReaderDocumentEntity) {
         cancelLockedSessionSplitTimer()
         loadDocumentJob?.cancel()
+        reloadImagesJob?.cancel()
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
@@ -1035,6 +1032,7 @@ class ReaderViewModel(
     private fun cancelReaderJobsAndCaches() {
         cancelLockedSessionSplitTimer()
         loadDocumentJob?.cancel()
+        reloadImagesJob?.cancel()
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
@@ -1264,14 +1262,49 @@ class ReaderViewModel(
     fun setDarkAppIcon(darkIcon: Boolean) = preferences.setDarkAppIcon(darkIcon)
     fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
     fun setPostSessionsToFeed(postToFeed: Boolean) = preferences.setPostSessionsToFeed(postToFeed)
-    fun setFeedMarkSeenOnFlip(enabled: Boolean) = preferences.setFeedMarkSeenOnFlip(enabled)
     fun setFontFamily(family: ReaderFontFamily) = preferences.setFontFamily(family)
     fun setFontSizeSp(sizeSp: Int) = preferences.setFontSizeSp(sizeSp)
     fun setLineHeightMultiplier(multiplier: Float) = preferences.setLineHeightMultiplier(multiplier)
     fun setMarginPreset(preset: MarginPreset) = preferences.setMarginPreset(preset)
     fun setJustified(justified: Boolean) = preferences.setJustified(justified)
-    fun setAnimateGifs(enabled: Boolean) = preferences.setAnimateGifs(enabled)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
+
+    fun setNonEInkMode(enabled: Boolean) {
+        val prev = preferences.nonEInkModeFlow.value
+        preferences.setNonEInkMode(enabled)
+        if (prev != enabled) {
+            reloadActiveDocumentImagesIfOpen()
+        }
+    }
+
+    private fun reloadActiveDocumentImagesIfOpen() {
+        val doc = _uiState.value.activeDoc ?: return
+        if (_uiState.value.parsedDocument == null) return
+        reloadImagesJob?.cancel()
+        reloadImagesJob = viewModelScope.launch {
+            if (!doc.isBook) {
+                runCatching { downloadManager.backfillMissingInlineImages(doc) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            }
+            val refreshed = runCatching { downloadManager.loadParsedDocument(doc) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrNull() ?: return@launch
+            if (_uiState.value.activeDoc?.id == doc.id) {
+                _uiState.update { cur ->
+                    if (cur.activeDoc?.id != doc.id) cur else cur.copy(parsedDocument = refreshed)
+                }
+                lastViewportSpec?.let { spec ->
+                    paginateReaderViewport(
+                        viewportWidthPx = spec.widthPx,
+                        viewportHeightPx = spec.heightPx,
+                        density = spec.density,
+                        scaledDensity = spec.scaledDensity,
+                        footerReservePx = spec.footerReservePx,
+                    )
+                }
+            }
+        }
+    }
 
     fun refreshStorageStats() {
         viewModelScope.launch {
@@ -1290,6 +1323,7 @@ class ReaderViewModel(
     fun signOut() {
         cancelLockedSessionSplitTimer()
         loadDocumentJob?.cancel()
+        reloadImagesJob?.cancel()
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
@@ -1311,8 +1345,7 @@ class ReaderViewModel(
                     darkAppIcon = preferences.darkAppIconFlow.value,
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
                     postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
-                    feedMarkSeenOnFlip = preferences.feedMarkSeenOnFlipFlow.value,
-                    animateGifs = preferences.animateGifsFlow.value,
+                    nonEInkMode = preferences.nonEInkModeFlow.value,
                     isScreenInteractive = isScreenInteractive,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     formatting = preferences.formattingFlow.value,
@@ -1497,11 +1530,10 @@ class ReaderViewModel(
     )
 
     private data class SecondaryPrefSnapshot(
-        val feedMarkSeenOnFlip: Boolean,
         val darkAppIcon: Boolean,
         val footerMetricMode: ReaderFooterMetricMode,
         val readingCharsPerMinute: Float,
-        val animateGifs: Boolean,
+        val nonEInkMode: Boolean,
     )
 
     class Factory(

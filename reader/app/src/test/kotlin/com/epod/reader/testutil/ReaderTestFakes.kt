@@ -90,13 +90,12 @@ class InMemoryAppPreferences(
     wifiOnlyDownloads: Boolean = true,
     postSessionsToFeed: Boolean = false,
     selectedHomeTab: HomeTabKey = HomeTabKey.FEED,
-    feedMarkSeenOnFlip: Boolean = true,
+    nonEInkMode: Boolean = false,
     fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
     lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
     marginPreset: MarginPreset = MarginPreset.SMALL,
     justified: Boolean = ReaderFormatting.DEFAULT_JUSTIFIED,
-    animateGifs: Boolean = false,
     footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     lastSyncEpochMs: Long? = null,
@@ -115,13 +114,12 @@ class InMemoryAppPreferences(
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _postSessionsToFeedFlow = MutableStateFlow(postSessionsToFeed)
     private val _selectedHomeTabFlow = MutableStateFlow(selectedHomeTab)
-    private val _feedMarkSeenOnFlipFlow = MutableStateFlow(feedMarkSeenOnFlip)
+    private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
     private val _fontFamilyFlow = MutableStateFlow(fontFamily)
     private val _fontSizeSpFlow = MutableStateFlow(clampedSize)
     private val _lineHeightMultiplierFlow = MutableStateFlow(clampedLineHeight)
     private val _marginPresetFlow = MutableStateFlow(marginPreset)
     private val _justifiedFlow = MutableStateFlow(justified)
-    private val _animateGifsFlow = MutableStateFlow(animateGifs)
     private val _formattingFlow = MutableStateFlow(
         ReaderFormatting(
             fontFamily = fontFamily,
@@ -144,13 +142,12 @@ class InMemoryAppPreferences(
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
-    override val feedMarkSeenOnFlipFlow: StateFlow<Boolean> = _feedMarkSeenOnFlipFlow.asStateFlow()
+    override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
     override val fontSizeSpFlow: StateFlow<Int> = _fontSizeSpFlow.asStateFlow()
     override val lineHeightMultiplierFlow: StateFlow<Float> = _lineHeightMultiplierFlow.asStateFlow()
     override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
     override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
-    override val animateGifsFlow: StateFlow<Boolean> = _animateGifsFlow.asStateFlow()
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
     override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
@@ -177,8 +174,8 @@ class InMemoryAppPreferences(
         _selectedHomeTabFlow.value = tab
     }
 
-    override fun setFeedMarkSeenOnFlip(enabled: Boolean) {
-        _feedMarkSeenOnFlipFlow.value = enabled
+    override fun setNonEInkMode(enabled: Boolean) {
+        _nonEInkModeFlow.value = enabled
     }
 
     override fun setFontFamily(family: ReaderFontFamily) {
@@ -204,10 +201,6 @@ class InMemoryAppPreferences(
     override fun setJustified(justified: Boolean) {
         _justifiedFlow.value = justified
         rebuildFormatting()
-    }
-
-    override fun setAnimateGifs(enabled: Boolean) {
-        _animateGifsFlow.value = enabled
     }
 
     override fun setFooterMetricMode(mode: ReaderFooterMetricMode) {
@@ -1149,6 +1142,7 @@ class TestSyncHarness(
         coversDir = coversDir,
         readerApi = readerApi,
         ioDispatcher = ioDispatcher,
+        colorModeProvider = { preferences.nonEInkModeFlow.value },
     )
     val downloadManager = ContentDownloadManager(
         filesRootDir = filesDir,

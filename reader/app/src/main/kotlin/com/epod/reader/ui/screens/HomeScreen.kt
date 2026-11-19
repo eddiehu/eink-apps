@@ -95,7 +95,7 @@ fun HomeScreen(
     archivePage: Int,
     booksPage: Int,
     sessionSeenIds: Set<String> = emptySet(),
-    feedMarkSeenOnFlip: Boolean = true,
+    nonEInkMode: Boolean = false,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     isSyncing: Boolean,
@@ -286,7 +286,6 @@ fun HomeScreen(
                     }
                     val swipePastEndHandler = if (
                         feedFilter == FeedFilter.UNSEEN &&
-                        feedMarkSeenOnFlip &&
                         activeFeedItems.isNotEmpty()
                     ) {
                         onAdvancePastFinalFeedUnseenPage
@@ -365,6 +364,7 @@ fun HomeScreen(
                     ) { pageItems ->
                         BooksTwoByTwoGridPage(
                             books = pageItems,
+                            nonEInkMode = nonEInkMode,
                             activeDownloads = activeDownloads,
                             onOpenDocument = onOpenDocument,
                             peekCachedCover = peekCachedCover,
@@ -934,6 +934,7 @@ private fun SavedArticleRow(
 @Composable
 private fun BooksTwoByTwoGridPage(
     books: List<ReaderDocumentEntity>,
+    nonEInkMode: Boolean,
     activeDownloads: Set<String>,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
     peekCachedCover: (String) -> Bitmap?,
@@ -960,9 +961,10 @@ private fun BooksTwoByTwoGridPage(
                             .fillMaxHeight(),
                     ) {
                         if (book != null) {
-                            key(book.id) {
+                            key(book.id, nonEInkMode) {
                                 BookGridCell(
                                     book = book,
+                                    nonEInkMode = nonEInkMode,
                                     isDownloading = book.id in activeDownloads,
                                     onClick = { onOpenDocument(book) },
                                     peekCachedCover = peekCachedCover,
@@ -980,6 +982,7 @@ private fun BooksTwoByTwoGridPage(
 @Composable
 private fun BookGridCell(
     book: ReaderDocumentEntity,
+    nonEInkMode: Boolean,
     isDownloading: Boolean,
     onClick: () -> Unit,
     peekCachedCover: (String) -> Bitmap?,
@@ -990,7 +993,7 @@ private fun BookGridCell(
         initialValue = peekCachedCover(book.id),
         key1 = book.id,
         key2 = book.localCoverPath,
-        key3 = book.coverUrl,
+        key3 = nonEInkMode,
     ) {
         value = peekCachedCover(book.id) ?: loadCoverBitmap(book)
     }

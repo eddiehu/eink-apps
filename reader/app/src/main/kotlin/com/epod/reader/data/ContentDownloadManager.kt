@@ -85,8 +85,26 @@ class ContentDownloadManager(
     fun articleImagesDir(docId: String): File =
         SafeKey.resolveChildDir(articleImagesRootDir, docId)
 
-    fun articleInlineImageFile(docId: String, imageUrl: String): File =
-        SafeKey.resolveChildFile(articleImagesDir(docId), imageUrl, MonochromeArtworkRepository.PNG_SUFFIX)
+    fun articleInlineImageFile(
+        docId: String,
+        imageUrl: String,
+        colorMode: Boolean = artworkRepository.isColorMode,
+    ): File =
+        SafeKey.resolveChildFile(
+            articleImagesDir(docId),
+            imageUrl,
+            artworkRepository.pngSuffixFor(colorMode),
+        )
+
+    fun resolveCachedInlineImageFile(docId: String, imageUrl: String): File? {
+        val colorMode = artworkRepository.isColorMode
+        val activeFile = runCatching { articleInlineImageFile(docId, imageUrl, colorMode) }.getOrNull()
+        if (activeFile != null && activeFile.exists() && activeFile.length() > 0L) {
+            return activeFile
+        }
+        val fallbackFile = runCatching { articleInlineImageFile(docId, imageUrl, !colorMode) }.getOrNull()
+        return fallbackFile?.takeIf { it.exists() && it.length() > 0L }
+    }
 
     fun articleInlineAnimatedMarkerFile(docId: String, imageUrl: String): File =
         SafeKey.resolveChildFile(articleImagesDir(docId), imageUrl, ANIMATED_MARKER_SUFFIX)
@@ -213,6 +231,8 @@ class ContentDownloadManager(
     ): Int {
         if (imageUrls.isEmpty() || downloadGeneration.get() != expectedGen) return 0
         val imgDir = articleImagesDir(docId).apply { mkdirs() }
+        val colorMode = artworkRepository.isColorMode
+        val targetSuffix = artworkRepository.pngSuffixFor(colorMode)
         var newlyCached = 0
         for (rawUrl in imageUrls) {
             currentCoroutineContext().ensureActive()
@@ -221,7 +241,7 @@ class ContentDownloadManager(
             val imgUrl = rawUrl.trim()
             if (!isSupportedHttpImageUrl(imgUrl)) continue
             val targetImgFile = runCatching {
-                SafeKey.resolveChildFile(imgDir, imgUrl, MonochromeArtworkRepository.PNG_SUFFIX)
+                SafeKey.resolveChildFile(imgDir, imgUrl, targetSuffix)
             }.getOrNull() ?: continue
             if (targetImgFile.exists() && targetImgFile.length() > 0L) continue
 
@@ -257,11 +277,12 @@ class ContentDownloadManager(
             if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) break
 
             val written = runCatching {
-                artworkRepository.transcodeBytesToMonochromeFile(
+                artworkRepository.transcodeBytesToCachedFile(
                     rawBytes = extracted.firstFrameBytes,
                     destFile = targetImgFile,
                     maxWidthPx = MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX,
                     maxHeightPx = MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX,
+                    colorMode = colorMode,
                 )
             }.getOrNull()
             if (written == null || !written.exists() || written.length() <= 0L) {
@@ -443,6 +464,7 @@ class ContentDownloadManager(
                     assetCacheRootDir = epubAssetsCacheDir,
                     fallbackTitle = ensured.title,
                     fallbackAuthor = ensured.author.takeIf { it.isNotBlank() },
+                    preferredImageSuffix = artworkRepository.activePngSuffix(),
                 )
                 if (ensured.localCoverPath == null && result.extractedCoverFile != null && downloadGeneration.get() == expectedGen) {
                     val monoCover = artworkRepository.getOrFetchCoverFile(
@@ -510,8 +532,7 @@ class ContentDownloadManager(
     fun resolveCachedArticleImage(docId: String, rawSrc: String): ResolvedImageAsset? {
         val trimmed = rawSrc.trim()
         if (!isSupportedHttpImageUrl(trimmed)) return null
-        val imgFile = runCatching { articleInlineImageFile(docId, trimmed) }.getOrNull() ?: return null
-        if (!imgFile.exists() || imgFile.length() <= 0L) return null
+        val imgFile = resolveCachedInlineImageFile(docId, trimmed) ?: return null
         val dims = ImageHeaderSniffer.sniffFile(imgFile)
         val hasAnimatedMarker = runCatching {
             articleInlineAnimatedMarkerFile(docId, trimmed).exists()
@@ -535,22 +556,19 @@ class ContentDownloadManager(
             if (!localPath.isNullOrBlank()) {
                 val localFile = File(localPath)
                 if (localFile.exists() && localFile.isFile &&
-                    !localFile.name.endsWith(MonochromeArtworkRepository.PNG_SUFFIX) &&
+                    !MonochromeArtworkRepository.isTranscodedPngName(localFile.name) &&
                     GifFirstFrameExtractor.isAnimatedFile(localFile)
                 ) {
                     return@withContext localFile
                 }
                 val parent = localFile.parentFile
                 if (parent != null && parent.exists()) {
-                    val stem = if (localFile.name.endsWith(MonochromeArtworkRepository.PNG_SUFFIX)) {
-                        localFile.name.removeSuffix(MonochromeArtworkRepository.PNG_SUFFIX)
-                    } else {
-                        localFile.nameWithoutExtension
-                    }
+                    val stem = MonochromeArtworkRepository.stripTranscodedPngSuffix(localFile.name)
+                        ?: localFile.nameWithoutExtension
                     val siblingAnimated = parent.listFiles()?.firstOrNull { candidate ->
                         candidate.isFile &&
                             candidate != localFile &&
-                            !candidate.name.endsWith(MonochromeArtworkRepository.PNG_SUFFIX) &&
+                            !MonochromeArtworkRepository.isTranscodedPngName(candidate.name) &&
                             !candidate.name.endsWith(ANIMATED_MARKER_SUFFIX) &&
                             !candidate.name.endsWith(INLINE_FAIL_MARKER_SUFFIX) &&
                             candidate.nameWithoutExtension == stem &&

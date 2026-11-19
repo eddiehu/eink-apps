@@ -15,7 +15,8 @@ Shared Android library (`include(":core-eink")` with `projectDir = file("../core
 
 ## Shared Library Invariants
 - **Zero Material / AppCompat**: Build UI strictly on `androidx.compose.foundation` (`BasicText`, `Box`, `Row`, `Column`, `Canvas`), strict `#FFFFFF`/`#000000` palette, `LocalOverscrollConfiguration provides null`, and `eInkClickable` (`indication = null`).
-- **Settings Layout (`EInkSettingsScaffold`)**: Never insert horizontal `EInkDivider`s between Settings or Dev Settings sections; always keep `Dev Settings` pinned as the last item in `EInkSettingsScaffold`.
+- **Settings Layout (`EInkSettingsScaffold`)**: Defaults `twoColumnAppearanceRow = true` (`NIGHT MODE` + `APP ICON` side-by-side) with optional shared `NON E-INK MODE` (`Off` / `On`) immediately beneath; never insert horizontal `EInkDivider`s between Settings or Dev Settings sections, and always keep `Dev Settings` pinned as the last item in `EInkSettingsScaffold`.
+- **Artwork Transcoding (`MonochromeLuminanceConverter`)**: `transcodeToMonochromePng` (`.v2.png`) and `transcodeToColorPng` (`.color.png`) share bounded decode/downscale and composite alpha over white so transparent artwork stays legible in Night Mode and decodes cleanly to `RGB_565`.
 - **Launcher Icon Switching (`LauncherIconManager`)**: Uses atomic `PackageManager.setComponentEnabledSettings` on API 33+ and enable-before-disable sequential calls on API 28–32 (`DONT_KILL_APP`).
 - **Ephemeral Auth Fallback**: `EncryptedSharedPreferencesFactory` must never fall back to plaintext disk prefs—use `EphemeralMemorySharedPreferences` when Keystore recovery fails.
 - **Standalone Verification**:

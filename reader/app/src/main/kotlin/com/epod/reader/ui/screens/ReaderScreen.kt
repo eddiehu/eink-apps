@@ -7,8 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -121,7 +119,7 @@ fun ReaderScreen(
     footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     nightMode: Boolean,
-    animateGifs: Boolean = false,
+    nonEInkMode: Boolean = false,
     isScreenInteractive: Boolean = true,
     isDownloading: Boolean,
     isLoading: Boolean,
@@ -154,7 +152,6 @@ fun ReaderScreen(
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightMode: (Boolean) -> Unit,
-    onSetAnimateGifs: (Boolean) -> Unit = {},
     onCycleFooterMetricMode: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
@@ -183,7 +180,7 @@ fun ReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val shouldPlayAnimation = animateGifs && isLifecycleResumed && isScreenInteractive
+    val shouldPlayAnimation = nonEInkMode && isLifecycleResumed && isScreenInteractive
     val canOpenExternalUrls = remember(context) { canResolveHttpViewIntent(context) }
     val currentPageData = paginatedDocument?.pages?.getOrNull(
         currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0)),
@@ -257,7 +254,7 @@ fun ReaderScreen(
                         }
                         .distinct()
 
-                    val warmBitmaps = remember(pageImagePaths) {
+                    val warmBitmaps = remember(pageImagePaths, nonEInkMode) {
                         buildMap {
                             for (path in pageImagePaths) {
                                 peekInlineImageBitmap(path)?.let { bmp ->
@@ -270,6 +267,7 @@ fun ReaderScreen(
                     val decodedImages by produceState<Map<String, ImageBitmap>>(
                         initialValue = warmBitmaps,
                         key1 = pageImagePaths,
+                        key2 = nonEInkMode,
                     ) {
                         if (pageImagePaths.isEmpty()) {
                             value = emptyMap()
@@ -433,7 +431,7 @@ fun ReaderScreen(
                                                 dstOffset = IntOffset(slice.xPx, slice.yPx),
                                                 dstSize = IntSize(slice.widthPx, slice.heightPx),
                                             )
-                                            if (slice.isAnimated && !animateGifs && slice.widthPx >= 64 && slice.heightPx >= 40) {
+                                            if (slice.isAnimated && !nonEInkMode && slice.widthPx >= 64 && slice.heightPx >= 40) {
                                                 val insetPx = 6.dp.toPx()
                                                 val borderPx = 1.dp.toPx()
                                                 val hPadPx = 5.dp.toPx()
@@ -521,7 +519,7 @@ fun ReaderScreen(
                             }
                         }
 
-                        if (animateGifs) {
+                        if (nonEInkMode) {
                             val animatedSlices = currentPageData.items
                                 .filterIsInstance<PageSlice.ImageSlice>()
                                 .filter { it.isAnimated }
@@ -594,14 +592,12 @@ fun ReaderScreen(
                         FormattingSheet(
                             formatting = formatting,
                             nightMode = nightMode,
-                            animateGifs = animateGifs,
                             onSetFontFamily = onSetFontFamily,
                             onSetFontSizeSp = onSetFontSizeSp,
                             onSetLineHeightMultiplier = onSetLineHeightMultiplier,
                             onSetMarginPreset = onSetMarginPreset,
                             onSetJustified = onSetJustified,
                             onSetNightMode = onSetNightMode,
-                            onSetAnimateGifs = onSetAnimateGifs,
                         )
                     }
                 }
@@ -952,9 +948,6 @@ private fun AnimatedGifSliceOverlay(
     loadAnimatedMediaFile: suspend (String, String?) -> File?,
 ) {
     val density = LocalDensity.current
-    val grayscaleFilter = remember {
-        ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
-    }
     val drawable by produceState<AnimatedImageDrawable?>(
         initialValue = null,
         slice.src,
@@ -975,7 +968,6 @@ private fun AnimatedGifSliceOverlay(
                 }
                 (decoded as? AnimatedImageDrawable)?.apply {
                     repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                    colorFilter = grayscaleFilter
                 }
             }.getOrNull()
         }
@@ -1011,7 +1003,6 @@ private fun AnimatedGifSliceOverlay(
                     isFocusable = false
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     scaleType = ImageView.ScaleType.FIT_XY
-                    colorFilter = grayscaleFilter
                     setImageDrawable(activeDrawable)
                 }
             },

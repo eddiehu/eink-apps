@@ -21,7 +21,9 @@ class MonochromeArtworkRepository(
     private val coversDir: File,
     private val readerApi: ReaderApi,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val colorModeProvider: () -> Boolean = { false },
     private val imageTranscoder: (ByteArray, Int, Int) -> ByteArray? = ::decodeAndConvertToMonochromePng,
+    private val colorImageTranscoder: (ByteArray, Int, Int) -> ByteArray? = ::decodeAndConvertToColorPng,
     private val bitmapDecoder: (ByteArray) -> Bitmap? = { bytes ->
         decodeSampledRgb565(bytes, MAX_INLINE_WIDTH_PX, MAX_INLINE_HEIGHT_PX)
     },
@@ -32,14 +34,39 @@ class MonochromeArtworkRepository(
         runCatching { bmp.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
     }
 
+    val isColorMode: Boolean
+        get() = colorModeProvider()
+
+    fun activePngSuffix(): String = pngSuffixFor(isColorMode)
+
+    fun pngSuffixFor(colorMode: Boolean): String =
+        if (colorMode) COLOR_PNG_SUFFIX else PNG_SUFFIX
+
+    private fun coverMemoryKey(cacheKey: String, colorMode: Boolean = isColorMode): String =
+        if (colorMode) "color:$cacheKey" else "mono:$cacheKey"
+
+    private fun fileMemoryKey(filePath: String, colorMode: Boolean = isColorMode): String =
+        if (colorMode) "file:color:$filePath" else "file:mono:$filePath"
+
+    private fun transcodeForMode(
+        rawBytes: ByteArray,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+        colorMode: Boolean,
+    ): ByteArray? = if (colorMode) {
+        colorImageTranscoder(rawBytes, maxWidthPx, maxHeightPx)
+    } else {
+        imageTranscoder(rawBytes, maxWidthPx, maxHeightPx)
+    }
+
     fun peekCachedBitmapOrNull(cacheKey: String): Bitmap? {
         if (cacheKey.isBlank()) return null
-        return memoryBitmapCache.get(cacheKey)
+        return memoryBitmapCache.get(coverMemoryKey(cacheKey))
     }
 
     fun peekLocalFileBitmap(filePath: String): Bitmap? {
         if (filePath.isBlank()) return null
-        return memoryBitmapCache.get("file:$filePath")
+        return memoryBitmapCache.get(fileMemoryKey(filePath))
     }
 
     fun getCachedBitmapOrNull(cacheKey: String): Bitmap? =
@@ -47,11 +74,13 @@ class MonochromeArtworkRepository(
 
     fun warmDiskCachedBitmapIfPresent(cacheKey: String): Bitmap? {
         if (cacheKey.isBlank()) return null
-        peekCachedBitmapOrNull(cacheKey)?.let { return it }
-        val cachedFile = cachedCoverFileFor(cacheKey)
+        val colorMode = isColorMode
+        val memKey = coverMemoryKey(cacheKey, colorMode)
+        memoryBitmapCache.get(memKey)?.let { return it }
+        val cachedFile = cachedCoverFileFor(cacheKey, colorMode)
         val diskBytes = readBoundedFileBytes(cachedFile) ?: return null
         val decoded = bitmapDecoder(diskBytes) ?: return null
-        memoryBitmapCache.put(cacheKey, decoded)
+        memoryBitmapCache.put(memKey, decoded)
         return decoded
     }
 
@@ -59,14 +88,28 @@ class MonochromeArtworkRepository(
         val expectedGen = artworkGeneration.get()
         return withContext(ioDispatcher) {
             if (filePath.isBlank() || artworkGeneration.get() != expectedGen) return@withContext null
-            val key = "file:$filePath"
+            val colorMode = isColorMode
+            val key = fileMemoryKey(filePath, colorMode)
             memoryBitmapCache.get(key)?.let { return@withContext it }
 
             val requestedFile = File(filePath)
-            val resolvedFile = if (requestedFile.name.endsWith(PNG_SUFFIX)) {
-                requestedFile.takeIf { it.exists() && it.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong() }
+            val activeSuffix = pngSuffixFor(colorMode)
+            val otherSuffix = pngSuffixFor(!colorMode)
+            val strippedStem = stripTranscodedPngSuffix(requestedFile.name)
+            val resolvedFile = if (strippedStem != null) {
+                if (requestedFile.name.endsWith(activeSuffix)) {
+                    requestedFile.takeIf { it.exists() && it.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong() }
+                } else {
+                    val activeSibling = File(requestedFile.parentFile, "$strippedStem$activeSuffix")
+                    when {
+                        activeSibling.exists() && activeSibling.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong() -> activeSibling
+                        requestedFile.exists() && requestedFile.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong() -> requestedFile
+                        else -> null
+                    }
+                }
             } else {
-                val sibling = File(requestedFile.parentFile, "${requestedFile.nameWithoutExtension}$PNG_SUFFIX")
+                val sibling = File(requestedFile.parentFile, "${requestedFile.nameWithoutExtension}$activeSuffix")
+                val fallbackSibling = File(requestedFile.parentFile, "${requestedFile.nameWithoutExtension}$otherSuffix")
                 when {
                     sibling.exists() && sibling.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong() -> sibling
                     requestedFile.exists() && requestedFile.length() in 1L..MAX_LOCAL_SOURCE_IMAGE_BYTES -> {
@@ -81,10 +124,12 @@ class MonochromeArtworkRepository(
                                     sourceFile = requestedFile,
                                     maxWidthPx = MAX_INLINE_WIDTH_PX,
                                     maxHeightPx = MAX_INLINE_HEIGHT_PX,
+                                    colorMode = colorMode,
                                 )
                             }
                         }
                     }
+                    fallbackSibling.exists() && fallbackSibling.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong() -> fallbackSibling
                     else -> null
                 }
             } ?: return@withContext null
@@ -93,7 +138,8 @@ class MonochromeArtworkRepository(
             if (artworkGeneration.get() != expectedGen) return@withContext null
             val bytes = readBoundedFileBytes(resolvedFile) ?: return@withContext null
             val decoded = bitmapDecoder(bytes) ?: return@withContext null
-            if (artworkGeneration.get() == expectedGen) {
+            val isExactModeMatch = resolvedFile.name.endsWith(activeSuffix) || !isTranscodedPngName(resolvedFile.name)
+            if (artworkGeneration.get() == expectedGen && isExactModeMatch) {
                 memoryBitmapCache.put(key, decoded)
             }
             decoded
@@ -108,7 +154,8 @@ class MonochromeArtworkRepository(
         val expectedGen = artworkGeneration.get()
         return withContext(ioDispatcher) {
             if (cacheKey.isBlank() || artworkGeneration.get() != expectedGen) return@withContext null
-            val cachedFile = cachedCoverFileFor(cacheKey)
+            val colorMode = isColorMode
+            val cachedFile = cachedCoverFileFor(cacheKey, colorMode)
             if (cachedFile.exists() && cachedFile.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong()) {
                 return@withContext cachedFile
             }
@@ -120,14 +167,16 @@ class MonochromeArtworkRepository(
                     return@withLock cachedFile
                 }
 
-                if (localSourceFile != null) {
+                // Never re-transcode an already-transcoded .v2.png/.color.png cover into the opposite mode's file;
+                // only transcode raw extracted covers, otherwise fall back to sibling only when fetch fails offline.
+                if (localSourceFile != null && !isTranscodedPngName(localSourceFile.name)) {
                     val raw = readBoundedFileBytes(localSourceFile)
                     if (raw != null) {
-                        val mono = imageTranscoder(raw, MAX_COVER_WIDTH_PX, MAX_COVER_HEIGHT_PX)
-                        if (mono != null && mono.isNotEmpty()) {
+                        val transcoded = transcodeForMode(raw, MAX_COVER_WIDTH_PX, MAX_COVER_HEIGHT_PX, colorMode)
+                        if (transcoded != null && transcoded.isNotEmpty()) {
                             currentCoroutineContext().ensureActive()
                             if (artworkGeneration.get() != expectedGen) return@withLock null
-                            SafeKey.writeBytesAtomically(cachedFile, mono)
+                            SafeKey.writeBytesAtomically(cachedFile, transcoded)
                             return@withLock cachedFile
                         }
                     }
@@ -138,14 +187,19 @@ class MonochromeArtworkRepository(
                         readerApi.fetchRawBytes(remoteUrl, MAX_IMAGE_DOWNLOAD_BYTES)
                     }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                     if (raw != null && raw.isNotEmpty()) {
-                        val mono = imageTranscoder(raw, MAX_COVER_WIDTH_PX, MAX_COVER_HEIGHT_PX)
-                        if (mono != null && mono.isNotEmpty()) {
+                        val transcoded = transcodeForMode(raw, MAX_COVER_WIDTH_PX, MAX_COVER_HEIGHT_PX, colorMode)
+                        if (transcoded != null && transcoded.isNotEmpty()) {
                             currentCoroutineContext().ensureActive()
                             if (artworkGeneration.get() != expectedGen) return@withLock null
-                            SafeKey.writeBytesAtomically(cachedFile, mono)
+                            SafeKey.writeBytesAtomically(cachedFile, transcoded)
                             return@withLock cachedFile
                         }
                     }
+                }
+
+                val siblingFallback = cachedCoverFileFor(cacheKey, !colorMode)
+                if (siblingFallback.exists() && siblingFallback.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong()) {
+                    return@withLock siblingFallback
                 }
                 null
             }
@@ -160,7 +214,9 @@ class MonochromeArtworkRepository(
         val expectedGen = artworkGeneration.get()
         return withContext(ioDispatcher) {
             if (cacheKey.isBlank() || artworkGeneration.get() != expectedGen) return@withContext null
-            memoryBitmapCache.get(cacheKey)?.let { return@withContext it }
+            val colorMode = isColorMode
+            val memKey = coverMemoryKey(cacheKey, colorMode)
+            memoryBitmapCache.get(memKey)?.let { return@withContext it }
 
             val localFile = localCoverPath?.let(::File)?.takeIf {
                 it.exists() && it.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong()
@@ -170,11 +226,27 @@ class MonochromeArtworkRepository(
             if (artworkGeneration.get() != expectedGen) return@withContext null
             val bytes = readBoundedFileBytes(resolvedFile) ?: return@withContext null
             val bmp = bitmapDecoder(bytes) ?: return@withContext null
-            if (artworkGeneration.get() == expectedGen) {
-                memoryBitmapCache.put(cacheKey, bmp)
+            val isExactModeMatch = resolvedFile.name.endsWith(pngSuffixFor(colorMode)) ||
+                !isTranscodedPngName(resolvedFile.name)
+            if (artworkGeneration.get() == expectedGen && isExactModeMatch) {
+                memoryBitmapCache.put(memKey, bmp)
             }
             bmp
         }
+    }
+
+    fun transcodeBytesToCachedFile(
+        rawBytes: ByteArray,
+        destFile: File,
+        maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+        maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+        colorMode: Boolean = isColorMode,
+    ): File? {
+        if (rawBytes.isEmpty()) return null
+        val transcoded = transcodeForMode(rawBytes, maxWidthPx, maxHeightPx, colorMode) ?: return null
+        if (transcoded.isEmpty()) return null
+        SafeKey.writeBytesAtomically(destFile, transcoded)
+        return destFile
     }
 
     fun transcodeBytesToMonochromeFile(
@@ -182,24 +254,27 @@ class MonochromeArtworkRepository(
         destFile: File,
         maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
         maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
-    ): File? {
-        if (rawBytes.isEmpty()) return null
-        val transcoded = imageTranscoder(rawBytes, maxWidthPx, maxHeightPx) ?: return null
-        if (transcoded.isEmpty()) return null
-        SafeKey.writeBytesAtomically(destFile, transcoded)
-        return destFile
-    }
+    ): File? = transcodeBytesToCachedFile(
+        rawBytes = rawBytes,
+        destFile = destFile,
+        maxWidthPx = maxWidthPx,
+        maxHeightPx = maxHeightPx,
+        colorMode = false,
+    )
 
     fun transcodeLocalImageInPlaceOrSibling(
         sourceFile: File,
         maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
         maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+        colorMode: Boolean = isColorMode,
     ): File? {
         if (!sourceFile.exists()) return null
         val len = sourceFile.length()
         if (len <= 0L || len > MAX_LOCAL_SOURCE_IMAGE_BYTES) return null
-        if (sourceFile.name.endsWith(PNG_SUFFIX)) return sourceFile
-        val sibling = File(sourceFile.parentFile, "${sourceFile.nameWithoutExtension}$PNG_SUFFIX")
+        val targetSuffix = pngSuffixFor(colorMode)
+        if (sourceFile.name.endsWith(targetSuffix)) return sourceFile
+        if (isTranscodedPngName(sourceFile.name)) return sourceFile
+        val sibling = File(sourceFile.parentFile, "${sourceFile.nameWithoutExtension}$targetSuffix")
         if (sibling.exists() && sibling.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong()) return sibling
         val raw = runCatching {
             sourceFile.inputStream().buffered(8192).use { stream ->
@@ -210,7 +285,7 @@ class MonochromeArtworkRepository(
                 )?.firstFrameBytes
             }
         }.getOrNull() ?: return null
-        val transcoded = imageTranscoder(raw, maxWidthPx, maxHeightPx) ?: return sourceFile
+        val transcoded = transcodeForMode(raw, maxWidthPx, maxHeightPx, colorMode) ?: return sourceFile
         SafeKey.writeBytesAtomically(sibling, transcoded)
         if (sibling != sourceFile && !GifFirstFrameExtractor.isAnimatedFile(sourceFile)) {
             sourceFile.delete()
@@ -221,18 +296,24 @@ class MonochromeArtworkRepository(
     suspend fun removeCover(cacheKey: String) = withContext(ioDispatcher) {
         if (cacheKey.isBlank()) return@withContext
         fetchMutex.withLock {
-            memoryBitmapCache.retainIf { key -> key != cacheKey }
-            runCatching { cachedCoverFileFor(cacheKey).delete() }
+            val monoMemKey = coverMemoryKey(cacheKey, false)
+            val colorMemKey = coverMemoryKey(cacheKey, true)
+            memoryBitmapCache.retainIf { key -> key != monoMemKey && key != colorMemKey }
+            runCatching { cachedCoverFileFor(cacheKey, false).delete() }
+            runCatching { cachedCoverFileFor(cacheKey, true).delete() }
         }
     }
 
     suspend fun pruneOrphanedCovers(activeCacheKeys: Set<String>) = withContext(ioDispatcher) {
         fetchMutex.withLock {
-            memoryBitmapCache.retainIf { key -> key.startsWith("file:") || key in activeCacheKeys }
+            memoryBitmapCache.retainIf { key ->
+                key.startsWith("file:") ||
+                    key.removePrefix("mono:").removePrefix("color:") in activeCacheKeys
+            }
             val allowedStems = activeCacheKeys.mapTo(mutableSetOf()) { SafeKey.toSafeFileStem(it) }
             val files = coversDir.listFiles() ?: return@withLock
             for (file in files) {
-                val stem = if (file.name.endsWith(PNG_SUFFIX)) file.name.removeSuffix(PNG_SUFFIX) else null
+                val stem = stripTranscodedPngSuffix(file.name)
                 if (stem == null || stem !in allowedStems) {
                     file.delete()
                 }
@@ -253,8 +334,8 @@ class MonochromeArtworkRepository(
     fun totalCoverBytes(): Long =
         coversDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
 
-    fun cachedCoverFileFor(cacheKey: String): File =
-        SafeKey.resolveChildFile(coversDir, cacheKey, PNG_SUFFIX)
+    fun cachedCoverFileFor(cacheKey: String, colorMode: Boolean = isColorMode): File =
+        SafeKey.resolveChildFile(coversDir, cacheKey, pngSuffixFor(colorMode))
 
     private fun readBoundedFileBytes(file: File, maxBytes: Int = MAX_IMAGE_DOWNLOAD_BYTES): ByteArray? {
         if (!file.exists() || !file.isFile) return null
@@ -271,12 +352,32 @@ class MonochromeArtworkRepository(
         const val MAX_IMAGE_DOWNLOAD_BYTES = 8 * 1024 * 1024
         private const val MAX_LOCAL_SOURCE_IMAGE_BYTES = 16L * 1024L * 1024L
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
+        const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
+
+        fun isTranscodedPngName(name: String): Boolean =
+            name.endsWith(PNG_SUFFIX) || name.endsWith(COLOR_PNG_SUFFIX)
+
+        fun stripTranscodedPngSuffix(name: String): String? = when {
+            name.endsWith(COLOR_PNG_SUFFIX) -> name.removeSuffix(COLOR_PNG_SUFFIX)
+            name.endsWith(PNG_SUFFIX) -> name.removeSuffix(PNG_SUFFIX)
+            else -> null
+        }
 
         fun decodeAndConvertToMonochromePng(
             encodedImage: ByteArray,
             maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
             maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
         ): ByteArray? = MonochromeLuminanceConverter.transcodeToMonochromePng(
+            encodedImage = encodedImage,
+            maxWidthPx = maxWidthPx,
+            maxHeightPx = maxHeightPx,
+        )
+
+        fun decodeAndConvertToColorPng(
+            encodedImage: ByteArray,
+            maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+            maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+        ): ByteArray? = MonochromeLuminanceConverter.transcodeToColorPng(
             encodedImage = encodedImage,
             maxWidthPx = maxWidthPx,
             maxHeightPx = maxHeightPx,

@@ -882,7 +882,7 @@ class ReadingSessionAndSyncTest {
             val outboxDao = InMemoryOutboxDao()
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
             assertEquals(HomeTabKey.FEED, prefs.selectedHomeTabFlow.value)
-            assertTrue(prefs.feedMarkSeenOnFlipFlow.value)
+            assertFalse(prefs.nonEInkModeFlow.value)
 
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
             val api = FakeReaderApi(
@@ -1090,9 +1090,9 @@ class ReadingSessionAndSyncTest {
         try {
             var clockMs = 1_780_000_000_000L
             val prefs = InMemoryAppPreferences()
-            assertFalse(prefs.animateGifsFlow.value)
-            prefs.setAnimateGifs(true)
-            assertTrue(prefs.animateGifsFlow.value)
+            assertFalse(prefs.nonEInkModeFlow.value)
+            prefs.setNonEInkMode(true)
+            assertTrue(prefs.nonEInkModeFlow.value)
 
             val hugeGifUrl =
                 "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fs3.example.com%2Fhuge_12mb.gif"
@@ -1808,6 +1808,109 @@ class ReadingSessionAndSyncTest {
             assertTrue("Room must stay empty after signOut race", docDao.getAll().isEmpty())
             assertTrue("Outbox must stay empty after signOut race", outboxDao.getAllOrdered().isEmpty())
             assertFalse("hasCompletedFeedBackfill must reset to false on signOut", prefs.hasCompletedFeedBackfill)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun artworkRepositoryAndDownloadManager_switchColorVsMonoCachesSupportOfflineFallbackAndPruneBothSuffixes() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("non_eink_artwork_test").toFile()
+        try {
+            val prefs = InMemoryAppPreferences(nonEInkMode = false)
+            val coverUrl = "https://cdn.example.com/book_cover.png"
+            val inlineUrl = "https://cdn.example.com/inline_photo.png"
+            val rawCover = ReaderTestFixtures.makeValidPngHeader(320, 480)
+            val rawInline = ReaderTestFixtures.makeValidPngHeader(400, 300)
+            var monoTranscodeCalls = 0
+            var colorTranscodeCalls = 0
+            val api = FakeReaderApi(
+                binaryAssets = mutableMapOf(
+                    coverUrl to rawCover,
+                    inlineUrl to rawInline,
+                ),
+            )
+            val coversDir = File(tempDir, "covers").apply { mkdirs() }
+            val docDao = InMemoryReaderDocumentDao()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = coversDir,
+                readerApi = api,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { prefs.nonEInkModeFlow.value },
+                imageTranscoder = { bytes, _, _ ->
+                    monoTranscodeCalls++
+                    bytes + byteArrayOf(0x01)
+                },
+                colorImageTranscoder = { bytes, _, _ ->
+                    colorTranscodeCalls++
+                    bytes + byteArrayOf(0x02)
+                },
+            )
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+
+            // 1. E-Ink mode OFF -> fetches cover and inline image with .v2.png and mono transcoder
+            val monoCover = artworkRepo.getOrFetchCoverFile("book_1", coverUrl)
+            assertNotNull(monoCover)
+            assertTrue(monoCover!!.name.endsWith(MonochromeArtworkRepository.PNG_SUFFIX))
+            assertEquals(1, monoTranscodeCalls)
+            assertEquals(0, colorTranscodeCalls)
+
+            val doc = ReaderDocumentEntity(
+                id = "art_mode_switch",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Mode Switch Article",
+            )
+            docDao.upsert(doc)
+            val downloaded = downloadManager.downloadArticle(
+                doc = doc,
+                preloadedHtml = """<p>Photo</p><img src="$inlineUrl" alt="Photo"/>""",
+            )!!
+            val monoInline = downloadManager.articleInlineImageFile(doc.id, inlineUrl, colorMode = false)
+            assertTrue(monoInline.exists())
+
+            // 2. Toggle Non E-Ink Mode ON while offline -> inline image falls back to .v2.png, cover falls back to .v2.png
+            prefs.setNonEInkMode(true)
+            val offlineFallbackInline = downloadManager.resolveCachedArticleImage(doc.id, inlineUrl)
+            assertNotNull(offlineFallbackInline)
+            assertEquals(monoInline.absolutePath, offlineFallbackInline!!.localPath)
+
+            // 3. Backfill when online fetches .color.png for active mode; cover fetch writes .color.png
+            assertTrue(downloadManager.backfillMissingInlineImages(downloaded))
+            val colorInline = downloadManager.articleInlineImageFile(doc.id, inlineUrl, colorMode = true)
+            assertTrue(colorInline.exists())
+            val resolvedColorInline = downloadManager.resolveCachedArticleImage(doc.id, inlineUrl)
+            assertEquals(colorInline.absolutePath, resolvedColorInline?.localPath)
+
+            val colorCover = artworkRepo.getOrFetchCoverFile("book_1", coverUrl)
+            assertNotNull(colorCover)
+            assertTrue(colorCover!!.name.endsWith(MonochromeArtworkRepository.COLOR_PNG_SUFFIX))
+            assertEquals(2, colorTranscodeCalls)
+
+            // 4. Switching back to E-Ink Mode OFF serves existing .v2.png immediately without re-transcoding
+            prefs.setNonEInkMode(false)
+            val backToMonoCover = artworkRepo.getOrFetchCoverFile("book_1", coverUrl)
+            assertEquals(monoCover.absolutePath, backToMonoCover?.absolutePath)
+            assertEquals(2, monoTranscodeCalls)
+
+            // 5. pruneOrphanedCovers retains both .v2.png and .color.png for active keys and deletes orphans of both
+            val orphanMono = artworkRepo.cachedCoverFileFor("orphan_book", colorMode = false).apply { writeBytes(byteArrayOf(1)) }
+            val orphanColor = artworkRepo.cachedCoverFileFor("orphan_book", colorMode = true).apply { writeBytes(byteArrayOf(2)) }
+            assertTrue(orphanMono.exists() && orphanColor.exists())
+            artworkRepo.pruneOrphanedCovers(setOf("book_1"))
+            assertTrue(monoCover.exists())
+            assertTrue(colorCover.exists())
+            assertFalse(orphanMono.exists())
+            assertFalse(orphanColor.exists())
         } finally {
             tempDir.deleteRecursively()
         }

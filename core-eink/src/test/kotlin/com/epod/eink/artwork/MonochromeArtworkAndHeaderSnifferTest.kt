@@ -62,6 +62,35 @@ class MonochromeArtworkAndHeaderSnifferTest {
         assertEquals(480 to 800, ImageHeaderSniffer.sniffBytes(png))
         assertArrayEquals(png, MonochromeLuminanceConverter.transcodeToMonochromePng(png, 480, 800))
         assertNull(MonochromeLuminanceConverter.transcodeToMonochromePng(byteArrayOf(1, 2, 3, 4), 480, 800))
+        assertArrayEquals(png, MonochromeLuminanceConverter.transcodeToColorPng(png, 480, 800))
+        assertNull(MonochromeLuminanceConverter.transcodeToColorPng(byteArrayOf(1, 2, 3, 4), 480, 800))
+        assertNull(MonochromeLuminanceConverter.transcodeToColorPng(byteArrayOf(), 480, 800))
+    }
+
+    @Test
+    fun `argbToOpaqueColorArgb preserves opaque RGB and composites transparency over white`() {
+        assertEquals(".color.png", MonochromeLuminanceConverter.COLOR_PNG_SUFFIX)
+
+        // Opaque color stays identical
+        val opaqueCoral = (0xFF shl 24) or (220 shl 16) or (80 shl 8) or 40
+        assertEquals(opaqueCoral, MonochromeLuminanceConverter.argbToOpaqueColorArgb(opaqueCoral))
+
+        // Fully transparent black composites over white -> opaque #FFFFFF
+        assertEquals(0xFFFFFFFF.toInt(), MonochromeLuminanceConverter.argbToOpaqueColorArgb(0x00000000))
+
+        // Semi-transparent color blends over white with opaque alpha
+        val semiRed = (0x80 shl 24) or (200 shl 16) or (0 shl 8) or 0
+        val blended = MonochromeLuminanceConverter.argbToOpaqueColorArgb(semiRed)
+        assertEquals(0xFF, blended ushr 24)
+        val r = (blended shr 16) and 0xFF
+        val g = (blended shr 8) and 0xFF
+        val b = blended and 0xFF
+        assertTrue(r > g && g == b && g in 120..135)
+
+        val pixels = intArrayOf(0x00000000, opaqueCoral)
+        MonochromeLuminanceConverter.convertPixelsToOpaqueColorInPlace(pixels)
+        assertEquals(0xFFFFFFFF.toInt(), pixels[0])
+        assertEquals(opaqueCoral, pixels[1])
     }
 
     @Test

@@ -31,14 +31,12 @@ import com.epod.eink.ui.theme.EInkTypography
 fun FormattingSheet(
     formatting: ReaderFormatting,
     nightMode: Boolean,
-    animateGifs: Boolean = false,
     onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightMode: (Boolean) -> Unit,
-    onSetAnimateGifs: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -209,18 +207,6 @@ fun FormattingSheet(
                     options = listOf("Day", "Night"),
                     selectedIndex = if (nightMode) 1 else 0,
                     onSelect = { idx -> onSetNightMode(idx == 1) },
-                    minHeight = 32.dp,
-                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            // GIF playback
-            FormattingRow(label = "GIFS") {
-                EInkSegmentedToggle(
-                    options = listOf("Static", "Play"),
-                    selectedIndex = if (animateGifs) 1 else 0,
-                    onSelect = { idx -> onSetAnimateGifs(idx == 1) },
                     minHeight = 32.dp,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),

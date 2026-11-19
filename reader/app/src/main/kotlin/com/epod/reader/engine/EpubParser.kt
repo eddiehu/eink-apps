@@ -1,6 +1,7 @@
 package com.epod.reader.engine
 
 import com.epod.eink.artwork.ImageHeaderSniffer
+import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.storage.SafeKey
 import java.io.File
 import java.io.FileOutputStream
@@ -23,7 +24,7 @@ object EpubParser {
     private const val MAX_XHTML_BYTES = 8 * 1024 * 1024
     private const val MAX_SPINE_ITEMS = 2_000
     private const val MAX_TOTAL_SPINE_XHTML_BYTES = 48L * 1024L * 1024L
-    private const val MONOCHROME_PNG_SUFFIX = ".v2.png"
+    private const val MONOCHROME_PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
 
     fun parse(
         docId: String,
@@ -32,6 +33,7 @@ object EpubParser {
         fallbackTitle: String? = null,
         fallbackAuthor: String? = null,
         imagePostProcessor: ((File) -> File?)? = null,
+        preferredImageSuffix: String = MONOCHROME_PNG_SUFFIX,
     ): EpubParseResult {
         val docAssetDir = SafeKey.resolveChildDir(assetCacheRootDir, docId)
         docAssetDir.mkdirs()
@@ -81,7 +83,7 @@ object EpubParser {
                     throw SecurityException("Zip-slip path rejected: $zipPath")
                 }
 
-                val siblingPng = File(outFile.parentFile, "${outFile.nameWithoutExtension}$MONOCHROME_PNG_SUFFIX")
+                val siblingPng = File(outFile.parentFile, "${outFile.nameWithoutExtension}$preferredImageSuffix")
                 val siblingCanonical = siblingPng.canonicalPath
                 val useExistingSibling = siblingCanonical.startsWith("$canonicalAssetRoot${File.separator}") &&
                     siblingPng.exists() && siblingPng.length() > 0L

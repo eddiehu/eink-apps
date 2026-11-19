@@ -16,6 +16,7 @@ import kotlin.math.roundToInt
 object MonochromeLuminanceConverter {
 
     const val MONOCHROME_PNG_SUFFIX = ".v2.png"
+    const val COLOR_PNG_SUFFIX = ".color.png"
 
     private val sCurveLut: IntArray = IntArray(256) { v ->
         val x = v / 255.0
@@ -42,10 +43,14 @@ object MonochromeLuminanceConverter {
         return sCurveLut[luma]
     }
 
-    fun argbToMonochromeArgb(argb: Int): Int {
-        // Composite semi-transparent/transparent pixels over white (255) before luma conversion
-        // so transparent artwork renders cleanly over white and outputs opaque pixels for RGB_565 decoding.
+    /**
+     * Composites semi-transparent/transparent pixels over white (`255`) while preserving full RGB
+     * color, and outputs opaque `0xFF_RRGGBB` so transparent logos stay legible in Night Mode and
+     * decode cleanly into `RGB_565`.
+     */
+    fun argbToOpaqueColorArgb(argb: Int): Int {
         val a = argb ushr 24
+        if (a == 0xFF) return argb
         val rawR = (argb shr 16) and 0xFF
         val rawG = (argb shr 8) and 0xFF
         val rawB = argb and 0xFF
@@ -53,6 +58,14 @@ object MonochromeLuminanceConverter {
         val r = ((rawR * a) + 255 * invA + 127) / 255
         val g = ((rawG * a) + 255 * invA + 127) / 255
         val b = ((rawB * a) + 255 * invA + 127) / 255
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    fun argbToMonochromeArgb(argb: Int): Int {
+        val opaque = argbToOpaqueColorArgb(argb)
+        val r = (opaque shr 16) and 0xFF
+        val g = (opaque shr 8) and 0xFF
+        val b = opaque and 0xFF
         val gray = rgbToCarta1300Gray(r, g, b)
         return (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
     }
@@ -60,6 +73,12 @@ object MonochromeLuminanceConverter {
     fun convertPixelsInPlace(pixels: IntArray) {
         for (i in pixels.indices) {
             pixels[i] = argbToMonochromeArgb(pixels[i])
+        }
+    }
+
+    fun convertPixelsToOpaqueColorInPlace(pixels: IntArray) {
+        for (i in pixels.indices) {
+            pixels[i] = argbToOpaqueColorArgb(pixels[i])
         }
     }
 
@@ -83,6 +102,29 @@ object MonochromeLuminanceConverter {
         encodedImage: ByteArray,
         maxWidthPx: Int,
         maxHeightPx: Int,
+    ): ByteArray? = transcodeToPng(
+        encodedImage = encodedImage,
+        maxWidthPx = maxWidthPx,
+        maxHeightPx = maxHeightPx,
+        convertRow = ::convertPixelsInPlace,
+    )
+
+    fun transcodeToColorPng(
+        encodedImage: ByteArray,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+    ): ByteArray? = transcodeToPng(
+        encodedImage = encodedImage,
+        maxWidthPx = maxWidthPx,
+        maxHeightPx = maxHeightPx,
+        convertRow = ::convertPixelsToOpaqueColorInPlace,
+    )
+
+    private fun transcodeToPng(
+        encodedImage: ByteArray,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+        convertRow: (IntArray) -> Unit,
     ): ByteArray? {
         if (encodedImage.isEmpty()) return null
         if (!isAndroidBitmapRuntimeAvailable) {
@@ -145,7 +187,7 @@ object MonochromeLuminanceConverter {
             val rowPixels = IntArray(width)
             for (y in 0 until height) {
                 working.getPixels(rowPixels, 0, width, 0, y, width, 1)
-                convertPixelsInPlace(rowPixels)
+                convertRow(rowPixels)
                 working.setPixels(rowPixels, 0, width, 0, y, width, 1)
             }
             working.setHasAlpha(false)

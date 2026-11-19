@@ -1,7 +1,5 @@
 package com.epod.reader.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -18,14 +16,12 @@ fun SettingsScreen(
     nightMode: Boolean,
     wifiOnlyDownloads: Boolean,
     postSessionsToFeed: Boolean,
-    feedMarkSeenOnFlip: Boolean = true,
-    animateGifs: Boolean = false,
+    nonEInkMode: Boolean = false,
     onBack: () -> Unit,
     onSetNightMode: (Boolean) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetPostSessionsToFeed: (Boolean) -> Unit,
-    onSetFeedMarkSeenOnFlip: (Boolean) -> Unit = {},
-    onSetAnimateGifs: (Boolean) -> Unit = {},
+    onSetNonEInkMode: (Boolean) -> Unit = {},
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -38,6 +34,8 @@ fun SettingsScreen(
         onBack = onBack,
         onSetNightMode = onSetNightMode,
         onSetDarkAppIcon = onSetDarkAppIcon,
+        nonEInkMode = nonEInkMode,
+        onSetNonEInkMode = onSetNonEInkMode,
         onOpenDevSettings = onOpenDevSettings,
         onSignOut = onSignOut,
         modifier = modifier,
@@ -58,39 +56,6 @@ fun SettingsScreen(
                     minHeight = 36.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                EInkSettingSection(
-                    title = "MARK SEEN ON FLIP",
-                    modifier = Modifier.weight(1f),
-                    labelGap = 4.dp,
-                ) {
-                    EInkSegmentedToggle(
-                        options = listOf("Off", "On"),
-                        selectedIndex = if (feedMarkSeenOnFlip) 1 else 0,
-                        onSelect = { idx -> onSetFeedMarkSeenOnFlip(idx == 1) },
-                        minHeight = 36.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                EInkSettingSection(
-                    title = "GIF PLAYBACK",
-                    modifier = Modifier.weight(1f),
-                    labelGap = 4.dp,
-                ) {
-                    EInkSegmentedToggle(
-                        options = listOf("Static", "Play"),
-                        selectedIndex = if (animateGifs) 1 else 0,
-                        onSelect = { idx -> onSetAnimateGifs(idx == 1) },
-                        minHeight = 36.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
             }
         },
     )

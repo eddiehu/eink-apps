@@ -33,13 +33,12 @@ interface AppPreferences {
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
     val postSessionsToFeedFlow: StateFlow<Boolean>
     val selectedHomeTabFlow: StateFlow<HomeTabKey>
-    val feedMarkSeenOnFlipFlow: StateFlow<Boolean>
+    val nonEInkModeFlow: StateFlow<Boolean>
     val fontFamilyFlow: StateFlow<ReaderFontFamily>
     val fontSizeSpFlow: StateFlow<Int>
     val lineHeightMultiplierFlow: StateFlow<Float>
     val marginPresetFlow: StateFlow<MarginPreset>
     val justifiedFlow: StateFlow<Boolean>
-    val animateGifsFlow: StateFlow<Boolean>
     val formattingFlow: StateFlow<ReaderFormatting>
     val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
@@ -56,13 +55,12 @@ interface AppPreferences {
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPostSessionsToFeed(postToFeed: Boolean)
     fun setSelectedHomeTab(tab: HomeTabKey)
-    fun setFeedMarkSeenOnFlip(enabled: Boolean)
+    fun setNonEInkMode(enabled: Boolean)
     fun setFontFamily(family: ReaderFontFamily)
     fun setFontSizeSp(sizeSp: Int)
     fun setLineHeightMultiplier(multiplier: Float)
     fun setMarginPreset(preset: MarginPreset)
     fun setJustified(justified: Boolean)
-    fun setAnimateGifs(enabled: Boolean)
     fun setFooterMetricMode(mode: ReaderFooterMetricMode)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setLastSyncEpochMs(epochMs: Long?)
@@ -103,8 +101,8 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     private val _selectedHomeTabFlow = MutableStateFlow(
         HomeTabKey.fromStorageKey(prefs.getString(KEY_SELECTED_HOME_TAB, null)),
     )
-    private val _feedMarkSeenOnFlipFlow = MutableStateFlow(
-        prefs.getBoolean(KEY_FEED_MARK_SEEN_ON_FLIP, true),
+    private val _nonEInkModeFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_NON_EINK_MODE, false),
     )
     private val _fontFamilyFlow = MutableStateFlow(
         ReaderFontFamily.fromStorageKey(prefs.getString(KEY_FONT_FAMILY, null)),
@@ -123,9 +121,6 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     )
     private val _justifiedFlow = MutableStateFlow(
         prefs.getBoolean(KEY_JUSTIFIED, ReaderFormatting.DEFAULT_JUSTIFIED),
-    )
-    private val _animateGifsFlow = MutableStateFlow(
-        prefs.getBoolean(KEY_ANIMATE_GIFS, false),
     )
     private val _formattingFlow = MutableStateFlow(
         ReaderFormatting(
@@ -156,13 +151,12 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
-    override val feedMarkSeenOnFlipFlow: StateFlow<Boolean> = _feedMarkSeenOnFlipFlow.asStateFlow()
+    override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
     override val fontSizeSpFlow: StateFlow<Int> = _fontSizeSpFlow.asStateFlow()
     override val lineHeightMultiplierFlow: StateFlow<Float> = _lineHeightMultiplierFlow.asStateFlow()
     override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
     override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
-    override val animateGifsFlow: StateFlow<Boolean> = _animateGifsFlow.asStateFlow()
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
     override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
@@ -231,9 +225,9 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         _selectedHomeTabFlow.value = tab
     }
 
-    override fun setFeedMarkSeenOnFlip(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_FEED_MARK_SEEN_ON_FLIP, enabled).apply()
-        _feedMarkSeenOnFlipFlow.value = enabled
+    override fun setNonEInkMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NON_EINK_MODE, enabled).apply()
+        _nonEInkModeFlow.value = enabled
     }
 
     override fun setFontFamily(family: ReaderFontFamily) {
@@ -266,11 +260,6 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         prefs.edit().putBoolean(KEY_JUSTIFIED, justified).apply()
         _justifiedFlow.value = justified
         rebuildFormatting()
-    }
-
-    override fun setAnimateGifs(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_ANIMATE_GIFS, enabled).apply()
-        _animateGifsFlow.value = enabled
     }
 
     override fun setFooterMetricMode(mode: ReaderFooterMetricMode) {
@@ -323,13 +312,12 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_POST_SESSIONS_TO_FEED = "post_sessions_to_feed"
         private const val KEY_SELECTED_HOME_TAB = "selected_home_tab"
-        private const val KEY_FEED_MARK_SEEN_ON_FLIP = "feed_mark_seen_on_flip"
+        private const val KEY_NON_EINK_MODE = "non_eink_mode"
         private const val KEY_FONT_FAMILY = "font_family"
         private const val KEY_FONT_SIZE_SP = "font_size_sp"
         private const val KEY_LINE_HEIGHT = "line_height_multiplier"
         private const val KEY_MARGIN_PRESET = "margin_preset"
         private const val KEY_JUSTIFIED = "justified"
-        private const val KEY_ANIMATE_GIFS = "animate_gifs"
         private const val KEY_FORMATTING_DEFAULTS_V2 = "formatting_defaults_v2"
         private const val KEY_FOOTER_METRIC_MODE = "footer_metric_mode"
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"

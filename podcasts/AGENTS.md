@@ -28,5 +28,7 @@
 - **3-Tier Chapters & Show Notes**: Podcasting 2.0 JSON (`cache.pocketcasts.com`) → seek-based `BinaryMediaChapterParser` (MP3 ID3v2.3/2.4 `CHAP`, MP4 `chpl`) → linear `O(N)` `ShowNotesParser` (`mm:ss`/`hh:mm:ss` seek links).
 
 ## 2-Axis Navigation & Pagination
-- **Vertical**: `Up Next` (`QueueScreen`, uniform fixed-height cells) ↕ `Now Playing` (`NowPlayingScreen`, edge-to-edge `1:1` art when width `<= 480.dp`).
-- **Horizontal**: `ChaptersScreen` (left pane — swipe right from Now Playing) ↔ `NowPlayingScreen` (center) ↔ `DescriptionScreen` (right pane — swipe left from Now Playing; `Prev`/`Next` paged show notes via `TextMeasurer` `paginateShowNotesBlocks`).
+- **2-Axis Navigation & Pagination**:
+  - **Vertical**: `Up Next` (`QueueScreen`, uniform fixed-height cells) ↕ `Now Playing` (`NowPlayingScreen`, edge-to-edge `1:1` art when width `<= 480.dp`).
+  - **Horizontal**: `ChaptersScreen` (left pane — swipe right from Now Playing) ↔ `NowPlayingScreen` (center) ↔ `DescriptionScreen` (right pane — swipe left from Now Playing; `Prev`/`Next` paged show notes via `TextMeasurer` `paginateShowNotesBlocks`).
+- **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses 2-column `NIGHT MODE` + `APP ICON` row above shared `NON E-INK MODE` (`Off` / `On`). `nonEInkMode` switches artwork caching between `.v2.png` (`mono:`) and resized `.color.png` (`color:`), with offline sibling fallback and reload on toggle.

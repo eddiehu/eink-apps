@@ -116,12 +116,14 @@ fun EInkSettingsScaffold(
     onBack: () -> Unit,
     onSetNightMode: (Boolean) -> Unit,
     onSetDarkAppIcon: (Boolean) -> Unit,
+    nonEInkMode: Boolean? = null,
+    onSetNonEInkMode: ((Boolean) -> Unit)? = null,
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
     wifiOnlyDownloads: Boolean? = null,
     onSetWifiOnlyDownloads: ((Boolean) -> Unit)? = null,
-    twoColumnAppearanceRow: Boolean = false,
+    twoColumnAppearanceRow: Boolean = true,
     controlMinHeight: Dp = 40.dp,
     labelGap: Dp = 6.dp,
     useAdaptiveVerticalRhythm: Boolean = false,
@@ -211,6 +213,18 @@ fun EInkSettingsScaffold(
                         options = listOf("White", "Black"),
                         selectedIndex = if (darkAppIcon) 1 else 0,
                         onSelect = { idx -> onSetDarkAppIcon(idx == 1) },
+                        minHeight = controlMinHeight,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            if (nonEInkMode != null && onSetNonEInkMode != null) {
+                EInkSettingSection(title = "NON E-INK MODE", labelGap = labelGap) {
+                    EInkSegmentedToggle(
+                        options = listOf("Off", "On"),
+                        selectedIndex = if (nonEInkMode) 1 else 0,
+                        onSelect = { idx -> onSetNonEInkMode(idx == 1) },
                         minHeight = controlMinHeight,
                         modifier = Modifier.fillMaxWidth(),
                     )
