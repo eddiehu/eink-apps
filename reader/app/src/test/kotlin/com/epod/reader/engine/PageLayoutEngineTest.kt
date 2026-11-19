@@ -333,4 +333,48 @@ class PageLayoutEngineTest {
                 .any { it.plainTextSlice.contains("Orphan Guarded Heading") },
         )
     }
+
+    @Test
+    fun paginate_pageBreakStartsNewChapterPageAndComputesChapterAndBookMetrics() {
+        val engine = PageLayoutEngine(DeterministicTestMeasurer())
+        val blocks = listOf(
+            DocBlock.Heading(1, RichText.plain("Chapter One")),
+            DocBlock.Paragraph(RichText.plain("Short intro paragraph on chapter one.")),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Chapter Two")),
+            DocBlock.Paragraph(RichText.plain("Short body paragraph on chapter two.")),
+        )
+        val toc = listOf(
+            TocEntry(title = "Chapter One", blockIndex = 0, charOffset = 0),
+            TocEntry(title = "Chapter Two", blockIndex = 3, charOffset = 0),
+        )
+        val doc = ParsedDocument.create("book_pb", "Book", "Author", blocks, toc)
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 400,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(),
+            finalPageFooterReservePx = 0,
+        )
+
+        // Even on a tall 800px viewport, PageBreak forces Chapter Two onto page 1
+        assertEquals(2, paginated.pageCount)
+        assertEquals(listOf(0, 1), paginated.chapterStartPages)
+        assertEquals(1, paginated.pagesLeftInBook(0))
+        assertEquals(0, paginated.pagesLeftInChapter(0))
+        assertEquals(0, paginated.pagesLeftInBook(1))
+        assertEquals(0, paginated.pagesLeftInChapter(1))
+        assertTrue(paginated.remainingCharsInChapter(0) < paginated.remainingCharsInBook(0))
+
+        // Verify 4-way book footer mode rotation
+        var mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK
+        mode = mode.next(isBook = true)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, mode)
+        mode = mode.next(isBook = true)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, mode)
+        mode = mode.next(isBook = true)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, mode)
+        mode = mode.next(isBook = true)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, mode)
+    }
 }

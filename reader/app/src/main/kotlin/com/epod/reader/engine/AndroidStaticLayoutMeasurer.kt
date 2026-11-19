@@ -9,8 +9,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.style.StyleSpan
-import android.text.style.TypefaceSpan
+import android.text.style.MetricAffectingSpan
 import android.text.style.UnderlineSpan
 import androidx.annotation.FontRes
 import androidx.core.content.res.ResourcesCompat
@@ -70,7 +69,7 @@ class AndroidStaticLayoutMeasurer(
             createTextPaint(effectiveFamily, baseStyle, request.style.textSizePx)
         }
 
-        val spannable = buildSpannable(request.text)
+        val spannable = buildSpannable(request.text, effectiveFamily, baseStyle)
         val justify = request.style.justify && !request.style.isCodeBlock
 
         val layout = StaticLayout.Builder
@@ -108,8 +107,12 @@ class AndroidStaticLayoutMeasurer(
         family: ReaderFontFamily,
         baseStyle: Int,
         textSizePx: Float,
-    ): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        isSubpixelText = false
+    ): TextPaint = TextPaint(
+        Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG,
+    ).apply {
+        hinting = Paint.HINTING_OFF
+        isElegantTextHeight = false
+        fontFeatureSettings = "kern, liga"
         textSize = textSizePx
         typeface = resolveTypeface(family, baseStyle)
     }
@@ -129,15 +132,7 @@ class AndroidStaticLayoutMeasurer(
             ReaderFontFamily.SANS -> Typeface.SANS_SERIF
             ReaderFontFamily.MONO -> Typeface.MONOSPACE
         }
-        val resolved = if (loaded != null) {
-            if (family == ReaderFontFamily.SANS && style != Typeface.NORMAL) {
-                Typeface.create(loaded, style)
-            } else {
-                loaded
-            }
-        } else {
-            Typeface.create(fallbackBase, style)
-        }
+        val resolved = loaded ?: Typeface.create(fallbackBase, style)
         typefaceCache[key] = resolved
         return resolved
     }
@@ -151,7 +146,12 @@ class AndroidStaticLayoutMeasurer(
             else -> R.font.reader_serif_regular
         }
 
-        ReaderFontFamily.SANS -> R.font.reader_sans_regular
+        ReaderFontFamily.SANS -> when (style) {
+            Typeface.BOLD -> R.font.reader_sans_bold
+            Typeface.ITALIC -> R.font.reader_sans_italic
+            Typeface.BOLD_ITALIC -> R.font.reader_sans_bold_italic
+            else -> R.font.reader_sans_regular
+        }
 
         ReaderFontFamily.MONO -> when (style) {
             Typeface.BOLD -> R.font.reader_mono_bold
@@ -161,22 +161,91 @@ class AndroidStaticLayoutMeasurer(
         }
     }
 
-    private fun buildSpannable(rich: RichText): SpannableStringBuilder {
+    private fun buildSpannable(
+        rich: RichText,
+        baseFamily: ReaderFontFamily,
+        baseStyle: Int,
+    ): SpannableStringBuilder {
         val ssb = SpannableStringBuilder(rich.plainText)
         val len = ssb.length
         for (span in rich.spans) {
             val s = span.start.coerceIn(0, len)
             val e = span.end.coerceIn(0, len)
             if (e <= s) continue
-            val androidSpan: Any = when (span.style) {
-                InlineStyle.BOLD -> StyleSpan(Typeface.BOLD)
-                InlineStyle.ITALIC -> StyleSpan(Typeface.ITALIC)
-                InlineStyle.UNDERLINE -> UnderlineSpan()
-                InlineStyle.CODE -> TypefaceSpan("monospace")
+            when (span.style) {
+                InlineStyle.UNDERLINE -> {
+                    ssb.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+
+                InlineStyle.CODE -> {
+                    val monoTf = resolveTypeface(ReaderFontFamily.MONO, Typeface.NORMAL)
+                    ssb.setSpan(
+                        ResolvedTypefaceSpan(monoTf, overrideFamily = true),
+                        s,
+                        e,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                }
+
+                InlineStyle.BOLD -> {
+                    ssb.setSpan(
+                        InlineWeightStyleSpan(
+                            styleFlag = Typeface.BOLD,
+                            baseFamily = baseFamily,
+                            baseStyle = baseStyle,
+                            resolver = ::resolveTypeface,
+                        ),
+                        s,
+                        e,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                }
+
+                InlineStyle.ITALIC -> {
+                    ssb.setSpan(
+                        InlineWeightStyleSpan(
+                            styleFlag = Typeface.ITALIC,
+                            baseFamily = baseFamily,
+                            baseStyle = baseStyle,
+                            resolver = ::resolveTypeface,
+                        ),
+                        s,
+                        e,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                }
             }
-            ssb.setSpan(androidSpan, s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         return ssb
+    }
+
+    private class ResolvedTypefaceSpan(
+        private val typeface: Typeface,
+        private val overrideFamily: Boolean = false,
+    ) : MetricAffectingSpan() {
+        override fun updateDrawState(tp: TextPaint) = applyTypeface(tp)
+        override fun updateMeasureState(tp: TextPaint) = applyTypeface(tp)
+        private fun applyTypeface(tp: TextPaint) {
+            if (overrideFamily || tp.typeface == null) {
+                tp.typeface = typeface
+            }
+        }
+    }
+
+    private class InlineWeightStyleSpan(
+        private val styleFlag: Int,
+        private val baseFamily: ReaderFontFamily,
+        private val baseStyle: Int,
+        private val resolver: (ReaderFontFamily, Int) -> Typeface,
+    ) : MetricAffectingSpan() {
+        override fun updateDrawState(tp: TextPaint) = applyStyle(tp)
+        override fun updateMeasureState(tp: TextPaint) = applyStyle(tp)
+
+        private fun applyStyle(tp: TextPaint) {
+            val existingFlags = tp.typeface?.style ?: baseStyle
+            val combinedFlags = (baseStyle or existingFlags or styleFlag) and Typeface.BOLD_ITALIC
+            tp.typeface = resolver(baseFamily, combinedFlags)
+        }
     }
 
     private class StaticLayoutParagraph(

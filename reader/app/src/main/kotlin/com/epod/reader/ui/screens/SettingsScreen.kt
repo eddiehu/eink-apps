@@ -27,7 +27,6 @@ import com.epod.reader.data.StorageStats
 import com.epod.reader.ui.components.ChevronGlyph
 import com.epod.reader.ui.components.EInkBackButton
 import com.epod.reader.ui.components.EInkButton
-import com.epod.reader.ui.components.EInkDivider
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EInkSegmentedToggle
 import com.epod.reader.ui.components.EInkTopBar
@@ -96,8 +95,6 @@ fun SettingsScreen(
                 )
             }
 
-            EInkDivider(thickness = 1.dp)
-
             SettingSection(title = "AUTO-DOWNLOAD") {
                 EInkSegmentedToggle(
                     options = listOf("Wi-Fi Only", "Any Network"),
@@ -108,8 +105,6 @@ fun SettingsScreen(
                 )
             }
 
-            EInkDivider(thickness = 1.dp)
-
             SettingSection(title = "READWISE BOOKS FEED") {
                 EInkSegmentedToggle(
                     options = listOf("Private", "Post to Feed"),
@@ -119,8 +114,6 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-
-            EInkDivider(thickness = 1.dp)
 
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -154,8 +147,6 @@ fun SettingsScreen(
                 )
             }
 
-            EInkDivider(thickness = 1.dp)
-
             EInkButton(
                 text = "Dev Settings",
                 onClick = onOpenDevSettings,
@@ -171,8 +162,6 @@ fun SettingsScreen(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            EInkDivider(thickness = 1.dp)
 
             SettingSection(title = "ACCOUNT") {
                 if (!confirmSignOut) {

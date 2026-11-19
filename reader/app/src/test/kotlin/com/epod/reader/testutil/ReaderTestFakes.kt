@@ -23,6 +23,7 @@ import com.epod.reader.engine.MeasureRequest
 import com.epod.reader.engine.MeasuredParagraph
 import com.epod.reader.engine.ParagraphMeasurer
 import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -80,8 +81,9 @@ class InMemoryAppPreferences(
     fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
     lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
-    marginPreset: MarginPreset = MarginPreset.MEDIUM,
-    justified: Boolean = true,
+    marginPreset: MarginPreset = MarginPreset.SMALL,
+    justified: Boolean = ReaderFormatting.DEFAULT_JUSTIFIED,
+    footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     lastSyncEpochMs: Long? = null,
     override var lastReaderSyncIso: String? = null,
@@ -111,6 +113,7 @@ class InMemoryAppPreferences(
             justified = justified,
         ),
     )
+    private val _footerMetricModeFlow = MutableStateFlow(footerMetricMode)
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
 
@@ -123,6 +126,7 @@ class InMemoryAppPreferences(
     override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
     override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
+    override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
 
@@ -164,6 +168,10 @@ class InMemoryAppPreferences(
     override fun setJustified(justified: Boolean) {
         _justifiedFlow.value = justified
         rebuildFormatting()
+    }
+
+    override fun setFooterMetricMode(mode: ReaderFooterMetricMode) {
+        _footerMetricModeFlow.value = mode
     }
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {

@@ -198,8 +198,9 @@ class HtmlAndEpubParserTest {
             assertEquals(0, toc[0].blockIndex)
             assertEquals(0, toc[0].depth)
 
+            assertEquals(DocBlock.PageBreak, blocks[3])
             assertEquals("Chapter 2: Optics", toc[1].title)
-            assertEquals(3, toc[1].blockIndex)
+            assertEquals(4, toc[1].blockIndex)
 
             assertEquals("Reflectance Curve", toc[2].title)
             assertEquals(1, toc[2].depth)

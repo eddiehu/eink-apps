@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +31,7 @@ interface AppPreferences {
     val marginPresetFlow: StateFlow<MarginPreset>
     val justifiedFlow: StateFlow<Boolean>
     val formattingFlow: StateFlow<ReaderFormatting>
+    val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val lastSyncEpochMsFlow: StateFlow<Long?>
 
@@ -44,6 +46,7 @@ interface AppPreferences {
     fun setLineHeightMultiplier(multiplier: Float)
     fun setMarginPreset(preset: MarginPreset)
     fun setJustified(justified: Boolean)
+    fun setFooterMetricMode(mode: ReaderFooterMetricMode)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setLastSyncEpochMs(epochMs: Long?)
     fun resetSyncState()
@@ -61,7 +64,17 @@ interface AppPreferences {
 
 class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { sp ->
+            if (!sp.getBoolean(KEY_FORMATTING_DEFAULTS_V2, false)) {
+                sp.edit()
+                    .putInt(KEY_FONT_SIZE_SP, ReaderFormatting.DEFAULT_FONT_SIZE_SP)
+                    .putFloat(KEY_LINE_HEIGHT, ReaderFormatting.DEFAULT_LINE_HEIGHT)
+                    .putString(KEY_MARGIN_PRESET, MarginPreset.SMALL.name)
+                    .putBoolean(KEY_JUSTIFIED, ReaderFormatting.DEFAULT_JUSTIFIED)
+                    .putBoolean(KEY_FORMATTING_DEFAULTS_V2, true)
+                    .apply()
+            }
+        }
 
     private val _nightModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_MODE, false))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
@@ -80,7 +93,9 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     private val _marginPresetFlow = MutableStateFlow(
         MarginPreset.fromStorageKey(prefs.getString(KEY_MARGIN_PRESET, null)),
     )
-    private val _justifiedFlow = MutableStateFlow(prefs.getBoolean(KEY_JUSTIFIED, true))
+    private val _justifiedFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_JUSTIFIED, ReaderFormatting.DEFAULT_JUSTIFIED),
+    )
     private val _formattingFlow = MutableStateFlow(
         ReaderFormatting(
             fontFamily = _fontFamilyFlow.value,
@@ -89,6 +104,9 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             marginPreset = _marginPresetFlow.value,
             justified = _justifiedFlow.value,
         ),
+    )
+    private val _footerMetricModeFlow = MutableStateFlow(
+        ReaderFooterMetricMode.fromStorageKey(prefs.getString(KEY_FOOTER_METRIC_MODE, null)),
     )
     private val _kompaktPreviewModeFlow = MutableStateFlow(
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
@@ -106,6 +124,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
     override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
+    override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
 
@@ -176,6 +195,11 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         rebuildFormatting()
     }
 
+    override fun setFooterMetricMode(mode: ReaderFooterMetricMode) {
+        prefs.edit().putString(KEY_FOOTER_METRIC_MODE, mode.name).apply()
+        _footerMetricModeFlow.value = mode
+    }
+
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         prefs.edit().putString(KEY_KOMPAKT_PREVIEW_MODE, mode.name).apply()
         _kompaktPreviewModeFlow.value = mode
@@ -215,6 +239,8 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_LINE_HEIGHT = "line_height_multiplier"
         private const val KEY_MARGIN_PRESET = "margin_preset"
         private const val KEY_JUSTIFIED = "justified"
+        private const val KEY_FORMATTING_DEFAULTS_V2 = "formatting_defaults_v2"
+        private const val KEY_FOOTER_METRIC_MODE = "footer_metric_mode"
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"

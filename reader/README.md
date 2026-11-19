@@ -17,7 +17,7 @@ A minimal, high-contrast E-Ink Android Readwise Reader & Books e-reader engineer
   - **Strict 2-Token Palette**: Day (`#FFFFFF` / `#000000`) and Night Mode (`#000000` / `#FFFFFF`) via `EInkTheme`, with **zero animations, zero ripples, and zero overscroll glow**.
   - **Carta 1300 Monochrome Artwork (`RGB_565`)**: `MonochromeArtworkRepository` composites alpha over white, applies Rec. 601 luminance + a 16-gray-level S-curve (`.v2.png` disk cache, lazy EPUB inline image transcoding, `RGB_565` half-RAM decode), and never photo-inverts book covers or inline images in Night Mode.
   - **Home Screen**: contextual top bar (`Later | Archive` toggle on `Articles`, `Books (N)` on `Books`, `[x / y]` jump-to-page-1 pill, `⚙` Settings), fixed **6 equal-height article rows** per page, fixed **`2×2` `2:3` cover grid** for active Books, pull-down-to-refresh, horizontal swipe flips, hardware Volume Up/Down page turns, and full-width bottom `Articles | Books` tab bar.
-  - **Immersive Reading Screen**: hides OS status bar while reading; tap left/right thirds, swipe, or press **Volume Up / Volume Down** to turn pages; tap center third (or swipe down) for the minimal top overlay (`< Back`, `TOC` on Books, `Aa` live-preview formatting sheet with bundled `DejaVu Serif`, `Cantarell` sans, and `Hack` mono fonts, and 2-step `CheckmarkGlyph` confirmation); 1-line `tnum` bottom status strip.
+  - **Immersive Reading Screen**: hides OS status bar while reading; tap left/right thirds, swipe, or press **Volume Up / Volume Down** to turn pages; tap center third (or swipe down) for the minimal top overlay (`< Back`, `TOC` on Books, `Aa` live-preview formatting sheet with bundled `Noto Serif`, `Noto Sans`, and `Hack` mono fonts, and 2-step `CheckmarkGlyph` confirmation); inserts chapter page breaks for Books; tappable 1-line `tnum` bottom status strip cycling pages/time left in book and chapter.
   - **Dev Settings & Diagnostics**: in-app `Small Screen Preview (480×800)` container (`KompaktPreview.kt`), storage breakdown + `Clear Unpinned Cache`, on-device `Performance` readout, `<profileable android:shell="true" />`, non-blocking `Dispatchers.IO` container warmup, and `reportFullyDrawn()` TTFD reporting.
 
 ## Module Layout
@@ -25,7 +25,7 @@ A minimal, high-contrast E-Ink Android Readwise Reader & Books e-reader engineer
 ```text
 reader/
 ├── app/src/main/
-│   ├── res/font/              # Bundled DejaVu Serif, Cantarell (sans), Hack (mono)
+│   ├── res/font/              # Bundled Google Noto Serif, Noto Sans, Hack (mono)
 │   └── kotlin/com/epod/reader/
 │       ├── api/               # ReadwiseReaderApiClient, ReadwiseMcpClient, AuthStore (TokenStorage), ReadwiseModels
 │       ├── data/              # ReaderDatabase (+ sync_outbox), SyncCoordinator, ContentDownloadManager,

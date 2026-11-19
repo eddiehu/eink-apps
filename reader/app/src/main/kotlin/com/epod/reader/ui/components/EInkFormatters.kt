@@ -2,7 +2,10 @@ package com.epod.reader.ui.components
 
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.StorageStats
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ReaderFooterMetricMode
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
@@ -40,6 +43,72 @@ object EInkFormatters {
         isDownloading -> "DL…"
         !doc.isDownloaded && doc.readingProgress <= 0f -> "Cloud"
         else -> "${formatProgressPercent(doc.readingProgress)}%"
+    }
+
+    private const val DEFAULT_CHARS_PER_MINUTE = 1_280f
+
+    fun formatReaderFooterRightLabel(
+        doc: ReaderDocumentEntity?,
+        paginated: PaginatedDocument,
+        pageIndex: Int,
+        mode: ReaderFooterMetricMode,
+    ): String {
+        val safeIdx = pageIndex.coerceIn(0, (paginated.pageCount - 1).coerceAtLeast(0))
+        val pct = formatProgressPercent(paginated.progressForPage(safeIdx))
+        val isBook = doc?.isBook == true
+        val effectiveMode = if (!isBook &&
+            (mode == ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER ||
+                mode == ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER)
+        ) {
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK
+        } else {
+            mode
+        }
+
+        val charsPerMinute = if (doc != null && doc.readingMinutes > 0 && paginated.totalChars > 0) {
+            (paginated.totalChars.toFloat() / doc.readingMinutes.toFloat()).coerceIn(700f, 2_200f)
+        } else {
+            DEFAULT_CHARS_PER_MINUTE
+        }
+
+        val metricText = when (effectiveMode) {
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK -> {
+                val left = paginated.pagesLeftInBook(safeIdx)
+                if (isBook) "$left pg left in book" else "$left pg left"
+            }
+
+            ReaderFooterMetricMode.TIME_LEFT_IN_BOOK -> {
+                val remChars = paginated.remainingCharsInBook(safeIdx)
+                val dur = formatRemainingDuration(remChars, charsPerMinute)
+                if (isBook) "$dur left in book" else "$dur left"
+            }
+
+            ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER -> {
+                val left = paginated.pagesLeftInChapter(safeIdx)
+                "$left pg left in ch"
+            }
+
+            ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER -> {
+                val remChars = paginated.remainingCharsInChapter(safeIdx)
+                val dur = formatRemainingDuration(remChars, charsPerMinute)
+                "$dur left in ch"
+            }
+        }
+        return "$metricText · $pct%"
+    }
+
+    private fun formatRemainingDuration(
+        remainingChars: Int,
+        charsPerMinute: Float,
+    ): String {
+        if (remainingChars <= 0) return "0m"
+        val rawMinutes = remainingChars.toFloat() / charsPerMinute.coerceAtLeast(100f)
+        if (rawMinutes < 0.85f) return "<1m"
+        val totalMinutes = ceil(rawMinutes).toInt().coerceAtLeast(1)
+        if (totalMinutes < 60) return "${totalMinutes}m"
+        val hours = totalMinutes / 60
+        val mins = totalMinutes % 60
+        return if (mins == 0) "${hours}h" else "${hours}h ${mins}m"
     }
 
     fun formatCompactStorageSummary(stats: StorageStats): String {

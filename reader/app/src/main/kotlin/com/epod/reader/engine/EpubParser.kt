@@ -163,10 +163,6 @@ object EpubParser {
                 val chapterHtml = unwrapSvgCoverImages(rawChapterHtml)
                 val chapterDir = parentZipDir(chapterPath)
 
-                val baseBlockIdx = allBlocks.size
-                chapterStartMap[chapterPath] = AnchorPosition(baseBlockIdx, 0)
-                chapterStartMap[chapterPath.lowercase()] = AnchorPosition(baseBlockIdx, 0)
-
                 val parsedChapter = HtmlBlockParser.parseBlocks(chapterHtml) { rawImgSrc ->
                     if (rawImgSrc.startsWith("http://", ignoreCase = true) ||
                         rawImgSrc.startsWith("https://", ignoreCase = true) ||
@@ -179,6 +175,14 @@ object EpubParser {
                         extractImageEntry(imgZipPath)
                     }
                 }
+
+                if (allBlocks.isNotEmpty() && parsedChapter.blocks.isNotEmpty()) {
+                    allBlocks.add(DocBlock.PageBreak)
+                }
+
+                val baseBlockIdx = allBlocks.size
+                chapterStartMap[chapterPath] = AnchorPosition(baseBlockIdx, 0)
+                chapterStartMap[chapterPath.lowercase()] = AnchorPosition(baseBlockIdx, 0)
 
                 allBlocks.addAll(parsedChapter.blocks)
                 for ((anchorId, localPos) in parsedChapter.anchors) {

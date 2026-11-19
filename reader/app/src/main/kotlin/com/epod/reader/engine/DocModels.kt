@@ -53,6 +53,8 @@ sealed interface DocBlock {
 
     data object HorizontalRule : DocBlock
 
+    data object PageBreak : DocBlock
+
     data class ImageBlock(
         val src: String,
         val alt: String? = null,
@@ -69,6 +71,7 @@ fun DocBlock.charLength(): Int = when (this) {
     is DocBlock.ListItem -> text.length.coerceAtLeast(1)
     is DocBlock.CodeBlock -> code.length.coerceAtLeast(1)
     DocBlock.HorizontalRule -> 1
+    DocBlock.PageBreak -> 0
     is DocBlock.ImageBlock -> 1
 }
 

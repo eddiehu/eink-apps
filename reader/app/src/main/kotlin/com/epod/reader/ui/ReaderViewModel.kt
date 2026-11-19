@@ -24,6 +24,7 @@ import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
 import kotlinx.coroutines.CoroutineDispatcher
@@ -91,6 +92,7 @@ data class ReaderUiState(
     val postSessionsToFeed: Boolean = false,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val formatting: ReaderFormatting = ReaderFormatting(),
+    val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     val storageStats: StorageStats = StorageStats(0, 0, 0L, 0L, 0L),
     val activeDoc: ReaderDocumentEntity? = null,
     val isDownloadingDocument: Boolean = false,
@@ -139,6 +141,7 @@ class ReaderViewModel(
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             formatting = preferences.formattingFlow.value,
+            footerMetricMode = preferences.footerMetricModeFlow.value,
         ),
     )
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
@@ -251,6 +254,17 @@ class ReaderViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            preferences.footerMetricModeFlow.collect { mode ->
+                _uiState.update { it.copy(footerMetricMode = mode) }
+            }
+        }
+    }
+
+    fun cycleFooterMetricMode() {
+        val isBook = _uiState.value.activeDoc?.isBook == true
+        val next = _uiState.value.footerMetricMode.next(isBook = isBook)
+        preferences.setFooterMetricMode(next)
     }
 
     fun clearLoginError() {

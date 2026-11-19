@@ -94,6 +94,7 @@ data class PaginatedDocument(
     val docId: String,
     val totalChars: Int,
     val pages: List<RenderedPage>,
+    val chapterStartPages: List<Int> = listOf(0),
 ) {
     val pageCount: Int
         get() = pages.size
@@ -106,6 +107,38 @@ data class PaginatedDocument(
 
     fun pageIndexForCharOffset(charOffset: Int): Int =
         pageIndexForCharOffset(pages, totalChars, charOffset)
+
+    fun pagesLeftInBook(pageIndex: Int): Int {
+        if (pages.isEmpty()) return 0
+        val idx = pageIndex.coerceIn(0, pages.lastIndex)
+        return (pages.lastIndex - idx).coerceAtLeast(0)
+    }
+
+    fun nextChapterStartPage(pageIndex: Int): Int {
+        if (pages.isEmpty()) return 0
+        val idx = pageIndex.coerceIn(0, pages.lastIndex)
+        return chapterStartPages.firstOrNull { it > idx } ?: pages.size
+    }
+
+    fun pagesLeftInChapter(pageIndex: Int): Int {
+        if (pages.isEmpty()) return 0
+        val idx = pageIndex.coerceIn(0, pages.lastIndex)
+        val nextStart = nextChapterStartPage(idx)
+        return (nextStart - 1 - idx).coerceAtLeast(0)
+    }
+
+    fun remainingCharsInBook(pageIndex: Int): Int {
+        if (pages.isEmpty()) return 0
+        val idx = pageIndex.coerceIn(0, pages.lastIndex)
+        return (totalChars - pages[idx].startCharOffset).coerceAtLeast(0)
+    }
+
+    fun remainingCharsInChapter(pageIndex: Int): Int {
+        if (pages.isEmpty()) return 0
+        val idx = pageIndex.coerceIn(0, pages.lastIndex)
+        val lastChapterPageIdx = (nextChapterStartPage(idx) - 1).coerceIn(idx, pages.lastIndex)
+        return (pages[lastChapterPageIdx].endCharOffset - pages[idx].startCharOffset).coerceAtLeast(0)
+    }
 
     companion object {
         fun progressForPage(
@@ -319,6 +352,7 @@ class PageLayoutEngine(
         val rawPages = ArrayList<PageBuilder>()
         var currentPage = PageBuilder(contentTopPx)
         val passMeasurer = measurer.forLayoutPass()
+        val explicitBreakStartPages = LinkedHashSet<Int>().apply { add(0) }
 
         fun commitCurrentPageAndReset() {
             if (currentPage.items.isNotEmpty()) {
@@ -333,6 +367,11 @@ class PageLayoutEngine(
             val blockGlobalEnd = blockGlobalStart + blockCharLen
 
             when (block) {
+                DocBlock.PageBreak -> {
+                    commitCurrentPageAndReset()
+                    explicitBreakStartPages.add(rawPages.size)
+                }
+
                 is DocBlock.HorizontalRule -> {
                     val ruleHeightPx = (2f * density).roundToInt().coerceAtLeast(1)
                     val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
@@ -542,10 +581,21 @@ class PageLayoutEngine(
             )
         }
 
+        val chapterStartPagesSet = LinkedHashSet<Int>().apply {
+            add(0)
+            for (pageIdx in explicitBreakStartPages) {
+                if (pageIdx in finalPages.indices) add(pageIdx)
+            }
+            for ((tocChar, _) in sortedToc) {
+                add(PaginatedDocument.pageIndexForCharOffset(finalPages, doc.totalChars, tocChar))
+            }
+        }
+
         return PaginatedDocument(
             docId = doc.docId,
             totalChars = doc.totalChars,
             pages = finalPages,
+            chapterStartPages = chapterStartPagesSet.sorted(),
         )
     }
 
@@ -756,7 +806,7 @@ class PageLayoutEngine(
         is DocBlock.Blockquote -> block.text.plainText
         is DocBlock.ListItem -> block.text.plainText
         is DocBlock.CodeBlock -> block.code
-        DocBlock.HorizontalRule, is DocBlock.ImageBlock -> ""
+        DocBlock.HorizontalRule, DocBlock.PageBreak, is DocBlock.ImageBlock -> ""
     }
 
     private fun shiftSliceY(slice: PageSlice, deltaY: Int): PageSlice = when (slice) {

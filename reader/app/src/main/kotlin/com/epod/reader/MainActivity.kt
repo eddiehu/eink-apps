@@ -261,6 +261,7 @@ private fun ReaderAppShell(
                             paginatedDocument = state.paginatedDocument,
                             currentPage = state.currentReaderPage,
                             formatting = state.formatting,
+                            footerMetricMode = state.footerMetricMode,
                             nightMode = state.nightMode,
                             isDownloading = state.isDownloadingDocument,
                             isLoading = state.isLoadingDocument,
@@ -285,6 +286,7 @@ private fun ReaderAppShell(
                             onSetMarginPreset = viewModel::setMarginPreset,
                             onSetJustified = viewModel::setJustified,
                             onSetNightMode = viewModel::setNightMode,
+                            onCycleFooterMetricMode = viewModel::cycleFooterMetricMode,
                             peekInlineImageBitmap = viewModel::peekLocalFileBitmap,
                             loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
                         )

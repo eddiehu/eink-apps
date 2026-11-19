@@ -57,6 +57,7 @@ import com.epod.reader.ui.components.EInkDivider
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EInkIconButton
 import com.epod.reader.ui.components.EInkTopBar
+import com.epod.reader.ui.components.eInkClickable
 import com.epod.reader.ui.components.eInkHorizontalSwipe
 import com.epod.reader.ui.components.eInkVerticalSwipe
 import com.epod.reader.ui.theme.EInkTheme
@@ -71,6 +72,7 @@ fun ReaderScreen(
     paginatedDocument: PaginatedDocument?,
     currentPage: Int,
     formatting: ReaderFormatting,
+    footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
     nightMode: Boolean,
     isDownloading: Boolean,
     isLoading: Boolean,
@@ -101,6 +103,7 @@ fun ReaderScreen(
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightMode: (Boolean) -> Unit,
+    onCycleFooterMetricMode: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     modifier: Modifier = Modifier,
@@ -347,6 +350,8 @@ fun ReaderScreen(
             doc = doc,
             paginatedDocument = paginatedDocument,
             currentPage = currentPage,
+            footerMetricMode = footerMetricMode,
+            onCycleMode = onCycleFooterMetricMode,
         )
     }
 }
@@ -603,6 +608,8 @@ private fun ReaderBottomStatusStrip(
     doc: ReaderDocumentEntity?,
     paginatedDocument: PaginatedDocument?,
     currentPage: Int,
+    footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
+    onCycleMode: () -> Unit,
 ) {
     val colors = EInkTheme.colors
     val totalPages = paginatedDocument?.pageCount?.coerceAtLeast(1) ?: 1
@@ -612,9 +619,12 @@ private fun ReaderBottomStatusStrip(
         ?: doc?.sourceName?.ifBlank { doc.author }?.ifBlank { doc.title }
         ?: ""
     val rightLabel = if (paginatedDocument != null) {
-        val progress = paginatedDocument.progressForPage(safeIndex)
-        val pct = EInkFormatters.formatProgressPercent(progress)
-        "${safeIndex + 1} / $totalPages · $pct%"
+        EInkFormatters.formatReaderFooterRightLabel(
+            doc = doc,
+            paginated = paginatedDocument,
+            pageIndex = safeIndex,
+            mode = footerMetricMode,
+        )
     } else {
         "—"
     }
@@ -622,8 +632,12 @@ private fun ReaderBottomStatusStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(24.dp)
+            .height(28.dp)
             .background(colors.background)
+            .eInkClickable(
+                contentDescription = "Reading progress: $rightLabel. Tap to switch remaining pages or time.",
+                onClick = onCycleMode,
+            )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

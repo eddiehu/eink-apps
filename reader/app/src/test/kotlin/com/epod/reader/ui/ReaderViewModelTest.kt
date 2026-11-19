@@ -239,7 +239,7 @@ class ReaderViewModelTest {
     @Test
     fun openBook_tracksSessionAcrossPageTurnsAndEmitsOutboxSessionOnClose() = runTest(testDispatcher) {
         val epubFile = File(tempDir, "book.epub")
-        val longChapterBody = (1..60).joinToString(" ") { "Word$it" }
+        val longChapterBody = (1..200).joinToString(" ") { "Word$it" }
         ReaderTestFixtures.writeZip(
             epubFile,
             mapOf(
