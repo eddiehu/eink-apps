@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class PageLayoutEngineTest {
 
@@ -525,5 +526,127 @@ class PageLayoutEngineTest {
                 charsPerMinute = 2_400f,
             ).startsWith("2m left · "),
         )
+    }
+
+    @Test
+    fun paginate_indentsParagraphFirstLineOnlyAndPreservesCharOffsets() {
+        val capturedRequests = ArrayList<MeasureRequest>()
+        val recordingMeasurer = object : ParagraphMeasurer {
+            private val delegate = DeterministicTestMeasurer()
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                capturedRequests.add(request)
+                return delegate.measure(request)
+            }
+        }
+        val localEngine = PageLayoutEngine(recordingMeasurer)
+
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 20,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.SMALL,
+            justified = true,
+        )
+        val scaledDensity = 1.5f
+        val expectedBodyPx = fmt.fontSizeSp * scaledDensity
+        val expectedIndentPx = (expectedBodyPx * PARAGRAPH_FIRST_LINE_INDENT_EM).roundToInt()
+
+        // Continuous non-space run guarantees exact hard-limit line-length comparison on line 0 vs lines 1..N
+        val paragraphPlain = "A".repeat(160)
+        val blocks = listOf(
+            DocBlock.Heading(1, RichText.plain("Opening Heading")),
+            DocBlock.Paragraph(RichText.plain(paragraphPlain)),
+            DocBlock.Blockquote(RichText.plain("Quoted passage without extra first-line indent.")),
+            DocBlock.ListItem(prefix = "•", text = RichText.plain("Bullet item text"), depth = 0),
+            DocBlock.CodeBlock("fun demo() = 1"),
+        )
+        val doc = ParsedDocument.create(
+            docId = "indent_spec",
+            title = "Indent Spec",
+            author = "Tester",
+            blocks = blocks,
+            toc = listOf(TocEntry("Opening Heading", blockIndex = 0, charOffset = 0)),
+        )
+
+        val paginated = localEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 420,
+            viewportHeightPx = 900,
+            formatting = fmt,
+            density = 1.5f,
+            scaledDensity = scaledDensity,
+            finalPageFooterReservePx = 0,
+        )
+
+        assertEquals(5, capturedRequests.size)
+        // 0: Heading, 1: Paragraph, 2: Blockquote, 3: ListItem, 4: CodeBlock
+        assertEquals(0, capturedRequests[0].style.firstLineIndentPx)
+        assertEquals(expectedIndentPx, capturedRequests[1].style.firstLineIndentPx)
+        assertTrue(expectedIndentPx > 0)
+        assertEquals(0, capturedRequests[2].style.firstLineIndentPx)
+        assertEquals(0, capturedRequests[3].style.firstLineIndentPx)
+        assertEquals(0, capturedRequests[4].style.firstLineIndentPx)
+
+        // Verify zero synthetic leading spaces in plainText, totalChars, and slice offsets
+        val expectedTotalChars = blocks.sumOf { it.charLength() }
+        assertEquals(expectedTotalChars, doc.totalChars)
+        assertEquals(expectedTotalChars, paginated.totalChars)
+        assertEquals(paragraphPlain, capturedRequests[1].text.plainText)
+        assertFalse(capturedRequests[1].text.plainText.startsWith(" "))
+
+        val paraSlice = paginated.pages
+            .flatMap { it.items }
+            .filterIsInstance<PageSlice.TextSlice>()
+            .first { it.blockIndex == 1 }
+        val mp = paraSlice.measuredParagraph
+        assertTrue("Expected at least 3 wrapped lines", mp.lineCount >= 3)
+        val line0Chars = mp.getLineCharEnd(0) - mp.getLineCharStart(0)
+        val line1Chars = mp.getLineCharEnd(1) - mp.getLineCharStart(1)
+        assertTrue(
+            "Indented first line ($line0Chars chars) must fit fewer chars than unindented continuation line ($line1Chars chars)",
+            line0Chars < line1Chars,
+        )
+        assertEquals(0, mp.getLineCharStart(0))
+        assertEquals(paragraphPlain, paraSlice.plainTextSlice)
+
+        // Split a multi-line paragraph across two pages: page 0 starts at line 0 (indented), page 1 continues at firstLine > 0
+        val longSplitPlain = "B".repeat(320)
+        val splitDoc = ParsedDocument.create(
+            docId = "indent_split",
+            title = "Split",
+            author = null,
+            blocks = listOf(DocBlock.Paragraph(RichText.plain(longSplitPlain))),
+        )
+        val splitPaginated = localEngine.paginate(
+            doc = splitDoc,
+            viewportWidthPx = 320,
+            viewportHeightPx = 220,
+            formatting = fmt,
+            density = 1.5f,
+            scaledDensity = scaledDensity,
+            finalPageFooterReservePx = 0,
+        )
+        assertTrue("Expected paragraph to split across at least 2 pages", splitPaginated.pageCount >= 2)
+        val p0Slice = splitPaginated.pages[0].items.single() as PageSlice.TextSlice
+        val p1Slice = splitPaginated.pages[1].items.single() as PageSlice.TextSlice
+        assertEquals(0, p0Slice.firstLine)
+        assertEquals(0, splitPaginated.pages[0].startCharOffset)
+        assertTrue(p1Slice.firstLine > 0)
+        assertEquals(p0Slice.lastLine + 1, p1Slice.firstLine)
+        assertEquals(splitPaginated.pages[0].endCharOffset, splitPaginated.pages[1].startCharOffset)
+        val p1FirstLineChars = p1Slice.measuredParagraph.getLineCharEnd(p1Slice.firstLine) -
+            p1Slice.measuredParagraph.getLineCharStart(p1Slice.firstLine)
+        val p0FirstLineChars = p0Slice.measuredParagraph.getLineCharEnd(0) -
+            p0Slice.measuredParagraph.getLineCharStart(0)
+        assertTrue(
+            "Continuation page first line ($p1FirstLineChars chars) must use full unindented width (> $p0FirstLineChars chars)",
+            p1FirstLineChars > p0FirstLineChars,
+        )
+        val joinedSlices = splitPaginated.pages
+            .flatMap { it.items }
+            .filterIsInstance<PageSlice.TextSlice>()
+            .joinToString("") { it.plainTextSlice }
+        assertEquals(longSplitPlain, joinedSlices)
+        assertEquals(longSplitPlain.length, splitPaginated.pages.last().endCharOffset)
     }
 }

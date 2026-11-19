@@ -406,6 +406,9 @@ class DeterministicTestMeasurer(
         val text = request.text.plainText
         val charWidthPx = (request.style.textSizePx * averageCharWidthFactor).coerceAtLeast(4f)
         val maxCharsPerLine = (request.maxWidthPx / charWidthPx).toInt().coerceAtLeast(6)
+        val firstLineWidthPx = (request.maxWidthPx - request.style.firstLineIndentPx.coerceAtLeast(0))
+            .coerceAtLeast(24)
+        val firstLineMaxChars = (firstLineWidthPx / charWidthPx).toInt().coerceAtLeast(4)
         val lineHeightPx = ceil(request.style.textSizePx * request.style.lineHeightMultiplier)
             .toInt()
             .coerceAtLeast(10)
@@ -418,7 +421,8 @@ class DeterministicTestMeasurer(
             val len = text.length
             while (pos < len) {
                 val nl = text.indexOf('\n', startIndex = pos)
-                val hardLimit = minOf(len, pos + maxCharsPerLine)
+                val lineMaxChars = if (pos == 0) firstLineMaxChars else maxCharsPerLine
+                val hardLimit = minOf(len, pos + lineMaxChars)
                 if (nl in pos until hardLimit) {
                     lineRanges.add(pos..(nl + 1))
                     pos = nl + 1

@@ -3,6 +3,8 @@ package com.epod.reader.engine
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+internal const val PARAGRAPH_FIRST_LINE_INDENT_EM = 0.9f
+
 data class BlockTextStyle(
     val fontFamily: ReaderFontFamily,
     val textSizePx: Float,
@@ -11,6 +13,7 @@ data class BlockTextStyle(
     val italic: Boolean = false,
     val justify: Boolean = false,
     val isCodeBlock: Boolean = false,
+    val firstLineIndentPx: Int = 0,
 )
 
 data class MeasureRequest(
@@ -881,19 +884,25 @@ class PageLayoutEngine(
                 )
             }
 
-            is DocBlock.Paragraph -> TextBlockSpec(
-                richText = block.text,
-                style = BlockTextStyle(
-                    fontFamily = formatting.fontFamily,
-                    textSizePx = bodyTextSizePx,
-                    lineHeightMultiplier = formatting.lineHeightMultiplier,
-                    justify = formatting.justified,
-                ),
-                textLeftPx = contentLeftPx,
-                textWidthPx = contentWidthPx,
-                topGapPx = 0,
-                bottomGapPx = paragraphGapPx,
-            )
+            is DocBlock.Paragraph -> {
+                val paragraphIndentPx = (bodyTextSizePx * PARAGRAPH_FIRST_LINE_INDENT_EM)
+                    .roundToInt()
+                    .coerceIn(0, contentWidthPx / 3)
+                TextBlockSpec(
+                    richText = block.text,
+                    style = BlockTextStyle(
+                        fontFamily = formatting.fontFamily,
+                        textSizePx = bodyTextSizePx,
+                        lineHeightMultiplier = formatting.lineHeightMultiplier,
+                        justify = formatting.justified,
+                        firstLineIndentPx = paragraphIndentPx,
+                    ),
+                    textLeftPx = contentLeftPx,
+                    textWidthPx = contentWidthPx,
+                    topGapPx = 0,
+                    bottomGapPx = paragraphGapPx,
+                )
+            }
 
             is DocBlock.Blockquote -> {
                 val indentPx = (16f * density).roundToInt().coerceAtLeast(8)
