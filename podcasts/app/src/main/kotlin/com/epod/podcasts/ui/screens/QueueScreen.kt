@@ -306,26 +306,35 @@ private fun QueueEpisodeRow(
 ) {
     val colors = EInkTheme.colors
     val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
-    val headerLine = "$displayPosition. $podcastLabel"
+    val sourceLine = "$displayPosition. $podcastLabel"
 
     Box(
         modifier = modifier
             .eInkClickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = verticalPadding),
-        contentAlignment = Alignment.TopStart,
+        contentAlignment = Alignment.CenterStart,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(rowGap),
+            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
         ) {
+            BasicText(
+                text = episode.title.ifBlank { "Untitled Episode" },
+                style = EInkTypography.rowTitle.copy(color = colors.ink),
+                maxLines = titleMaxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 BasicText(
-                    text = headerLine,
-                    style = EInkTypography.caption.copy(color = colors.ink),
+                    text = sourceLine,
+                    style = EInkTypography.caption.copy(
+                        color = colors.ink,
+                        fontFeatureSettings = "tnum",
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -339,12 +348,6 @@ private fun QueueEpisodeRow(
                     maxLines = 1,
                 )
             }
-            BasicText(
-                text = episode.title.ifBlank { "Untitled Episode" },
-                style = EInkTypography.rowTitle.copy(color = colors.ink),
-                maxLines = titleMaxLines,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
