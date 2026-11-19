@@ -1068,7 +1068,7 @@ class ReadingSessionAndSyncTest {
             val feedListCall = api.listCalls.first { it.location == DocumentLocations.FEED }
             assertFalse("Feed list must never request inline HTML", feedListCall.withHtmlContent)
             assertEquals(
-                com.epod.reader.api.ReadwiseTimestamps.formatIso(now - SyncCoordinator.FEED_SYNC_WINDOW_MS),
+                com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - SyncCoordinator.FEED_SYNC_WINDOW_MS),
                 feedListCall.updatedAfter,
             )
 

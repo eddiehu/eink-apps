@@ -11,9 +11,12 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
+
+private const val SQLITE_BIND_CHUNK_SIZE = 500
 
 object DocumentKinds {
     const val ARTICLE = "ARTICLE"
@@ -40,7 +43,7 @@ object MutationTypes {
     tableName = "reader_documents",
     indices = [
         Index(value = ["kind", "location", "sortTimestampMs"]),
-        Index(value = ["kind", "location", "isSeen", "feedPublishedAtMs"]),
+        Index(value = ["kind", "location", "feedPublishedAtMs", "id"]),
         Index(value = ["readwiseBookId"]),
     ],
 )
@@ -139,6 +142,28 @@ interface ReaderDocumentDao {
     @Query("SELECT * FROM reader_documents")
     suspend fun getAll(): List<ReaderDocumentEntity>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM reader_documents LIMIT 1)")
+    suspend fun hasAnyDocuments(): Boolean
+
+    @Query(
+        """
+        SELECT id FROM reader_documents
+        WHERE kind = 'BOOK'
+          AND location != 'archive'
+          AND (shelf IS NULL OR shelf != 'finished')
+        """,
+    )
+    suspend fun getActiveBookIds(): List<String>
+
+    @Query(
+        """
+        SELECT * FROM reader_documents
+        WHERE (kind = 'ARTICLE' AND location = 'later' AND isDownloaded = 0)
+           OR (kind = 'BOOK' AND location != 'archive' AND (shelf IS NULL OR shelf != 'finished'))
+        """,
+    )
+    suspend fun getPendingAutoDownloadCandidates(): List<ReaderDocumentEntity>
+
     @Query(
         """
         SELECT id FROM reader_documents
@@ -158,7 +183,13 @@ interface ReaderDocumentDao {
     suspend fun upsertAll(entities: List<ReaderDocumentEntity>)
 
     @Query("DELETE FROM reader_documents WHERE id IN (:ids)")
-    suspend fun deleteByIds(ids: List<String>)
+    suspend fun deleteByIdsBatch(ids: List<String>)
+
+    @Transaction
+    suspend fun deleteByIds(ids: List<String>) {
+        if (ids.isEmpty()) return
+        ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { deleteByIdsBatch(it) }
+    }
 
     @Query("DELETE FROM reader_documents")
     suspend fun clearAll()
@@ -210,7 +241,13 @@ interface ReaderDocumentDao {
     )
 
     @Query("UPDATE reader_documents SET isSeen = :isSeen WHERE id IN (:ids)")
-    suspend fun updateSeenState(ids: List<String>, isSeen: Boolean)
+    suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean)
+
+    @Transaction
+    suspend fun updateSeenState(ids: List<String>, isSeen: Boolean) {
+        if (ids.isEmpty()) return
+        ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { updateSeenStateBatch(it, isSeen) }
+    }
 }
 
 @Dao
@@ -225,13 +262,28 @@ interface OutboxDao {
     suspend fun insert(mutation: OutboxMutationEntity): Long
 
     @Query("DELETE FROM sync_outbox WHERE id IN (:ids)")
-    suspend fun deleteByIds(ids: List<Long>)
+    suspend fun deleteByIdsBatch(ids: List<Long>)
+
+    @Transaction
+    suspend fun deleteByIds(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { deleteByIdsBatch(it) }
+    }
 
     @Query("DELETE FROM sync_outbox WHERE docId = :docId AND mutationType IN (:types)")
     suspend fun deleteByDocAndTypes(docId: String, types: List<String>)
 
     @Query("UPDATE sync_outbox SET attemptCount = attemptCount + 1 WHERE id = :id")
     suspend fun incrementAttemptCount(id: Long)
+
+    @Query("UPDATE sync_outbox SET attemptCount = attemptCount + 1 WHERE id IN (:ids)")
+    suspend fun incrementAttemptCountBatch(ids: List<Long>)
+
+    @Transaction
+    suspend fun incrementAttemptCountByIds(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { incrementAttemptCountBatch(it) }
+    }
 
     @Query("DELETE FROM sync_outbox")
     suspend fun clearAll()
@@ -242,7 +294,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -268,13 +320,23 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS index_reader_documents_kind_location_isSeen_feedPublishedAtMs")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reader_documents_kind_location_feedPublishedAtMs_id " +
+                        "ON reader_documents(kind, location, feedPublishedAtMs, id)",
+                )
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 ReaderDatabase::class.java,
                 "epod_reader.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
         }

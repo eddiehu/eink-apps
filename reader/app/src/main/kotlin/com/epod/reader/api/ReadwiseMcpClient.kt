@@ -217,8 +217,8 @@ class ReadwiseMcpClient(
             val spanSeconds = ((effectiveEndMs - effectiveStartMs) / 1_000L).toInt().coerceAtLeast(durationSec)
             val paused = (spanSeconds - durationSec).coerceAtLeast(0)
             Triple(
-                ReadwiseTimestamps.formatIsoInstant(effectiveStartMs),
-                ReadwiseTimestamps.formatIsoInstant(effectiveEndMs),
+                ReadwiseTimestamps.formatEpochMs(effectiveStartMs),
+                ReadwiseTimestamps.formatEpochMs(effectiveEndMs),
                 paused,
             )
         } else {

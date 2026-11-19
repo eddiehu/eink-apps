@@ -284,6 +284,24 @@ class InMemoryReaderDocumentDao(
 
     override suspend fun getAll(): List<ReaderDocumentEntity> = state.value.values.toList()
 
+    override suspend fun hasAnyDocuments(): Boolean = state.value.isNotEmpty()
+
+    override suspend fun getActiveBookIds(): List<String> =
+        state.value.values
+            .filter {
+                it.kind == DocumentKinds.BOOK &&
+                    it.location != DocumentLocations.ARCHIVE &&
+                    (it.shelf == null || it.shelf != "finished")
+            }
+            .map { it.id }
+
+    override suspend fun getPendingAutoDownloadCandidates(): List<ReaderDocumentEntity> =
+        state.value.values
+            .filter {
+                (it.kind == DocumentKinds.ARTICLE && it.location == DocumentLocations.LATER && !it.isDownloaded) ||
+                    (it.kind == DocumentKinds.BOOK && it.location != DocumentLocations.ARCHIVE && (it.shelf == null || it.shelf != "finished"))
+            }
+
     override suspend fun getTopActiveBookIds(limit: Int): List<String> =
         state.value.values
             .filter {
@@ -317,7 +335,8 @@ class InMemoryReaderDocumentDao(
         }
     }
 
-    override suspend fun deleteByIds(ids: List<String>) {
+    override suspend fun deleteByIdsBatch(ids: List<String>) {
+        require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
         if (ids.isEmpty()) return
         state.update { current ->
             val next = LinkedHashMap(current)
@@ -388,7 +407,8 @@ class InMemoryReaderDocumentDao(
         }
     }
 
-    override suspend fun updateSeenState(ids: List<String>, isSeen: Boolean) {
+    override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean) {
+        require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
         if (ids.isEmpty()) return
         val idSet = ids.toHashSet()
         state.update { current ->
@@ -420,7 +440,8 @@ class InMemoryOutboxDao : OutboxDao {
         return assignedId
     }
 
-    override suspend fun deleteByIds(ids: List<Long>) {
+    override suspend fun deleteByIdsBatch(ids: List<Long>) {
+        require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
         if (ids.isEmpty()) return
         val set = ids.toHashSet()
         state.update { current -> current.filterNot { it.id in set } }
@@ -438,6 +459,17 @@ class InMemoryOutboxDao : OutboxDao {
         state.update { current ->
             current.map { item ->
                 if (item.id == id) item.copy(attemptCount = item.attemptCount + 1) else item
+            }
+        }
+    }
+
+    override suspend fun incrementAttemptCountBatch(ids: List<Long>) {
+        require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
+        if (ids.isEmpty()) return
+        val set = ids.toHashSet()
+        state.update { current ->
+            current.map { item ->
+                if (item.id in set) item.copy(attemptCount = item.attemptCount + 1) else item
             }
         }
     }

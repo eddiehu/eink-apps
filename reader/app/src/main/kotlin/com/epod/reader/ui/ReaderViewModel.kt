@@ -12,7 +12,6 @@ import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
@@ -250,18 +249,10 @@ class ReaderViewModel(
                 LibrarySnapshot(feedDocs, sessionSeen, later, archive, books, downloads, syncing)
             }.collect { snap ->
                 _uiState.update { cur ->
-                    val feedUnseen = snap.feedDocs.filter { !it.isSeen || it.id in snap.sessionSeenIds }
-                    val feedSeen = snap.feedDocs
-                        .filter { it.isSeen }
-                        .sortedWith(
-                            compareByDescending<ReaderDocumentEntity> { it.feedPublishedAtMs }
-                                .thenBy { it.id },
-                        )
-                    val feedUnseenTotal = homePageCount(feedUnseen.size, FEED_ITEMS_PER_PAGE)
-                    val feedSeenTotal = homePageCount(feedSeen.size, FEED_ITEMS_PER_PAGE)
-                    val laterTotal = homePageCount(snap.later.size, ARTICLES_PER_PAGE)
-                    val archiveTotal = homePageCount(snap.archive.size, ARTICLES_PER_PAGE)
-                    val booksTotal = homePageCount(snap.books.size, BOOKS_PER_PAGE)
+                    val (feedUnseen, feedSeen) = HomePaginationHelper.partitionFeedArticles(
+                        snap.feedDocs,
+                        snap.sessionSeenIds,
+                    )
                     val candidateActiveDoc = cur.activeDoc?.let { active ->
                         snap.feedDocs.firstOrNull { it.id == active.id }
                             ?: snap.later.firstOrNull { it.id == active.id }
@@ -279,21 +270,23 @@ class ReaderViewModel(
                     } else {
                         candidateActiveDoc
                     }
-                    cur.copy(
-                        feedUnseenArticles = feedUnseen,
-                        feedSeenArticles = feedSeen,
-                        sessionSeenIds = snap.sessionSeenIds,
-                        laterArticles = snap.later,
-                        archiveArticles = snap.archive,
-                        activeBooks = snap.books,
-                        feedUnseenPage = cur.feedUnseenPage.coerceIn(0, feedUnseenTotal - 1),
-                        feedSeenPage = cur.feedSeenPage.coerceIn(0, feedSeenTotal - 1),
-                        laterPage = cur.laterPage.coerceIn(0, laterTotal - 1),
-                        archivePage = cur.archivePage.coerceIn(0, archiveTotal - 1),
-                        booksPage = cur.booksPage.coerceIn(0, booksTotal - 1),
-                        activeDownloads = snap.downloads,
-                        isSyncing = snap.syncing,
-                        activeDoc = updatedActiveDoc,
+                    HomePaginationHelper.clampAllPages(
+                        state = cur.copy(
+                            feedUnseenArticles = feedUnseen,
+                            feedSeenArticles = feedSeen,
+                            sessionSeenIds = snap.sessionSeenIds,
+                            laterArticles = snap.later,
+                            archiveArticles = snap.archive,
+                            activeBooks = snap.books,
+                            activeDownloads = snap.downloads,
+                            isSyncing = snap.syncing,
+                            activeDoc = updatedActiveDoc,
+                        ),
+                        feedUnseenCount = feedUnseen.size,
+                        feedSeenCount = feedSeen.size,
+                        laterCount = snap.later.size,
+                        archiveCount = snap.archive.size,
+                        booksCount = snap.books.size,
                     )
                 }
             }
@@ -333,28 +326,24 @@ class ReaderViewModel(
             }
         }
         viewModelScope.launch {
-            preferences.feedMarkSeenOnFlipFlow.collect { markSeen ->
-                _uiState.update { it.copy(feedMarkSeenOnFlip = markSeen) }
-            }
-        }
-        viewModelScope.launch {
-            preferences.darkAppIconFlow.collect { darkIcon ->
-                _uiState.update { it.copy(darkAppIcon = darkIcon) }
-            }
-        }
-        viewModelScope.launch {
-            preferences.footerMetricModeFlow.collect { mode ->
-                _uiState.update { it.copy(footerMetricMode = mode) }
-            }
-        }
-        viewModelScope.launch {
-            preferences.readingCharsPerMinuteFlow.collect { cpm ->
-                _uiState.update { it.copy(readingCharsPerMinute = cpm) }
-            }
-        }
-        viewModelScope.launch {
-            preferences.animateGifsFlow.collect { enabled ->
-                _uiState.update { it.copy(animateGifs = enabled) }
+            combine(
+                preferences.feedMarkSeenOnFlipFlow,
+                preferences.darkAppIconFlow,
+                preferences.footerMetricModeFlow,
+                preferences.readingCharsPerMinuteFlow,
+                preferences.animateGifsFlow,
+            ) { markSeen, darkIcon, footerMode, cpm, animateGifs ->
+                SecondaryPrefSnapshot(markSeen, darkIcon, footerMode, cpm, animateGifs)
+            }.collect { prefs ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        feedMarkSeenOnFlip = prefs.feedMarkSeenOnFlip,
+                        darkAppIcon = prefs.darkAppIcon,
+                        footerMetricMode = prefs.footerMetricMode,
+                        readingCharsPerMinute = prefs.readingCharsPerMinute,
+                        animateGifs = prefs.animateGifs,
+                    )
+                }
             }
         }
     }
@@ -431,12 +420,8 @@ class ReaderViewModel(
         }
         preferences.setSelectedHomeTab(tab.toPreferenceKey())
         _uiState.update { it.copy(selectedTab = tab) }
-        if (prevTab != tab && tab == HomeTab.FEED && authStore.isLoggedIn) {
-            val now = nowMs()
-            if (lastForegroundSyncAttemptMs == 0L || now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS) {
-                lastForegroundSyncAttemptMs = now
-                syncNow(forceFull = false)
-            }
+        if (prevTab != tab && tab == HomeTab.FEED) {
+            syncIfCooldownElapsed(flushOutboxWhenSkipped = false)
         }
     }
 
@@ -455,21 +440,19 @@ class ReaderViewModel(
     fun setFeedUnseenPage(targetPage: Int) {
         val state = _uiState.value
         val items = state.feedUnseenArticles
-        val totalPages = homePageCount(items.size, FEED_ITEMS_PER_PAGE)
-        val clampedTarget = targetPage.coerceIn(0, totalPages - 1)
-        val prevPage = state.feedUnseenPage.coerceIn(0, totalPages - 1)
-
-        if (clampedTarget > prevPage && state.feedMarkSeenOnFlip && items.isNotEmpty()) {
-            val startIdx = prevPage * FEED_ITEMS_PER_PAGE
-            val endIdx = minOf((prevPage + 1) * FEED_ITEMS_PER_PAGE, items.size)
-            if (startIdx < endIdx) {
-                val pageIds = items.subList(startIdx, endIdx).map { it.id }
-                _sessionSeenIds.update { it + pageIds }
-                viewModelScope.launch {
-                    syncCoordinator.markArticlesSeen(pageIds, flushImmediately = false)
-                }
-                scheduleFeedSeenFlush()
+        val clampedTarget = HomePaginationHelper.clampPage(targetPage, items.size, FEED_ITEMS_PER_PAGE)
+        val pageIds = HomePaginationHelper.feedUnseenPageIdsToMark(
+            items = items,
+            prevPage = state.feedUnseenPage,
+            targetPage = clampedTarget,
+            markSeenOnFlip = state.feedMarkSeenOnFlip,
+        )
+        if (pageIds.isNotEmpty()) {
+            _sessionSeenIds.update { it + pageIds }
+            viewModelScope.launch {
+                syncCoordinator.markArticlesSeen(pageIds, flushImmediately = false)
             }
+            scheduleFeedSeenFlush()
         }
         _uiState.update {
             it.copy(
@@ -479,24 +462,12 @@ class ReaderViewModel(
         }
     }
 
-    fun setFeedSeenPage(page: Int) {
-        _uiState.update { cur ->
-            val maxPage = homePageCount(cur.feedSeenArticles.size, FEED_ITEMS_PER_PAGE) - 1
-            cur.copy(feedSeenPage = page.coerceIn(0, maxPage))
-        }
-    }
+    fun setFeedSeenPage(page: Int) = setHomeSlicePage(HomeSlice.FEED_SEEN, page)
 
     fun advancePastFinalFeedUnseenPage() {
         val state = _uiState.value
         if (state.feedUnseenArticles.isEmpty() || !state.feedMarkSeenOnFlip) return
-        val totalPages = homePageCount(state.feedUnseenArticles.size, FEED_ITEMS_PER_PAGE)
-        val activePage = state.feedUnseenPage.coerceIn(0, totalPages - 1)
-        val startIdx = activePage * FEED_ITEMS_PER_PAGE
-        val finalPageIds = if (startIdx < state.feedUnseenArticles.size) {
-            state.feedUnseenArticles.subList(startIdx, state.feedUnseenArticles.size).map { it.id }
-        } else {
-            emptyList()
-        }
+        val finalPageIds = HomePaginationHelper.finalFeedUnseenPageIds(state)
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
         _sessionSeenIds.value = emptySet()
@@ -514,43 +485,42 @@ class ReaderViewModel(
         }
     }
 
-    fun setLaterPage(page: Int) {
-        _uiState.update { cur ->
-            val maxPage = homePageCount(cur.laterArticles.size, ARTICLES_PER_PAGE) - 1
-            cur.copy(laterPage = page.coerceIn(0, maxPage))
-        }
-    }
+    fun setLaterPage(page: Int) = setHomeSlicePage(HomeSlice.LATER, page)
 
-    fun setArchivePage(page: Int) {
-        _uiState.update { cur ->
-            val maxPage = homePageCount(cur.archiveArticles.size, ARTICLES_PER_PAGE) - 1
-            cur.copy(archivePage = page.coerceIn(0, maxPage))
-        }
-    }
+    fun setArchivePage(page: Int) = setHomeSlicePage(HomeSlice.ARCHIVE, page)
 
-    fun setBooksPage(page: Int) {
-        _uiState.update { cur ->
-            val maxPage = homePageCount(cur.activeBooks.size, BOOKS_PER_PAGE) - 1
-            cur.copy(booksPage = page.coerceIn(0, maxPage))
-        }
-    }
+    fun setBooksPage(page: Int) = setHomeSlicePage(HomeSlice.BOOKS, page)
 
     fun resetCurrentHomePageToZero() {
-        val state = _uiState.value
-        when (state.selectedTab) {
-            HomeTab.FEED -> when (state.feedFilter) {
-                FeedFilter.UNSEEN -> {
-                    clearFeedSessionSeenAndFlush()
-                    _uiState.update { it.copy(feedUnseenPage = 0) }
-                }
-                FeedFilter.SEEN -> setFeedSeenPage(0)
-            }
-            HomeTab.LATER -> when (state.articleFilter) {
-                ArticleFilter.LATER -> setLaterPage(0)
-                ArticleFilter.ARCHIVE -> setArchivePage(0)
-            }
-            HomeTab.BOOKS -> setBooksPage(0)
+        val slice = HomePaginationHelper.activeSlice(_uiState.value)
+        if (slice == HomeSlice.FEED_UNSEEN) {
+            clearFeedSessionSeenAndFlush()
         }
+        setHomeSlicePage(slice, 0)
+    }
+
+    private fun setHomeSlicePage(slice: HomeSlice, page: Int) {
+        if (slice == HomeSlice.FEED_UNSEEN) {
+            setFeedUnseenPage(page)
+        } else {
+            _uiState.update { cur -> HomePaginationHelper.withSlicePage(cur, slice, page) }
+        }
+    }
+
+    private fun stepActiveHomePage(delta: Int) {
+        val state = _uiState.value
+        val slice = HomePaginationHelper.activeSlice(state)
+        if (delta > 0 &&
+            slice == HomeSlice.FEED_UNSEEN &&
+            state.feedUnseenArticles.isNotEmpty() &&
+            state.feedMarkSeenOnFlip &&
+            HomePaginationHelper.isAtFinalFeedUnseenPage(state)
+        ) {
+            advancePastFinalFeedUnseenPage()
+            return
+        }
+        val currentPage = HomePaginationHelper.currentPage(state, slice)
+        setHomeSlicePage(slice, currentPage + delta)
     }
 
     fun syncNow(forceFull: Boolean = false) {
@@ -908,21 +878,7 @@ class ReaderViewModel(
         val doc = state.activeDoc ?: return
         val action = state.confirmAction.takeIf { it != ConfirmAction.NONE } ?: defaultConfirmActionFor(doc)
         cancelReaderJobsAndCaches()
-
-        _uiState.update {
-            it.copy(
-                route = AppRoute.Home,
-                activeDoc = null,
-                parsedDocument = null,
-                paginatedDocument = null,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                isLoadingDocument = false,
-                isDownloadingDocument = false,
-                documentLoadError = null,
-            )
-        }
+        resetReaderToHomeState()
 
         viewModelScope.launch {
             when (action) {
@@ -965,21 +921,7 @@ class ReaderViewModel(
         cancelReaderJobsAndCaches()
         sessionTracker.onArticleOpened()
         _sessionSeenIds.update { it - doc.id }
-        _uiState.update {
-            it.copy(
-                route = AppRoute.Home,
-                activeDoc = null,
-                parsedDocument = null,
-                paginatedDocument = null,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                isLoadingDocument = false,
-                isDownloadingDocument = false,
-                documentLoadError = null,
-                sessionSeenIds = _sessionSeenIds.value,
-            )
-        }
+        resetReaderToHomeState { it.copy(sessionSeenIds = _sessionSeenIds.value) }
         viewModelScope.launch {
             syncCoordinator.markArticleUnseen(doc.id)
         }
@@ -993,20 +935,7 @@ class ReaderViewModel(
         val progress = state.anchoredProgress
         val closedSession = sessionTracker.closeSession(progress)
 
-        _uiState.update {
-            it.copy(
-                route = AppRoute.Home,
-                activeDoc = null,
-                parsedDocument = null,
-                paginatedDocument = null,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                isLoadingDocument = false,
-                isDownloadingDocument = false,
-                documentLoadError = null,
-            )
-        }
+        resetReaderToHomeState()
 
         viewModelScope.launch {
             if (doc != null) {
@@ -1018,6 +947,27 @@ class ReaderViewModel(
             if (doc != null || closedSession != null) {
                 syncCoordinator.flushOutbox()
             }
+        }
+    }
+
+    private fun resetReaderToHomeState(
+        transform: (ReaderUiState) -> ReaderUiState = { it },
+    ) {
+        _uiState.update { cur ->
+            transform(
+                cur.copy(
+                    route = AppRoute.Home,
+                    activeDoc = null,
+                    parsedDocument = null,
+                    paginatedDocument = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    isLoadingDocument = false,
+                    isDownloadingDocument = false,
+                    documentLoadError = null,
+                ),
+            )
         }
     }
 
@@ -1127,17 +1077,7 @@ class ReaderViewModel(
         val state = _uiState.value
         return when (state.route) {
             AppRoute.Home -> {
-                when (state.selectedTab) {
-                    HomeTab.FEED -> when (state.feedFilter) {
-                        FeedFilter.UNSEEN -> setFeedUnseenPage(state.feedUnseenPage - 1)
-                        FeedFilter.SEEN -> setFeedSeenPage(state.feedSeenPage - 1)
-                    }
-                    HomeTab.LATER -> when (state.articleFilter) {
-                        ArticleFilter.LATER -> setLaterPage(state.laterPage - 1)
-                        ArticleFilter.ARCHIVE -> setArchivePage(state.archivePage - 1)
-                    }
-                    HomeTab.BOOKS -> setBooksPage(state.booksPage - 1)
-                }
+                stepActiveHomePage(-1)
                 true
             }
             is AppRoute.Reader -> {
@@ -1156,28 +1096,7 @@ class ReaderViewModel(
         val state = _uiState.value
         return when (state.route) {
             AppRoute.Home -> {
-                when (state.selectedTab) {
-                    HomeTab.FEED -> when (state.feedFilter) {
-                        FeedFilter.UNSEEN -> {
-                            val totalPages = homePageCount(state.feedUnseenArticles.size, FEED_ITEMS_PER_PAGE)
-                            val activePage = state.feedUnseenPage.coerceIn(0, totalPages - 1)
-                            if (activePage >= totalPages - 1 &&
-                                state.feedUnseenArticles.isNotEmpty() &&
-                                state.feedMarkSeenOnFlip
-                            ) {
-                                advancePastFinalFeedUnseenPage()
-                            } else {
-                                setFeedUnseenPage(activePage + 1)
-                            }
-                        }
-                        FeedFilter.SEEN -> setFeedSeenPage(state.feedSeenPage + 1)
-                    }
-                    HomeTab.LATER -> when (state.articleFilter) {
-                        ArticleFilter.LATER -> setLaterPage(state.laterPage + 1)
-                        ArticleFilter.ARCHIVE -> setArchivePage(state.archivePage + 1)
-                    }
-                    HomeTab.BOOKS -> setBooksPage(state.booksPage + 1)
-                }
+                stepActiveHomePage(+1)
                 true
             }
             is AppRoute.Reader -> {
@@ -1223,14 +1142,17 @@ class ReaderViewModel(
         if (state.route.isDocumentSessionRoute()) {
             ensureBookSessionActive(state)
         }
-        if (authStore.isLoggedIn) {
-            val now = nowMs()
-            if (lastForegroundSyncAttemptMs == 0L || now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS) {
-                syncNow(forceFull = false)
-            } else {
-                viewModelScope.launch {
-                    syncCoordinator.flushOutbox()
-                }
+        syncIfCooldownElapsed(flushOutboxWhenSkipped = true)
+    }
+
+    private fun syncIfCooldownElapsed(flushOutboxWhenSkipped: Boolean) {
+        if (!authStore.isLoggedIn) return
+        val now = nowMs()
+        if (lastForegroundSyncAttemptMs == 0L || now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS) {
+            syncNow(forceFull = false)
+        } else if (flushOutboxWhenSkipped) {
+            viewModelScope.launch {
+                syncCoordinator.flushOutbox()
             }
         }
     }
@@ -1493,6 +1415,14 @@ class ReaderViewModel(
         val formatting: ReaderFormatting,
     )
 
+    private data class SecondaryPrefSnapshot(
+        val feedMarkSeenOnFlip: Boolean,
+        val darkAppIcon: Boolean,
+        val footerMetricMode: ReaderFooterMetricMode,
+        val readingCharsPerMinute: Float,
+        val animateGifs: Boolean,
+    )
+
     class Factory(
         private val container: AppContainer,
     ) : ViewModelProvider.Factory {
@@ -1519,26 +1449,14 @@ class ReaderViewModel(
     }
 
     companion object {
-        const val FEED_ITEMS_PER_PAGE = 4
-        const val ARTICLES_PER_PAGE = 6
-        const val BOOKS_PER_PAGE = 4
+        const val FEED_ITEMS_PER_PAGE = HomePaginationHelper.FEED_ITEMS_PER_PAGE
+        const val ARTICLES_PER_PAGE = HomePaginationHelper.ARTICLES_PER_PAGE
+        const val BOOKS_PER_PAGE = HomePaginationHelper.BOOKS_PER_PAGE
         private const val PROGRESS_PERSIST_DEBOUNCE_MS = 400L
         private const val FEED_SEEN_FLUSH_DEBOUNCE_MS = 1_500L
         private const val FOREGROUND_SYNC_COOLDOWN_MS = 5 * 60_000L
 
         fun homePageCount(itemCount: Int, pageSize: Int): Int =
-            if (itemCount <= 0) 1 else (itemCount + pageSize - 1) / pageSize
+            HomePaginationHelper.homePageCount(itemCount, pageSize)
     }
-}
-
-private fun HomeTabKey.toHomeTab(): HomeTab = when (this) {
-    HomeTabKey.FEED -> HomeTab.FEED
-    HomeTabKey.LATER -> HomeTab.LATER
-    HomeTabKey.BOOKS -> HomeTab.BOOKS
-}
-
-private fun HomeTab.toPreferenceKey(): HomeTabKey = when (this) {
-    HomeTab.FEED -> HomeTabKey.FEED
-    HomeTab.LATER -> HomeTabKey.LATER
-    HomeTab.BOOKS -> HomeTabKey.BOOKS
 }

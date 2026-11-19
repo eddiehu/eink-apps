@@ -298,8 +298,8 @@ class ReadingSessionTracker(
         return CompletedBookSession(
             docId = st.docId,
             readwiseBookId = st.readwiseBookId,
-            startTimeIso = ReadwiseTimestamps.formatIsoInstant(st.sessionStartWallMs),
-            endTimeIso = ReadwiseTimestamps.formatIsoInstant(endMs),
+            startTimeIso = ReadwiseTimestamps.formatEpochMs(st.sessionStartWallMs),
+            endTimeIso = ReadwiseTimestamps.formatEpochMs(endMs),
             durationSeconds = durationSec,
             startProgress = st.startProgress,
             endProgress = st.currentProgress,

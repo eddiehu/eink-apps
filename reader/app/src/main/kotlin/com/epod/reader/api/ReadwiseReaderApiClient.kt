@@ -131,7 +131,6 @@ class ReadwiseReaderApiClient(
         withRawSourceUrl: Boolean,
         pageCursor: String?,
     ): ReaderListResponse = withContext(ioDispatcher) {
-        val token = authStore.requireToken()
         val urlBuilder = "$normalizedBaseUrl/api/v3/list/".toHttpUrl().newBuilder()
         if (!location.isNullOrBlank()) urlBuilder.addQueryParameter("location", location)
         if (!category.isNullOrBlank()) urlBuilder.addQueryParameter("category", category)
@@ -140,23 +139,11 @@ class ReadwiseReaderApiClient(
         if (withRawSourceUrl) urlBuilder.addQueryParameter("withRawSourceUrl", "true")
         if (!pageCursor.isNullOrBlank()) urlBuilder.addQueryParameter("pageCursor", pageCursor)
 
-        val request = Request.Builder()
-            .url(urlBuilder.build())
-            .get()
-            .header("Authorization", TokenStorage.formatAuthHeader(token))
-            .header("Accept", "application/json")
-            .build()
-
-        executeWithRateLimitRetry(request).use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw ReadwiseApiException(
-                    statusCode = response.code,
-                    message = "Reader list failed (HTTP ${response.code}): ${body.take(200)}",
-                )
-            }
-            ReadwiseJson.decodeFromString(ReaderListResponse.serializer(), body)
-        }
+        executeReaderListGet(
+            url = urlBuilder.build(),
+            opName = "Reader list",
+            returnNullOn404 = false,
+        )!!
     }
 
     override suspend fun listAllDocuments(
@@ -202,31 +189,17 @@ class ReadwiseReaderApiClient(
         withRawSourceUrl: Boolean,
     ): ReaderApiDocument? = withContext(ioDispatcher) {
         if (docId.isBlank()) return@withContext null
-        val token = authStore.requireToken()
         val urlBuilder = "$normalizedBaseUrl/api/v3/list/".toHttpUrl().newBuilder()
             .addQueryParameter("id", docId)
         if (withHtmlContent) urlBuilder.addQueryParameter("withHtmlContent", "true")
         if (withRawSourceUrl) urlBuilder.addQueryParameter("withRawSourceUrl", "true")
 
-        val request = Request.Builder()
-            .url(urlBuilder.build())
-            .get()
-            .header("Authorization", TokenStorage.formatAuthHeader(token))
-            .header("Accept", "application/json")
-            .build()
-
-        executeWithRateLimitRetry(request).use { response ->
-            if (response.code == 404) return@withContext null
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw ReadwiseApiException(
-                    statusCode = response.code,
-                    message = "Reader fetchDocumentById failed (HTTP ${response.code}): ${body.take(200)}",
-                )
-            }
-            val parsed = ReadwiseJson.decodeFromString(ReaderListResponse.serializer(), body)
-            parsed.results.firstOrNull { it.id == docId } ?: parsed.results.firstOrNull()
-        }
+        val parsed = executeReaderListGet(
+            url = urlBuilder.build(),
+            opName = "Reader fetchDocumentById",
+            returnNullOn404 = true,
+        ) ?: return@withContext null
+        parsed.results.firstOrNull { it.id == docId } ?: parsed.results.firstOrNull()
     }
 
     override suspend fun updateDocument(
@@ -236,8 +209,7 @@ class ReadwiseReaderApiClient(
         seen: Boolean?,
     ) = withContext(ioDispatcher) {
         require(docId.isNotBlank()) { "docId must not be blank" }
-        val clampedProgress = readingProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
-        val normalizedLocation = location?.trim()?.takeIf { it.isNotEmpty() }
+        val (clampedProgress, normalizedLocation) = sanitizePatchFields(readingProgress, location)
         if (clampedProgress == null && normalizedLocation == null && seen == null) return@withContext
 
         val token = authStore.requireToken()
@@ -252,14 +224,7 @@ class ReadwiseReaderApiClient(
             .addPathSegment("")
             .build()
 
-        val request = Request.Builder()
-            .url(url)
-            .patch(jsonBody.toRequestBody(READWISE_JSON_MEDIA_TYPE))
-            .header("Authorization", TokenStorage.formatAuthHeader(token))
-            .header("Accept", "application/json")
-            .build()
-
-        executeWithRateLimitRetry(request).use { response ->
+        executeJsonPatch(url, jsonBody, token) { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw ReadwiseApiException(
@@ -276,8 +241,7 @@ class ReadwiseReaderApiClient(
         val sanitized = updates.mapNotNull { item ->
             val cleanId = item.id.trim()
             if (cleanId.isEmpty()) return@mapNotNull null
-            val clampedProgress = item.readingProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
-            val normalizedLocation = item.location?.trim()?.takeIf { it.isNotEmpty() }
+            val (clampedProgress, normalizedLocation) = sanitizePatchFields(item.readingProgress, item.location)
             if (item.seen == null && normalizedLocation == null && clampedProgress == null) {
                 return@mapNotNull null
             }
@@ -296,27 +260,18 @@ class ReadwiseReaderApiClient(
         for (chunk in sanitized.chunked(BULK_UPDATE_CHUNK_SIZE)) {
             val payload = ReaderBulkUpdateRequest(updates = chunk)
             val jsonBody = ReadwiseJson.encodeToString(payload)
-            val request = Request.Builder()
-                .url(url)
-                .patch(jsonBody.toRequestBody(READWISE_JSON_MEDIA_TYPE))
-                .header("Authorization", TokenStorage.formatAuthHeader(token))
-                .header("Accept", "application/json")
-                .build()
-
-            var fallbackToSingleUpdates = false
-            executeWithRateLimitRetry(request).use { response ->
-                if (response.isSuccessful) {
-                    return@use
+            val fallbackToSingleUpdates = executeJsonPatch(url, jsonBody, token) { response ->
+                when {
+                    response.isSuccessful -> false
+                    response.code == 404 || response.code == 405 -> true
+                    else -> {
+                        val body = response.body?.string().orEmpty()
+                        throw ReadwiseApiException(
+                            statusCode = response.code,
+                            message = "Reader bulk_update failed (HTTP ${response.code}): ${body.take(200)}",
+                        )
+                    }
                 }
-                if (response.code == 404 || response.code == 405) {
-                    fallbackToSingleUpdates = true
-                    return@use
-                }
-                val body = response.body?.string().orEmpty()
-                throw ReadwiseApiException(
-                    statusCode = response.code,
-                    message = "Reader bulk_update failed (HTTP ${response.code}): ${body.take(200)}",
-                )
             }
             if (fallbackToSingleUpdates) {
                 for (item in chunk) {
@@ -329,6 +284,56 @@ class ReadwiseReaderApiClient(
                 }
             }
         }
+    }
+
+    private fun sanitizePatchFields(
+        readingProgress: Float?,
+        location: String?,
+    ): Pair<Float?, String?> {
+        val clampedProgress = readingProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        val normalizedLocation = location?.trim()?.takeIf { it.isNotEmpty() }
+        return clampedProgress to normalizedLocation
+    }
+
+    private suspend fun executeReaderListGet(
+        url: okhttp3.HttpUrl,
+        opName: String,
+        returnNullOn404: Boolean,
+    ): ReaderListResponse? {
+        val token = authStore.requireToken()
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .header("Authorization", TokenStorage.formatAuthHeader(token))
+            .header("Accept", "application/json")
+            .build()
+
+        return executeWithRateLimitRetry(request).use { response ->
+            if (returnNullOn404 && response.code == 404) return@use null
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw ReadwiseApiException(
+                    statusCode = response.code,
+                    message = "$opName failed (HTTP ${response.code}): ${body.take(200)}",
+                )
+            }
+            ReadwiseJson.decodeFromString(ReaderListResponse.serializer(), body)
+        }
+    }
+
+    private suspend fun <T> executeJsonPatch(
+        url: okhttp3.HttpUrl,
+        jsonBody: String,
+        token: String,
+        onResponse: (okhttp3.Response) -> T,
+    ): T {
+        val request = Request.Builder()
+            .url(url)
+            .patch(jsonBody.toRequestBody(READWISE_JSON_MEDIA_TYPE))
+            .header("Authorization", TokenStorage.formatAuthHeader(token))
+            .header("Accept", "application/json")
+            .build()
+        return executeWithRateLimitRetry(request).use(onResponse)
     }
 
     override suspend fun fetchRawBytes(

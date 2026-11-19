@@ -295,14 +295,8 @@ object ReadwiseTimestamps {
         return parseEpochMs(prim.contentOrNull)
     }
 
-    fun formatIsoInstant(epochMs: Long): String =
-        Instant.ofEpochMilli(epochMs).toString()
-
-    fun formatIso(epochMs: Long): String =
-        formatIsoInstant(epochMs)
-
     fun formatEpochMs(epochMs: Long): String =
-        formatIsoInstant(epochMs)
+        Instant.ofEpochMilli(epochMs).toString()
 }
 
 private fun JsonObject.firstString(vararg keys: String): String? {
