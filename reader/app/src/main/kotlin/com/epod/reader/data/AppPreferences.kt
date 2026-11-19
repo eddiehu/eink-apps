@@ -63,6 +63,7 @@ interface AppPreferences {
 
         const val MIN_LINE_HEIGHT = ReaderFormatting.MIN_LINE_HEIGHT
         const val MAX_LINE_HEIGHT = ReaderFormatting.MAX_LINE_HEIGHT
+        const val LINE_HEIGHT_STEP = ReaderFormatting.LINE_HEIGHT_STEP
         const val DEFAULT_LINE_HEIGHT = ReaderFormatting.DEFAULT_LINE_HEIGHT
     }
 }
@@ -94,8 +95,9 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             .coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP),
     )
     private val _lineHeightMultiplierFlow = MutableStateFlow(
-        prefs.getFloat(KEY_LINE_HEIGHT, AppPreferences.DEFAULT_LINE_HEIGHT)
-            .coerceIn(AppPreferences.MIN_LINE_HEIGHT, AppPreferences.MAX_LINE_HEIGHT),
+        ReaderFormatting.normalizeLineHeight(
+            prefs.getFloat(KEY_LINE_HEIGHT, AppPreferences.DEFAULT_LINE_HEIGHT),
+        ),
     )
     private val _marginPresetFlow = MutableStateFlow(
         MarginPreset.fromStorageKey(prefs.getString(KEY_MARGIN_PRESET, null)),
@@ -207,9 +209,9 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     }
 
     override fun setLineHeightMultiplier(multiplier: Float) {
-        val clamped = multiplier.coerceIn(AppPreferences.MIN_LINE_HEIGHT, AppPreferences.MAX_LINE_HEIGHT)
-        prefs.edit().putFloat(KEY_LINE_HEIGHT, clamped).apply()
-        _lineHeightMultiplierFlow.value = clamped
+        val normalized = ReaderFormatting.normalizeLineHeight(multiplier)
+        prefs.edit().putFloat(KEY_LINE_HEIGHT, normalized).apply()
+        _lineHeightMultiplierFlow.value = normalized
         rebuildFormatting()
     }
 

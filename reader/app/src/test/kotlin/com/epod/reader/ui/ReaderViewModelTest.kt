@@ -13,6 +13,7 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.screens.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.reader.ui.screens.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.reader.ui.screens.computeArticleRowLayout
@@ -1078,6 +1079,81 @@ class ReaderViewModelTest {
         )
         assertEquals(1, largeScaleSpec.titleMaxLines)
         assertTrue(largeScaleSpec.titleMaxLines in 1..2)
+    }
+
+    @Test
+    fun lineSpacingFormatting_stepsTenthsBetween1_0And2_0ClampsNormalizesLegacyAndUpdatesFlow() = runTest(testDispatcher) {
+        assertEquals(1.0f, ReaderFormatting.MIN_LINE_HEIGHT, 0.0001f)
+        assertEquals(2.0f, ReaderFormatting.MAX_LINE_HEIGHT, 0.0001f)
+        assertEquals(0.1f, ReaderFormatting.LINE_HEIGHT_STEP, 0.0001f)
+        assertEquals(1.2f, ReaderFormatting.DEFAULT_LINE_HEIGHT, 0.0001f)
+
+        // Clamping, non-finite fallback, and legacy step normalization
+        assertEquals(1.0f, ReaderFormatting.normalizeLineHeight(0.5f), 0.0001f)
+        assertEquals(2.0f, ReaderFormatting.normalizeLineHeight(2.5f), 0.0001f)
+        assertEquals(1.2f, ReaderFormatting.normalizeLineHeight(Float.NaN), 0.0001f)
+        assertEquals(1.2f, ReaderFormatting.normalizeLineHeight(Float.POSITIVE_INFINITY), 0.0001f)
+        assertEquals(1.4f, ReaderFormatting.normalizeLineHeight(1.35f), 0.0001f)
+        assertEquals(1.7f, ReaderFormatting.normalizeLineHeight(1.65f), 0.0001f)
+        assertEquals(1.0f, ReaderFormatting.normalizeLineHeight(1.04f), 0.0001f)
+
+        assertEquals("1.0x", ReaderFormatting.formatLineHeight(1.0f))
+        assertEquals("1.2x", ReaderFormatting.formatLineHeight(1.2f))
+        assertEquals("1.4x", ReaderFormatting.formatLineHeight(1.35f))
+        assertEquals("2.0x", ReaderFormatting.formatLineHeight(2.0f))
+
+        // Full 0.1x stepping sequence 1.0 -> 2.0 and back 2.0 -> 1.0
+        val expectedUp = listOf(1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 1.9f, 2.0f)
+        var current = 1.0f
+        val steppedUp = mutableListOf(current)
+        repeat(10) {
+            current = ReaderFormatting.stepLineHeight(current, 1)
+            steppedUp.add(current)
+        }
+        assertEquals(expectedUp.size, steppedUp.size)
+        for (i in expectedUp.indices) {
+            assertEquals(expectedUp[i], steppedUp[i], 0.0001f)
+            assertEquals(String.format(java.util.Locale.US, "%.1fx", expectedUp[i]), ReaderFormatting.formatLineHeight(steppedUp[i]))
+        }
+        assertEquals(2.0f, ReaderFormatting.stepLineHeight(2.0f, 1), 0.0001f)
+
+        val steppedDown = mutableListOf(current)
+        repeat(10) {
+            current = ReaderFormatting.stepLineHeight(current, -1)
+            steppedDown.add(current)
+        }
+        val expectedDown = expectedUp.reversed()
+        for (i in expectedDown.indices) {
+            assertEquals(expectedDown[i], steppedDown[i], 0.0001f)
+        }
+        assertEquals(1.0f, ReaderFormatting.stepLineHeight(1.0f, -1), 0.0001f)
+
+        // Legacy preference value (1.35f) normalizes on init and through ViewModel/preferences flow
+        val prefs = InMemoryAppPreferences(lineHeightMultiplier = 1.35f)
+        assertEquals(1.4f, prefs.lineHeightMultiplierFlow.value, 0.0001f)
+        assertEquals(1.4f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+
+        val harness = createHarness(preferences = prefs)
+        advanceUntilIdle()
+        assertEquals(1.4f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
+
+        harness.viewModel.setLineHeightMultiplier(1.0f)
+        advanceUntilIdle()
+        assertEquals(1.0f, prefs.lineHeightMultiplierFlow.value, 0.0001f)
+        assertEquals(1.0f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+        assertEquals(1.0f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
+
+        harness.viewModel.setLineHeightMultiplier(1.65f)
+        advanceUntilIdle()
+        assertEquals(1.7f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+
+        harness.viewModel.setLineHeightMultiplier(2.5f)
+        advanceUntilIdle()
+        assertEquals(2.0f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+
+        harness.viewModel.setLineHeightMultiplier(0.8f)
+        advanceUntilIdle()
+        assertEquals(1.0f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
     }
 
     private fun buildMinimalEpubBytes(): ByteArray {

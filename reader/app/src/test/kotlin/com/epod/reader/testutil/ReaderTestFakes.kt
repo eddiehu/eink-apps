@@ -95,10 +95,7 @@ class InMemoryAppPreferences(
 ) : AppPreferences {
 
     private val clampedSize = fontSizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
-    private val clampedLineHeight = lineHeightMultiplier.coerceIn(
-        AppPreferences.MIN_LINE_HEIGHT,
-        AppPreferences.MAX_LINE_HEIGHT,
-    )
+    private val clampedLineHeight = ReaderFormatting.normalizeLineHeight(lineHeightMultiplier)
 
     private val _nightModeFlow = MutableStateFlow(nightMode)
     private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
@@ -168,10 +165,7 @@ class InMemoryAppPreferences(
     }
 
     override fun setLineHeightMultiplier(multiplier: Float) {
-        _lineHeightMultiplierFlow.value = multiplier.coerceIn(
-            AppPreferences.MIN_LINE_HEIGHT,
-            AppPreferences.MAX_LINE_HEIGHT,
-        )
+        _lineHeightMultiplierFlow.value = ReaderFormatting.normalizeLineHeight(multiplier)
         rebuildFormatting()
     }
 

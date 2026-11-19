@@ -880,7 +880,8 @@ class PageLayoutEngine(
                     style = BlockTextStyle(
                         fontFamily = formatting.fontFamily,
                         textSizePx = bodyTextSizePx * scale,
-                        lineHeightMultiplier = (formatting.lineHeightMultiplier * 0.92f).coerceAtLeast(1.15f),
+                        lineHeightMultiplier = (formatting.lineHeightMultiplier * 0.92f)
+                            .coerceAtLeast(ReaderFormatting.MIN_LINE_HEIGHT),
                         bold = true,
                         justify = false,
                     ),

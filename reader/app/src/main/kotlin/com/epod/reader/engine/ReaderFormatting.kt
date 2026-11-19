@@ -1,5 +1,8 @@
 package com.epod.reader.engine
 
+import java.util.Locale
+import kotlin.math.roundToInt
+
 enum class ReaderFontFamily(
     val displayName: String,
 ) {
@@ -66,10 +69,26 @@ data class ReaderFormatting(
         const val MAX_FONT_SIZE_SP = 26
         const val DEFAULT_FONT_SIZE_SP = 16
 
-        const val MIN_LINE_HEIGHT = 1.2f
-        const val MAX_LINE_HEIGHT = 1.8f
+        const val MIN_LINE_HEIGHT = 1.0f
+        const val MAX_LINE_HEIGHT = 2.0f
+        const val LINE_HEIGHT_STEP = 0.1f
         const val DEFAULT_LINE_HEIGHT = 1.2f
 
         const val DEFAULT_JUSTIFIED = false
+
+        fun normalizeLineHeight(multiplier: Float): Float {
+            if (!multiplier.isFinite()) return DEFAULT_LINE_HEIGHT
+            return ((multiplier * 10f).roundToInt() / 10f)
+                .coerceIn(MIN_LINE_HEIGHT, MAX_LINE_HEIGHT)
+        }
+
+        fun stepLineHeight(current: Float, deltaSteps: Int): Float {
+            val normalized = normalizeLineHeight(current)
+            return (((normalized * 10f).roundToInt() + deltaSteps) / 10f)
+                .coerceIn(MIN_LINE_HEIGHT, MAX_LINE_HEIGHT)
+        }
+
+        fun formatLineHeight(multiplier: Float): String =
+            String.format(Locale.US, "%.1fx", normalizeLineHeight(multiplier))
     }
 }

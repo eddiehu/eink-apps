@@ -705,4 +705,82 @@ class PageLayoutEngineTest {
         assertTrue(edgeSlices[1].heightPx <= maxImgHeight)
         assertTrue(edgeSlices[1].widthPx < contentWidth)
     }
+
+    @Test
+    fun paginate_lineHeight1_0IsDenserThan1_2And2_0AndHeadingHonorsMinFloor() {
+        val capturedRequests = ArrayList<MeasureRequest>()
+        val recordingMeasurer = object : ParagraphMeasurer {
+            private val delegate = DeterministicTestMeasurer()
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                capturedRequests.add(request)
+                return delegate.measure(request)
+            }
+        }
+        val localEngine = PageLayoutEngine(recordingMeasurer)
+
+        val blocks = buildList {
+            add(DocBlock.Heading(1, RichText.plain("Chapter Title")))
+            repeat(18) { idx ->
+                add(
+                    DocBlock.Paragraph(
+                        RichText.plain(
+                            "Paragraph $idx with enough words to wrap across multiple lines inside the Kompakt viewport for spacing comparison.",
+                        ),
+                    ),
+                )
+            }
+        }
+        val doc = ParsedDocument.create(
+            docId = "line_height_reflow",
+            title = "Line Height Reflow",
+            author = "Tester",
+            blocks = blocks,
+        )
+
+        val baseFmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 16,
+            marginPreset = MarginPreset.SMALL,
+        )
+
+        val pagesAt10 = localEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = baseFmt.copy(lineHeightMultiplier = 1.0f),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            finalPageFooterReservePx = 0,
+        )
+        assertEquals(1.0f, capturedRequests.first().style.lineHeightMultiplier, 0.0001f)
+        assertEquals(1.0f, capturedRequests[1].style.lineHeightMultiplier, 0.0001f)
+
+        val pagesAt12 = localEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = baseFmt.copy(lineHeightMultiplier = 1.2f),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            finalPageFooterReservePx = 0,
+        )
+        val pagesAt20 = localEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = baseFmt.copy(lineHeightMultiplier = 2.0f),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            finalPageFooterReservePx = 0,
+        )
+
+        assertTrue(
+            "Expected 1.0x (${pagesAt10.pageCount}) < 1.2x (${pagesAt12.pageCount})",
+            pagesAt10.pageCount < pagesAt12.pageCount,
+        )
+        assertTrue(
+            "Expected 1.2x (${pagesAt12.pageCount}) < 2.0x (${pagesAt20.pageCount})",
+            pagesAt12.pageCount < pagesAt20.pageCount,
+        )
+    }
 }

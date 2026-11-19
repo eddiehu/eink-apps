@@ -26,8 +26,6 @@ import com.epod.reader.ui.components.EInkDivider
 import com.epod.reader.ui.components.EInkSegmentedToggle
 import com.epod.reader.ui.theme.EInkTheme
 import com.epod.reader.ui.theme.EInkTypography
-import java.util.Locale
-import kotlin.math.roundToInt
 
 @Composable
 fun FormattingSheet(
@@ -120,7 +118,7 @@ fun FormattingSheet(
                 }
             }
 
-            // Line spacing (1.20x..1.80x, step 0.15x)
+            // Line spacing (1.0x..2.0x, step 0.1x)
             FormattingRow(label = "SPACING") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -131,9 +129,9 @@ fun FormattingSheet(
                         text = "-",
                         contentDescription = "Decrease line spacing",
                         onClick = {
-                            val next = (((formatting.lineHeightMultiplier - 0.15f) * 100f).roundToInt() / 100f)
-                                .coerceIn(AppPreferences.MIN_LINE_HEIGHT, AppPreferences.MAX_LINE_HEIGHT)
-                            onSetLineHeightMultiplier(next)
+                            onSetLineHeightMultiplier(
+                                ReaderFormatting.stepLineHeight(formatting.lineHeightMultiplier, -1),
+                            )
                         },
                         enabled = formatting.lineHeightMultiplier > AppPreferences.MIN_LINE_HEIGHT + 0.01f,
                         minHeight = 34.dp,
@@ -142,7 +140,7 @@ fun FormattingSheet(
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp),
                     )
                     BasicText(
-                        text = String.format(Locale.US, "%.2fx", formatting.lineHeightMultiplier),
+                        text = ReaderFormatting.formatLineHeight(formatting.lineHeightMultiplier),
                         style = EInkTypography.button.copy(
                             color = colors.ink,
                             textAlign = TextAlign.Center,
@@ -154,9 +152,9 @@ fun FormattingSheet(
                         text = "+",
                         contentDescription = "Increase line spacing",
                         onClick = {
-                            val next = (((formatting.lineHeightMultiplier + 0.15f) * 100f).roundToInt() / 100f)
-                                .coerceIn(AppPreferences.MIN_LINE_HEIGHT, AppPreferences.MAX_LINE_HEIGHT)
-                            onSetLineHeightMultiplier(next)
+                            onSetLineHeightMultiplier(
+                                ReaderFormatting.stepLineHeight(formatting.lineHeightMultiplier, 1),
+                            )
                         },
                         enabled = formatting.lineHeightMultiplier < AppPreferences.MAX_LINE_HEIGHT - 0.01f,
                         minHeight = 34.dp,
