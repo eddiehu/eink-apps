@@ -38,13 +38,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.epod.reader.ui.LoginUiState
 import com.epod.reader.ui.components.EInkButton
 import com.epod.reader.ui.components.EInkButtonShape
@@ -131,21 +134,6 @@ fun LoginScreen(
             style = EInkTypography.caption.copy(color = colors.ink),
         )
 
-        if (!loginState.errorMessage.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(14.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(width = 2.dp, color = colors.ink)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                BasicText(
-                    text = loginState.errorMessage,
-                    style = EInkTypography.caption.copy(color = colors.ink),
-                )
-            }
-        }
-
         Spacer(modifier = Modifier.height(20.dp))
 
         EInkButton(
@@ -159,6 +147,34 @@ fun LoginScreen(
             minHeight = 52.dp,
             modifier = Modifier.fillMaxWidth(),
         )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        val errorSlotHeight = with(LocalDensity.current) {
+            (34.sp.toDp() + 24.dp).coerceAtLeast(60.dp)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(errorSlotHeight),
+            contentAlignment = Alignment.TopStart,
+        ) {
+            if (!loginState.errorMessage.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    BasicText(
+                        text = loginState.errorMessage,
+                        style = EInkTypography.caption.copy(color = colors.ink),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 
