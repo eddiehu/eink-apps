@@ -1,7 +1,7 @@
 # Reader (`com.epod.reader`) Agent Instructions
 
 ## Module Map (`reader/app/src/`)
-- Shared dependency: `include(":core-eink")` -> `implementation(project(":core-eink"))` (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `KompaktPreview`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`, `PerformanceDiagnostics`, `LauncherIconManager`, `SafeKey`, `BoundedMemoryCache`, `MonochromeLuminanceConverter`, `ImageHeaderSniffer`, `EncryptedSharedPreferencesFactory`).
+- Shared dep: `:core-eink` (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `KompaktPreview`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`, `PerformanceDiagnostics`, `LauncherIconManager`, `SafeKey`, `BoundedMemoryCache`, `MonochromeLuminanceConverter`, `ImageHeaderSniffer`, `EncryptedSharedPreferencesFactory`).
 - Root (`main/kotlin/com/epod/reader/`): `ReaderApplication.kt`, `AppContainer.kt`, `MainActivity.kt`.
 - `api/`: `AuthStore.kt`, `ReadwiseReaderApiClient.kt`, `ReadwiseMcpClient.kt`, `ReadwiseModels.kt`.
 - `data/`: `ReaderDatabase.kt` (`+ sync_outbox`), `SyncCoordinator.kt`, `CatalogReconciler.kt`, `SyncOutboxProcessor.kt`, `ContentDownloadManager.kt`, `ReadingPaceTracker.kt`, `ReadingSessionTracker.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`, `NetworkMonitor.kt`, `FeedSyncJobService.kt`.
@@ -15,7 +15,7 @@
 - **Books MCP (`ReadwiseMcpClient` → `https://mcp2.readwise.io/mcp`)**: Streamable HTTP JSON-RPC 2.0 + SSE (`protocolVersion = "2025-03-26"`). Cache `Mcp-Session-Id` and auto-reinitialize once on HTTP 400/404. Tools `books_update_books` and `books_create_sessions` require **numeric `Long` `book_id`**.
 - **Outbox & Offline Policy (`SyncCoordinator` + `ContentDownloadManager` + `FeedSyncJobService`)**:
   - Guard all Room + `sync_outbox` mutations with `outboxMutex`. Deduplicate `UPDATE_PROGRESS` and `MARK_SEEN`/`MARK_UNSEEN` per `docId`; `ARCHIVE_ARTICLE` and `FINISH_BOOK` supersede prior pending `UPDATE_PROGRESS` rows.
-  - Sync `feed` metadata (`withHtmlContent = false`, rolling 90-day window + one-time `v3` backfill) and keep incremental sync metadata-only (`withHtmlContent = false`). Auto-download 100% of `Later` articles, started Books (`readingProgress > 0` or `currently_reading`), and covers for all active Books; fetch `Feed` items, `Archive` bodies, and `0%` `.epub`s on tap (unpinned cache auto-evicts `>7d` or `>25` docs on sync).
+  - Sync `feed` metadata (`withHtmlContent = false`, **30-day** initial window); keep incremental sync metadata-only. Seed `archive` with 2 pages (200 items); lazily paginate older `Archive` & `Feed` via persisted cursors (+100 items on boundary prefetch or swipe/Vol-Down past end, preserved across 24h full syncs). Auto-download `Later`, started Books (`readingProgress > 0`/`currently_reading`), and active Book covers; fetch `Feed`, `Archive` bodies, and `0%` `.epub`s on tap (unpinned cache evicts `>7d`/`>25` docs).
   - Schedule 4-hour Wi-Fi + battery-not-low `JobScheduler` background sync (`FeedSyncJobService`) via `FeedSyncScheduler` when signed in. Refresh expired 1-hour S3 `raw_source_url` once on HTTP 400/403 during EPUB download; prune local files on archive/finish.
 
 ## Pagination & Typography Engine Invariants

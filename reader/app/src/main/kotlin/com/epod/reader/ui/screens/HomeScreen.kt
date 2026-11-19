@@ -95,7 +95,7 @@ fun HomeScreen(
     archivePage: Int,
     booksPage: Int,
     sessionSeenIds: Set<String> = emptySet(),
-    nonEInkMode: Boolean = false,
+    feedMarkSeenOnFlip: Boolean = true,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     isSyncing: Boolean,
@@ -107,8 +107,10 @@ fun HomeScreen(
     onFeedUnseenPageChange: (Int) -> Unit = {},
     onFeedSeenPageChange: (Int) -> Unit = {},
     onAdvancePastFinalFeedUnseenPage: () -> Unit = {},
+    onAdvancePastFinalFeedSeenPage: () -> Unit = {},
     onLaterPageChange: (Int) -> Unit,
     onArchivePageChange: (Int) -> Unit,
+    onAdvancePastFinalArchivePage: () -> Unit = {},
     onBooksPageChange: (Int) -> Unit,
     onResetPageToZero: () -> Unit,
     onSyncNow: () -> Unit,
@@ -284,13 +286,13 @@ fun HomeScreen(
                         FeedFilter.UNSEEN -> onFeedUnseenPageChange
                         FeedFilter.SEEN -> onFeedSeenPageChange
                     }
-                    val swipePastEndHandler = if (
+                    val swipePastEndHandler = when {
                         feedFilter == FeedFilter.UNSEEN &&
-                        activeFeedItems.isNotEmpty()
-                    ) {
-                        onAdvancePastFinalFeedUnseenPage
-                    } else {
-                        null
+                            feedMarkSeenOnFlip &&
+                            activeFeedItems.isNotEmpty() -> onAdvancePastFinalFeedUnseenPage
+                        feedFilter == FeedFilter.SEEN &&
+                            activeFeedItems.isNotEmpty() -> onAdvancePastFinalFeedSeenPage
+                        else -> null
                     }
                     val emptyMessage = when {
                         !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
@@ -323,6 +325,14 @@ fun HomeScreen(
                         ArticleFilter.LATER -> onLaterPageChange
                         ArticleFilter.ARCHIVE -> onArchivePageChange
                     }
+                    val swipePastEndHandler = if (
+                        articleFilter == ArticleFilter.ARCHIVE &&
+                        activeArticles.isNotEmpty()
+                    ) {
+                        onAdvancePastFinalArchivePage
+                    } else {
+                        null
+                    }
                     val emptyMessage = when {
                         !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
                         articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
@@ -337,6 +347,7 @@ fun HomeScreen(
                         syncingMessage = "Syncing Later articles…",
                         emptyMessage = emptyMessage,
                         onPageChange = onPageChange,
+                        onSwipePastEnd = swipePastEndHandler,
                     ) { pageItems ->
                         SavedArticlesSixRowPage(
                             items = pageItems,
@@ -364,7 +375,6 @@ fun HomeScreen(
                     ) { pageItems ->
                         BooksTwoByTwoGridPage(
                             books = pageItems,
-                            nonEInkMode = nonEInkMode,
                             activeDownloads = activeDownloads,
                             onOpenDocument = onOpenDocument,
                             peekCachedCover = peekCachedCover,
@@ -934,7 +944,6 @@ private fun SavedArticleRow(
 @Composable
 private fun BooksTwoByTwoGridPage(
     books: List<ReaderDocumentEntity>,
-    nonEInkMode: Boolean,
     activeDownloads: Set<String>,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
     peekCachedCover: (String) -> Bitmap?,
@@ -961,10 +970,9 @@ private fun BooksTwoByTwoGridPage(
                             .fillMaxHeight(),
                     ) {
                         if (book != null) {
-                            key(book.id, nonEInkMode) {
+                            key(book.id) {
                                 BookGridCell(
                                     book = book,
-                                    nonEInkMode = nonEInkMode,
                                     isDownloading = book.id in activeDownloads,
                                     onClick = { onOpenDocument(book) },
                                     peekCachedCover = peekCachedCover,
@@ -982,7 +990,6 @@ private fun BooksTwoByTwoGridPage(
 @Composable
 private fun BookGridCell(
     book: ReaderDocumentEntity,
-    nonEInkMode: Boolean,
     isDownloading: Boolean,
     onClick: () -> Unit,
     peekCachedCover: (String) -> Bitmap?,
@@ -993,7 +1000,7 @@ private fun BookGridCell(
         initialValue = peekCachedCover(book.id),
         key1 = book.id,
         key2 = book.localCoverPath,
-        key3 = nonEInkMode,
+        key3 = book.coverUrl,
     ) {
         value = peekCachedCover(book.id) ?: loadCoverBitmap(book)
     }

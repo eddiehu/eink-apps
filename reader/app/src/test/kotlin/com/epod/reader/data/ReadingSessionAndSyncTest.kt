@@ -882,7 +882,7 @@ class ReadingSessionAndSyncTest {
             val outboxDao = InMemoryOutboxDao()
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
             assertEquals(HomeTabKey.FEED, prefs.selectedHomeTabFlow.value)
-            assertFalse(prefs.nonEInkModeFlow.value)
+            assertTrue(prefs.feedMarkSeenOnFlipFlow.value)
 
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
             val api = FakeReaderApi(
@@ -938,6 +938,16 @@ class ReadingSessionAndSyncTest {
                         updatedAt = "2026-06-14T10:00:00Z",
                     ),
                     ReaderApiDocument(
+                        id = "feed_expired_45d",
+                        title = "45 Days Old Feed Post",
+                        siteName = "Stale 45d RSS",
+                        category = "rss",
+                        location = "feed",
+                        publishedDate = kotlinx.serialization.json.JsonPrimitive("2026-04-30T00:00:00Z"),
+                        savedAt = "2026-04-30T00:00:00Z",
+                        updatedAt = "2026-06-14T00:00:00Z",
+                    ),
+                    ReaderApiDocument(
                         id = "feed_expired_120d",
                         title = "120 Days Old Feed Post",
                         siteName = "Stale RSS",
@@ -986,13 +996,14 @@ class ReadingSessionAndSyncTest {
                 feedListCall.updatedAfter,
             )
 
-            // Feed items are ordered chronologically (feedPublishedAtMs ASC), never auto-downloaded, and >90d excluded
+            // Feed items are ordered chronologically (feedPublishedAtMs ASC), never auto-downloaded, and >30d excluded
             val feedEntities = docDao.observeFeedArticles().first()
             assertEquals(
                 listOf("feed_archive_backfill", "feed_unseen_older", "feed_already_seen", "feed_unseen_newer"),
                 feedEntities.map { it.id },
             )
-            assertNull("Feed items older than 90d in both published and saved time must be dropped", docDao.getById("feed_expired_120d"))
+            assertNull("Feed items older than 30d (45d) must be dropped on initial sync", docDao.getById("feed_expired_45d"))
+            assertNull("Feed items older than 30d (120d) must be dropped", docDao.getById("feed_expired_120d"))
             assertTrue("Feed items must remain metadata-only after sync", feedEntities.none { it.isDownloaded })
             assertTrue("Later items must still auto-download", docDao.getById("later_pinned")!!.isDownloaded)
 
@@ -1048,7 +1059,7 @@ class ReadingSessionAndSyncTest {
             assertFalse("On-tap Feed article is unpinned and must be pruned by clearUnpinnedCache", downloadManager.articleHtmlFile("feed_unseen_newer").exists())
             assertFalse(docDao.getById("feed_unseen_newer")!!.isDownloaded)
 
-            // 4. Advance clock >90 days -> incremental sync evicts aged-out Feed rows & prunes any cached files, while fetching new Later content
+            // 4. Advance clock >30 days (35d) -> incremental sync evicts aged-out Feed rows & prunes any cached files, while fetching new Later content
             coordinator.downloadDocumentNow("feed_unseen_newer")
             assertTrue(downloadManager.articleHtmlFile("feed_unseen_newer").exists())
             api.listCalls.clear()
@@ -1060,18 +1071,18 @@ class ReadingSessionAndSyncTest {
                     category = "article",
                     location = "later",
                     htmlContent = "<p>Fetched on demand during runAutoDownloads</p>",
-                    savedAt = "2026-09-20T10:00:00Z",
-                    updatedAt = "2026-09-20T10:00:00Z",
+                    savedAt = "2026-07-20T10:00:00Z",
+                    updatedAt = "2026-07-20T10:00:00Z",
                 ),
             )
             // Keep lastFullSyncEpochMs fresh so syncAll runs the incremental branch
-            now += 95L * 24L * 3_600_000L
+            now += 35L * 24L * 3_600_000L
             prefs.lastFullSyncEpochMs = now - 3_600_000L
             assertTrue(coordinator.syncAll())
             assertEquals(1, api.listCalls.size)
             assertFalse("Incremental sync must pass withHtmlContent = false", api.listCalls[0].withHtmlContent)
-            assertNull("Aged-out >90d local Feed item must be evicted on incremental sync", docDao.getById("feed_unseen_newer"))
-            assertFalse("Evicted >90d Feed item's cached HTML must be pruned", downloadManager.articleHtmlFile("feed_unseen_newer").exists())
+            assertNull("Aged-out >30d local Feed item must be evicted on incremental sync when unpaged", docDao.getById("feed_unseen_newer"))
+            assertFalse("Evicted >30d Feed item's cached HTML must be pruned", downloadManager.articleHtmlFile("feed_unseen_newer").exists())
             assertTrue("New Later article from metadata-only delta sync must still auto-download via downloadDocument", docDao.getById("later_delta_new")!!.isDownloaded)
 
             // 5. Sign-out triggers background sync cancellation callback
@@ -1090,9 +1101,9 @@ class ReadingSessionAndSyncTest {
         try {
             var clockMs = 1_780_000_000_000L
             val prefs = InMemoryAppPreferences()
-            assertFalse(prefs.nonEInkModeFlow.value)
-            prefs.setNonEInkMode(true)
-            assertTrue(prefs.nonEInkModeFlow.value)
+            assertFalse(prefs.animateGifsFlow.value)
+            prefs.setAnimateGifs(true)
+            assertTrue(prefs.animateGifsFlow.value)
 
             val hugeGifUrl =
                 "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fs3.example.com%2Fhuge_12mb.gif"
@@ -1815,102 +1826,595 @@ class ReadingSessionAndSyncTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun artworkRepositoryAndDownloadManager_switchColorVsMonoCachesSupportOfflineFallbackAndPruneBothSuffixes() = runTest {
+    fun syncCoordinator_archivePaginatedSyncLazyLoad24hPreservationOutboxOverrideStaleCursorAndSignOut() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("non_eink_artwork_test").toFile()
+        val tempDir = Files.createTempDirectory("archive_pagination_test").toFile()
         try {
-            val prefs = InMemoryAppPreferences(nonEInkMode = false)
-            val coverUrl = "https://cdn.example.com/book_cover.png"
-            val inlineUrl = "https://cdn.example.com/inline_photo.png"
-            val rawCover = ReaderTestFixtures.makeValidPngHeader(320, 480)
-            val rawInline = ReaderTestFixtures.makeValidPngHeader(400, 300)
-            var monoTranscodeCalls = 0
-            var colorTranscodeCalls = 0
+            var now = com.epod.reader.api.ReadwiseTimestamps.parseEpochMs("2026-10-01T12:00:00Z")
+            val authStore = InMemoryAuthStore("tok_arch")
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            val remoteArchive = (1..320).map { idx ->
+                val savedMs = now - idx * 3_600_000L
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(savedMs)
+                ReaderApiDocument(
+                    id = "arch_$idx",
+                    title = "Archived Essay $idx",
+                    category = "article",
+                    location = "archive",
+                    readingProgress = 1f,
+                    savedAt = iso,
+                    updatedAt = iso,
+                )
+            }
             val api = FakeReaderApi(
-                binaryAssets = mutableMapOf(
-                    coverUrl to rawCover,
-                    inlineUrl to rawInline,
+                laterDocs = listOf(
+                    ReaderApiDocument(
+                        id = "later_keep",
+                        title = "Keep In Later",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Keep body</p>",
+                        savedAt = "2026-10-01T10:00:00Z",
+                        updatedAt = "2026-10-01T10:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "later_deleted_upstream",
+                        title = "Will Delete Upstream",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Delete body</p>",
+                        savedAt = "2026-10-01T09:00:00Z",
+                        updatedAt = "2026-10-01T09:00:00Z",
+                    ),
+                ),
+                archiveDocs = remoteArchive,
+            )
+
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                networkMonitor = network,
+                readerApi = api,
+                nowMs = { now },
+            )
+            val coordinator = harness.syncCoordinator
+
+            // (a) Initial full sync fetches ONLY 2 Archive pages (200 items) with withHtmlContent = false and records cursor
+            val observedArchiveTotals = ArrayList<Int>()
+            val progressCollector = kotlinx.coroutines.CoroutineScope(ioDispatcher).launch {
+                coordinator.syncProgressFlow.collect { prog ->
+                    if (prog.message == "Syncing Archive…" && prog.total > 0) {
+                        observedArchiveTotals.add(prog.total)
+                    }
+                }
+            }
+            assertTrue(coordinator.syncAll())
+            testScheduler.runCurrent()
+            progressCollector.cancel()
+
+            val archiveCalls = api.listCalls.filter { it.location == DocumentLocations.ARCHIVE }
+            assertEquals("Initial full sync must stop at 2 Archive pages", 2, archiveCalls.size)
+            assertTrue("Archive sync must keep withHtmlContent = false", archiveCalls.all { !it.withHtmlContent })
+            assertTrue("Archive progress total must be capped to <= 200", observedArchiveTotals.all { it <= 200 })
+
+            val initialArchiveRows = docDao.observeArticles(DocumentLocations.ARCHIVE).first()
+            assertEquals(200, initialArchiveRows.size)
+            assertTrue(initialArchiveRows.none { it.isDownloaded })
+            assertTrue(prefs.archivePaginationInitialized)
+            assertFalse(prefs.archiveHistoryExhausted)
+            assertEquals("cursor_after_arch_200", prefs.archiveNextPageCursor)
+            assertTrue(coordinator.canLoadMoreArchiveFlow.value)
+
+            // (d) Seed pending offline MOVE_TO_LATER mutation on older archived doc arch_205 before paging page 3
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = "arch_205",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Archived Essay 205",
+                    addedAtMs = now - 205 * 3_600_000L,
+                    sortTimestampMs = now,
                 ),
             )
-            val coversDir = File(tempDir, "covers").apply { mkdirs() }
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = "arch_205",
+                    mutationType = MutationTypes.MOVE_TO_LATER,
+                    payloadJson = "{}",
+                    createdAtMs = now,
+                ),
+            )
+
+            // (b) loadMoreArchivePage() issues exactly 1 API request (+100 remote docs), preserves arch_205 in LATER, advances cursor
+            api.listCalls.clear()
+            val addedPage3 = coordinator.loadMoreArchivePage()
+            assertEquals("99 newly added ARCHIVE rows (arch_205 kept in LATER by outbox)", 99, addedPage3)
+            assertEquals(1, api.listCalls.size)
+            assertEquals("cursor_after_arch_200", api.listCalls[0].pageCursor)
+            assertFalse(api.listCalls[0].withHtmlContent)
+            assertEquals("cursor_after_arch_300", prefs.archiveNextPageCursor)
+            assertFalse(prefs.archiveHistoryExhausted)
+            assertEquals("Pending MOVE_TO_LATER must beat remote archive location", DocumentLocations.LATER, docDao.getById("arch_205")!!.location)
+            assertEquals(299, docDao.observeArticles(DocumentLocations.ARCHIVE).first().size)
+
+            // (c) 24h full sync preserves older paged-in ARCHIVE rows (201..300) & deeper cursor while pruning deleted LATER item
+            // Also simulate preSyncOutbox moving arch_205 to Later upstream + 1 finished EPUB in Archive diluting page counts
+            val movedArch205 = remoteArchive.first { it.id == "arch_205" }.copy(
+                location = "later",
+                updatedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now + 1_000L),
+            )
+            val archivedEpubDilution = ReaderApiDocument(
+                id = "epub_finished_in_arch",
+                title = "Finished EPUB In Archive",
+                category = "epub",
+                location = "archive",
+                savedAt = "2026-10-01T11:30:00Z",
+                updatedAt = "2026-10-01T11:30:00Z",
+            )
+            api.archiveDocs = listOf(archivedEpubDilution) + remoteArchive.filterNot { it.id == "arch_205" }
+            api.laterDocs = api.laterDocs.filterNot { it.id == "later_deleted_upstream" } + movedArch205
+            assertTrue(harness.downloadManager.articleHtmlFile("later_deleted_upstream").exists())
+            now += 25L * 3_600_000L
+            api.listCalls.clear()
+            assertTrue(coordinator.syncAll())
+
+            val fullSyncArchiveCalls = api.listCalls.filter { it.location == DocumentLocations.ARCHIVE }
+            assertEquals("24h full sync must still bound Archive head fetch to 2 pages", 2, fullSyncArchiveCalls.size)
+            assertNull("Deleted LATER item must be pruned on 24h full sync", docDao.getById("later_deleted_upstream"))
+            assertFalse(harness.downloadManager.articleHtmlFile("later_deleted_upstream").exists())
+            assertEquals("Moved arch_205 must remain in LATER", DocumentLocations.LATER, docDao.getById("arch_205")!!.location)
+            assertNotNull("Paged-in older Archive row arch_250 must survive 24h full sync", docDao.getById("arch_250"))
+            assertNotNull("Paged-in older Archive row arch_300 must survive 24h full sync", docDao.getById("arch_300"))
+            assertEquals("24h full sync must NOT rewind deeper archiveNextPageCursor", "cursor_after_arch_300", prefs.archiveNextPageCursor)
+            assertTrue(coordinator.canLoadMoreArchiveFlow.value)
+
+            // (e) HTTP 400 stale cursor recovery re-walks from startCursor = null (advancing past EPUB-diluted 299 local articles!), loads final 20 items (301..320), and marks exhausted
+            prefs.archiveNextPageCursor = "stale_broken_cursor"
+            api.listCalls.clear()
+            val addedRecovered = coordinator.loadMoreArchivePage()
+            assertEquals(20, addedRecovered)
+            assertEquals("stale_broken_cursor", api.listCalls[0].pageCursor)
+            assertNull("Re-walk must restart from startCursor = null", api.listCalls[1].pageCursor)
+            assertNotNull(docDao.getById("arch_320"))
+            assertNull(prefs.archiveNextPageCursor)
+            assertTrue(prefs.archiveHistoryExhausted)
+            assertFalse(coordinator.canLoadMoreArchiveFlow.value)
+
+            // Once exhausted, loadMoreArchivePage() is an immediate 0-request no-op
+            api.listCalls.clear()
+            assertEquals(0, coordinator.loadMoreArchivePage())
+            assertTrue("Exhausted Archive must issue 0 API requests", api.listCalls.isEmpty())
+
+            // Sign-out resets all Archive pagination state
+            coordinator.signOutAndClearLocalData()
+            assertNull(prefs.archiveNextPageCursor)
+            assertFalse(prefs.archivePaginationInitialized)
+            assertFalse(prefs.archiveHistoryExhausted)
+            assertFalse(coordinator.canLoadMoreArchiveFlow.value)
+
+            // When remote archive fits in <=2 pages (nextPageCursor == null), stale local ARCHIVE rows ARE pruned on full sync
+            authStore.saveToken("tok_arch_small")
+            api.archiveDocs = listOf(remoteArchive[0], remoteArchive[1])
+            assertTrue(coordinator.syncAll(forceFullSync = true))
+            assertTrue(prefs.archivePaginationInitialized)
+            assertTrue(prefs.archiveHistoryExhausted)
+            api.archiveDocs = listOf(remoteArchive[0])
+            assertTrue(coordinator.syncAll(forceFullSync = true))
+            assertNull("Non-truncated full sync must prune deleted Archive row", docDao.getById("arch_2"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun syncCoordinator_feed30DayWindowLazyOlderPaginationPreservesHorizonAcrossIncrementalAndFullSync() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("feed_pagination_test").toFile()
+        try {
+            var now = com.epod.reader.api.ReadwiseTimestamps.parseEpochMs("2026-10-01T12:00:00Z")
+            val dayMs = 24L * 3_600_000L
+            val authStore = InMemoryAuthStore("tok_feed_page")
             val docDao = InMemoryReaderDocumentDao()
-            val artworkRepo = MonochromeArtworkRepository(
-                coversDir = coversDir,
-                readerApi = api,
+            val outboxDao = InMemoryOutboxDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            // 40 recent Feed items (1..20 days old, inside 30d) + 120 older Feed items (35..154 days old, outside 30d)
+            val recentFeed = (1..40).map { idx ->
+                val ts = now - (idx * 12L * 3_600_000L) // 0.5d .. 20d old
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(ts)
+                ReaderApiDocument(
+                    id = "feed_recent_$idx",
+                    title = "Recent Feed $idx",
+                    category = "rss",
+                    location = "feed",
+                    publishedDate = kotlinx.serialization.json.JsonPrimitive(iso),
+                    savedAt = iso,
+                    updatedAt = iso,
+                )
+            }
+            val olderFeed = (41..160).map { idx ->
+                val ts = now - ((idx - 5) * dayMs) // 36d .. 155d old (> 30d)
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(ts)
+                ReaderApiDocument(
+                    id = "feed_old_$idx",
+                    title = "Older Feed $idx",
+                    category = "rss",
+                    location = "feed",
+                    publishedDate = kotlinx.serialization.json.JsonPrimitive(iso),
+                    savedAt = iso,
+                    updatedAt = iso,
+                )
+            }
+            val api = FakeReaderApi(feedDocs = recentFeed + olderFeed)
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-                colorModeProvider = { prefs.nonEInkModeFlow.value },
-                imageTranscoder = { bytes, _, _ ->
-                    monoTranscodeCalls++
-                    bytes + byteArrayOf(0x01)
-                },
-                colorImageTranscoder = { bytes, _, _ ->
-                    colorTranscodeCalls++
-                    bytes + byteArrayOf(0x02)
-                },
-            )
-            val downloadManager = ContentDownloadManager(
-                filesRootDir = File(tempDir, "files"),
-                cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
+                authStore = authStore,
                 documentDao = docDao,
-                artworkRepository = artworkRepo,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                networkMonitor = network,
+                readerApi = api,
+                nowMs = { now },
+            )
+            val coordinator = harness.syncCoordinator
+
+            // (a) Initial full sync queries 30-day window and loads ONLY the 40 recent (<30d) Feed docs
+            assertEquals(30L * dayMs, SyncCoordinator.FEED_SYNC_WINDOW_MS)
+            assertTrue(coordinator.syncAll())
+            assertEquals(40, docDao.observeFeedArticles().first().size)
+            assertNull(docDao.getById("feed_old_41"))
+            assertFalse(prefs.feedPaginationInitialized)
+            assertTrue(coordinator.canLoadMoreFeedFlow.value)
+
+            // (b) First loadMoreFeedPage() queries location=feed WITHOUT updatedAfter (1 single API call!) and adds 60 older >30d items
+            api.listCalls.clear()
+            val firstLazyAdded = coordinator.loadMoreFeedPage()
+            assertEquals(60, firstLazyAdded)
+            assertEquals("First lazy Feed load with <100 30d items must take 1 API call", 1, api.listCalls.size)
+            assertEquals(DocumentLocations.FEED, api.listCalls[0].location)
+            assertNull("Lazy Feed load must omit updatedAfter", api.listCalls[0].updatedAfter)
+            assertFalse(api.listCalls[0].withHtmlContent)
+            assertTrue(prefs.feedPaginationInitialized)
+            assertFalse(prefs.feedHistoryExhausted)
+            assertEquals("cursor_after_feed_old_100", prefs.feedNextPageCursor)
+            assertTrue(prefs.oldestLoadedFeedCutoffMs > 0L)
+            assertEquals(100, docDao.observeFeedArticles().first().size)
+            assertNotNull(docDao.getById("feed_old_100"))
+
+            // (c) Incremental sync AND 24h full sync preserve lazily loaded >30d Feed items + cursor while pruning deleted <30d item
+            now += 10 * 60_000L
+            assertTrue(coordinator.syncAll(forceFullSync = false))
+            assertNotNull("Lazily loaded >30d Feed doc must survive incremental sync", docDao.getById("feed_old_100"))
+
+            // Delete recent <30d item feed_recent_1 upstream and run 24h full sync
+            api.feedDocs = api.feedDocs.filterNot { it.id == "feed_recent_1" }
+            now += 25L * 3_600_000L
+            assertTrue(coordinator.syncAll())
+            assertNull("Deleted <30d Feed item inside full-sync window must be pruned", docDao.getById("feed_recent_1"))
+            assertNotNull("Lazily loaded >30d Feed item outside 30d query window must survive 24h full sync", docDao.getById("feed_old_41"))
+            assertNotNull("Oldest loaded >30d Feed item must survive 24h full sync", docDao.getById("feed_old_100"))
+            assertEquals("24h full sync must preserve feedNextPageCursor", "cursor_after_feed_old_100", prefs.feedNextPageCursor)
+
+            // Normal subsequent loadMoreFeedPage() step: 1 API call loads remaining 60 items (101..160) and marks exhausted
+            api.listCalls.clear()
+            val secondLazyAdded = coordinator.loadMoreFeedPage()
+            assertEquals(60, secondLazyAdded)
+            assertEquals(1, api.listCalls.size)
+            assertEquals("cursor_after_feed_old_100", api.listCalls[0].pageCursor)
+            assertNull(prefs.feedNextPageCursor)
+            assertTrue(prefs.feedHistoryExhausted)
+            assertFalse(coordinator.canLoadMoreFeedFlow.value)
+            assertNotNull(docDao.getById("feed_old_160"))
+
+            // Exhausted Feed pagination is a 0-request no-op
+            api.listCalls.clear()
+            assertEquals(0, coordinator.loadMoreFeedPage())
+            assertTrue(api.listCalls.isEmpty())
+
+            // Verify HTTP 404 stale cursor recovery + sign-out reset
+            prefs.updateFeedPaginationState(nextPageCursor = "stale_404_feed_cursor", initialized = true, exhausted = false)
+            api.invalidCursors["stale_404_feed_cursor"] = 404
+            docDao.deleteByIds(listOf("feed_old_160"))
+            val recoveredFeedAdded = coordinator.loadMoreFeedPage()
+            assertEquals(1, recoveredFeedAdded)
+            assertNotNull(docDao.getById("feed_old_160"))
+            assertTrue(prefs.feedHistoryExhausted)
+
+            coordinator.signOutAndClearLocalData()
+            assertNull(prefs.feedNextPageCursor)
+            assertFalse(prefs.feedPaginationInitialized)
+            assertFalse(prefs.feedHistoryExhausted)
+            assertEquals(0L, prefs.oldestLoadedFeedCutoffMs)
+            assertTrue(coordinator.canLoadMoreFeedFlow.value)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun syncCoordinator_exhaustionResetUpgradedArchiveCatchupLocalMoveGuardsAndMissingSavedAtFeedPreservation() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("pagination_edge_fixes_test").toFile()
+        try {
+            var now = com.epod.reader.api.ReadwiseTimestamps.parseEpochMs("2026-11-01T12:00:00Z")
+            val dayMs = 24L * 3_600_000L
+
+            // --- Part 1: Upgraded install (>200 pre-existing Archive rows, pre-full-sync canLoadMoreArchiveFlow, catch-up) ---
+            val existingArchiveEntities = (1..350).map { idx ->
+                val ts = now - idx * 3_600_000L
+                ReaderDocumentEntity(
+                    id = "upg_arch_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.ARCHIVE,
+                    title = "Upgraded Archive $idx",
+                    addedAtMs = ts,
+                    remoteUpdatedAtMs = ts,
+                    sortTimestampMs = ts,
+                )
+            }
+            val remoteUpgradedArchive = (1..450).map { idx ->
+                val ts = now - idx * 3_600_000L
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(ts)
+                ReaderApiDocument(
+                    id = "upg_arch_$idx",
+                    title = "Upgraded Archive $idx",
+                    category = "article",
+                    location = "archive",
+                    savedAt = iso,
+                    updatedAt = iso,
+                )
+            }
+            val upgPrefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
+                lastFullSyncEpochMs = now - 3_600_000L,
+                archivePaginationInitialized = false,
+            )
+            // Bug 2A: Upgraded install with prior sync timestamp exposes canLoadMoreArchiveFlow = true before next full sync!
+            assertTrue("Upgraded install with lastReaderSyncIso must allow Archive load-more", upgPrefs.canLoadMoreArchiveFlow.value)
+
+            val upgDao = InMemoryReaderDocumentDao(existingArchiveEntities)
+            val upgOutbox = InMemoryOutboxDao()
+            val upgApi = FakeReaderApi(archiveDocs = remoteUpgradedArchive)
+            val upgHarness = TestSyncHarness(
+                tempDir = File(tempDir, "upg"),
                 ioDispatcher = ioDispatcher,
+                authStore = InMemoryAuthStore("tok_upg"),
+                documentDao = upgDao,
+                outboxDao = upgOutbox,
+                preferences = upgPrefs,
+                readerApi = upgApi,
+                nowMs = { now },
             )
 
-            // 1. E-Ink mode OFF -> fetches cover and inline image with .v2.png and mono transcoder
-            val monoCover = artworkRepo.getOrFetchCoverFile("book_1", coverUrl)
-            assertNotNull(monoCover)
-            assertTrue(monoCover!!.name.endsWith(MonochromeArtworkRepository.PNG_SUFFIX))
-            assertEquals(1, monoTranscodeCalls)
-            assertEquals(0, colorTranscodeCalls)
+            // Bug 2B: Full sync with >200 pre-existing local Archive rows preserves 201..350 AND leaves archivePaginationInitialized = false
+            assertTrue(upgHarness.syncCoordinator.syncAll(forceFullSync = true))
+            assertEquals(350, upgDao.observeArticles(DocumentLocations.ARCHIVE).first().size)
+            assertFalse("Full sync must not rewind uninitialized cursor to 200 when >200 local Archive rows exist", upgPrefs.archivePaginationInitialized)
+            assertTrue(upgHarness.syncCoordinator.canLoadMoreArchiveFlow.value)
 
-            val doc = ReaderDocumentEntity(
-                id = "art_mode_switch",
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.LATER,
-                title = "Mode Switch Article",
+            // loadMoreArchivePage() walks past all 350 local rows in 1 batch (4 pages = 1..400), adding 351..400 (+50)
+            val addedAfterUpgrade = upgHarness.syncCoordinator.loadMoreArchivePage()
+            assertEquals(50, addedAfterUpgrade)
+            assertTrue(upgPrefs.archivePaginationInitialized)
+            assertEquals("cursor_after_upg_arch_400", upgPrefs.archiveNextPageCursor)
+            assertEquals(400, upgDao.observeArticles(DocumentLocations.ARCHIVE).first().size)
+
+            // --- Part 2: Archive & Feed exhaustion unsticking + missing savedAt Feed preservation + >500 RSS catch-up ---
+            val exhaustPrefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val exhaustDao = InMemoryReaderDocumentDao()
+            val exhaustOutbox = InMemoryOutboxDao()
+            val smallArchive = (1..150).map { idx ->
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - idx * 60_000L)
+                ReaderApiDocument(id = "ex_arch_$idx", title = "Ex $idx", category = "article", location = "archive", savedAt = iso, updatedAt = iso)
+            }
+            val recentSmallFeed = (1..5).map { idx ->
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - idx * 3_600_000L)
+                ReaderApiDocument(
+                    id = "ex_feed_$idx",
+                    title = "Feed $idx",
+                    category = "rss",
+                    location = "feed",
+                    publishedDate = kotlinx.serialization.json.JsonPrimitive(iso),
+                    savedAt = iso,
+                    updatedAt = iso,
+                )
+            }
+            val missingSavedAtOldIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 45L * dayMs)
+            val missingSavedAtFeedDoc = ReaderApiDocument(
+                id = "feed_missing_saved_at",
+                title = "Legacy RSS Without saved_at",
+                category = "rss",
+                location = "feed",
+                publishedDate = kotlinx.serialization.json.JsonPrimitive(missingSavedAtOldIso),
+                savedAt = null,
+                createdAt = null,
+                updatedAt = missingSavedAtOldIso,
             )
-            docDao.upsert(doc)
-            val downloaded = downloadManager.downloadArticle(
-                doc = doc,
-                preloadedHtml = """<p>Photo</p><img src="$inlineUrl" alt="Photo"/>""",
-            )!!
-            val monoInline = downloadManager.articleInlineImageFile(doc.id, inlineUrl, colorMode = false)
-            assertTrue(monoInline.exists())
+            val exhaustApi = FakeReaderApi(
+                archiveDocs = smallArchive,
+                feedDocs = recentSmallFeed + missingSavedAtFeedDoc,
+            )
+            val exhaustHarness = TestSyncHarness(
+                tempDir = File(tempDir, "exhaust"),
+                ioDispatcher = ioDispatcher,
+                authStore = InMemoryAuthStore("tok_ex"),
+                documentDao = exhaustDao,
+                outboxDao = exhaustOutbox,
+                preferences = exhaustPrefs,
+                readerApi = exhaustApi,
+                nowMs = { now },
+            )
+            val exCoordinator = exhaustHarness.syncCoordinator
 
-            // 2. Toggle Non E-Ink Mode ON while offline -> inline image falls back to .v2.png, cover falls back to .v2.png
-            prefs.setNonEInkMode(true)
-            val offlineFallbackInline = downloadManager.resolveCachedArticleImage(doc.id, inlineUrl)
-            assertNotNull(offlineFallbackInline)
-            assertEquals(monoInline.absolutePath, offlineFallbackInline!!.localPath)
+            // <= 200 Archive items marks archiveHistoryExhausted = true; lazy Feed load marks feedHistoryExhausted = true
+            assertTrue(exCoordinator.syncAll())
+            assertTrue(exhaustPrefs.archiveHistoryExhausted)
+            assertFalse(exCoordinator.canLoadMoreArchiveFlow.value)
 
-            // 3. Backfill when online fetches .color.png for active mode; cover fetch writes .color.png
-            assertTrue(downloadManager.backfillMissingInlineImages(downloaded))
-            val colorInline = downloadManager.articleInlineImageFile(doc.id, inlineUrl, colorMode = true)
-            assertTrue(colorInline.exists())
-            val resolvedColorInline = downloadManager.resolveCachedArticleImage(doc.id, inlineUrl)
-            assertEquals(colorInline.absolutePath, resolvedColorInline?.localPath)
+            assertEquals(1, exCoordinator.loadMoreFeedPage())
+            assertNotNull(exhaustDao.getById("feed_missing_saved_at"))
+            assertTrue(exhaustPrefs.feedHistoryExhausted)
+            assertFalse(exCoordinator.canLoadMoreFeedFlow.value)
+            val savedHorizon = exhaustPrefs.oldestLoadedFeedCutoffMs
+            assertTrue(savedHorizon > 0L)
 
-            val colorCover = artworkRepo.getOrFetchCoverFile("book_1", coverUrl)
-            assertNotNull(colorCover)
-            assertTrue(colorCover!!.name.endsWith(MonochromeArtworkRepository.COLOR_PNG_SUFFIX))
-            assertEquals(2, colorTranscodeCalls)
+            // Fix 4 + Fix 1 (Archive): Grow remote archive to 240 items (>200) and run 24h full sync:
+            // - feed_missing_saved_at (savedAt == null, addedAtMs == now, remoteUpdatedAtMs == now-45d) MUST survive 24h full sync!
+            // - archiveHistoryExhausted MUST unstick from true -> false with cursor_after_ex_arch_200!
+            exhaustApi.archiveDocs = (1..240).map { idx ->
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - idx * 60_000L)
+                ReaderApiDocument(id = "ex_arch_$idx", title = "Ex $idx", category = "article", location = "archive", savedAt = iso, updatedAt = iso)
+            }
+            now += 25L * 3_600_000L
+            assertTrue(exCoordinator.syncAll())
+            assertNotNull(
+                "Older Feed doc missing savedAt/createdAt must survive 24h full sync via remoteUpdatedAtMs",
+                exhaustDao.getById("feed_missing_saved_at"),
+            )
+            assertFalse("Archive growing past 200 items must unstick archiveHistoryExhausted", exhaustPrefs.archiveHistoryExhausted)
+            assertEquals("cursor_after_ex_arch_200", exhaustPrefs.archiveNextPageCursor)
+            assertTrue(exCoordinator.canLoadMoreArchiveFlow.value)
+            assertEquals(40, exCoordinator.loadMoreArchivePage())
 
-            // 4. Switching back to E-Ink Mode OFF serves existing .v2.png immediately without re-transcoding
-            prefs.setNonEInkMode(false)
-            val backToMonoCover = artworkRepo.getOrFetchCoverFile("book_1", coverUrl)
-            assertEquals(monoCover.absolutePath, backToMonoCover?.absolutePath)
-            assertEquals(2, monoTranscodeCalls)
+            // Fix 1 (Feed): Expiring an ultra-old Feed item (older than oldestLoadedFeedCutoffMs) unsticks feedHistoryExhausted while keeping horizon
+            val ultraOldIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 200L * dayMs)
+            exhaustApi.feedDocs = exhaustApi.feedDocs + ReaderApiDocument(
+                id = "feed_ultra_expired",
+                title = "Ultra Expired",
+                category = "rss",
+                location = "feed",
+                publishedDate = kotlinx.serialization.json.JsonPrimitive(ultraOldIso),
+                savedAt = ultraOldIso,
+                updatedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now),
+            )
+            now += 60_000L
+            assertTrue(exCoordinator.syncAll(forceFullSync = false))
+            assertFalse("Expired feed item during sync must reset feedHistoryExhausted", exhaustPrefs.feedHistoryExhausted)
+            assertFalse(exhaustPrefs.feedPaginationInitialized)
+            assertEquals(savedHorizon, exhaustPrefs.oldestLoadedFeedCutoffMs)
+            assertTrue(exCoordinator.canLoadMoreFeedFlow.value)
 
-            // 5. pruneOrphanedCovers retains both .v2.png and .color.png for active keys and deletes orphans of both
-            val orphanMono = artworkRepo.cachedCoverFileFor("orphan_book", colorMode = false).apply { writeBytes(byteArrayOf(1)) }
-            val orphanColor = artworkRepo.cachedCoverFileFor("orphan_book", colorMode = true).apply { writeBytes(byteArrayOf(2)) }
-            assertTrue(orphanMono.exists() && orphanColor.exists())
-            artworkRepo.pruneOrphanedCovers(setOf("book_1"))
-            assertTrue(monoCover.exists())
-            assertTrue(colorCover.exists())
-            assertFalse(orphanMono.exists())
-            assertFalse(orphanColor.exists())
+            // Re-exhaust Feed, then advance >30d (32d inactivity gap) -> full sync unsticks feedHistoryExhausted!
+            exhaustApi.feedDocs = recentSmallFeed
+            exCoordinator.loadMoreFeedPage()
+            assertTrue(exhaustPrefs.feedHistoryExhausted)
+            now += 32L * dayMs
+            assertTrue(exCoordinator.syncAll())
+            assertFalse(">30d inactivity gap on full sync must reset feedHistoryExhausted", exhaustPrefs.feedHistoryExhausted)
+            assertTrue(exCoordinator.canLoadMoreFeedFlow.value)
+
+            // Bug 2C: Heavy RSS account with 550 <30d Feed items (>500, 6 pages) + 30 >30d older Feed items reaches older items on 1st loadMoreFeedPage
+            val heavyRecent = (1..550).map { idx ->
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - idx * 60_000L)
+                ReaderApiDocument(id = "heavy_r_$idx", title = "HR $idx", category = "rss", location = "feed", publishedDate = kotlinx.serialization.json.JsonPrimitive(iso), savedAt = iso, updatedAt = iso)
+            }
+            val heavyOlder = (551..580).map { idx ->
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 40L * dayMs - idx * 60_000L)
+                ReaderApiDocument(id = "heavy_o_$idx", title = "HO $idx", category = "rss", location = "feed", publishedDate = kotlinx.serialization.json.JsonPrimitive(iso), savedAt = iso, updatedAt = iso)
+            }
+            val heavyPrefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val heavyDao = InMemoryReaderDocumentDao()
+            val heavyHarness = TestSyncHarness(
+                tempDir = File(tempDir, "heavy"),
+                ioDispatcher = ioDispatcher,
+                authStore = InMemoryAuthStore("tok_heavy"),
+                documentDao = heavyDao,
+                preferences = heavyPrefs,
+                readerApi = FakeReaderApi(feedDocs = heavyRecent + heavyOlder),
+                nowMs = { now },
+            )
+            assertTrue(heavyHarness.syncCoordinator.syncAll())
+            assertEquals(550, heavyDao.observeFeedArticles().first().size)
+            assertEquals(30, heavyHarness.syncCoordinator.loadMoreFeedPage())
+            assertNotNull(heavyDao.getById("heavy_o_580"))
+
+            // --- Part 3: Fix 3 — LATER doc with pending UPDATE_PROGRESS, flushed moveArticleToLater, and dilution re-walk ---
+            val movePrefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val moveDao = InMemoryReaderDocumentDao()
+            val moveOutbox = InMemoryOutboxDao()
+            val moveArchiveDocs = (1..210).map { idx ->
+                val iso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - idx * 3_600_000L)
+                ReaderApiDocument(
+                    id = "mv_arch_$idx",
+                    title = "Move Guard $idx",
+                    category = "article",
+                    location = "archive",
+                    savedAt = iso,
+                    updatedAt = iso,
+                )
+            }
+            val moveApi = FakeReaderApi(archiveDocs = moveArchiveDocs)
+            val moveHarness = TestSyncHarness(
+                tempDir = File(tempDir, "move_guard"),
+                ioDispatcher = ioDispatcher,
+                authStore = InMemoryAuthStore("tok_mv"),
+                documentDao = moveDao,
+                outboxDao = moveOutbox,
+                preferences = movePrefs,
+                readerApi = moveApi,
+                nowMs = { now },
+            )
+            val mvCoordinator = moveHarness.syncCoordinator
+            assertTrue(mvCoordinator.syncAll())
+            assertEquals(200, moveDao.observeArticles(DocumentLocations.ARCHIVE).first().size)
+
+            // 1) mv_arch_201 is locally in LATER with downloaded HTML and ONLY a pending UPDATE_PROGRESS outbox entry
+            now += 10_000L
+            val mv201Html = moveHarness.downloadManager.articleHtmlFile("mv_arch_201")
+            com.epod.eink.storage.SafeKey.writeTextAtomically(mv201Html, "<p>Pinned Later HTML</p>")
+            moveDao.upsert(
+                ReaderDocumentEntity(
+                    id = "mv_arch_201",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Move Guard 201",
+                    isDownloaded = true,
+                    localContentPath = mv201Html.absolutePath,
+                    readingProgress = 0.4f,
+                    lastReadAtMs = now,
+                    sortTimestampMs = now,
+                    addedAtMs = now - 201 * 3_600_000L,
+                ),
+            )
+            moveOutbox.insert(
+                OutboxMutationEntity(
+                    docId = "mv_arch_201",
+                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = """{"readingProgress":0.4}""",
+                    createdAtMs = now,
+                ),
+            )
+
+            // 2) mv_arch_200 is moved to LATER via moveArticleToLater and immediately flushed (pending is EMPTY, sortTimestampMs = now!)
+            now += 10_000L
+            mvCoordinator.moveArticleToLater("mv_arch_200")
+            assertEquals(DocumentLocations.LATER, moveDao.getById("mv_arch_200")!!.location)
+            assertTrue("mv_arch_200 outbox entry must have flushed", moveOutbox.getAllOrdered().none { it.docId == "mv_arch_200" })
+            assertEquals(199, moveDao.observeArticles(DocumentLocations.ARCHIVE).first().size)
+
+            // 3) Trigger stale-cursor re-walk (199 local ARCHIVE rows + mv_arch_200 in LATER on page 2 + mv_arch_201 in LATER on page 3):
+            //    - Re-walk must NOT count mv_arch_200 as a new ARCHIVE row (advances to page 3 via extraPages!)
+            //    - Neither mv_arch_200 (flushed moveArticleToLater) nor mv_arch_201 (pending UPDATE_PROGRESS) may revert to ARCHIVE!
+            movePrefs.archiveNextPageCursor = "stale_mv_cursor"
+            val addedMv = mvCoordinator.loadMoreArchivePage()
+            assertEquals("mv_arch_202..210 = 9 newly added ARCHIVE rows", 9, addedMv)
+            assertEquals("mv_arch_200 with flushed sortTimestampMs must stay LATER", DocumentLocations.LATER, moveDao.getById("mv_arch_200")!!.location)
+            assertEquals("mv_arch_201 with pending UPDATE_PROGRESS must stay LATER", DocumentLocations.LATER, moveDao.getById("mv_arch_201")!!.location)
+            assertTrue("mv_arch_201 pinned HTML must NOT be pruned by stale archive page", mv201Html.exists())
+            assertNotNull(moveDao.getById("mv_arch_210"))
         } finally {
             tempDir.deleteRecursively()
         }

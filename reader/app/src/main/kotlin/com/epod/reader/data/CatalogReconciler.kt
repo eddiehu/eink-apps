@@ -21,6 +21,7 @@ internal class CatalogReconciler(
         val existingById: Map<String, ReaderDocumentEntity>,
         val upserts: List<ReaderDocumentEntity>,
         val removedIds: List<String>,
+        val hasExpiredFeedItems: Boolean = false,
     )
 
     fun isEpubCandidate(doc: ReaderApiDocument): Boolean =
@@ -91,6 +92,8 @@ internal class CatalogReconciler(
         mergedRemoteEpubs: Map<String, ReaderApiDocument>,
         movedOutArticleIds: Set<String>,
         mcpBooks: List<ReadwiseBook>?,
+        archiveHeadTruncated: Boolean = false,
+        fullSyncFeedQueryCutoffMs: Long? = null,
     ): ReconcileOutcome {
         val existingById = documentDao.getAll().associateBy { it.id }
         val remainingOutbox = outboxDao.getAllOrdered()
@@ -146,8 +149,35 @@ internal class CatalogReconciler(
         }
 
         val removedIds = if (isFullSync) {
-            existingById.keys.filter { id ->
-                id !in remoteIdsSeen && pendingMutationsByDoc[id].isNullOrEmpty()
+            existingById.entries.mapNotNull { (id, local) ->
+                val preserveTruncatedArchive = archiveHeadTruncated &&
+                    local.isArticle &&
+                    local.location == DocumentLocations.ARCHIVE &&
+                    id !in expiredFeedIds &&
+                    id !in movedOutArticleIds
+                val outsideFullSyncFeedWindow = fullSyncFeedQueryCutoffMs != null && (
+                    if (local.remoteUpdatedAtMs > 0L) {
+                        local.remoteUpdatedAtMs < fullSyncFeedQueryCutoffMs
+                    } else {
+                        local.feedPublishedAtMs < fullSyncFeedQueryCutoffMs &&
+                            local.addedAtMs < fullSyncFeedQueryCutoffMs
+                    }
+                    )
+                val preserveOlderFeedHistory = outsideFullSyncFeedWindow &&
+                    local.isArticle &&
+                    local.location == DocumentLocations.FEED &&
+                    !isExpiredFeedArticle(local, feedCutoffMs) &&
+                    id !in expiredFeedIds &&
+                    id !in movedOutArticleIds
+                if (id !in remoteIdsSeen &&
+                    !preserveTruncatedArchive &&
+                    !preserveOlderFeedHistory &&
+                    pendingMutationsByDoc[id].isNullOrEmpty()
+                ) {
+                    id
+                } else {
+                    null
+                }
             }
         } else {
             for (local in existingById.values) {
@@ -172,6 +202,7 @@ internal class CatalogReconciler(
             existingById = existingById,
             upserts = upserts,
             removedIds = removedIds,
+            hasExpiredFeedItems = expiredFeedIds.isNotEmpty(),
         )
     }
 
