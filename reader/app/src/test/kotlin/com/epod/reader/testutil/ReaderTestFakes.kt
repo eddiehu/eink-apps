@@ -89,6 +89,7 @@ class InMemoryAppPreferences(
     lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
     marginPreset: MarginPreset = MarginPreset.SMALL,
     justified: Boolean = ReaderFormatting.DEFAULT_JUSTIFIED,
+    animateGifs: Boolean = false,
     footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     lastSyncEpochMs: Long? = null,
@@ -112,6 +113,7 @@ class InMemoryAppPreferences(
     private val _lineHeightMultiplierFlow = MutableStateFlow(clampedLineHeight)
     private val _marginPresetFlow = MutableStateFlow(marginPreset)
     private val _justifiedFlow = MutableStateFlow(justified)
+    private val _animateGifsFlow = MutableStateFlow(animateGifs)
     private val _formattingFlow = MutableStateFlow(
         ReaderFormatting(
             fontFamily = fontFamily,
@@ -140,6 +142,7 @@ class InMemoryAppPreferences(
     override val lineHeightMultiplierFlow: StateFlow<Float> = _lineHeightMultiplierFlow.asStateFlow()
     override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
     override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
+    override val animateGifsFlow: StateFlow<Boolean> = _animateGifsFlow.asStateFlow()
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
     override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
@@ -193,6 +196,10 @@ class InMemoryAppPreferences(
     override fun setJustified(justified: Boolean) {
         _justifiedFlow.value = justified
         rebuildFormatting()
+    }
+
+    override fun setAnimateGifs(enabled: Boolean) {
+        _animateGifsFlow.value = enabled
     }
 
     override fun setFooterMetricMode(mode: ReaderFooterMetricMode) {
@@ -518,6 +525,7 @@ class FakeReaderApi(
     var otherDocs: List<ReaderApiDocument> = emptyList(),
     val docById: MutableMap<String, ReaderApiDocument> = mutableMapOf(),
     val binaryAssets: MutableMap<String, ByteArray> = mutableMapOf(),
+    val streamProviders: MutableMap<String, () -> java.io.InputStream> = mutableMapOf(),
     val failFetchIds: MutableSet<String> = mutableSetOf(),
     var failBulkUpdateException: Exception? = null,
     var onListHook: (suspend (location: String?, category: String?, updatedAfter: String?) -> Unit)? = null,
@@ -537,6 +545,8 @@ class FakeReaderApi(
     val updatedProgress = HashMap<String, Float>()
     val updatedSeen = HashMap<String, Boolean>()
     val lastFetchIncludeAuthByUrl = HashMap<String, Boolean>()
+    val lastFetchAcceptHeaderByUrl = HashMap<String, String?>()
+    val streamedBytesReadByUrl = HashMap<String, Long>()
 
     override suspend fun verifyToken(token: String?): Boolean =
         if (validToken == null) true else token == validToken
@@ -618,12 +628,35 @@ class FakeReaderApi(
         return binaryAssets[url] ?: throw ReadwiseApiException(404, "Not found: $url")
     }
 
+    override suspend fun <T> streamRemoteAsset(
+        url: String,
+        includeAuth: Boolean,
+        acceptHeader: String?,
+        block: (java.io.InputStream) -> T,
+    ): T {
+        lastFetchIncludeAuthByUrl[url] = includeAuth
+        lastFetchAcceptHeaderByUrl[url] = acceptHeader
+        val rawStream = streamProviders[url]?.invoke()
+            ?: binaryAssets[url]?.inputStream()
+            ?: throw ReadwiseApiException(404, "Not found: $url")
+        val counting = CountingInputStream(rawStream)
+        return try {
+            counting.use(block)
+        } finally {
+            streamedBytesReadByUrl[url] = counting.bytesRead
+        }
+    }
+
     override suspend fun downloadToFile(
         url: String,
         destFile: File,
         resumePartFile: File,
         maxBytes: Long,
+        includeAuth: Boolean,
+        acceptHeader: String?,
     ): File {
+        lastFetchIncludeAuthByUrl[url] = includeAuth
+        lastFetchAcceptHeaderByUrl[url] = acceptHeader
         val bytes = binaryAssets[url] ?: throw ReadwiseApiException(404, "Missing fixture: $url")
         if (bytes.size.toLong() > maxBytes) {
             resumePartFile.delete()
@@ -635,6 +668,29 @@ class FakeReaderApi(
         resumePartFile.copyTo(destFile, overwrite = true)
         resumePartFile.delete()
         return destFile
+    }
+
+    private class CountingInputStream(
+        private val delegate: java.io.InputStream,
+    ) : java.io.InputStream() {
+        var bytesRead: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val v = delegate.read()
+            if (v >= 0) bytesRead++
+            return v
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = delegate.read(b, off, len)
+            if (n > 0) bytesRead += n
+            return n
+        }
+
+        override fun close() {
+            delegate.close()
+        }
     }
 }
 
@@ -717,6 +773,147 @@ object ReaderTestFixtures {
         )
         out.write(byteArrayOf(8, 2, 0, 0, 0, 0, 0, 0, 0))
         return out.toByteArray()
+    }
+
+    fun makeValidGif89a(
+        width: Int,
+        height: Int,
+        frameCount: Int = 2,
+        includeNetscapeLoop: Boolean = frameCount > 1,
+        extraFrame1PaddingSubBlocks: Int = 0,
+    ): ByteArray {
+        require(frameCount >= 1)
+        val out = ByteArrayOutputStream()
+        out.write("GIF89a".toByteArray(StandardCharsets.US_ASCII))
+        // Logical Screen Descriptor: width LE, height LE, GCT flag (2 colors = 6 bytes), bg=0, aspect=0
+        out.write(
+            byteArrayOf(
+                (width and 0xFF).toByte(),
+                ((width ushr 8) and 0xFF).toByte(),
+                (height and 0xFF).toByte(),
+                ((height ushr 8) and 0xFF).toByte(),
+                0x80.toByte(),
+                0x00,
+                0x00,
+            ),
+        )
+        // Global Color Table (white, black)
+        out.write(byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x00, 0x00))
+        if (includeNetscapeLoop) {
+            out.write(byteArrayOf(0x21, 0xFF.toByte(), 0x0B))
+            out.write("NETSCAPE2.0".toByteArray(StandardCharsets.US_ASCII))
+            out.write(byteArrayOf(0x03, 0x01, 0x00, 0x00, 0x00))
+        }
+        val padBlock = ByteArray(255) { 0x55 }
+        for (f in 0 until frameCount) {
+            // Graphic Control Extension
+            out.write(byteArrayOf(0x21, 0xF9.toByte(), 0x04, 0x00, 0x08, 0x00, 0x00, 0x00))
+            // Image Descriptor
+            out.write(
+                byteArrayOf(
+                    0x2C,
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00,
+                    (width and 0xFF).toByte(),
+                    ((width ushr 8) and 0xFF).toByte(),
+                    (height and 0xFF).toByte(),
+                    ((height ushr 8) and 0xFF).toByte(),
+                    0x00,
+                ),
+            )
+            // LZW min code size + minimal sub-block + optional padding on later frames + 0x00 terminator
+            out.write(byteArrayOf(0x02, 0x02, 0x4C, 0x01))
+            if (f >= 1 && extraFrame1PaddingSubBlocks > 0) {
+                repeat(extraFrame1PaddingSubBlocks) {
+                    out.write(255)
+                    out.write(padBlock)
+                }
+            }
+            out.write(0x00)
+        }
+        out.write(0x3B)
+        return out.toByteArray()
+    }
+
+    fun openLargeMultiFrameGifStream(
+        width: Int,
+        height: Int,
+        trailingBytes: Long,
+    ): java.io.InputStream {
+        // Build Frame 0 + Frame 1 header up to LZW sub-blocks, then stream `trailingBytes` without allocating 12 MB RAM
+        val twoFrame = makeValidGif89a(width = width, height = height, frameCount = 2)
+        // Strip final 0x00 + 0x3B from Frame 1 so virtual tail continues Frame 1 LZW sub-blocks
+        val prefix = twoFrame.copyOf(twoFrame.size - 2)
+        return object : java.io.InputStream() {
+            private var prefixPos = 0
+            private var tailRemaining = trailingBytes
+            private var emittedTerminator = false
+            private var emittedTrailer = false
+
+            override fun read(): Int {
+                if (prefixPos < prefix.size) {
+                    return prefix[prefixPos++].toInt() and 0xFF
+                }
+                if (tailRemaining > 0L) {
+                    tailRemaining--
+                    return 0x42
+                }
+                if (!emittedTerminator) {
+                    emittedTerminator = true
+                    return 0x00
+                }
+                if (!emittedTrailer) {
+                    emittedTrailer = true
+                    return 0x3B
+                }
+                return -1
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (prefixPos < prefix.size) {
+                    val n = minOf(len, prefix.size - prefixPos)
+                    System.arraycopy(prefix, prefixPos, b, off, n)
+                    prefixPos += n
+                    return n
+                }
+                if (tailRemaining > 0L) {
+                    val n = minOf(len.toLong(), tailRemaining).toInt()
+                    java.util.Arrays.fill(b, off, off + n, 0x42.toByte())
+                    tailRemaining -= n
+                    return n
+                }
+                val single = read()
+                if (single < 0) return -1
+                b[off] = single.toByte()
+                return 1
+            }
+        }
+    }
+
+    fun makeValidWebpVp8x(
+        width: Int,
+        height: Int,
+        animated: Boolean,
+    ): ByteArray {
+        val bytes = ByteArray(30)
+        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(bytes, 0)
+        bytes[4] = 22
+        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(bytes, 8)
+        "VP8X".toByteArray(StandardCharsets.US_ASCII).copyInto(bytes, 12)
+        bytes[16] = 10
+        bytes[20] = if (animated) 0x02 else 0x00
+        val wMinus1 = (width - 1).coerceAtLeast(0)
+        val hMinus1 = (height - 1).coerceAtLeast(0)
+        bytes[24] = (wMinus1 and 0xFF).toByte()
+        bytes[25] = ((wMinus1 ushr 8) and 0xFF).toByte()
+        bytes[26] = ((wMinus1 ushr 16) and 0xFF).toByte()
+        bytes[27] = (hMinus1 and 0xFF).toByte()
+        bytes[28] = ((hMinus1 ushr 8) and 0xFF).toByte()
+        bytes[29] = ((hMinus1 ushr 16) and 0xFF).toByte()
+        return bytes
     }
 
     fun writeZip(dest: File, entries: Map<String, ByteArray>) {

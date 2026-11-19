@@ -711,11 +711,13 @@ class ReadingSessionAndSyncTest {
                     destFile: File,
                     resumePartFile: File,
                     maxBytes: Long,
+                    includeAuth: Boolean,
+                    acceptHeader: String?,
                 ): File {
                     if (url == "https://s3.example.com/expired.epub") {
                         throw ReadwiseApiException(403, "Pre-signed URL expired")
                     }
-                    return baseApi.downloadToFile(url, destFile, resumePartFile, maxBytes)
+                    return baseApi.downloadToFile(url, destFile, resumePartFile, maxBytes, includeAuth, acceptHeader)
                 }
             }
 
@@ -1159,6 +1161,166 @@ class ReadingSessionAndSyncTest {
             // 5. Sign-out triggers background sync cancellation callback
             coordinator.signOutAndClearLocalData()
             assertTrue(signOutCancelledSchedule)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun contentDownloadManager_streamsHugeGifFirstFrameBackfillsMissingInlineImagesAndCapsAnimatedCache() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("gif_cache_test").toFile()
+        try {
+            var clockMs = 1_780_000_000_000L
+            val prefs = InMemoryAppPreferences()
+            assertFalse(prefs.animateGifsFlow.value)
+            prefs.setAnimateGifs(true)
+            assertTrue(prefs.animateGifsFlow.value)
+
+            val hugeGifUrl =
+                "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fs3.example.com%2Fhuge_12mb.gif"
+            val backfillGifUrl = "https://cdn.example.com/backfill_clip.gif"
+            val animUrl1 = "https://cdn.example.com/anim_1.gif"
+            val animUrl2 = "https://cdn.example.com/anim_2.gif"
+            val animUrl3 = "https://cdn.example.com/anim_3.gif"
+            val staticFakeUrl = "https://cdn.example.com/not_animated.gif"
+
+            val backfillGifBytes = ReaderTestFixtures.makeValidGif89a(width = 480, height = 270, frameCount = 2)
+            // Each padded 2-frame GIF is ~1,100 bytes (4 x 255-byte sub-blocks + headers)
+            val paddedAnim1 = ReaderTestFixtures.makeValidGif89a(320, 200, frameCount = 2, extraFrame1PaddingSubBlocks = 4)
+            val paddedAnim2 = ReaderTestFixtures.makeValidGif89a(320, 200, frameCount = 2, extraFrame1PaddingSubBlocks = 4)
+            val paddedAnim3 = ReaderTestFixtures.makeValidGif89a(320, 200, frameCount = 2, extraFrame1PaddingSubBlocks = 4)
+
+            val api = FakeReaderApi(
+                binaryAssets = mutableMapOf(
+                    animUrl1 to paddedAnim1,
+                    animUrl2 to paddedAnim2,
+                    animUrl3 to paddedAnim3,
+                    staticFakeUrl to ReaderTestFixtures.makeValidPngHeader(100, 100),
+                ),
+                streamProviders = mutableMapOf(
+                    hugeGifUrl to {
+                        ReaderTestFixtures.openLargeMultiFrameGifStream(
+                            width = 600,
+                            height = 338,
+                            trailingBytes = 12L * 1024L * 1024L,
+                        )
+                    },
+                ),
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(tempDir, "covers"),
+                readerApi = api,
+                ioDispatcher = ioDispatcher,
+            )
+            // Cap animated media cache to 2,500 bytes so 2 x ~1.1 KB files fit, 3rd evicts oldest!
+            val downloadManager = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                maxAnimatedCacheTotalBytes = 2_500L,
+                nowMs = { clockMs },
+            )
+
+            // 1. Article with 12 MB remote GIF downloads Frame 0 (< 2 KB read!) with includeAuth = false
+            val hugeGifDoc = ReaderDocumentEntity(
+                id = "art_huge_gif",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Huge Substack GIF",
+            )
+            docDao.upsert(hugeGifDoc)
+            val downloaded = downloadManager.downloadArticle(
+                doc = hugeGifDoc,
+                preloadedHtml = """<p>Intro</p><img src="$hugeGifUrl" alt="Demo"/>""",
+            )
+            assertNotNull(downloaded)
+            assertEquals(false, api.lastFetchIncludeAuthByUrl[hugeGifUrl])
+            assertTrue(api.lastFetchAcceptHeaderByUrl[hugeGifUrl].orEmpty().startsWith("image/gif,image/webp"))
+            val bytesStreamed = api.streamedBytesReadByUrl[hugeGifUrl] ?: Long.MAX_VALUE
+            assertTrue("Expected < 2 KB read from 12 MB GIF stream, got $bytesStreamed", bytesStreamed in 30L..2_048L)
+
+            val parsedHuge = downloadManager.loadParsedDocument(downloaded!!)
+            val hugeImgBlock = parsedHuge.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
+            assertNotNull(hugeImgBlock.localPath)
+            assertTrue(hugeImgBlock.isAnimated)
+            assertEquals(600, hugeImgBlock.intrinsicWidth)
+            assertEquals(338, hugeImgBlock.intrinsicHeight)
+
+            // 2. Self-healing loadParsedDocument: legacy cached HTML missing .v2.png degrades offline & backfills online
+            val legacyHtmlFile = downloadManager.articleHtmlFile("art_legacy_gif")
+            com.epod.reader.engine.SafeKey.writeTextAtomically(
+                legacyHtmlFile,
+                """<p>Cached earlier</p><img src="$backfillGifUrl" alt="Missing"/>""",
+            )
+            val legacyDoc = ReaderDocumentEntity(
+                id = "art_legacy_gif",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Legacy Cached Article",
+                isDownloaded = true,
+                localContentPath = legacyHtmlFile.absolutePath,
+            )
+            docDao.upsert(legacyDoc)
+
+            // Offline (asset missing -> 404): still loads parsed document cleanly with localPath == null & isAnimated == true
+            val parsedOffline = downloadManager.loadParsedDocument(legacyDoc)
+            val offlineImg = parsedOffline.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
+            assertNull(offlineImg.localPath)
+            assertTrue(offlineImg.isAnimated)
+
+            // Online (asset available): opening again self-heals .v2.png + .anim marker and populates localPath & dims!
+            api.binaryAssets[backfillGifUrl] = backfillGifBytes
+            val parsedHealed = downloadManager.loadParsedDocument(legacyDoc)
+            val healedImg = parsedHealed.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
+            assertNotNull("Missing inline GIF must backfill on open", healedImg.localPath)
+            assertTrue(healedImg.isAnimated)
+            assertEquals(480, healedImg.intrinsicWidth)
+            assertEquals(270, healedImg.intrinsicHeight)
+            assertEquals(false, api.lastFetchIncludeAuthByUrl[backfillGifUrl])
+
+            // 3. On-demand animated_media cache enforces includeAuth = false, rejects non-animated responses, and evicts LRU
+            assertNull(
+                "Static PNG disguised at .gif URL must be rejected & deleted from animated_media",
+                downloadManager.getOrFetchAnimatedMediaFile(staticFakeUrl, localPath = null),
+            )
+            assertEquals(false, api.lastFetchIncludeAuthByUrl[staticFakeUrl])
+
+            clockMs += 10_000L
+            val file1 = downloadManager.getOrFetchAnimatedMediaFile(animUrl1, localPath = null)
+            assertNotNull(file1)
+            assertTrue(file1!!.exists())
+            assertEquals(false, api.lastFetchIncludeAuthByUrl[animUrl1])
+            assertEquals("image/webp,image/gif,*/*;q=0.8", api.lastFetchAcceptHeaderByUrl[animUrl1])
+
+            clockMs += 10_000L
+            val file2 = downloadManager.getOrFetchAnimatedMediaFile(animUrl2, localPath = null)
+            assertNotNull(file2)
+            val ensuredFile2 = file2!!
+            assertTrue(file1.exists() && ensuredFile2.exists())
+
+            // Touch file1 so file2 becomes oldest, then fetch file3 -> file2 evicted!
+            clockMs += 10_000L
+            assertEquals(file1, downloadManager.getOrFetchAnimatedMediaFile(animUrl1, localPath = null))
+            clockMs += 10_000L
+            val file3 = downloadManager.getOrFetchAnimatedMediaFile(animUrl3, localPath = null)
+            assertNotNull(file3)
+            assertFalse("Least-recently-used animated media file must be evicted over budget", ensuredFile2.exists())
+            assertTrue("Recently touched file1 must survive LRU eviction", file1.exists())
+            assertTrue("Newly fetched file3 must exist", file3!!.exists())
+
+            val statsBeforeClear = downloadManager.computeStorageStats()
+            assertTrue(statsBeforeClear.articleBytes > file1.length() + file3.length())
+
+            // clearUnpinnedCache wipes animated_media cache directory
+            downloadManager.clearUnpinnedCache(pinnedDocIds = setOf("art_huge_gif", "art_legacy_gif"))
+            assertFalse(file1.exists())
+            assertFalse(file3.exists())
         } finally {
             tempDir.deleteRecursively()
         }

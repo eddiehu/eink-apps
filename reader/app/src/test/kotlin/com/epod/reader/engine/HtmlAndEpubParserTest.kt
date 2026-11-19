@@ -503,6 +503,200 @@ class HtmlAndEpubParserTest {
         assertEquals(1024 to 768, ImageHeaderSniffer.sniffBytes(vp8x))
     }
 
+    @Test
+    fun gifFirstFrameExtractor_slices12MbMultiFrameStreamInUnder2KbAndDetectsSingleFrameAndWebp() {
+        var bytesReadFrom12MbStream = 0L
+        val raw12MbStream = ReaderTestFixtures.openLargeMultiFrameGifStream(
+            width = 600,
+            height = 338,
+            trailingBytes = 12L * 1024L * 1024L,
+        )
+        val countingStream = object : java.io.InputStream() {
+            override fun read(): Int {
+                val b = raw12MbStream.read()
+                if (b >= 0) bytesReadFrom12MbStream++
+                return b
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val n = raw12MbStream.read(b, off, len)
+                if (n > 0) bytesReadFrom12MbStream += n
+                return n
+            }
+        }
+
+        val extracted = GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(countingStream)
+        assertNotNull(extracted)
+        assertTrue("Multi-frame GIF must report isAnimated = true", extracted!!.isAnimated)
+        assertTrue(
+            "Must stop reading immediately after Frame 0 (< 2 KB read from 12 MB stream, actual=$bytesReadFrom12MbStream)",
+            bytesReadFrom12MbStream in 30L..2_048L,
+        )
+        assertEquals(0x3B.toByte(), extracted.firstFrameBytes.last())
+        assertEquals(600 to 338, ImageHeaderSniffer.sniffBytes(extracted.firstFrameBytes))
+        assertFalse(
+            "Extracted single-frame slice must no longer be multi-frame animated",
+            GifFirstFrameExtractor.isAnimatedBytes(extracted.firstFrameBytes),
+        )
+
+        // Single-frame GIF89a sets isAnimated = false
+        val singleFrameGif = ReaderTestFixtures.makeValidGif89a(width = 320, height = 180, frameCount = 1)
+        val singleExtracted = GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(singleFrameGif.inputStream())
+        assertNotNull(singleExtracted)
+        assertFalse(singleExtracted!!.isAnimated)
+        assertFalse(GifFirstFrameExtractor.isAnimatedBytes(singleFrameGif))
+        assertEquals(320 to 180, ImageHeaderSniffer.sniffBytes(singleExtracted.firstFrameBytes))
+
+        // Animated WebP (VP8X 0x02) vs static WebP (VP8X 0x00)
+        val animWebp = ReaderTestFixtures.makeValidWebpVp8x(width = 480, height = 270, animated = true)
+        val staticWebp = ReaderTestFixtures.makeValidWebpVp8x(width = 480, height = 270, animated = false)
+        val animWebpExtracted = GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(animWebp.inputStream())
+        val staticWebpExtracted = GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(staticWebp.inputStream())
+        assertTrue(animWebpExtracted!!.isAnimated)
+        assertTrue(GifFirstFrameExtractor.isAnimatedBytes(animWebp))
+        assertFalse(staticWebpExtracted!!.isAnimated)
+        assertFalse(GifFirstFrameExtractor.isAnimatedBytes(staticWebp))
+
+        // Truncated/empty GIF streams fail closed cleanly
+        assertNull(GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(ByteArray(0).inputStream()))
+        assertNull(
+            GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(
+                "GIF89a\u0010\u0000\u0010\u0000\u0000\u0000\u0000;".toByteArray(StandardCharsets.ISO_8859_1).inputStream(),
+            ),
+        )
+    }
+
+    @Test
+    fun htmlBlockParser_resolvesSubstackWrappedGifLazy1x1SpacersSrcsetAndVideoPoster() {
+        val substackGifUrl =
+            "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fclip_600x338.gif"
+        val substackGifSmall =
+            "https://substackcdn.com/image/fetch/w_424,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fsrcset_clip.gif"
+        val substackGifLarge =
+            "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fsrcset_clip.gif"
+
+        assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl(substackGifUrl))
+        assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl("https://cdn.example.com/anim.GIF?v=1#top"))
+        assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl("https://media.example.com/render?id=9&format=gif"))
+        assertFalse(GifFirstFrameExtractor.isLikelyAnimatedUrl("https://substackcdn.com/image/fetch/f_auto/https%3A%2F%2Fs3.example.com%2Fstill.png"))
+
+        val html = """
+            <html><body>
+              <p>Lead paragraph.</p>
+              <img src="$substackGifUrl" width="600" height="338" alt="Substack demo"/>
+              <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
+                   data-src="https://cdn.example.com/lazy-diagram.gif" alt="Lazy GIF"/>
+              <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                   srcset="$substackGifSmall 424w, $substackGifLarge 1456w" alt="Srcset GIF"/>
+              <video poster="https://cdn.example.com/video-poster.jpg" width="640" height="360" title="Clip preview">
+                <source src="https://cdn.example.com/video.mp4" type="video/mp4"/>
+              </video>
+              <p>Closing paragraph.</p>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = HtmlBlockParser.parseBlocks(html)
+        val images = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertEquals(4, images.size)
+
+        assertEquals(substackGifUrl, images[0].src)
+        assertTrue(images[0].isAnimated)
+        assertEquals(600, images[0].intrinsicWidth)
+        assertEquals(338, images[0].intrinsicHeight)
+
+        assertEquals("https://cdn.example.com/lazy-diagram.gif", images[1].src)
+        assertTrue(images[1].isAnimated)
+        assertEquals("Lazy GIF", images[1].alt)
+
+        assertEquals(substackGifLarge, images[2].src)
+        assertTrue(images[2].isAnimated)
+        assertEquals("Srcset GIF", images[2].alt)
+
+        assertEquals("https://cdn.example.com/video-poster.jpg", images[3].src)
+        assertFalse(images[3].isAnimated)
+        assertEquals(640, images[3].intrinsicWidth)
+        assertEquals(360, images[3].intrinsicHeight)
+        assertEquals("Clip preview", images[3].alt)
+    }
+
+    @Test
+    fun epubParser_marksAnimatedGifAndWebpBlocksAndRetainsSiblingForPlayback() {
+        val tempDir = Files.createTempDirectory("epub_anim_test").toFile()
+        try {
+            val epubFile = File(tempDir, "animated_book.epub")
+            val animGif = ReaderTestFixtures.makeValidGif89a(width = 300, height = 200, frameCount = 2)
+            val staticGif = ReaderTestFixtures.makeValidGif89a(width = 240, height = 160, frameCount = 1)
+            val animWebp = ReaderTestFixtures.makeValidWebpVp8x(width = 400, height = 300, animated = true)
+
+            writeZip(
+                epubFile,
+                mapOf(
+                    "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
+                    "content.opf" to """
+                        <package version="3.0">
+                          <metadata><dc:title>Animated EPUB</dc:title></metadata>
+                          <manifest>
+                            <item id="g1" href="img/loop.gif" media-type="image/gif"/>
+                            <item id="g2" href="img/static.gif" media-type="image/gif"/>
+                            <item id="w1" href="img/loop.webp" media-type="image/webp"/>
+                            <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                          </manifest>
+                          <spine><itemref idref="c1"/></spine>
+                        </package>
+                    """.trimIndent().toByteArray(),
+                    "img/loop.gif" to animGif,
+                    "img/static.gif" to staticGif,
+                    "img/loop.webp" to animWebp,
+                    "ch1.xhtml" to """
+                        <html><body>
+                          <img src="img/loop.gif" alt="Loop GIF"/>
+                          <img src="img/static.gif" alt="Static GIF"/>
+                          <img src="img/loop.webp" alt="Loop WebP"/>
+                        </body></html>
+                    """.trimIndent().toByteArray(),
+                ),
+            )
+
+            val cacheRoot = File(tempDir, "cache")
+            val firstParse = EpubParser.parse("doc_anim_epub", epubFile, cacheRoot)
+            val imgs = firstParse.document.blocks.filterIsInstance<DocBlock.ImageBlock>()
+            assertEquals(3, imgs.size)
+            assertTrue(imgs[0].isAnimated)
+            assertFalse("1-frame GIF in EPUB must stay non-animated", imgs[1].isAnimated)
+            assertTrue(imgs[2].isAnimated)
+
+            // Transcoding via MonochromeArtworkRepository keeps animated siblings while deleting static source
+            val repo = com.epod.reader.data.MonochromeArtworkRepository(
+                coversDir = File(tempDir, "covers"),
+                readerApi = com.epod.reader.testutil.FakeReaderApi(),
+            )
+            val rawLoopGifFile = File(imgs[0].localPath!!)
+            val rawStaticGifFile = File(imgs[1].localPath!!)
+            val rawLoopWebpFile = File(imgs[2].localPath!!)
+
+            val monoLoopGif = repo.transcodeLocalImageInPlaceOrSibling(rawLoopGifFile)
+            val monoStaticGif = repo.transcodeLocalImageInPlaceOrSibling(rawStaticGifFile)
+            val monoLoopWebp = repo.transcodeLocalImageInPlaceOrSibling(rawLoopWebpFile)
+
+            assertNotNull(monoLoopGif)
+            assertTrue("Animated GIF original must be preserved alongside .v2.png", rawLoopGifFile.exists())
+            assertNotNull(monoStaticGif)
+            assertFalse("Static 1-frame GIF source should be cleaned up after .v2.png transcode", rawStaticGifFile.exists())
+            assertNotNull(monoLoopWebp)
+            assertTrue("Animated WebP original must be preserved alongside .v2.png", rawLoopWebpFile.exists())
+
+            // Re-parsing EPUB after .v2.png siblings exist still preserves isAnimated flags!
+            val secondParse = EpubParser.parse("doc_anim_epub", epubFile, cacheRoot)
+            val imgs2 = secondParse.document.blocks.filterIsInstance<DocBlock.ImageBlock>()
+            assertTrue(imgs2[0].isAnimated)
+            assertTrue(imgs2[0].localPath!!.endsWith(".v2.png"))
+            assertFalse(imgs2[1].isAnimated)
+            assertTrue(imgs2[2].isAnimated)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

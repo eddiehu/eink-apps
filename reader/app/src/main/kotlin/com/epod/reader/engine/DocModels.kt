@@ -62,6 +62,7 @@ sealed interface DocBlock {
         val localPath: String? = null,
         val intrinsicWidth: Int = 0,
         val intrinsicHeight: Int = 0,
+        val isAnimated: Boolean = false,
     ) : DocBlock
 }
 

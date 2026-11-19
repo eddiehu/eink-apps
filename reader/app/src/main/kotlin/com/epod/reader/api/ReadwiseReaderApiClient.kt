@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -59,11 +60,24 @@ interface ReaderApi {
         includeAuth: Boolean = true,
     ): ByteArray
 
+    suspend fun <T> streamRemoteAsset(
+        url: String,
+        includeAuth: Boolean = false,
+        acceptHeader: String? = null,
+        block: (InputStream) -> T,
+    ): T = fetchRawBytes(
+        url = url,
+        maxBytes = 64 * 1024 * 1024,
+        includeAuth = includeAuth,
+    ).inputStream().use(block)
+
     suspend fun downloadToFile(
         url: String,
         destFile: File,
         resumePartFile: File = File(destFile.parentFile, "${destFile.name}.part"),
         maxBytes: Long = MAX_EPUB_DOWNLOAD_BYTES,
+        includeAuth: Boolean = true,
+        acceptHeader: String? = null,
     ): File
 
     companion object {
@@ -360,11 +374,40 @@ class ReadwiseReaderApiClient(
         }
     }
 
+    override suspend fun <T> streamRemoteAsset(
+        url: String,
+        includeAuth: Boolean,
+        acceptHeader: String?,
+        block: (InputStream) -> T,
+    ): T = withContext(ioDispatcher) {
+        val parsedUrl = url.toHttpUrl()
+        val builder = Request.Builder().url(parsedUrl).get()
+        if (includeAuth) {
+            maybeAttachReadwiseAuth(builder, parsedUrl)
+        }
+        if (!acceptHeader.isNullOrBlank()) {
+            builder.header("Accept", acceptHeader)
+        }
+
+        executeWithRateLimitRetry(builder.build()).use { response ->
+            if (!response.isSuccessful) {
+                throw ReadwiseApiException(
+                    statusCode = response.code,
+                    message = "Asset stream GET failed (HTTP ${response.code}) for $url",
+                )
+            }
+            val body = response.body ?: throw IOException("Empty response body for $url")
+            body.byteStream().use(block)
+        }
+    }
+
     override suspend fun downloadToFile(
         url: String,
         destFile: File,
         resumePartFile: File,
         maxBytes: Long,
+        includeAuth: Boolean,
+        acceptHeader: String?,
     ): File = withContext(ioDispatcher) {
         destFile.parentFile?.mkdirs()
         resumePartFile.parentFile?.mkdirs()
@@ -376,7 +419,12 @@ class ReadwiseReaderApiClient(
         }
         val parsedUrl = url.toHttpUrl()
         val requestBuilder = Request.Builder().url(parsedUrl).get()
-        maybeAttachReadwiseAuth(requestBuilder, parsedUrl)
+        if (includeAuth) {
+            maybeAttachReadwiseAuth(requestBuilder, parsedUrl)
+        }
+        if (!acceptHeader.isNullOrBlank()) {
+            requestBuilder.header("Accept", acceptHeader)
+        }
         if (existingBytes > 0L) {
             requestBuilder.header("Range", "bytes=$existingBytes-")
         }
@@ -385,7 +433,14 @@ class ReadwiseReaderApiClient(
             if (response.code == 416 && existingBytes > 0L) {
                 // Range not satisfiable: reset partial file and retry clean GET
                 resumePartFile.delete()
-                return@withContext downloadToFile(url, destFile, resumePartFile, maxBytes)
+                return@withContext downloadToFile(
+                    url = url,
+                    destFile = destFile,
+                    resumePartFile = resumePartFile,
+                    maxBytes = maxBytes,
+                    includeAuth = includeAuth,
+                    acceptHeader = acceptHeader,
+                )
             }
             if (!response.isSuccessful) {
                 throw ReadwiseApiException(

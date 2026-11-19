@@ -840,4 +840,75 @@ class PageLayoutEngineTest {
             ),
         )
     }
+
+    @Test
+    fun computeContentStamp_invalidatesLayoutCacheWhenInlineImageBackfillsOrAnimatedFlagChanges() {
+        val fmt = ReaderFormatting()
+        val uncachedGifDoc = ParsedDocument.create(
+            docId = "art_gif_stamp",
+            title = "Stamp Test",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Lead paragraph before inline GIF.")),
+                DocBlock.ImageBlock(
+                    src = "https://cdn.example.com/demo.gif",
+                    localPath = null,
+                    intrinsicWidth = 0,
+                    intrinsicHeight = 0,
+                    isAnimated = true,
+                ),
+            ),
+        )
+        val backfilledGifDoc = ParsedDocument.create(
+            docId = "art_gif_stamp",
+            title = "Stamp Test",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Lead paragraph before inline GIF.")),
+                DocBlock.ImageBlock(
+                    src = "https://cdn.example.com/demo.gif",
+                    localPath = "/tmp/demo.v2.png",
+                    intrinsicWidth = 600,
+                    intrinsicHeight = 338,
+                    isAnimated = true,
+                ),
+            ),
+        )
+        val nonAnimatedVariant = ParsedDocument.create(
+            docId = "art_gif_stamp",
+            title = "Stamp Test",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Lead paragraph before inline GIF.")),
+                DocBlock.ImageBlock(
+                    src = "https://cdn.example.com/demo.gif",
+                    localPath = "/tmp/demo.v2.png",
+                    intrinsicWidth = 600,
+                    intrinsicHeight = 338,
+                    isAnimated = false,
+                ),
+            ),
+        )
+
+        val stampUncached = PageLayoutEngine.computeContentStamp(uncachedGifDoc)
+        val stampBackfilled = PageLayoutEngine.computeContentStamp(backfilledGifDoc)
+        val stampStatic = PageLayoutEngine.computeContentStamp(nonAnimatedVariant)
+        assertFalse(stampUncached == stampBackfilled)
+        assertFalse(stampBackfilled == stampStatic)
+
+        val layoutUncached = engine.paginate(uncachedGifDoc, 480, 800, fmt)
+        val layoutBackfilled = engine.paginate(backfilledGifDoc, 480, 800, fmt)
+        assertFalse("Backfilling ImageBlock localPath/dims must bypass stale LRU layout", layoutUncached === layoutBackfilled)
+
+        val sliceUncached = layoutUncached.pages.flatMap { it.items }.filterIsInstance<PageSlice.ImageSlice>().single()
+        val sliceBackfilled = layoutBackfilled.pages.flatMap { it.items }.filterIsInstance<PageSlice.ImageSlice>().single()
+        assertNullOrEquals(null, sliceUncached.localPath)
+        assertEquals("/tmp/demo.v2.png", sliceBackfilled.localPath)
+        assertTrue(sliceBackfilled.isAnimated)
+        assertFalse(sliceUncached.heightPx == sliceBackfilled.heightPx)
+    }
+
+    private fun assertNullOrEquals(expected: String?, actual: String?) {
+        assertEquals(expected, actual)
+    }
 }
