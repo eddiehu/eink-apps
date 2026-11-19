@@ -5,6 +5,7 @@ data class ResolvedImageAsset(
     val localPath: String? = null,
     val intrinsicWidth: Int = 0,
     val intrinsicHeight: Int = 0,
+    val isAnimated: Boolean = false,
 )
 
 data class HtmlParseResult(
@@ -427,29 +428,64 @@ object HtmlBlockParser {
                                 }
                             }
                             "img", "image" -> {
-                                val rawSrc = (
-                                    token.attrs["src"]
-                                        ?: token.attrs["data-src"]
-                                        ?: token.attrs["data-original"]
-                                        ?: token.attrs["href"]
-                                        ?: token.attrs["xlink:href"]
-                                    )?.trim()
-                                if (!rawSrc.isNullOrEmpty() && !rawSrc.startsWith("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMSI")) {
+                                val decodedSrc = extractBestImageUrl(token.attrs)
+                                if (decodedSrc != null) {
                                     if (!inTableCell && preDepth == 0) {
                                         flushActiveBlock()
                                     }
-                                    val decodedSrc = HtmlEntities.decode(rawSrc)
                                     val resolved = imageResolver?.invoke(decodedSrc)
+                                    val finalSrc = resolved?.resolvedSrc ?: decodedSrc
                                     val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
                                     val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
                                     val altText = token.attrs["alt"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
+                                    val isAnimated = if (resolved?.localPath != null) {
+                                        resolved.isAnimated
+                                    } else {
+                                        (resolved?.isAnimated == true) ||
+                                            GifFirstFrameExtractor.isLikelyAnimatedUrl(finalSrc) ||
+                                            GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc)
+                                    }
                                     blocks.add(
                                         DocBlock.ImageBlock(
-                                            src = resolved?.resolvedSrc ?: decodedSrc,
+                                            src = finalSrc,
                                             alt = altText,
                                             localPath = resolved?.localPath,
                                             intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
                                             intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
+                                            isAnimated = isAnimated,
+                                        ),
+                                    )
+                                }
+                            }
+                            "video" -> {
+                                val posterSrc = decodeUsableAttr(token.attrs["poster"])
+                                if (posterSrc != null) {
+                                    if (!inTableCell && preDepth == 0) {
+                                        flushActiveBlock()
+                                    }
+                                    val resolved = imageResolver?.invoke(posterSrc)
+                                    val finalSrc = resolved?.resolvedSrc ?: posterSrc
+                                    val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
+                                    val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
+                                    val altText = (token.attrs["title"] ?: token.attrs["aria-label"])
+                                        ?.let(HtmlEntities::decode)
+                                        ?.trim()
+                                        ?.takeIf { it.isNotEmpty() }
+                                    val isAnimated = if (resolved?.localPath != null) {
+                                        resolved.isAnimated
+                                    } else {
+                                        (resolved?.isAnimated == true) ||
+                                            GifFirstFrameExtractor.isLikelyAnimatedUrl(finalSrc) ||
+                                            GifFirstFrameExtractor.isLikelyAnimatedUrl(posterSrc)
+                                    }
+                                    blocks.add(
+                                        DocBlock.ImageBlock(
+                                            src = finalSrc,
+                                            alt = altText,
+                                            localPath = resolved?.localPath,
+                                            intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
+                                            intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
+                                            isAnimated = isAnimated,
                                         ),
                                     )
                                 }
@@ -504,6 +540,11 @@ object HtmlBlockParser {
                             "figcaption" -> {
                                 flushActiveBlock()
                                 figcaptionDepth = (figcaptionDepth - 1).coerceAtLeast(0)
+                            }
+                            "video" -> {
+                                if (!inTableCell && preDepth == 0) {
+                                    flushActiveBlock()
+                                }
                             }
                             "blockquote" -> {
                                 flushActiveBlock()
@@ -597,6 +638,116 @@ object HtmlBlockParser {
         return merged.sortedWith(compareBy<InlineStyleSpan> { it.start }.thenBy { it.end })
     }
 
+    private fun extractBestImageUrl(attrs: Map<String, String>): String? {
+        decodeUsableAttr(attrs["src"])?.let { return it }
+        decodeUsableAttr(attrs["data-src"])?.let { return it }
+        decodeUsableAttr(attrs["data-lazy-src"])?.let { return it }
+        decodeUsableAttr(attrs["data-original"])?.let { return it }
+        selectBestSrcsetUrl(attrs["srcset"])?.let { return it }
+        selectBestSrcsetUrl(attrs["data-srcset"])?.let { return it }
+        decodeUsableAttr(attrs["href"])?.let { return it }
+        decodeUsableAttr(attrs["xlink:href"])?.let { return it }
+        return null
+    }
+
+    private fun decodeUsableAttr(rawValue: String?): String? {
+        if (rawValue.isNullOrBlank()) return null
+        val decoded = HtmlEntities.decode(rawValue).trim()
+        return decoded.takeIf(::isUsableImageCandidate)
+    }
+
+    private fun isUsableImageCandidate(url: String): Boolean {
+        if (url.isBlank()) return false
+        if (url.equals("about:blank", ignoreCase = true)) return false
+        for (spacerPrefix in SPACER_DATA_URI_PREFIXES) {
+            if (url.startsWith(spacerPrefix, ignoreCase = false) ||
+                url.startsWith(spacerPrefix, ignoreCase = true) && spacerPrefix.endsWith(",")
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun selectBestSrcsetUrl(rawSrcset: String?): String? {
+        if (rawSrcset.isNullOrBlank()) return null
+        val decoded = HtmlEntities.decode(rawSrcset)
+        val len = decoded.length
+        var i = 0
+        var bestWidthUrl: String? = null
+        var bestWidth = -1
+        var bestDensityUrl: String? = null
+        var bestDensity = -1f
+        var lastFallbackUrl: String? = null
+
+        while (i < len) {
+            while (i < len && (decoded[i].isWhitespace() || decoded[i] == ',')) {
+                i++
+            }
+            if (i >= len) break
+
+            val urlStart = i
+            while (i < len && !decoded[i].isWhitespace()) {
+                i++
+            }
+            var rawUrl = decoded.substring(urlStart, i)
+            var endedAtTrailingComma = false
+            while (rawUrl.endsWith(",")) {
+                rawUrl = rawUrl.substring(0, rawUrl.length - 1)
+                endedAtTrailingComma = true
+            }
+
+            var widthDesc = -1
+            var densityDesc = -1f
+            if (!endedAtTrailingComma) {
+                while (i < len && decoded[i].isWhitespace()) {
+                    i++
+                }
+                val descStart = i
+                var parenDepth = 0
+                while (i < len) {
+                    val ch = decoded[i]
+                    if (ch == '(') {
+                        parenDepth++
+                    } else if (ch == ')' && parenDepth > 0) {
+                        parenDepth--
+                    } else if (ch == ',' && parenDepth == 0) {
+                        i++
+                        break
+                    }
+                    i++
+                }
+                val descRaw = decoded.substring(descStart, i).trimEnd(',').trim()
+                if (descRaw.isNotEmpty()) {
+                    for (tok in descRaw.split(' ', '\t', '\r', '\n')) {
+                        val cleanTok = tok.trim().lowercase()
+                        if (cleanTok.endsWith("w") && cleanTok.length > 1) {
+                            val w = cleanTok.substring(0, cleanTok.length - 1).toIntOrNull()
+                            if (w != null && w > 0) widthDesc = w
+                        } else if (cleanTok.endsWith("x") && cleanTok.length > 1) {
+                            val d = cleanTok.substring(0, cleanTok.length - 1).toFloatOrNull()
+                            if (d != null && d.isFinite() && d > 0f) densityDesc = d
+                        }
+                    }
+                }
+            }
+
+            val candidate = rawUrl.trim()
+            if (isUsableImageCandidate(candidate)) {
+                lastFallbackUrl = candidate
+                if (widthDesc > 0 && widthDesc >= bestWidth) {
+                    bestWidth = widthDesc
+                    bestWidthUrl = candidate
+                } else if (densityDesc > 0f && densityDesc >= bestDensity) {
+                    bestDensity = densityDesc
+                    bestDensityUrl = candidate
+                }
+            }
+        }
+
+        return bestWidthUrl ?: bestDensityUrl ?: lastFallbackUrl
+    }
+
     private fun hasCaptionClassToken(classAttr: String?): Boolean {
         if (classAttr.isNullOrBlank()) return false
         var start = -1
@@ -649,7 +800,14 @@ object HtmlBlockParser {
 
     private val BLOCK_LEVEL_TAGS = setOf(
         "p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6",
-        "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "table", "tr",
+        "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "video", "table", "tr",
+    )
+
+    private val SPACER_DATA_URI_PREFIXES = listOf(
+        "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMSI",
+        "data:image/gif;base64,R0lGODlhAQAB",
+        "data:image/gif;base64,R0lGODdhAQAB",
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
     )
 
     private val CAPTION_CLASS_TOKENS = setOf(

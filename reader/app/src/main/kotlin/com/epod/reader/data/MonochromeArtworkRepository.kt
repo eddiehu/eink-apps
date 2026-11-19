@@ -2,11 +2,14 @@ package com.epod.reader.data
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import com.epod.reader.api.ReaderApi
+import com.epod.reader.engine.GifFirstFrameExtractor
 import com.epod.reader.engine.ImageHeaderSniffer
 import com.epod.reader.engine.SafeKey
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -103,7 +106,7 @@ class MonochromeArtworkRepository(
             val sibling = File(requestedFile.parentFile, "${requestedFile.nameWithoutExtension}$PNG_SUFFIX")
             when {
                 sibling.exists() && sibling.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong() -> sibling
-                requestedFile.exists() && requestedFile.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong() -> {
+                requestedFile.exists() && requestedFile.length() in 1L..MAX_LOCAL_SOURCE_IMAGE_BYTES -> {
                     fetchMutex.withLock {
                         if (sibling.exists() && sibling.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong()) {
                             sibling
@@ -205,14 +208,22 @@ class MonochromeArtworkRepository(
     ): File? {
         if (!sourceFile.exists()) return null
         val len = sourceFile.length()
-        if (len <= 0L || len > MAX_IMAGE_DOWNLOAD_BYTES.toLong()) return null
+        if (len <= 0L || len > MAX_LOCAL_SOURCE_IMAGE_BYTES) return null
         if (sourceFile.name.endsWith(PNG_SUFFIX)) return sourceFile
         val sibling = File(sourceFile.parentFile, "${sourceFile.nameWithoutExtension}$PNG_SUFFIX")
         if (sibling.exists() && sibling.length() in 1L..MAX_IMAGE_DOWNLOAD_BYTES.toLong()) return sibling
-        val raw = readBoundedFileBytes(sourceFile) ?: return null
+        val raw = runCatching {
+            sourceFile.inputStream().use { stream ->
+                GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(
+                    input = stream,
+                    maxNonGifBytes = MAX_IMAGE_DOWNLOAD_BYTES,
+                    maxGifFrameBytes = MAX_LOCAL_SOURCE_IMAGE_BYTES.toInt(),
+                )?.firstFrameBytes
+            }
+        }.getOrNull() ?: return null
         val transcoded = imageTranscoder(raw, maxWidthPx, maxHeightPx) ?: return sourceFile
         SafeKey.writeBytesAtomically(sibling, transcoded)
-        if (sibling != sourceFile) {
+        if (sibling != sourceFile && !GifFirstFrameExtractor.isAnimatedFile(sourceFile)) {
             sourceFile.delete()
         }
         return sibling
@@ -266,6 +277,7 @@ class MonochromeArtworkRepository(
         const val MAX_INLINE_WIDTH_PX = 1080
         const val MAX_INLINE_HEIGHT_PX = 1620
         const val MAX_IMAGE_DOWNLOAD_BYTES = 8 * 1024 * 1024
+        private const val MAX_LOCAL_SOURCE_IMAGE_BYTES = 16L * 1024L * 1024L
         const val PNG_SUFFIX = ".v2.png"
 
         private val isAndroidBitmapRuntimeAvailable: Boolean by lazy {
@@ -277,17 +289,34 @@ class MonochromeArtworkRepository(
             }.getOrDefault(false)
         }
 
-        fun decodeAndConvertToMonochromePng(
+        private fun decodeSoftwareBitmapWithImageDecoder(
             encodedImage: ByteArray,
-            maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
-            maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
-        ): ByteArray? {
-            if (!isAndroidBitmapRuntimeAvailable) {
-                // Pure JVM unit-test fallback (android.jar stubs return null for BitmapFactory):
-                // accept valid raster image headers (PNG/JPEG/GIF/WebP) and reject invalid bytes.
-                return if (ImageHeaderSniffer.sniffBytes(encodedImage) != null) encodedImage else null
+            maxWidthPx: Int,
+            maxHeightPx: Int,
+        ): Bitmap? = runCatching {
+            val source = ImageDecoder.createSource(ByteBuffer.wrap(encodedImage))
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = true
+                val srcW = info.size.width
+                val srcH = info.size.height
+                if (srcW > maxWidthPx || srcH > maxHeightPx) {
+                    val scale = minOf(
+                        maxWidthPx.toFloat() / srcW.toFloat(),
+                        maxHeightPx.toFloat() / srcH.toFloat(),
+                    )
+                    val targetW = (srcW * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (srcH * scale).roundToInt().coerceAtLeast(1)
+                    decoder.setTargetSize(targetW, targetH)
+                }
             }
+        }.getOrNull()
 
+        private fun decodeSoftwareBitmapWithBitmapFactory(
+            encodedImage: ByteArray,
+            maxWidthPx: Int,
+            maxHeightPx: Int,
+        ): Bitmap? {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
@@ -304,8 +333,28 @@ class MonochromeArtworkRepository(
                 inPreferredConfig = Bitmap.Config.ARGB_8888
                 inMutable = true
             }
-            val decoded = BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, decodeOpts)
+            return BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, decodeOpts)
+        }
+
+        fun decodeAndConvertToMonochromePng(
+            encodedImage: ByteArray,
+            maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+            maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+        ): ByteArray? {
+            if (encodedImage.isEmpty()) return null
+            if (!isAndroidBitmapRuntimeAvailable) {
+                // Pure JVM unit-test fallback (android.jar stubs return null for BitmapFactory):
+                // accept valid raster image headers (PNG/JPEG/GIF/WebP) and reject invalid bytes.
+                return if (ImageHeaderSniffer.sniffBytes(encodedImage) != null) encodedImage else null
+            }
+
+            val decoded = decodeSoftwareBitmapWithImageDecoder(encodedImage, maxWidthPx, maxHeightPx)
+                ?: decodeSoftwareBitmapWithBitmapFactory(encodedImage, maxWidthPx, maxHeightPx)
                 ?: return null
+            if (decoded.width <= 0 || decoded.height <= 0) {
+                decoded.recycle()
+                return null
+            }
 
             val scaled = if (decoded.width > maxWidthPx || decoded.height > maxHeightPx) {
                 val scale = minOf(

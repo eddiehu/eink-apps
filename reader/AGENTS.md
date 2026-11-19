@@ -4,7 +4,7 @@
 - Root (`main/kotlin/com/epod/reader/`): `ReaderApplication.kt`, `AppContainer.kt`, `MainActivity.kt`, `PerformanceDiagnostics.kt`.
 - `api/`: `AuthStore.kt`, `ReadwiseReaderApiClient.kt`, `ReadwiseMcpClient.kt`, `ReadwiseModels.kt`.
 - `data/`: `ReaderDatabase.kt` (`+ sync_outbox`), `SyncCoordinator.kt`, `ContentDownloadManager.kt`, `ReadingPaceTracker.kt`, `ReadingSessionTracker.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`, `LauncherIconManager.kt`, `NetworkMonitor.kt`, `FeedSyncJobService.kt`.
-- `engine/`: `MarkupTokenizer.kt`, `HtmlBlockParser.kt`, `EpubParser.kt`, `PageLayoutEngine.kt`, `AndroidStaticLayoutMeasurer.kt`, `ReaderFormatting.kt`, `DocModels.kt`, `SafeKey.kt`.
+- `engine/`: `MarkupTokenizer.kt`, `HtmlBlockParser.kt`, `EpubParser.kt`, `GifFirstFrameExtractor.kt`, `PageLayoutEngine.kt`, `AndroidStaticLayoutMeasurer.kt`, `ReaderFormatting.kt`, `DocModels.kt`, `SafeKey.kt`.
 - `ui/`: `ReaderViewModel.kt`, `theme/EInkTheme.kt`, `components/` (`EInkPrimitives`, `EInkIcons`, `EInkFormatters`, `KompaktPreview`), `screens/` (`LoginScreen`, `HomeScreen`, `ReaderScreen`, `TocScreen`, `FormattingSheet`, `SettingsScreen`, `DevSettingsScreen`).
 - `res/font/`: Bundled `reader_serif_*` (Noto Serif), `reader_sans_*` (Noto Sans), `reader_mono_*` (Hack).
 - `test/kotlin/com/epod/reader/`: `ReadwiseApiAndMcpTest`, `LauncherIconManagerTest`, `ReadingPaceTrackerTest`, `ReadingSessionAndSyncTest`, `HtmlAndEpubParserTest`, `PageLayoutEngineTest`, `ReaderViewModelTest`, `testutil/ReaderTestFakes`.

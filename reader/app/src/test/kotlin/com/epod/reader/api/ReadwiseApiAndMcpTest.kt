@@ -687,6 +687,42 @@ class ReadwiseApiAndMcpTest {
                 client.fetchRawBytes(url = server.url("/huge.png").toString(), maxBytes = 8, includeAuth = false)
             }
             assertTrue(rawOverflow.exceptionOrNull() is java.io.IOException)
+            server.takeRequest() // drain step 3 (/huge.epub)
+            server.takeRequest() // drain step 4 (/huge.png)
+
+            // 5. streamRemoteAsset & downloadToFile(includeAuth=false) omit Authorization and forward Accept header
+            server.enqueue(MockResponse().setResponseCode(200).setBody("STREAM_OK"))
+            val streamed = client.streamRemoteAsset(
+                url = server.url("/clip.gif").toString(),
+                includeAuth = false,
+                acceptHeader = "image/gif,image/webp",
+            ) { input ->
+                String(input.readBytes())
+            }
+            assertEquals("STREAM_OK", streamed)
+            val streamReq = server.takeRequest()
+            assertNull("streamRemoteAsset(includeAuth=false) must never send Authorization", streamReq.getHeader("Authorization"))
+            assertEquals("image/gif,image/webp", streamReq.getHeader("Accept"))
+
+            val animDest = File(tempDir, "clip.animbin")
+            val animPart = File(tempDir, "clip.animbin.part")
+            animPart.writeBytes("STALE".toByteArray())
+            server.enqueue(MockResponse().setResponseCode(416))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("GIF89aDATA"))
+            client.downloadToFile(
+                url = server.url("/anim.gif").toString(),
+                destFile = animDest,
+                resumePartFile = animPart,
+                maxBytes = 1024L,
+                includeAuth = false,
+                acceptHeader = "image/webp,image/gif,*/*;q=0.8",
+            )
+            val dlReq416 = server.takeRequest()
+            val dlReqRetry = server.takeRequest()
+            assertNull("416 Range request with includeAuth=false must omit Authorization", dlReq416.getHeader("Authorization"))
+            assertNull("416 retry request with includeAuth=false must also omit Authorization", dlReqRetry.getHeader("Authorization"))
+            assertEquals("image/webp,image/gif,*/*;q=0.8", dlReqRetry.getHeader("Accept"))
+            assertEquals("GIF89aDATA", animDest.readText())
         } finally {
             tempDir.deleteRecursively()
         }

@@ -48,6 +48,7 @@ interface AppPreferences {
     val lineHeightMultiplierFlow: StateFlow<Float>
     val marginPresetFlow: StateFlow<MarginPreset>
     val justifiedFlow: StateFlow<Boolean>
+    val animateGifsFlow: StateFlow<Boolean>
     val formattingFlow: StateFlow<ReaderFormatting>
     val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
@@ -69,6 +70,7 @@ interface AppPreferences {
     fun setLineHeightMultiplier(multiplier: Float)
     fun setMarginPreset(preset: MarginPreset)
     fun setJustified(justified: Boolean)
+    fun setAnimateGifs(enabled: Boolean)
     fun setFooterMetricMode(mode: ReaderFooterMetricMode)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setLastSyncEpochMs(epochMs: Long?)
@@ -130,6 +132,9 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     private val _justifiedFlow = MutableStateFlow(
         prefs.getBoolean(KEY_JUSTIFIED, ReaderFormatting.DEFAULT_JUSTIFIED),
     )
+    private val _animateGifsFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_ANIMATE_GIFS, false),
+    )
     private val _formattingFlow = MutableStateFlow(
         ReaderFormatting(
             fontFamily = _fontFamilyFlow.value,
@@ -165,6 +170,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override val lineHeightMultiplierFlow: StateFlow<Float> = _lineHeightMultiplierFlow.asStateFlow()
     override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
     override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
+    override val animateGifsFlow: StateFlow<Boolean> = _animateGifsFlow.asStateFlow()
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
     override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
@@ -264,6 +270,11 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         rebuildFormatting()
     }
 
+    override fun setAnimateGifs(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ANIMATE_GIFS, enabled).apply()
+        _animateGifsFlow.value = enabled
+    }
+
     override fun setFooterMetricMode(mode: ReaderFooterMetricMode) {
         prefs.edit().putString(KEY_FOOTER_METRIC_MODE, mode.name).apply()
         _footerMetricModeFlow.value = mode
@@ -319,6 +330,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_LINE_HEIGHT = "line_height_multiplier"
         private const val KEY_MARGIN_PRESET = "margin_preset"
         private const val KEY_JUSTIFIED = "justified"
+        private const val KEY_ANIMATE_GIFS = "animate_gifs"
         private const val KEY_FORMATTING_DEFAULTS_V2 = "formatting_defaults_v2"
         private const val KEY_FOOTER_METRIC_MODE = "footer_metric_mode"
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"

@@ -81,6 +81,7 @@ sealed interface PageSlice {
         val src: String,
         val localPath: String?,
         val alt: String?,
+        val isAnimated: Boolean = false,
     ) : PageSlice
 }
 
@@ -442,6 +443,7 @@ class PageLayoutEngine(
                             src = block.src,
                             localPath = block.localPath,
                             alt = block.alt,
+                            isAnimated = block.isAnimated,
                         ),
                         charStart = blockGlobalStart,
                         charEnd = blockGlobalEnd,
@@ -1041,6 +1043,15 @@ class PageLayoutEngine(
             h = 31 * h + doc.totalChars
             h = 31 * h + doc.blocks.size
             h = 31 * h + doc.toc.size
+            for (block in doc.blocks) {
+                if (block is DocBlock.ImageBlock) {
+                    h = 31 * h + block.src.hashCode()
+                    h = 31 * h + (block.localPath?.hashCode() ?: 0)
+                    h = 31 * h + block.intrinsicWidth
+                    h = 31 * h + block.intrinsicHeight
+                    h = 31 * h + if (block.isAnimated) 1 else 0
+                }
+            }
             return h
         }
     }

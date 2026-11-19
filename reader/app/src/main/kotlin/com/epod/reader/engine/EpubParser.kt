@@ -120,11 +120,18 @@ object EpubParser {
                 }
 
                 val dims = ImageHeaderSniffer.sniffFile(finalFile)
+                val isAnimated = when {
+                    outFile.exists() -> GifFirstFrameExtractor.isAnimatedFile(outFile)
+                    useExistingSibling -> false
+                    else -> GifFirstFrameExtractor.isAnimatedFile(finalFile) ||
+                        GifFirstFrameExtractor.isLikelyAnimatedUrl(normalized)
+                }
                 val asset = ResolvedImageAsset(
                     resolvedSrc = normalized,
                     localPath = finalFile.absolutePath,
                     intrinsicWidth = dims?.first ?: 0,
                     intrinsicHeight = dims?.second ?: 0,
+                    isAnimated = isAnimated,
                 )
                 extractedAssetsCache[normalized] = asset
                 return asset
