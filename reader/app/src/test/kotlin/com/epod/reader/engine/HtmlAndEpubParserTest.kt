@@ -719,6 +719,43 @@ class HtmlAndEpubParserTest {
     }
 
     @Test
+    fun htmlBlockParser_suppressesMediaFallbackTextUpgradesSubstackTitleAndMatchesTweetAfterPhotoUrl() {
+        val fallbackMediaHtml = """
+            <video controls><source src="https://cdn.example.com/b.mp4">Your browser does not support video.</video>
+            <audio controls><source src="https://cdn.example.com/a.mp3"><a href="https://cdn.example.com/a.mp3">Download audio</a></audio>
+        """.trimIndent()
+        val mediaBlocks = HtmlBlockParser.parseBlocks(fallbackMediaHtml).blocks
+        assertEquals(2, mediaBlocks.size)
+        val videoEmbed = mediaBlocks[0] as DocBlock.EmbedBlock
+        val audioEmbed = mediaBlocks[1] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.VIDEO, videoEmbed.kind)
+        assertEquals("https://cdn.example.com/b.mp4", videoEmbed.url)
+        assertEquals(EmbedKind.AUDIO, audioEmbed.kind)
+        assertEquals("https://cdn.example.com/a.mp3", audioEmbed.url)
+        assertFalse(mediaBlocks.any { it is DocBlock.Paragraph && it.text.plainText.contains("Your browser") })
+        assertFalse(mediaBlocks.any { it is DocBlock.Paragraph && it.text.plainText.contains("Download audio") })
+
+        val ytWrapHtml = """
+            <div class="youtube-wrap" data-attrs='{"videoId":"dQw4w9WgXcQ"}'><iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" title="Lowe Breakdown Clip"></iframe></div>
+        """.trimIndent()
+        val ytBlocks = HtmlBlockParser.parseBlocks(ytWrapHtml).blocks
+        assertEquals(1, ytBlocks.size)
+        val ytEmbed = ytBlocks[0] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.YOUTUBE, ytEmbed.kind)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", ytEmbed.url)
+        assertEquals("Lowe Breakdown Clip", ytEmbed.title)
+
+        val multiUrlTweetHtml = """
+            <div class="tweet" data-attrs='{"photos":[{"url":"https://pbs.twimg.com/media/abc.jpg"}],"url":"https://x.com/zachlowe_nba/status/1859001234567890123"}'></div>
+        """.trimIndent()
+        val tweetBlocks = HtmlBlockParser.parseBlocks(multiUrlTweetHtml).blocks
+        assertEquals(1, tweetBlocks.size)
+        val tweetEmbed = tweetBlocks[0] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.TWITTER, tweetEmbed.kind)
+        assertEquals("https://x.com/i/status/1859001234567890123", tweetEmbed.url)
+    }
+
+    @Test
     fun gifFirstFrameExtractor_handlesTruncatedTablesLctNoGctCapsPostFrameCommentAndIsAnimatedFile() {
         val tempDir = Files.createTempDirectory("gif_edge_cases").toFile()
         try {

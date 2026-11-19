@@ -311,6 +311,7 @@ fun ReaderScreen(
 
                     val latestPageData by rememberUpdatedState(currentPageData)
                     val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
+                    val latestShowOverlay by rememberUpdatedState(showOverlay)
                     val latestOnPrevPage by rememberUpdatedState(onPrevPage)
                     val latestOnNextPage by rememberUpdatedState(onNextPage)
                     val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
@@ -329,14 +330,18 @@ fun ReaderScreen(
                             )
                             .pointerInput(Unit) {
                                 detectTapGestures { offset ->
-                                    val embedHit = latestPageData.items
-                                        .filterIsInstance<PageSlice.EmbedSlice>()
-                                        .firstOrNull { slice ->
-                                            offset.x >= slice.xPx &&
-                                                offset.x <= slice.xPx + slice.widthPx &&
-                                                offset.y >= slice.yPx &&
-                                                offset.y <= slice.yPx + slice.heightPx
-                                        }
+                                    val embedHit = if (!latestShowOverlay) {
+                                        latestPageData.items
+                                            .filterIsInstance<PageSlice.EmbedSlice>()
+                                            .firstOrNull { slice ->
+                                                offset.x >= slice.xPx &&
+                                                    offset.x <= slice.xPx + slice.widthPx &&
+                                                    offset.y >= slice.yPx &&
+                                                    offset.y <= slice.yPx + slice.heightPx
+                                            }
+                                    } else {
+                                        null
+                                    }
                                     if (embedHit != null &&
                                         latestCanOpenExternalUrls &&
                                         tryOpenExternalEmbedUrl(context, embedHit.url)
