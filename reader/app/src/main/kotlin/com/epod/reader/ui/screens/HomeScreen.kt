@@ -107,8 +107,10 @@ fun HomeScreen(
     onFeedUnseenPageChange: (Int) -> Unit = {},
     onFeedSeenPageChange: (Int) -> Unit = {},
     onAdvancePastFinalFeedUnseenPage: () -> Unit = {},
+    onAdvancePastFinalFeedSeenPage: () -> Unit = {},
     onLaterPageChange: (Int) -> Unit,
     onArchivePageChange: (Int) -> Unit,
+    onAdvancePastFinalArchivePage: () -> Unit = {},
     onBooksPageChange: (Int) -> Unit,
     onResetPageToZero: () -> Unit,
     onSyncNow: () -> Unit,
@@ -284,14 +286,13 @@ fun HomeScreen(
                         FeedFilter.UNSEEN -> onFeedUnseenPageChange
                         FeedFilter.SEEN -> onFeedSeenPageChange
                     }
-                    val swipePastEndHandler = if (
+                    val swipePastEndHandler = when {
                         feedFilter == FeedFilter.UNSEEN &&
-                        feedMarkSeenOnFlip &&
-                        activeFeedItems.isNotEmpty()
-                    ) {
-                        onAdvancePastFinalFeedUnseenPage
-                    } else {
-                        null
+                            feedMarkSeenOnFlip &&
+                            activeFeedItems.isNotEmpty() -> onAdvancePastFinalFeedUnseenPage
+                        feedFilter == FeedFilter.SEEN &&
+                            activeFeedItems.isNotEmpty() -> onAdvancePastFinalFeedSeenPage
+                        else -> null
                     }
                     val emptyMessage = when {
                         !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
@@ -324,6 +325,14 @@ fun HomeScreen(
                         ArticleFilter.LATER -> onLaterPageChange
                         ArticleFilter.ARCHIVE -> onArchivePageChange
                     }
+                    val swipePastEndHandler = if (
+                        articleFilter == ArticleFilter.ARCHIVE &&
+                        activeArticles.isNotEmpty()
+                    ) {
+                        onAdvancePastFinalArchivePage
+                    } else {
+                        null
+                    }
                     val emptyMessage = when {
                         !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
                         articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
@@ -338,6 +347,7 @@ fun HomeScreen(
                         syncingMessage = "Syncing Later articles…",
                         emptyMessage = emptyMessage,
                         onPageChange = onPageChange,
+                        onSwipePastEnd = swipePastEndHandler,
                     ) { pageItems ->
                         SavedArticlesSixRowPage(
                             items = pageItems,

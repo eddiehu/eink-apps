@@ -5,7 +5,7 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
 ## Highlights
 
 - **Secure Auth & Ephemeral Fallback**: Signs in with a Readwise token (`GET /api/v2/auth/`) via an unmasked input field with system paste and `[Paste]`. Tokens live in `EncryptedSharedPreferences` with automatic Keystore recovery and an ephemeral in-memory-only fallback (never written as plaintext to disk).
-- **Dual Readwise Sync & Offline Policy**: Syncs `Feed` (90-day metadata-only window + 4-hour Wi-Fi background sync), `Later`, `Archive`, and downloadable EPUBs via Reader REST v3, plus Books shelves and reading sessions via Readwise Books HTTP MCP (`https://mcp2.readwise.io/mcp`, JSON-RPC 2.0 + SSE).
+- **Dual Readwise Sync & Offline Policy**: Syncs `Feed` (30-day rolling initial metadata-only window + 4-hour Wi-Fi background sync), `Later`, `Archive` (initial 200 items), and downloadable EPUBs via Reader REST v3, plus Books shelves and reading sessions via Readwise Books HTTP MCP (`https://mcp2.readwise.io/mcp`, JSON-RPC 2.0 + SSE), lazily paging older `Feed` (`Seen`) and `Archive` history on boundary scroll.
   - Auto-downloads 100% of `Later` articles, started Books (`>0%` or `currently_reading`), and cover art for all active Books.
   - Fetches `Feed` articles (unpinned cache, auto-evicted past 7 days / 25 items on sync), `Archive` bodies, and unstarted (`0%`) `.epub` files on tap with HTTP `Range` resume and automatic S3 pre-signed URL refresh; prunes local files immediately when archived or marked finished.
   - Shows a 5-second sync/download progress banner on Home (`0 Hz` when idle) and batches Feed seen/unseen updates via `PATCH /api/v3/bulk_update/`.
@@ -18,8 +18,8 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
 ## Controls & Reading Experience
 
 - **Home (`Feed | Later | Books`)**:
-  - **Feed**: Fixed 4-row pages with source, published date, reading time, 2-line snippet, and 1-bit `EyeGlyph` seen indicator (`Unseen` oldest-first / `Seen` newest-first). Turning forward past an `Unseen` page (or past the final `Unseen` page) marks those items seen when **Feed Mark Seen on Flip** is `On`, while keeping flipped items stable in-place during the active paging session.
-  - **Later**: Fixed 6-row article pages (`Later | Archive`).
+  - **Feed**: Fixed 4-row pages with source, published date, reading time, 2-line snippet, and 1-bit `EyeGlyph` seen indicator (`Unseen` oldest-first / `Seen` newest-first). Turning forward past an `Unseen` page (or past the final `Unseen` page) marks those items seen when **Feed Mark Seen on Flip** is `On`, while keeping flipped items stable in-place during the active paging session; reaching or swiping/Volume-Down past the end of `Seen` lazily loads older Feed history.
+  - **Later**: Fixed 6-row article pages (`Later | Archive`); reaching or swiping/Volume-Down past the end of `Archive` lazily loads older Archive pages.
   - **Books**: `2×2` cover grid (`Books (N)`).
   - Pull down to refresh, swipe or press **Volume Up/Down** to flip pages, and tap `[x / y]` to jump to page 1.
 - **Reader Screen**: Extends page background seamlessly into display cutouts and hides the status bar while reading; tap left/right thirds, swipe, or press **Volume Up/Down** to turn pages; tap embed cards to open external links when a browser is installed (falling through to page-turn zones otherwise); tap center or swipe down to reveal the status bar and top overlay (`< Back`, `TOC`, `Aa` live-preview formatting including `GIFS` `Static | Play`, 2-step `CheckmarkGlyph` completion for `Later`/`Archive`/`Books`, or 1-tap **`Later` / `Save to Later`** in-place and **`Unseen` / `Mark Unseen`** for `Feed` items).

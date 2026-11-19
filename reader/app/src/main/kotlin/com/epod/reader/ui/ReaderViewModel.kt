@@ -31,18 +31,22 @@ import com.epod.reader.engine.TocEntry
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface AppRoute {
     data object Login : AppRoute
@@ -101,6 +105,8 @@ data class ReaderUiState(
     val activeBooks: List<ReaderDocumentEntity> = emptyList(),
     val activeDownloads: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
+    val isLoadingMoreArchive: Boolean = false,
+    val isLoadingMoreFeed: Boolean = false,
     val syncProgress: SyncProgress = SyncProgress(),
     val syncError: String? = null,
     val nightMode: Boolean = false,
@@ -188,6 +194,8 @@ class ReaderViewModel(
     private var progressPersistJob: Job? = null
     private var lockedSessionSplitJob: Job? = null
     private var feedSeenFlushJob: Job? = null
+    private var archiveLoadMoreJob: Deferred<Int>? = null
+    private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
     private var lastViewportSpec: ViewportSpec? = null
 
@@ -331,6 +339,16 @@ class ReaderViewModel(
         viewModelScope.launch {
             syncCoordinator.lastSyncErrorFlow.collect { err ->
                 _uiState.update { it.copy(syncError = err) }
+            }
+        }
+        viewModelScope.launch {
+            syncCoordinator.isLoadingMoreArchiveFlow.collect { loading ->
+                _uiState.update { it.copy(isLoadingMoreArchive = loading) }
+            }
+        }
+        viewModelScope.launch {
+            syncCoordinator.isLoadingMoreFeedFlow.collect { loading ->
+                _uiState.update { it.copy(isLoadingMoreFeed = loading) }
             }
         }
     }
@@ -496,6 +514,20 @@ class ReaderViewModel(
 
     fun setFeedSeenPage(page: Int) = setHomeSlicePage(HomeSlice.FEED_SEEN, page)
 
+    fun advancePastFinalFeedSeenPage() {
+        advancePastFinalPaginatedSlice(
+            slice = HomeSlice.FEED_SEEN,
+            pageSize = FEED_ITEMS_PER_PAGE,
+            canLoadMore = syncCoordinator.canLoadMoreFeedFlow.value,
+            itemsSelector = { it.feedSeenArticles },
+            hasUiUpdated = { prev, latest ->
+                latest.feedSeenArticles != prev.feedSeenArticles ||
+                    latest.feedUnseenArticles != prev.feedUnseenArticles
+            },
+            launchLoadMore = ::getOrLaunchFeedLoadMoreJob,
+        )
+    }
+
     fun advancePastFinalFeedUnseenPage() {
         val state = _uiState.value
         if (state.feedUnseenArticles.isEmpty() || !state.feedMarkSeenOnFlip) return
@@ -527,6 +559,17 @@ class ReaderViewModel(
 
     fun setArchivePage(page: Int) = setHomeSlicePage(HomeSlice.ARCHIVE, page)
 
+    fun advancePastFinalArchivePage() {
+        advancePastFinalPaginatedSlice(
+            slice = HomeSlice.ARCHIVE,
+            pageSize = SAVED_ARTICLES_PER_PAGE,
+            canLoadMore = syncCoordinator.canLoadMoreArchiveFlow.value,
+            itemsSelector = { it.archiveArticles },
+            hasUiUpdated = { prev, latest -> latest.archiveArticles != prev.archiveArticles },
+            launchLoadMore = ::getOrLaunchArchiveLoadMoreJob,
+        )
+    }
+
     fun setBooksPage(page: Int) = setHomeSlicePage(HomeSlice.BOOKS, page)
 
     fun resetCurrentHomePageToZero() {
@@ -540,22 +583,119 @@ class ReaderViewModel(
     private fun setHomeSlicePage(slice: HomeSlice, page: Int) {
         if (slice == HomeSlice.FEED_UNSEEN) {
             setFeedUnseenPage(page)
-        } else {
-            _uiState.update { cur -> HomePaginationHelper.withSlicePage(cur, slice, page) }
+            return
+        }
+        var updatedState: ReaderUiState? = null
+        _uiState.update { cur ->
+            val next = HomePaginationHelper.withSlicePage(cur, slice, page)
+            updatedState = next
+            next
+        }
+        val state = updatedState ?: return
+        when (slice) {
+            HomeSlice.ARCHIVE -> {
+                if (state.archiveArticles.isNotEmpty() &&
+                    HomePaginationHelper.isAtFinalArchivePage(state) &&
+                    authStore.isLoggedIn &&
+                    syncCoordinator.canLoadMoreArchiveFlow.value
+                ) {
+                    getOrLaunchArchiveLoadMoreJob()
+                }
+            }
+            HomeSlice.FEED_SEEN -> {
+                if (state.feedSeenArticles.isNotEmpty() &&
+                    HomePaginationHelper.isAtFinalFeedSeenPage(state) &&
+                    authStore.isLoggedIn &&
+                    syncCoordinator.canLoadMoreFeedFlow.value
+                ) {
+                    getOrLaunchFeedLoadMoreJob()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun getOrLaunchArchiveLoadMoreJob(): Deferred<Int>? {
+        val existing = archiveLoadMoreJob
+        if (existing != null && existing.isActive) return existing
+        if (!authStore.isLoggedIn || !syncCoordinator.canLoadMoreArchiveFlow.value) return null
+        val deferred = viewModelScope.async { syncCoordinator.loadMoreArchivePage() }
+        archiveLoadMoreJob = deferred
+        deferred.invokeOnCompletion {
+            if (archiveLoadMoreJob === deferred) archiveLoadMoreJob = null
+        }
+        return deferred
+    }
+
+    private fun getOrLaunchFeedLoadMoreJob(): Deferred<Int>? {
+        val existing = feedLoadMoreJob
+        if (existing != null && existing.isActive) return existing
+        if (!authStore.isLoggedIn || !syncCoordinator.canLoadMoreFeedFlow.value) return null
+        val deferred = viewModelScope.async { syncCoordinator.loadMoreFeedPage() }
+        feedLoadMoreJob = deferred
+        deferred.invokeOnCompletion {
+            if (feedLoadMoreJob === deferred) feedLoadMoreJob = null
+        }
+        return deferred
+    }
+
+    private fun advancePastFinalPaginatedSlice(
+        slice: HomeSlice,
+        pageSize: Int,
+        canLoadMore: Boolean,
+        itemsSelector: (ReaderUiState) -> List<ReaderDocumentEntity>,
+        hasUiUpdated: (ReaderUiState, ReaderUiState) -> Boolean,
+        launchLoadMore: () -> Deferred<Int>?,
+    ) {
+        val state = _uiState.value
+        val items = itemsSelector(state)
+        if (!authStore.isLoggedIn || !canLoadMore || items.isEmpty()) return
+        val boundaryPage = HomePaginationHelper.currentPage(state, slice)
+        val prevPageCount = HomePaginationHelper.homePageCount(items.size, pageSize)
+        val job = launchLoadMore() ?: return
+        viewModelScope.launch {
+            val added = job.await()
+            if (added > 0) {
+                withTimeoutOrNull(1_000L) {
+                    _uiState.first { latest -> hasUiUpdated(state, latest) }
+                }
+            }
+            val latest = _uiState.value
+            val newPageCount = HomePaginationHelper.homePageCount(itemsSelector(latest).size, pageSize)
+            if (newPageCount > prevPageCount &&
+                HomePaginationHelper.activeSlice(latest) == slice &&
+                HomePaginationHelper.currentPage(latest, slice) == boundaryPage
+            ) {
+                setHomeSlicePage(slice, boundaryPage + 1)
+            }
         }
     }
 
     private fun stepActiveHomePage(delta: Int) {
         val state = _uiState.value
         val slice = HomePaginationHelper.activeSlice(state)
-        if (delta > 0 &&
-            slice == HomeSlice.FEED_UNSEEN &&
-            state.feedUnseenArticles.isNotEmpty() &&
-            state.feedMarkSeenOnFlip &&
-            HomePaginationHelper.isAtFinalFeedUnseenPage(state)
-        ) {
-            advancePastFinalFeedUnseenPage()
-            return
+        if (delta > 0) {
+            when {
+                slice == HomeSlice.FEED_UNSEEN &&
+                    state.feedUnseenArticles.isNotEmpty() &&
+                    state.feedMarkSeenOnFlip &&
+                    HomePaginationHelper.isAtFinalFeedUnseenPage(state) -> {
+                    advancePastFinalFeedUnseenPage()
+                    return
+                }
+                slice == HomeSlice.ARCHIVE &&
+                    state.archiveArticles.isNotEmpty() &&
+                    HomePaginationHelper.isAtFinalArchivePage(state) -> {
+                    advancePastFinalArchivePage()
+                    return
+                }
+                slice == HomeSlice.FEED_SEEN &&
+                    state.feedSeenArticles.isNotEmpty() &&
+                    HomePaginationHelper.isAtFinalFeedSeenPage(state) -> {
+                    advancePastFinalFeedSeenPage()
+                    return
+                }
+            }
         }
         val currentPage = HomePaginationHelper.currentPage(state, slice)
         setHomeSlicePage(slice, currentPage + delta)
@@ -1296,6 +1436,10 @@ class ReaderViewModel(
         lastViewportSpec = null
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
+        archiveLoadMoreJob?.cancel()
+        archiveLoadMoreJob = null
+        feedLoadMoreJob?.cancel()
+        feedLoadMoreJob = null
         _sessionSeenIds.value = emptySet()
         readingPaceTracker.clearSession()
         lastForegroundSyncAttemptMs = 0L

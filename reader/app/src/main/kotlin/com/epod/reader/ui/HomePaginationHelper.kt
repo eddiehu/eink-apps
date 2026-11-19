@@ -106,6 +106,23 @@ internal object HomePaginationHelper {
         return activePage >= totalPages - 1
     }
 
+    fun isAtFinalArchivePage(state: ReaderUiState): Boolean =
+        isAtFinalSlicePage(state.archiveArticles, state.archivePage, SAVED_ARTICLES_PER_PAGE)
+
+    fun isAtFinalFeedSeenPage(state: ReaderUiState): Boolean =
+        isAtFinalSlicePage(state.feedSeenArticles, state.feedSeenPage, FEED_ITEMS_PER_PAGE)
+
+    private fun isAtFinalSlicePage(
+        items: List<ReaderDocumentEntity>,
+        page: Int,
+        pageSize: Int,
+    ): Boolean {
+        if (items.isEmpty()) return false
+        val totalPages = homePageCount(items.size, pageSize)
+        val activePage = clampPage(page, items.size, pageSize)
+        return activePage >= totalPages - 1
+    }
+
     fun finalFeedUnseenPageIds(state: ReaderUiState): List<String> {
         val items = state.feedUnseenArticles
         val activePage = clampPage(state.feedUnseenPage, items.size, FEED_ITEMS_PER_PAGE)

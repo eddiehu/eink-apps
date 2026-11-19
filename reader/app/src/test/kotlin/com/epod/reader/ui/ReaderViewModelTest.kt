@@ -4,6 +4,7 @@ import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
 import com.epod.reader.api.ReaderApiDocument
+import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -37,6 +38,7 @@ import com.epod.reader.testutil.ReaderTestFixtures
 import com.epod.reader.testutil.TestSyncHarness
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -46,6 +48,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1802,6 +1805,288 @@ class ReaderViewModelTest {
         harness.viewModel.resetCurrentHomePageToZero()
         assertEquals(0, harness.viewModel.uiState.value.feedSeenPage)
         assertTrue(api.bulkUpdateCalls.isEmpty())
+    }
+
+    @Test
+    fun archivePagination_prefetchesOnFinalPageSharesInFlightLoadAndAdvancesOnSwipePastEnd() = runTest(testDispatcher) {
+        val now = DEFAULT_TEST_NOW_MS
+        val archiveApiDocs = (1..300).map { idx ->
+            val iso = ReadwiseTimestamps.formatEpochMs(now - idx * 60_000L)
+            ReaderApiDocument(
+                id = "arch_$idx",
+                title = "Archive $idx",
+                category = "article",
+                location = "archive",
+                savedAt = iso,
+                updatedAt = iso,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok", archiveDocs = archiveApiDocs)
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        // Initial sync loads 2 Archive pages (200 items = 34 UI pages: 0..33)
+        harness.viewModel.syncNow()
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.LATER)
+        harness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
+        assertEquals(200, harness.viewModel.uiState.value.archiveArticles.size)
+        assertEquals(0, harness.viewModel.uiState.value.archivePage)
+        assertFalse(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
+
+        // Non-final page flip must not prefetch
+        api.listCalls.clear()
+        harness.viewModel.setArchivePage(32)
+        advanceUntilIdle()
+        assertTrue(api.listCalls.isEmpty())
+        assertFalse(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
+
+        // Flip to final loaded page (33) -> prefetches +100 items; concurrent Volume Down shares the in-flight job
+        val gate = CompletableDeferred<Unit>()
+        api.onListPageHook = { location, _ ->
+            if (location == DocumentLocations.ARCHIVE) {
+                gate.await()
+            }
+        }
+        harness.viewModel.setArchivePage(33)
+        assertEquals(33, harness.viewModel.uiState.value.archivePage)
+        assertTrue(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
+
+        // Immediate Volume Down while prefetch is still in-flight shares the single job (no 2nd API call)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val archiveCalls = api.listCalls.filter { it.location == DocumentLocations.ARCHIVE }
+        assertEquals("Prefetch + concurrent advancePastFinalArchivePage must issue exactly 1 API call", 1, archiveCalls.size)
+        assertEquals(300, harness.viewModel.uiState.value.archiveArticles.size)
+        assertEquals("Advance past boundary page 33 must land on page 34", 34, harness.viewModel.uiState.value.archivePage)
+
+        // Exhausted Archive: flipping to final page (49) marks exhausted; further swipe-past-end is a clean no-op
+        api.onListPageHook = null
+        api.listCalls.clear()
+        harness.viewModel.setArchivePage(49)
+        advanceUntilIdle()
+        assertFalse(harness.preferences.canLoadMoreArchiveFlow.value)
+        assertTrue(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
+
+        api.listCalls.clear()
+        harness.viewModel.advancePastFinalArchivePage()
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertTrue(api.listCalls.isEmpty())
+        assertEquals(49, harness.viewModel.uiState.value.archivePage)
+    }
+
+    @Test
+    fun feedSeenPagination_prefetchesOlderItemsAndAdvancesWhileUnseenRemainsUnchanged() = runTest(testDispatcher) {
+        val now = DEFAULT_TEST_NOW_MS
+        val dayMs = 86_400_000L
+        // 20 recent seen + 4 recent unseen (<30d), plus 126 older seen (>30d) across 2 API pages (100 + 50)
+        val recentSeen = (1..20).map { idx ->
+            val iso = ReadwiseTimestamps.formatEpochMs(now - idx * 3_600_000L)
+            ReaderApiDocument(
+                id = "fs_recent_$idx",
+                title = "Seen Recent $idx",
+                category = "rss",
+                location = "feed",
+                firstOpenedAt = iso,
+                publishedDate = JsonPrimitive(iso),
+                savedAt = iso,
+                updatedAt = iso,
+            )
+        }
+        val recentUnseen = (1..4).map { idx ->
+            val iso = ReadwiseTimestamps.formatEpochMs(now - idx * 1_800_000L)
+            ReaderApiDocument(
+                id = "fu_recent_$idx",
+                title = "Unseen Recent $idx",
+                category = "rss",
+                location = "feed",
+                firstOpenedAt = null,
+                publishedDate = JsonPrimitive(iso),
+                savedAt = iso,
+                updatedAt = iso,
+            )
+        }
+        val olderSeen = (21..146).map { idx ->
+            val iso = ReadwiseTimestamps.formatEpochMs(now - (idx + 15) * dayMs)
+            ReaderApiDocument(
+                id = "fs_old_$idx",
+                title = "Seen Old $idx",
+                category = "rss",
+                location = "feed",
+                firstOpenedAt = iso,
+                publishedDate = JsonPrimitive(iso),
+                savedAt = iso,
+                updatedAt = iso,
+            )
+        }
+        val api = FakeReaderApi(
+            validToken = "tok",
+            feedDocs = recentSeen + recentUnseen + olderSeen,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.syncNow()
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.FEED)
+        harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+
+        // 20 seen items = 5 UI pages (0..4)
+        assertEquals(20, harness.viewModel.uiState.value.feedSeenArticles.size)
+        assertEquals(4, harness.viewModel.uiState.value.feedUnseenArticles.size)
+
+        // Flip to non-final page 3 -> no prefetch
+        api.listCalls.clear()
+        harness.viewModel.setFeedSeenPage(3)
+        advanceUntilIdle()
+        assertTrue(api.listCalls.isEmpty())
+
+        // Flip to final page 4 + swipe/volume-down past end -> shares single in-flight call, loads +76 older seen items, advances to page 5
+        val gate = CompletableDeferred<Unit>()
+        api.onListPageHook = { location, _ ->
+            if (location == DocumentLocations.FEED) {
+                gate.await()
+            }
+        }
+        harness.viewModel.setFeedSeenPage(4)
+        assertEquals(4, harness.viewModel.uiState.value.feedSeenPage)
+        assertTrue(HomePaginationHelper.isAtFinalFeedSeenPage(harness.viewModel.uiState.value))
+
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val feedCalls = api.listCalls.filter { it.location == DocumentLocations.FEED }
+        assertEquals(1, feedCalls.size)
+        assertNull("Lazy Feed page load must omit updatedAfter", feedCalls[0].updatedAfter)
+        assertEquals(96, harness.viewModel.uiState.value.feedSeenArticles.size)
+        assertEquals(5, harness.viewModel.uiState.value.feedSeenPage)
+        assertTrue("Feed -> Seen paging must never enqueue mark-seen calls", api.bulkUpdateCalls.isEmpty())
+
+        // Feed -> Unseen advancePastFinalFeedUnseenPage still marks final Unseen page seen and clears Unseen
+        api.onListPageHook = null
+        api.listCalls.clear()
+        harness.viewModel.selectFeedFilter(FeedFilter.UNSEEN)
+        assertTrue(HomePaginationHelper.isAtFinalFeedUnseenPage(harness.viewModel.uiState.value))
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
+        assertTrue(api.listCalls.isEmpty())
+        assertEquals(1, api.bulkUpdateCalls.size)
+        assertEquals(4, api.bulkUpdateCalls[0].size)
+    }
+
+    @Test
+    fun archiveAndFeedBoundaryAdvance_whenOfflineOrExhausted_areCleanNoOps() = runTest(testDispatcher) {
+        val archiveDocs = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "arch_offline_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Archive Offline $idx",
+                addedAtMs = idx * 1_000L,
+                sortTimestampMs = idx * 1_000L,
+            )
+        }
+        val feedSeenDocs = (1..4).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_offline_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Offline $idx",
+                isSeen = true,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok")
+        val prefs = InMemoryAppPreferences(
+            archivePaginationInitialized = true,
+            archiveNextPageCursor = "cursor_1",
+            archiveHistoryExhausted = false,
+            feedPaginationInitialized = true,
+            feedNextPageCursor = "cursor_2",
+            feedHistoryExhausted = false,
+        )
+        val offlineHarness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = archiveDocs + feedSeenDocs,
+            preferences = prefs,
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+
+        // Empty lists return false from final-page helpers
+        assertFalse(
+            HomePaginationHelper.isAtFinalArchivePage(
+                offlineHarness.viewModel.uiState.value.copy(archiveArticles = emptyList()),
+            ),
+        )
+        assertFalse(
+            HomePaginationHelper.isAtFinalFeedSeenPage(
+                offlineHarness.viewModel.uiState.value.copy(feedSeenArticles = emptyList()),
+            ),
+        )
+
+        offlineHarness.viewModel.selectHomeTab(HomeTab.LATER)
+        offlineHarness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
+        offlineHarness.viewModel.setArchivePage(0)
+        offlineHarness.viewModel.advancePastFinalArchivePage()
+        assertTrue(offlineHarness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(0, offlineHarness.viewModel.uiState.value.archivePage)
+        assertTrue(api.listCalls.isEmpty())
+
+        offlineHarness.viewModel.selectHomeTab(HomeTab.FEED)
+        offlineHarness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        offlineHarness.viewModel.setFeedSeenPage(0)
+        offlineHarness.viewModel.advancePastFinalFeedSeenPage()
+        assertTrue(offlineHarness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(0, offlineHarness.viewModel.uiState.value.feedSeenPage)
+        assertTrue(api.listCalls.isEmpty())
+
+        // Online but exhausted -> clean no-ops
+        val exhaustedPrefs = InMemoryAppPreferences(
+            archivePaginationInitialized = true,
+            archiveHistoryExhausted = true,
+            feedPaginationInitialized = true,
+            feedHistoryExhausted = true,
+        )
+        val exhaustedHarness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = archiveDocs + feedSeenDocs,
+            preferences = exhaustedPrefs,
+            networkOnline = true,
+        )
+        advanceUntilIdle()
+
+        exhaustedHarness.viewModel.selectHomeTab(HomeTab.LATER)
+        exhaustedHarness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
+        exhaustedHarness.viewModel.advancePastFinalArchivePage()
+        advanceUntilIdle()
+        assertTrue(api.listCalls.isEmpty())
+
+        exhaustedHarness.viewModel.selectHomeTab(HomeTab.FEED)
+        exhaustedHarness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        advanceUntilIdle()
+        api.listCalls.clear()
+        exhaustedHarness.viewModel.advancePastFinalFeedSeenPage()
+        advanceUntilIdle()
+        assertTrue(api.listCalls.isEmpty())
     }
 
     private fun buildMinimalEpubBytes(): ByteArray =
