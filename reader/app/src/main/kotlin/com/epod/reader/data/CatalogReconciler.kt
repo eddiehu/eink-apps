@@ -91,6 +91,8 @@ internal class CatalogReconciler(
         mergedRemoteEpubs: Map<String, ReaderApiDocument>,
         movedOutArticleIds: Set<String>,
         mcpBooks: List<ReadwiseBook>?,
+        archiveHeadTruncated: Boolean = false,
+        fullSyncFeedQueryCutoffMs: Long? = null,
     ): ReconcileOutcome {
         val existingById = documentDao.getAll().associateBy { it.id }
         val remainingOutbox = outboxDao.getAllOrdered()
@@ -146,8 +148,29 @@ internal class CatalogReconciler(
         }
 
         val removedIds = if (isFullSync) {
-            existingById.keys.filter { id ->
-                id !in remoteIdsSeen && pendingMutationsByDoc[id].isNullOrEmpty()
+            existingById.entries.mapNotNull { (id, local) ->
+                val preserveTruncatedArchive = archiveHeadTruncated &&
+                    local.isArticle &&
+                    local.location == DocumentLocations.ARCHIVE &&
+                    id !in expiredFeedIds &&
+                    id !in movedOutArticleIds
+                val preserveOlderFeedHistory = fullSyncFeedQueryCutoffMs != null &&
+                    local.isArticle &&
+                    local.location == DocumentLocations.FEED &&
+                    local.remoteUpdatedAtMs < fullSyncFeedQueryCutoffMs &&
+                    local.addedAtMs < fullSyncFeedQueryCutoffMs &&
+                    !isExpiredFeedArticle(local, feedCutoffMs) &&
+                    id !in expiredFeedIds &&
+                    id !in movedOutArticleIds
+                if (id !in remoteIdsSeen &&
+                    !preserveTruncatedArchive &&
+                    !preserveOlderFeedHistory &&
+                    pendingMutationsByDoc[id].isNullOrEmpty()
+                ) {
+                    id
+                } else {
+                    null
+                }
             }
         } else {
             for (local in existingById.values) {

@@ -1050,6 +1050,79 @@ class ReadwiseApiAndMcpTest {
         server.takeRequest()
     }
 
+    @Test
+    fun listDocumentsBatch_capsHeadProgressSupportsStartCursorAndGuardsDuplicateCursors() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("rw_batch_tok")
+        val client = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = auth,
+            baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            sleepFn = {},
+        )
+
+        fun buildPageJson(startIdx: Int, endIdx: Int, totalCount: Int, nextCursor: String?): String {
+            val items = (startIdx..endIdx).joinToString(",") { idx ->
+                """{"id":"arch_$idx","title":"Archived $idx","category":"article","location":"archive"}"""
+            }
+            val cursorJson = if (nextCursor == null) "null" else "\"$nextCursor\""
+            return """{"count":$totalCount,"nextPageCursor":$cursorJson,"results":[$items]}"""
+        }
+
+        // Enqueue 3 pages of 100 items out of 6,400 total; maxPages = 2 must stop after 2 requests and cap total to 200
+        server.enqueue(MockResponse().setResponseCode(200).setBody(buildPageJson(1, 100, 6_400, "cur_p2")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(buildPageJson(101, 200, 6_400, "cur_p3")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(buildPageJson(201, 300, 6_400, "cur_p4")))
+
+        val progressEvents = ArrayList<Pair<Int, Int>>()
+        val headBatch = client.listDocumentsBatch(
+            location = "archive",
+            withHtmlContent = false,
+            startCursor = null,
+            maxPages = 2,
+            onProgress = { loaded, total -> progressEvents.add(loaded to total) },
+        )
+
+        assertEquals(200, headBatch.documents.size)
+        assertEquals("cur_p3", headBatch.nextPageCursor)
+        assertEquals(6_400, headBatch.reportedTotal)
+        assertEquals(listOf(100 to 200, 200 to 200), progressEvents)
+
+        val req1 = server.takeRequest()
+        assertTrue(req1.path!!.contains("location=archive"))
+        assertFalse(req1.path!!.contains("withHtmlContent=true"))
+        assertFalse(req1.path!!.contains("pageCursor="))
+        val req2 = server.takeRequest()
+        assertTrue(req2.path!!.contains("pageCursor=cur_p2"))
+
+        // Resume from cur_p3 with maxPages = 1 consumes the queued 3rd page in 1 request
+        val nextBatch = client.listDocumentsBatch(
+            location = "archive",
+            withHtmlContent = false,
+            startCursor = headBatch.nextPageCursor,
+            maxPages = 1,
+        )
+        assertEquals(100, nextBatch.documents.size)
+        assertEquals("arch_201", nextBatch.documents.first().id)
+        assertEquals("cur_p4", nextBatch.nextPageCursor)
+        val req3 = server.takeRequest()
+        assertTrue(req3.path!!.contains("pageCursor=cur_p3"))
+        assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+
+        // Duplicate cursor matching startCursor terminates immediately with nextPageCursor = null
+        server.enqueue(MockResponse().setResponseCode(200).setBody(buildPageJson(301, 302, 6_400, "cur_loop")))
+        val loopBatch = client.listDocumentsBatch(
+            location = "archive",
+            startCursor = "cur_loop",
+            maxPages = 3,
+        )
+        assertEquals(2, loopBatch.documents.size)
+        assertNull("Duplicate cursor loop must terminate with null nextPageCursor", loopBatch.nextPageCursor)
+        assertNotNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+        assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+    }
+
     companion object {
         private lateinit var server: MockWebServer
         private lateinit var okHttp: OkHttpClient

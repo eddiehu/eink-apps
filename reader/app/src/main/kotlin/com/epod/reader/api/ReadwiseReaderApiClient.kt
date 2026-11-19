@@ -24,6 +24,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
 
+data class ReaderPageBatch(
+    val documents: List<ReaderApiDocument>,
+    val nextPageCursor: String?,
+    val reportedTotal: Int,
+)
+
 interface ReaderApi {
     suspend fun verifyToken(token: String? = null): Boolean
 
@@ -35,6 +41,17 @@ interface ReaderApi {
         withRawSourceUrl: Boolean = false,
         pageCursor: String? = null,
     ): ReaderListResponse
+
+    suspend fun listDocumentsBatch(
+        location: String? = null,
+        category: String? = null,
+        updatedAfter: String? = null,
+        withHtmlContent: Boolean = false,
+        withRawSourceUrl: Boolean = false,
+        startCursor: String? = null,
+        maxPages: Int = 1,
+        onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)? = null,
+    ): ReaderPageBatch
 
     suspend fun listAllDocuments(
         location: String? = null,
@@ -92,6 +109,62 @@ interface ReaderApi {
     companion object {
         const val MAX_ASSET_BYTES = 20 * 1024 * 1024
         const val MAX_EPUB_DOWNLOAD_BYTES = 256L * 1024L * 1024L
+        const val READWISE_PAGE_SIZE = 100
+
+        suspend fun paginateBatch(
+            startCursor: String?,
+            maxPages: Int,
+            onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
+            fetchPage: suspend (pageCursor: String?) -> ReaderListResponse,
+        ): ReaderPageBatch {
+            val normalizedStart = startCursor?.trim()?.takeIf { it.isNotEmpty() }
+            if (maxPages <= 0) {
+                return ReaderPageBatch(
+                    documents = emptyList(),
+                    nextPageCursor = normalizedStart,
+                    reportedTotal = 0,
+                )
+            }
+            val collected = ArrayList<ReaderApiDocument>()
+            val seenCursors = HashSet<String>()
+            var cursor: String? = normalizedStart
+            if (cursor != null) {
+                seenCursors.add(cursor)
+            }
+            var pageCount = 0
+            var reportedTotal = 0
+            val maxBoundedItems = maxPages.toLong()
+                .times(READWISE_PAGE_SIZE)
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
+
+            while (pageCount < maxPages) {
+                val page = fetchPage(cursor)
+                collected.addAll(page.results)
+                if (page.count > reportedTotal) {
+                    reportedTotal = page.count
+                }
+                val next = page.nextPageCursor
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.takeIf { seenCursors.add(it) }
+                val progressTotal = if (normalizedStart != null && next == null) {
+                    collected.size
+                } else {
+                    minOf(reportedTotal, maxBoundedItems)
+                }
+                onProgress?.invoke(collected.size, maxOf(progressTotal, collected.size))
+                cursor = next
+                pageCount++
+                if (cursor == null) break
+            }
+
+            return ReaderPageBatch(
+                documents = collected,
+                nextPageCursor = cursor,
+                reportedTotal = reportedTotal,
+            )
+        }
     }
 }
 
@@ -157,6 +230,30 @@ class ReadwiseReaderApiClient(
         )!!
     }
 
+    override suspend fun listDocumentsBatch(
+        location: String?,
+        category: String?,
+        updatedAfter: String?,
+        withHtmlContent: Boolean,
+        withRawSourceUrl: Boolean,
+        startCursor: String?,
+        maxPages: Int,
+        onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
+    ): ReaderPageBatch = ReaderApi.paginateBatch(
+        startCursor = startCursor,
+        maxPages = maxPages,
+        onProgress = onProgress,
+    ) { cursor ->
+        listDocuments(
+            location = location,
+            category = category,
+            updatedAfter = updatedAfter,
+            withHtmlContent = withHtmlContent,
+            withRawSourceUrl = withRawSourceUrl,
+            pageCursor = cursor,
+        )
+    }
+
     override suspend fun listAllDocuments(
         location: String?,
         category: String?,
@@ -165,34 +262,16 @@ class ReadwiseReaderApiClient(
         withRawSourceUrl: Boolean,
         maxPages: Int,
         onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
-    ): List<ReaderApiDocument> {
-        val collected = ArrayList<ReaderApiDocument>()
-        val seenCursors = HashSet<String>()
-        var cursor: String? = null
-        var pageCount = 0
-        var reportedTotal = 0
-
-        while (pageCount < maxPages) {
-            val page = listDocuments(
-                location = location,
-                category = category,
-                updatedAfter = updatedAfter,
-                withHtmlContent = withHtmlContent,
-                withRawSourceUrl = withRawSourceUrl,
-                pageCursor = cursor,
-            )
-            collected.addAll(page.results)
-            if (page.count > reportedTotal) {
-                reportedTotal = page.count
-            }
-            onProgress?.invoke(collected.size, maxOf(reportedTotal, collected.size))
-            pageCount++
-            val next = page.nextPageCursor?.trim()?.takeIf { it.isNotEmpty() } ?: break
-            if (!seenCursors.add(next)) break
-            cursor = next
-        }
-        return collected
-    }
+    ): List<ReaderApiDocument> = listDocumentsBatch(
+        location = location,
+        category = category,
+        updatedAfter = updatedAfter,
+        withHtmlContent = withHtmlContent,
+        withRawSourceUrl = withRawSourceUrl,
+        startCursor = null,
+        maxPages = maxPages,
+        onProgress = onProgress,
+    ).documents
 
     override suspend fun fetchDocumentById(
         docId: String,

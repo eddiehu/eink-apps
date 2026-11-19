@@ -3,6 +3,8 @@ package com.epod.reader.data
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
+import com.epod.reader.api.ReaderPageBatch
+import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseJson
 import com.epod.reader.api.ReadwiseTimestamps
@@ -49,6 +51,8 @@ class SyncCoordinator(
     private val onSignOutCallback: (() -> Unit)? = null,
 ) {
     private val syncMutex = Mutex()
+    private val archiveLoadMutex = Mutex()
+    private val feedLoadMutex = Mutex()
     private val outboxMutex = Mutex()
     private val flushMutex = Mutex()
     private val authSessionEpoch = AtomicLong(0L)
@@ -83,6 +87,18 @@ class SyncCoordinator(
     private val _lastSyncErrorFlow = MutableStateFlow<String?>(null)
     val lastSyncErrorFlow: StateFlow<String?> = _lastSyncErrorFlow.asStateFlow()
 
+    private val _isLoadingMoreArchiveFlow = MutableStateFlow(false)
+    val isLoadingMoreArchiveFlow: StateFlow<Boolean> = _isLoadingMoreArchiveFlow.asStateFlow()
+
+    private val _isLoadingMoreFeedFlow = MutableStateFlow(false)
+    val isLoadingMoreFeedFlow: StateFlow<Boolean> = _isLoadingMoreFeedFlow.asStateFlow()
+
+    val canLoadMoreArchiveFlow: StateFlow<Boolean>
+        get() = preferences.canLoadMoreArchiveFlow
+
+    val canLoadMoreFeedFlow: StateFlow<Boolean>
+        get() = preferences.canLoadMoreFeedFlow
+
     suspend fun syncAll(forceFullSync: Boolean = false): Boolean {
         val callerEpoch = authSessionEpoch.get()
         return withContext(ioDispatcher) {
@@ -110,7 +126,7 @@ class SyncCoordinator(
                     }
 
                     val syncStartedMs = nowMs()
-                    val feedCutoffMs = (syncStartedMs - FEED_SYNC_WINDOW_MS).coerceAtLeast(0L)
+                    val feedWindowCutoffMs = (syncStartedMs - FEED_SYNC_WINDOW_MS).coerceAtLeast(0L)
                     val lastSyncIso = preferences.lastReaderSyncIso
                     val lastSyncMs = ReadwiseTimestamps.parseEpochMs(lastSyncIso)
                     val lastFullSyncMs = preferences.lastFullSyncEpochMs
@@ -132,6 +148,7 @@ class SyncCoordinator(
                     val mergedRemoteEpubs = LinkedHashMap<String, ReaderApiDocument>()
                     val movedOutArticleIds = HashSet<String>()
                     val mcpBooks: List<ReadwiseBook>?
+                    var archiveBatch: ReaderPageBatch? = null
 
                     if (isFullSync) {
                         val needLaterHtmlInList = canAutoDownload && (
@@ -139,12 +156,12 @@ class SyncCoordinator(
                                 documentDao.getPendingAutoDownloadCandidates().any { it.isArticle }
                             )
 
-                        // 2a. Full catalog sweep across Feed (90-day metadata-only), Later, EPUBs/Books, and Archive
+                        // 2a. Full catalog sweep across Feed (30-day metadata-only), Later, EPUBs/Books, and bounded Archive head
                         val feedDocs = listWithSyncProgress(
                             message = "Syncing Feed…",
                             isInitialSync = isInitialBootstrap,
                             location = DocumentLocations.FEED,
-                            updatedAfter = ReadwiseTimestamps.formatEpochMs(feedCutoffMs),
+                            updatedAfter = ReadwiseTimestamps.formatEpochMs(feedWindowCutoffMs),
                             withHtmlContent = false,
                         )
 
@@ -202,7 +219,7 @@ class SyncCoordinator(
                                         mcpBooks = mcpBooks,
                                         existingById = emptyMap(),
                                         pendingMutationsByDoc = emptyMap(),
-                                        feedCutoffMs = feedCutoffMs,
+                                        feedCutoffMs = feedWindowCutoffMs,
                                     )
                                     if (earlyBatch.upserts.isNotEmpty()) {
                                         documentDao.upsertAll(earlyBatch.upserts)
@@ -211,14 +228,16 @@ class SyncCoordinator(
                             }
                         }
 
-                        val archiveDocs = listWithSyncProgress(
+                        val fetchedArchiveBatch = listBatchWithSyncProgress(
                             message = "Syncing Archive…",
                             isInitialSync = isInitialBootstrap,
                             location = DocumentLocations.ARCHIVE,
                             withHtmlContent = false,
+                            maxPages = INITIAL_ARCHIVE_SYNC_PAGES,
                         )
+                        archiveBatch = fetchedArchiveBatch
 
-                        for (doc in archiveDocs) {
+                        for (doc in fetchedArchiveBatch.documents) {
                             if (reconciler.isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
                                 mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
                             }
@@ -270,15 +289,29 @@ class SyncCoordinator(
                     // 4. Atomically snapshot & reconcile into Room under outboxMutex so mid-sync local mutations never race
                     val reconcileOutcome = outboxMutex.withLock {
                         if (!isSessionValid(callerEpoch)) return@withLock null
+                        val feedPaginationInit = preferences.feedPaginationInitialized
+                        val oldestFeedHorizonMs = preferences.oldestLoadedFeedCutoffMs
+                        val effectiveFeedCutoffMs = when {
+                            !feedPaginationInit -> feedWindowCutoffMs
+                            oldestFeedHorizonMs > 0L -> minOf(feedWindowCutoffMs, oldestFeedHorizonMs)
+                            else -> 0L
+                        }
+                        val fullSyncFeedQueryCutoffMs = if (isFullSync && feedPaginationInit) {
+                            feedWindowCutoffMs
+                        } else {
+                            null
+                        }
                         val outcome = reconciler.reconcileIntoDatabase(
                             documentDao = documentDao,
                             outboxDao = outboxDao,
                             isFullSync = isFullSync,
-                            feedCutoffMs = feedCutoffMs,
+                            feedCutoffMs = effectiveFeedCutoffMs,
                             mergedRemoteArticles = mergedRemoteArticles,
                             mergedRemoteEpubs = mergedRemoteEpubs,
                             movedOutArticleIds = movedOutArticleIds,
                             mcpBooks = mcpBooks,
+                            archiveHeadTruncated = archiveBatch?.nextPageCursor != null,
+                            fullSyncFeedQueryCutoffMs = fullSyncFeedQueryCutoffMs,
                         )
                         val syncCompletedMs = nowMs()
                         preferences.setLastSyncEpochMs(syncCompletedMs)
@@ -286,6 +319,22 @@ class SyncCoordinator(
                         if (isFullSync) {
                             preferences.lastFullSyncEpochMs = syncStartedMs
                             preferences.hasCompletedFeedBackfill = true
+                            val fetchedArchive = archiveBatch
+                            if (fetchedArchive != null) {
+                                if (fetchedArchive.nextPageCursor == null) {
+                                    preferences.updateArchivePaginationState(
+                                        nextPageCursor = null,
+                                        initialized = true,
+                                        exhausted = true,
+                                    )
+                                } else if (!preferences.archivePaginationInitialized) {
+                                    preferences.updateArchivePaginationState(
+                                        nextPageCursor = fetchedArchive.nextPageCursor,
+                                        initialized = true,
+                                        exhausted = false,
+                                    )
+                                }
+                            }
                         }
                         outcome
                     } ?: return@withLock false
@@ -371,6 +420,42 @@ class SyncCoordinator(
         }
     }
 
+    private suspend fun listBatchWithSyncProgress(
+        message: String,
+        isInitialSync: Boolean,
+        location: String? = null,
+        category: String? = null,
+        updatedAfter: String? = null,
+        withHtmlContent: Boolean = false,
+        withRawSourceUrl: Boolean = false,
+        startCursor: String? = null,
+        maxPages: Int = 50,
+    ): ReaderPageBatch {
+        _syncProgressFlow.value = SyncProgress(
+            active = true,
+            isInitialSync = isInitialSync,
+            message = message,
+        )
+        return readerApi.listDocumentsBatch(
+            location = location,
+            category = category,
+            updatedAfter = updatedAfter,
+            withHtmlContent = withHtmlContent,
+            withRawSourceUrl = withRawSourceUrl,
+            startCursor = startCursor,
+            maxPages = maxPages,
+            onProgress = { loaded, total ->
+                _syncProgressFlow.value = SyncProgress(
+                    active = true,
+                    isInitialSync = isInitialSync,
+                    message = message,
+                    completed = loaded,
+                    total = total,
+                )
+            },
+        )
+    }
+
     private suspend fun listWithSyncProgress(
         message: String,
         isInitialSync: Boolean,
@@ -402,6 +487,402 @@ class SyncCoordinator(
             },
         )
     }
+
+    suspend fun loadMoreArchivePage(): Int {
+        val callerEpoch = authSessionEpoch.get()
+        return withContext(ioDispatcher) {
+            if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
+                return@withContext 0
+            }
+
+            archiveLoadMutex.withLock {
+                if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
+                    return@withLock 0
+                }
+
+                val (wasInitialized, startCursor, alreadyExhausted) = outboxMutex.withLock {
+                    if (!isSessionValid(callerEpoch)) return@withLock Triple(false, null, true)
+                    val init = preferences.archivePaginationInitialized
+                    val cursor = preferences.archiveNextPageCursor
+                    val exhausted = init && (preferences.archiveHistoryExhausted || cursor == null)
+                    if (init && cursor == null && !preferences.archiveHistoryExhausted) {
+                        preferences.updateArchivePaginationState(
+                            nextPageCursor = null,
+                            initialized = true,
+                            exhausted = true,
+                        )
+                    }
+                    Triple(init, cursor, exhausted)
+                }
+                if (alreadyExhausted || !isSessionValid(callerEpoch)) {
+                    return@withLock 0
+                }
+
+                _isLoadingMoreArchiveFlow.value = true
+                try {
+                    val batch = if (!wasInitialized) {
+                        readerApi.listDocumentsBatch(
+                            location = DocumentLocations.ARCHIVE,
+                            withHtmlContent = false,
+                            startCursor = null,
+                            maxPages = INITIAL_ARCHIVE_SYNC_PAGES,
+                        )
+                    } else {
+                        try {
+                            readerApi.listDocumentsBatch(
+                                location = DocumentLocations.ARCHIVE,
+                                withHtmlContent = false,
+                                startCursor = startCursor,
+                                maxPages = LOAD_MORE_ARCHIVE_PAGES,
+                            )
+                        } catch (err: ReadwiseApiException) {
+                            if (err.statusCode != 400 && err.statusCode != 404) throw err
+                            if (!isSessionValid(callerEpoch)) return@withLock 0
+                            rewalkStaleCursorBatch(
+                                location = DocumentLocations.ARCHIVE,
+                                callerEpoch = callerEpoch,
+                            ) ?: return@withLock 0
+                        }
+                    }
+
+                    if (!isSessionValid(callerEpoch)) {
+                        return@withLock 0
+                    }
+
+                    val archiveDocsById = LinkedHashMap<String, ReaderApiDocument>()
+                    for (doc in batch.documents) {
+                        if (reconciler.isArticleCandidate(doc)) {
+                            archiveDocsById[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
+                        }
+                    }
+
+                    val (newlyAddedArchiveCount, newlyArchivedIds) = outboxMutex.withLock {
+                        if (!isSessionValid(callerEpoch)) return@withLock null
+                        val existingById = documentDao.getAll().associateBy { it.id }
+                        val pendingByDoc = outboxDao.getAllOrdered().groupBy { it.docId }
+                        val filteredRemote = archiveDocsById.values.filter { remoteDoc ->
+                            shouldApplyLazyLocationBatchDoc(
+                                remoteDoc = remoteDoc,
+                                targetLocation = DocumentLocations.ARCHIVE,
+                                local = existingById[remoteDoc.id],
+                                pending = pendingByDoc[remoteDoc.id].orEmpty(),
+                            )
+                        }
+                        val reconciled = reconciler.reconcileCatalogBatch(
+                            remoteArticles = filteredRemote,
+                            remoteEpubs = emptyList(),
+                            mcpBooks = null,
+                            existingById = existingById,
+                            pendingMutationsByDoc = pendingByDoc,
+                            feedCutoffMs = 0L,
+                        )
+                        val changedUpserts = reconciled.upserts.filter { existingById[it.id] != it }
+                        if (changedUpserts.isNotEmpty()) {
+                            documentDao.upsertAll(changedUpserts)
+                        }
+                        val addedCount = reconciled.upserts.count { entity ->
+                            entity.location == DocumentLocations.ARCHIVE &&
+                                existingById[entity.id]?.location != DocumentLocations.ARCHIVE
+                        }
+                        val transitionedToArchiveIds = reconciled.upserts.mapNotNull { entity ->
+                            val prev = existingById[entity.id]
+                            if (prev != null &&
+                                prev.location != DocumentLocations.ARCHIVE &&
+                                entity.location == DocumentLocations.ARCHIVE &&
+                                (prev.isDownloaded || !prev.localContentPath.isNullOrBlank())
+                            ) {
+                                entity.id
+                            } else {
+                                null
+                            }
+                        }
+                        preferences.updateArchivePaginationState(
+                            nextPageCursor = batch.nextPageCursor,
+                            initialized = true,
+                            exhausted = batch.nextPageCursor == null,
+                        )
+                        addedCount to transitionedToArchiveIds
+                    } ?: return@withLock 0
+
+                    if (isSessionValid(callerEpoch)) {
+                        for (docId in newlyArchivedIds) {
+                            downloadManager.pruneDocumentContent(docId, clearCover = false)
+                        }
+                    }
+                    newlyAddedArchiveCount
+                } catch (err: Exception) {
+                    if (err is CancellationException) throw err
+                    if (isSessionValid(callerEpoch)) {
+                        _lastSyncErrorFlow.value = err.message ?: "Failed to load Archive history"
+                    }
+                    0
+                } finally {
+                    _isLoadingMoreArchiveFlow.value = false
+                }
+            }
+        }
+    }
+
+    suspend fun loadMoreFeedPage(): Int {
+        val callerEpoch = authSessionEpoch.get()
+        return withContext(ioDispatcher) {
+            if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
+                return@withContext 0
+            }
+
+            feedLoadMutex.withLock {
+                if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
+                    return@withLock 0
+                }
+
+                val snapshot = outboxMutex.withLock {
+                    if (!isSessionValid(callerEpoch)) return@withLock null
+                    val init = preferences.feedPaginationInitialized
+                    val cursor = preferences.feedNextPageCursor
+                    val exhausted = init && (preferences.feedHistoryExhausted || cursor == null)
+                    if (init && cursor == null && !preferences.feedHistoryExhausted) {
+                        preferences.updateFeedPaginationState(
+                            nextPageCursor = null,
+                            initialized = true,
+                            exhausted = true,
+                        )
+                    }
+                    val knownIds = if (!init && !exhausted) {
+                        documentDao.getAll().mapTo(HashSet()) { it.id }
+                    } else {
+                        emptySet()
+                    }
+                    FeedPaginationSnapshot(
+                        wasInitialized = init,
+                        startCursor = cursor,
+                        alreadyExhausted = exhausted,
+                        knownDocIds = knownIds,
+                    )
+                } ?: return@withLock 0
+
+                if (snapshot.alreadyExhausted || !isSessionValid(callerEpoch)) {
+                    return@withLock 0
+                }
+
+                _isLoadingMoreFeedFlow.value = true
+                try {
+                    val (collectedDocs, resolvedNextCursor) = if (!snapshot.wasInitialized) {
+                        val collected = ArrayList<ReaderApiDocument>()
+                        val seenCursors = HashSet<String>()
+                        var cursor: String? = null
+                        var pagesFetched = 0
+                        while (pagesFetched < MAX_FEED_CATCHUP_PAGES) {
+                            if (!isSessionValid(callerEpoch)) return@withLock 0
+                            val pageBatch = readerApi.listDocumentsBatch(
+                                location = DocumentLocations.FEED,
+                                updatedAfter = null,
+                                withHtmlContent = false,
+                                startCursor = cursor,
+                                maxPages = 1,
+                            )
+                            pagesFetched++
+                            collected.addAll(pageBatch.documents)
+                            val next = pageBatch.nextPageCursor
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                                ?.takeIf { seenCursors.add(it) }
+                            cursor = next
+                            val yieldedNewCandidate = pageBatch.documents.any { doc ->
+                                reconciler.isArticleCandidate(doc) && doc.id !in snapshot.knownDocIds
+                            }
+                            if (yieldedNewCandidate || cursor == null) {
+                                break
+                            }
+                        }
+                        collected to cursor
+                    } else {
+                        val batch = try {
+                            readerApi.listDocumentsBatch(
+                                location = DocumentLocations.FEED,
+                                updatedAfter = null,
+                                withHtmlContent = false,
+                                startCursor = snapshot.startCursor,
+                                maxPages = LOAD_MORE_FEED_PAGES,
+                            )
+                        } catch (err: ReadwiseApiException) {
+                            if (err.statusCode != 400 && err.statusCode != 404) throw err
+                            if (!isSessionValid(callerEpoch)) return@withLock 0
+                            rewalkStaleCursorBatch(
+                                location = DocumentLocations.FEED,
+                                callerEpoch = callerEpoch,
+                            ) ?: return@withLock 0
+                        }
+                        batch.documents to batch.nextPageCursor
+                    }
+
+                    if (!isSessionValid(callerEpoch)) {
+                        return@withLock 0
+                    }
+
+                    val feedDocsById = LinkedHashMap<String, ReaderApiDocument>()
+                    for (doc in collectedDocs) {
+                        if (reconciler.isArticleCandidate(doc)) {
+                            feedDocsById[doc.id] = doc.copy(location = DocumentLocations.FEED)
+                        }
+                    }
+
+                    outboxMutex.withLock {
+                        if (!isSessionValid(callerEpoch)) return@withLock 0
+                        val existingById = documentDao.getAll().associateBy { it.id }
+                        val pendingByDoc = outboxDao.getAllOrdered().groupBy { it.docId }
+                        val filteredRemote = feedDocsById.values.filter { remoteDoc ->
+                            shouldApplyLazyLocationBatchDoc(
+                                remoteDoc = remoteDoc,
+                                targetLocation = DocumentLocations.FEED,
+                                local = existingById[remoteDoc.id],
+                                pending = pendingByDoc[remoteDoc.id].orEmpty(),
+                            )
+                        }
+                        val reconciled = reconciler.reconcileCatalogBatch(
+                            remoteArticles = filteredRemote,
+                            remoteEpubs = emptyList(),
+                            mcpBooks = null,
+                            existingById = existingById,
+                            pendingMutationsByDoc = pendingByDoc,
+                            feedCutoffMs = 0L,
+                        )
+                        val changedUpserts = reconciled.upserts.filter { existingById[it.id] != it }
+                        if (changedUpserts.isNotEmpty()) {
+                            documentDao.upsertAll(changedUpserts)
+                        }
+                        var minFeedHorizonMs = Long.MAX_VALUE
+                        for (entity in reconciled.upserts) {
+                            if (entity.location == DocumentLocations.FEED) {
+                                val ts = minPositiveTimestamp(entity.feedPublishedAtMs, entity.addedAtMs)
+                                if (ts < minFeedHorizonMs) minFeedHorizonMs = ts
+                            }
+                        }
+                        for (local in existingById.values) {
+                            if (local.isArticle && local.location == DocumentLocations.FEED) {
+                                val ts = minPositiveTimestamp(local.feedPublishedAtMs, local.addedAtMs)
+                                if (ts < minFeedHorizonMs) minFeedHorizonMs = ts
+                            }
+                        }
+                        val fallbackCutoff = (nowMs() - FEED_SYNC_WINDOW_MS).coerceAtLeast(1L)
+                        val candidateHorizon = if (minFeedHorizonMs < Long.MAX_VALUE) {
+                            minFeedHorizonMs
+                        } else {
+                            fallbackCutoff
+                        }
+                        val prevHorizon = preferences.oldestLoadedFeedCutoffMs
+                        preferences.oldestLoadedFeedCutoffMs = if (prevHorizon > 0L) {
+                            minOf(prevHorizon, candidateHorizon)
+                        } else {
+                            candidateHorizon
+                        }
+                        preferences.updateFeedPaginationState(
+                            nextPageCursor = resolvedNextCursor,
+                            initialized = true,
+                            exhausted = resolvedNextCursor == null,
+                        )
+                        reconciled.upserts.count { entity ->
+                            entity.location == DocumentLocations.FEED &&
+                                existingById[entity.id]?.location != DocumentLocations.FEED
+                        }
+                    }
+                } catch (err: Exception) {
+                    if (err is CancellationException) throw err
+                    if (isSessionValid(callerEpoch)) {
+                        _lastSyncErrorFlow.value = err.message ?: "Failed to load Feed history"
+                    }
+                    0
+                } finally {
+                    _isLoadingMoreFeedFlow.value = false
+                }
+            }
+        }
+    }
+
+    private suspend fun rewalkStaleCursorBatch(
+        location: String,
+        callerEpoch: Long,
+    ): ReaderPageBatch? {
+        val existingTargetIds = documentDao.getAll()
+            .asSequence()
+            .filter { it.isArticle && it.location == location }
+            .mapTo(HashSet()) { it.id }
+        val initialPages = ((existingTargetIds.size / ReaderApi.READWISE_PAGE_SIZE) + 1)
+            .coerceIn(1, MAX_CURSOR_REWALK_PAGES)
+        val firstPass = readerApi.listDocumentsBatch(
+            location = location,
+            updatedAfter = null,
+            withHtmlContent = false,
+            startCursor = null,
+            maxPages = initialPages,
+        )
+        val combined = ArrayList<ReaderApiDocument>(firstPass.documents)
+        var nextCursor = firstPass.nextPageCursor
+        var totalPagesFetched = initialPages
+        val seenCursors = HashSet<String>()
+        if (nextCursor != null) {
+            seenCursors.add(nextCursor)
+        }
+
+        // If non-article items (e.g. finished EPUBs in archive) diluted the page count so 0 new articles
+        // were reached yet, advance up to MAX_STALE_CURSOR_EXTRA_PAGES additional pages to surface new items.
+        var extraPages = 0
+        while (nextCursor != null &&
+            totalPagesFetched < MAX_CURSOR_REWALK_PAGES &&
+            extraPages < MAX_STALE_CURSOR_EXTRA_PAGES &&
+            combined.none { doc -> reconciler.isArticleCandidate(doc) && doc.id !in existingTargetIds }
+        ) {
+            if (!isSessionValid(callerEpoch)) return null
+            val extra = readerApi.listDocumentsBatch(
+                location = location,
+                updatedAfter = null,
+                withHtmlContent = false,
+                startCursor = nextCursor,
+                maxPages = 1,
+            )
+            combined.addAll(extra.documents)
+            val candidateNext = extra.nextPageCursor
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.takeIf { seenCursors.add(it) }
+            nextCursor = candidateNext
+            totalPagesFetched++
+            extraPages++
+        }
+
+        return ReaderPageBatch(
+            documents = combined,
+            nextPageCursor = nextCursor,
+            reportedTotal = firstPass.reportedTotal,
+        )
+    }
+
+    private fun shouldApplyLazyLocationBatchDoc(
+        remoteDoc: ReaderApiDocument,
+        targetLocation: String,
+        local: ReaderDocumentEntity?,
+        pending: List<OutboxMutationEntity>,
+    ): Boolean {
+        if (local == null || local.location == targetLocation || pending.isNotEmpty()) {
+            return true
+        }
+        val remoteUpdatedMs = ReadwiseTimestamps.parseEpochMs(remoteDoc.updatedAt)
+        val localBaselineMs = maxOf(local.remoteUpdatedAtMs, local.lastReadAtMs)
+        return if (localBaselineMs <= 0L) remoteUpdatedMs > 0L else remoteUpdatedMs > localBaselineMs
+    }
+
+    private fun minPositiveTimestamp(a: Long, b: Long): Long = when {
+        a > 0L && b > 0L -> minOf(a, b)
+        a > 0L -> a
+        b > 0L -> b
+        else -> Long.MAX_VALUE
+    }
+
+    private data class FeedPaginationSnapshot(
+        val wasInitialized: Boolean,
+        val startCursor: String?,
+        val alreadyExhausted: Boolean,
+        val knownDocIds: Set<String>,
+    )
 
     suspend fun flushOutbox(): Boolean {
         val callerEpoch = authSessionEpoch.get()
@@ -765,20 +1246,28 @@ class SyncCoordinator(
 
     suspend fun signOutAndClearLocalData() {
         authSessionEpoch.incrementAndGet()
+        _isLoadingMoreArchiveFlow.value = false
+        _isLoadingMoreFeedFlow.value = false
         withContext(ioDispatcher) {
             sessionTracker.clearAndDiscard()
             authStore.clear()
             runCatching { onSignOutCallback?.invoke() }
             downloadManager.clearAllLocalFiles()
             syncMutex.withLock {
-                outboxMutex.withLock {
-                    preferences.resetSyncState()
-                    outboxDao.clearAll()
-                    documentDao.clearAll()
+                archiveLoadMutex.withLock {
+                    feedLoadMutex.withLock {
+                        outboxMutex.withLock {
+                            preferences.resetSyncState()
+                            outboxDao.clearAll()
+                            documentDao.clearAll()
+                        }
+                        downloadManager.clearAllLocalFiles()
+                        _syncProgressFlow.value = SyncProgress()
+                        _isLoadingMoreArchiveFlow.value = false
+                        _isLoadingMoreFeedFlow.value = false
+                        _lastSyncErrorFlow.value = null
+                    }
                 }
-                downloadManager.clearAllLocalFiles()
-                _syncProgressFlow.value = SyncProgress()
-                _lastSyncErrorFlow.value = null
             }
         }
     }
@@ -888,9 +1377,15 @@ class SyncCoordinator(
     }
 
     companion object {
-        const val FEED_SYNC_WINDOW_MS = 90L * 24L * 3_600_000L
+        const val FEED_SYNC_WINDOW_MS = 30L * 24L * 3_600_000L
+        const val INITIAL_ARCHIVE_SYNC_PAGES = 2
+        const val LOAD_MORE_ARCHIVE_PAGES = 1
+        const val LOAD_MORE_FEED_PAGES = 1
+        const val MAX_FEED_CATCHUP_PAGES = 5
         const val UNPINNED_CACHE_TTL_MS = 7L * 24L * 3_600_000L
         const val MAX_UNPINNED_CACHED_DOCS = 25
+        private const val MAX_CURSOR_REWALK_PAGES = 50
+        private const val MAX_STALE_CURSOR_EXTRA_PAGES = 3
         private const val FULL_SYNC_INTERVAL_MS = 24L * 3_600_000L
         private const val INCREMENTAL_OVERLAP_MS = 120_000L
     }

@@ -8,8 +8,10 @@ import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReaderBulkUpdateItem
 import com.epod.reader.api.ReaderListResponse
+import com.epod.reader.api.ReaderPageBatch
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
+import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
@@ -105,7 +107,22 @@ class InMemoryAppPreferences(
     override var lastFullSyncEpochMs: Long = 0L,
     override var hasCompletedFeedBackfill: Boolean = true,
     override var persistedBookSessionJson: String? = null,
+    archiveNextPageCursor: String? = null,
+    archivePaginationInitialized: Boolean = false,
+    archiveHistoryExhausted: Boolean = false,
+    feedNextPageCursor: String? = null,
+    feedPaginationInitialized: Boolean = false,
+    feedHistoryExhausted: Boolean = false,
+    oldestLoadedFeedCutoffMs: Long = 0L,
 ) : AppPreferences {
+
+    private var _archiveNextPageCursor: String? = archiveNextPageCursor?.trim()?.takeIf { it.isNotEmpty() }
+    private var _archivePaginationInitialized: Boolean = archivePaginationInitialized
+    private var _archiveHistoryExhausted: Boolean = archiveHistoryExhausted
+    private var _feedNextPageCursor: String? = feedNextPageCursor?.trim()?.takeIf { it.isNotEmpty() }
+    private var _feedPaginationInitialized: Boolean = feedPaginationInitialized
+    private var _feedHistoryExhausted: Boolean = feedHistoryExhausted
+    private var _oldestLoadedFeedCutoffMs: Long = oldestLoadedFeedCutoffMs.coerceAtLeast(0L)
 
     private val clampedSize = fontSizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
     private val clampedLineHeight = ReaderFormatting.normalizeLineHeight(lineHeightMultiplier)
@@ -138,6 +155,10 @@ class InMemoryAppPreferences(
         (readingCharsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
             .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE),
     )
+    private val _canLoadMoreArchiveFlow = MutableStateFlow(
+        _archivePaginationInitialized && !_archiveHistoryExhausted,
+    )
+    private val _canLoadMoreFeedFlow = MutableStateFlow(!_feedHistoryExhausted)
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -156,6 +177,56 @@ class InMemoryAppPreferences(
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
+    override val canLoadMoreArchiveFlow: StateFlow<Boolean> = _canLoadMoreArchiveFlow.asStateFlow()
+    override val canLoadMoreFeedFlow: StateFlow<Boolean> = _canLoadMoreFeedFlow.asStateFlow()
+
+    override var archiveNextPageCursor: String?
+        get() = _archiveNextPageCursor
+        set(value) {
+            _archiveNextPageCursor = value?.trim()?.takeIf { it.isNotEmpty() }
+            refreshPaginationFlows()
+        }
+
+    override var archivePaginationInitialized: Boolean
+        get() = _archivePaginationInitialized
+        set(value) {
+            _archivePaginationInitialized = value
+            refreshPaginationFlows()
+        }
+
+    override var archiveHistoryExhausted: Boolean
+        get() = _archiveHistoryExhausted
+        set(value) {
+            _archiveHistoryExhausted = value
+            refreshPaginationFlows()
+        }
+
+    override var feedNextPageCursor: String?
+        get() = _feedNextPageCursor
+        set(value) {
+            _feedNextPageCursor = value?.trim()?.takeIf { it.isNotEmpty() }
+            refreshPaginationFlows()
+        }
+
+    override var feedPaginationInitialized: Boolean
+        get() = _feedPaginationInitialized
+        set(value) {
+            _feedPaginationInitialized = value
+            refreshPaginationFlows()
+        }
+
+    override var feedHistoryExhausted: Boolean
+        get() = _feedHistoryExhausted
+        set(value) {
+            _feedHistoryExhausted = value
+            refreshPaginationFlows()
+        }
+
+    override var oldestLoadedFeedCutoffMs: Long
+        get() = _oldestLoadedFeedCutoffMs
+        set(value) {
+            _oldestLoadedFeedCutoffMs = value.coerceAtLeast(0L)
+        }
 
     override fun setNightMode(enabled: Boolean) {
         _nightModeFlow.value = enabled
@@ -233,7 +304,20 @@ class InMemoryAppPreferences(
         lastFullSyncEpochMs = 0L
         hasCompletedFeedBackfill = false
         persistedBookSessionJson = null
+        _archiveNextPageCursor = null
+        _archivePaginationInitialized = false
+        _archiveHistoryExhausted = false
+        _feedNextPageCursor = null
+        _feedPaginationInitialized = false
+        _feedHistoryExhausted = false
+        _oldestLoadedFeedCutoffMs = 0L
         _lastSyncEpochMsFlow.value = null
+        refreshPaginationFlows()
+    }
+
+    private fun refreshPaginationFlows() {
+        _canLoadMoreArchiveFlow.value = _archivePaginationInitialized && !_archiveHistoryExhausted
+        _canLoadMoreFeedFlow.value = !_feedHistoryExhausted
     }
 
     private fun rebuildFormatting() {
@@ -584,6 +668,10 @@ class FakeReaderApi(
     var bulkUpdateHandler: (suspend (List<ReaderBulkUpdateItem>) -> BulkUpdateOutcome)? = null,
     var onFetchDocumentHook: (suspend (docId: String) -> Unit)? = null,
     var onListHook: (suspend (location: String?, category: String?, updatedAfter: String?) -> Unit)? = null,
+    var onListPageHook: (suspend (location: String?, pageCursor: String?) -> Unit)? = null,
+    var archivePageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
+    var feedPageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
+    val invalidCursors: MutableMap<String, Int> = mutableMapOf(),
 ) : ReaderApi {
     data class ListCall(
         val location: String?,
@@ -591,6 +679,7 @@ class FakeReaderApi(
         val updatedAfter: String?,
         val withHtmlContent: Boolean,
         val withRawSourceUrl: Boolean,
+        val pageCursor: String? = null,
     )
 
     val listCalls = ArrayList<ListCall>()
@@ -614,19 +703,107 @@ class FakeReaderApi(
         withRawSourceUrl: Boolean,
         pageCursor: String?,
     ): ReaderListResponse {
-        listCalls.add(ListCall(location, category, updatedAfter, withHtmlContent, withRawSourceUrl))
+        listCalls.add(ListCall(location, category, updatedAfter, withHtmlContent, withRawSourceUrl, pageCursor))
         onListHook?.invoke(location, category, updatedAfter)
-        val results = when {
-            category == "epub" -> epubDocs
-            location == "feed" -> feedDocs
-            location == "later" -> laterDocs
-            location == "archive" -> archiveDocs
-            location == null && category == null -> {
-                (laterDocs + archiveDocs + feedDocs + epubDocs + otherDocs).distinctBy { it.id }
+        onListPageHook?.invoke(location, pageCursor)
+
+        val updatedCutoffMs = ReadwiseTimestamps.parseEpochMs(updatedAfter)
+        fun filterByUpdatedAfter(items: List<ReaderApiDocument>): List<ReaderApiDocument> {
+            if (updatedCutoffMs <= 0L) return items
+            return items.filter { doc ->
+                val docUpdatedMs = ReadwiseTimestamps.parseEpochMs(doc.updatedAt)
+                docUpdatedMs <= 0L || docUpdatedMs >= updatedCutoffMs
             }
-            else -> emptyList()
         }
-        return ReaderListResponse(count = results.size, nextPageCursor = null, results = results)
+
+        return when {
+            category == "epub" -> {
+                val filtered = filterByUpdatedAfter(epubDocs)
+                ReaderListResponse(count = filtered.size, nextPageCursor = null, results = filtered)
+            }
+            location == "feed" -> {
+                val filtered = filterByUpdatedAfter(feedDocs)
+                paginateFakeResults(filtered, feedPageSize, pageCursor)
+            }
+            location == "later" -> {
+                val filtered = filterByUpdatedAfter(laterDocs)
+                ReaderListResponse(count = filtered.size, nextPageCursor = null, results = filtered)
+            }
+            location == "archive" -> {
+                val filtered = filterByUpdatedAfter(archiveDocs)
+                paginateFakeResults(filtered, archivePageSize, pageCursor)
+            }
+            location == null && category == null -> {
+                val combined = (laterDocs + archiveDocs + feedDocs + epubDocs + otherDocs).distinctBy { it.id }
+                val filtered = filterByUpdatedAfter(combined)
+                ReaderListResponse(count = filtered.size, nextPageCursor = null, results = filtered)
+            }
+            else -> ReaderListResponse(count = 0, nextPageCursor = null, results = emptyList())
+        }
+    }
+
+    private fun paginateFakeResults(
+        items: List<ReaderApiDocument>,
+        pageSize: Int,
+        pageCursor: String?,
+    ): ReaderListResponse {
+        if (pageCursor != null) {
+            invalidCursors[pageCursor]?.let { status ->
+                throw ReadwiseApiException(status, "Invalid cursor: $pageCursor")
+            }
+        }
+        val effectivePageSize = pageSize.coerceAtLeast(1)
+        val startIndex = if (pageCursor.isNullOrBlank()) {
+            0
+        } else if (pageCursor.startsWith("cursor_after_")) {
+            val anchorId = pageCursor.removePrefix("cursor_after_")
+            val idx = items.indexOfFirst { it.id == anchorId }
+            if (idx < 0) {
+                throw ReadwiseApiException(400, "Stale cursor: $pageCursor")
+            }
+            idx + 1
+        } else {
+            throw ReadwiseApiException(400, "Malformed cursor: $pageCursor")
+        }
+        val slice = if (startIndex >= items.size) {
+            emptyList()
+        } else {
+            items.subList(startIndex, minOf(items.size, startIndex + effectivePageSize))
+        }
+        val nextCursor = if (startIndex + slice.size < items.size && slice.isNotEmpty()) {
+            "cursor_after_${slice.last().id}"
+        } else {
+            null
+        }
+        return ReaderListResponse(
+            count = items.size,
+            nextPageCursor = nextCursor,
+            results = slice,
+        )
+    }
+
+    override suspend fun listDocumentsBatch(
+        location: String?,
+        category: String?,
+        updatedAfter: String?,
+        withHtmlContent: Boolean,
+        withRawSourceUrl: Boolean,
+        startCursor: String?,
+        maxPages: Int,
+        onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
+    ): ReaderPageBatch = ReaderApi.paginateBatch(
+        startCursor = startCursor,
+        maxPages = maxPages,
+        onProgress = onProgress,
+    ) { cursor ->
+        listDocuments(
+            location = location,
+            category = category,
+            updatedAfter = updatedAfter,
+            withHtmlContent = withHtmlContent,
+            withRawSourceUrl = withRawSourceUrl,
+            pageCursor = cursor,
+        )
     }
 
     override suspend fun listAllDocuments(
@@ -637,11 +814,16 @@ class FakeReaderApi(
         withRawSourceUrl: Boolean,
         maxPages: Int,
         onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
-    ): List<ReaderApiDocument> {
-        val page = listDocuments(location, category, updatedAfter, withHtmlContent, withRawSourceUrl, null)
-        onProgress?.invoke(page.results.size, maxOf(page.count, page.results.size))
-        return page.results
-    }
+    ): List<ReaderApiDocument> = listDocumentsBatch(
+        location = location,
+        category = category,
+        updatedAfter = updatedAfter,
+        withHtmlContent = withHtmlContent,
+        withRawSourceUrl = withRawSourceUrl,
+        startCursor = null,
+        maxPages = maxPages,
+        onProgress = onProgress,
+    ).documents
 
     override suspend fun fetchDocumentById(
         docId: String,
