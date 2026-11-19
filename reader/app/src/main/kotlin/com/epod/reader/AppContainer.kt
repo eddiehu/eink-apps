@@ -8,11 +8,11 @@ import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReadwiseMcpClient
 import com.epod.reader.api.ReadwiseReaderApiClient
 import com.epod.reader.api.TokenStorage
+import com.epod.eink.system.LauncherIconManager
 import com.epod.reader.data.AndroidNetworkMonitor
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.FeedSyncScheduler
-import com.epod.reader.data.LauncherIconManager
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.NetworkMonitor
 import com.epod.reader.data.OutboxDao

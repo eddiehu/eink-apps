@@ -1,5 +1,6 @@
 package com.epod.reader.engine
 
+import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.reader.testutil.ReaderTestFixtures
 import java.io.File
 import java.nio.charset.StandardCharsets

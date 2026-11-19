@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.podcasts.AppContainer
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
@@ -12,7 +13,6 @@ import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
-import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.ParsedShowNotes
 import com.epod.podcasts.data.QueuedEpisodeEntity

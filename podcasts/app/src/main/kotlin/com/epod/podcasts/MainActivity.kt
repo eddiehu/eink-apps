@@ -24,8 +24,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.podcasts.data.ChapterExtractor
-import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.PodcastsViewModel

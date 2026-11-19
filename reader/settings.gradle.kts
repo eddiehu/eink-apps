@@ -22,3 +22,9 @@ dependencyResolutionManagement {
 
 rootProject.name = "epod-reader"
 include(":app")
+
+includeBuild("../core-eink") {
+    dependencySubstitution {
+        substitute(module("com.epod:core-eink")).using(project(":"))
+    }
+}

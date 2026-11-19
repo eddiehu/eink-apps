@@ -29,10 +29,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.epod.podcasts.PerformanceDiagnostics
-import com.epod.podcasts.PerformanceSnapshot
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.preview.formatActiveKompaktViewportSummary
+import com.epod.eink.preview.formatKompaktPreviewSummary
+import com.epod.eink.system.PerformanceDiagnostics
+import com.epod.eink.system.PerformanceSnapshot
 import com.epod.podcasts.PodcastsApplication
-import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.playback.BatteryOptimizationHelper
 import com.epod.podcasts.ui.components.ChevronGlyph
@@ -42,8 +44,6 @@ import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkSegmentedToggle
 import com.epod.podcasts.ui.components.EInkTopBar
 import com.epod.podcasts.ui.components.LocalKompaktViewportSpec
-import com.epod.podcasts.ui.components.formatActiveKompaktViewportSummary
-import com.epod.podcasts.ui.components.formatKompaktPreviewSummary
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 import java.util.Locale
@@ -269,7 +269,7 @@ fun DevSettingsScreen(
     LaunchedEffect(Unit) {
         onRefreshStorageStats()
         perfSnapshot = withContext(Dispatchers.IO) {
-            PerformanceDiagnostics.sampleSnapshot()
+            PerformanceDiagnostics.sampleSnapshot(PodcastsApplication.coldStartFullyDrawnMs)
         }
     }
 
@@ -373,7 +373,7 @@ fun DevSettingsScreen(
                         onRefreshStorageStats()
                         coroutineScope.launch {
                             perfSnapshot = withContext(Dispatchers.IO) {
-                                PerformanceDiagnostics.sampleSnapshot()
+                                PerformanceDiagnostics.sampleSnapshot(PodcastsApplication.coldStartFullyDrawnMs)
                             }
                         }
                     },

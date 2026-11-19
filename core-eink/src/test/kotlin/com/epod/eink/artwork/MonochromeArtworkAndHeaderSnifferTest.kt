@@ -1,0 +1,119 @@
+package com.epod.eink.artwork
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MonochromeArtworkAndHeaderSnifferTest {
+
+    @Test
+    fun `MonochromeLuminanceConverter preserves extremes, monotonic S-curve, and white alpha matte`() {
+        assertEquals(0, MonochromeLuminanceConverter.rgbToCarta1300Gray(0, 0, 0))
+        assertEquals(255, MonochromeLuminanceConverter.rgbToCarta1300Gray(255, 255, 255))
+
+        var prev = 0
+        for (v in 0..255) {
+            val mapped = MonochromeLuminanceConverter.rgbToCarta1300Gray(v, v, v)
+            assertTrue("Expected monotonic LUT at $v ($mapped >= $prev)", mapped >= prev)
+            prev = mapped
+        }
+
+        // Rec. 601 weights green > red > blue
+        val pureG = MonochromeLuminanceConverter.rgbToCarta1300Gray(0, 200, 0)
+        val pureR = MonochromeLuminanceConverter.rgbToCarta1300Gray(200, 0, 0)
+        val pureB = MonochromeLuminanceConverter.rgbToCarta1300Gray(0, 0, 200)
+        assertTrue(pureG > pureR && pureR > pureB)
+
+        // Fully transparent black composites over white -> opaque #FFFFFF for RGB_565
+        assertEquals(0xFFFFFFFF.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(0x00000000))
+        assertEquals(0xFF000000.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(0xFF000000.toInt()))
+
+        val pixels = intArrayOf(0x00000000, (0x80 shl 24) or (40 shl 16) or (20 shl 8) or 0)
+        MonochromeLuminanceConverter.convertPixelsInPlace(pixels)
+        assertEquals(0xFFFFFFFF.toInt(), pixels[0])
+        val semi = pixels[1]
+        assertEquals(0xFF, semi ushr 24)
+        val r = (semi shr 16) and 0xFF
+        val g = (semi shr 8) and 0xFF
+        val b = semi and 0xFF
+        assertEquals(r, g)
+        assertEquals(g, b)
+        assertTrue(r in 120..180)
+    }
+
+    @Test
+    fun `computePowerOfTwoSampleSize and JVM fallback transcode validate raster headers`() {
+        assertEquals(1, MonochromeLuminanceConverter.computePowerOfTwoSampleSize(960, 960, 480, 720))
+        assertEquals(2, MonochromeLuminanceConverter.computePowerOfTwoSampleSize(1600, 1600, 480, 720))
+        assertEquals(4, MonochromeLuminanceConverter.computePowerOfTwoSampleSize(2400, 2400, 480, 720))
+
+        val png = byteArrayOf(
+            0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(),
+            0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D,
+            'I'.code.toByte(), 'H'.code.toByte(), 'D'.code.toByte(), 'R'.code.toByte(),
+            0x00, 0x00, 0x01, 0xE0.toByte(), // 480
+            0x00, 0x00, 0x03, 0x20, // 800
+        )
+        assertEquals(480 to 800, ImageHeaderSniffer.sniffBytes(png))
+        assertArrayEquals(png, MonochromeLuminanceConverter.transcodeToMonochromePng(png, 480, 800))
+        assertNull(MonochromeLuminanceConverter.transcodeToMonochromePng(byteArrayOf(1, 2, 3, 4), 480, 800))
+    }
+
+    @Test
+    fun `ImageHeaderSniffer parses GIF, JPEG across large APP segment, and WebP VP8 VP8L VP8X`() {
+        val gif = "GIF89a".toByteArray(StandardCharsets.US_ASCII) +
+            byteArrayOf(0x80.toByte(), 0x02, 0xE0.toByte(), 0x01)
+        assertEquals(640 to 480, ImageHeaderSniffer.sniffBytes(gif))
+
+        // JPEG with >4KB APP1 EXIF segment on disk to exercise sniffFile 64KB fallback
+        val app1PayloadLen = 5_000
+        val app1SegLen = app1PayloadLen + 2
+        val jpeg = ByteArray(2 + 2 + app1SegLen + 11)
+        var p = 0
+        jpeg[p++] = 0xFF.toByte(); jpeg[p++] = 0xD8.toByte()
+        jpeg[p++] = 0xFF.toByte(); jpeg[p++] = 0xE1.toByte()
+        jpeg[p++] = ((app1SegLen ushr 8) and 0xFF).toByte()
+        jpeg[p++] = (app1SegLen and 0xFF).toByte()
+        p += app1PayloadLen
+        jpeg[p++] = 0xFF.toByte(); jpeg[p++] = 0xC0.toByte()
+        jpeg[p++] = 0x00; jpeg[p++] = 0x09; jpeg[p++] = 0x08
+        jpeg[p++] = 0x02; jpeg[p++] = 0x58 // height = 600
+        jpeg[p++] = 0x03; jpeg[p] = 0x20 // width = 800
+
+        val tmpFile = Files.createTempFile("header_sniff", ".jpg").toFile()
+        try {
+            tmpFile.writeBytes(jpeg)
+            assertEquals(800 to 600, ImageHeaderSniffer.sniffFile(tmpFile))
+        } finally {
+            tmpFile.delete()
+        }
+
+        val vp8 = ByteArray(30)
+        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 0)
+        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 8)
+        "VP8 ".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 12)
+        vp8[26] = 0xE0.toByte(); vp8[27] = 0x01
+        vp8[28] = 0xD0.toByte(); vp8[29] = 0x02
+        assertEquals(480 to 720, ImageHeaderSniffer.sniffBytes(vp8))
+
+        val vp8l = ByteArray(30)
+        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 0)
+        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 8)
+        "VP8L".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 12)
+        vp8l[21] = 0x3F; vp8l[22] = 0xC1.toByte(); vp8l[23] = 0x3B; vp8l[24] = 0x00
+        assertEquals(320 to 240, ImageHeaderSniffer.sniffBytes(vp8l))
+
+        val vp8x = ByteArray(30)
+        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 0)
+        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 8)
+        "VP8X".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 12)
+        vp8x[24] = 0xFF.toByte(); vp8x[25] = 0x03; vp8x[26] = 0x00
+        vp8x[27] = 0xFF.toByte(); vp8x[28] = 0x02; vp8x[29] = 0x00
+        assertEquals(1024 to 768, ImageHeaderSniffer.sniffBytes(vp8x))
+    }
+}

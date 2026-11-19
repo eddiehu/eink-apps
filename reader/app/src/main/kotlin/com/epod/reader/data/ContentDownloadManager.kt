@@ -1,14 +1,14 @@
 package com.epod.reader.data
 
+import com.epod.eink.artwork.ImageHeaderSniffer
+import com.epod.eink.storage.SafeKey
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EpubParser
 import com.epod.reader.engine.HtmlBlockParser
-import com.epod.reader.engine.ImageHeaderSniffer
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ResolvedImageAsset
-import com.epod.reader.engine.SafeKey
 import com.epod.reader.engine.charLength
 import java.io.File
 import java.nio.charset.StandardCharsets

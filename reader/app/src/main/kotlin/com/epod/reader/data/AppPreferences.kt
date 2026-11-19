@@ -2,6 +2,8 @@ package com.epod.reader.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.LauncherIconManager
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -22,17 +24,6 @@ enum class HomeTabKey {
             "BOOKS" -> BOOKS
             else -> FEED
         }
-    }
-}
-
-enum class KompaktPreviewMode {
-    OFF,
-    PHYSICAL_4_3,
-    FIT_SCREEN;
-
-    companion object {
-        fun fromStorageKey(value: String?): KompaktPreviewMode =
-            entries.firstOrNull { it.name == value } ?: OFF
     }
 }
 

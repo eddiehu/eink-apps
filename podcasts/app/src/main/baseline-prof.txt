@@ -3,8 +3,9 @@ HSPLcom/epod/podcasts/PodcastsApplication;->**(**)**
 HSPLcom/epod/podcasts/AppContainer;->**(**)**
 HSPLcom/epod/podcasts/MainActivity;->**(**)**
 HSPLcom/epod/podcasts/MainActivityKt;->**(**)**
-HSPLcom/epod/podcasts/PerformanceDiagnostics;->**(**)**
-HSPLcom/epod/podcasts/PerformanceSnapshot;->**(**)**
+Lcom/epod/eink/**;
+HSPLcom/epod/eink/system/PerformanceDiagnostics;->**(**)**
+HSPLcom/epod/eink/system/PerformanceSnapshot;->**(**)**
 HSPLcom/epod/podcasts/ui/**;->**(**)**
 HSPLcom/epod/podcasts/data/**;->**(**)**
 HSPLcom/epod/podcasts/playback/**;->**(**)**

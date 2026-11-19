@@ -1,6 +1,7 @@
 package com.epod.podcasts.ui
 
 import android.graphics.Bitmap
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.InMemoryAuthStore
 import com.epod.podcasts.api.PodcastIndexChapterDto
@@ -15,7 +16,6 @@ import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FakeNetworkMonitor
 import com.epod.podcasts.data.InMemoryAppPreferences
-import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.InMemoryPodcastLocalStore
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.QueuedEpisodeEntity

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.reader.AppContainer
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.TokenStorage
@@ -12,7 +13,6 @@ import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
-import com.epod.reader.data.KompaktPreviewMode
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity

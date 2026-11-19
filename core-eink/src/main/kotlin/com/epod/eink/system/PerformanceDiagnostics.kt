@@ -1,4 +1,4 @@
-package com.epod.reader
+package com.epod.eink.system
 
 import android.os.Debug
 import android.os.Process
@@ -16,7 +16,7 @@ data class PerformanceSnapshot(
  */
 object PerformanceDiagnostics {
 
-    fun sampleSnapshot(): PerformanceSnapshot {
+    fun sampleSnapshot(coldStartMs: Long?): PerformanceSnapshot {
         val totalPssMb = runCatching {
             val memInfo = Debug.MemoryInfo()
             Debug.getMemoryInfo(memInfo)
@@ -34,7 +34,7 @@ object PerformanceDiagnostics {
         }.getOrDefault(0L)
 
         return PerformanceSnapshot(
-            coldStartMs = ReaderApplication.coldStartFullyDrawnMs,
+            coldStartMs = coldStartMs,
             totalPssMb = totalPssMb,
             javaHeapUsedMb = javaHeapUsedMb,
             cpuTimeMs = cpuTimeMs,

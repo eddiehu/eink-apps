@@ -2,20 +2,11 @@ package com.epod.podcasts.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.LauncherIconManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-
-enum class KompaktPreviewMode {
-    OFF,
-    PHYSICAL_4_3,
-    FIT_SCREEN;
-
-    companion object {
-        fun fromStorageKey(value: String?): KompaktPreviewMode =
-            entries.firstOrNull { it.name == value } ?: OFF
-    }
-}
 
 interface AppPreferences {
     val nightModeFlow: StateFlow<Boolean>

@@ -1,5 +1,6 @@
 package com.epod.podcasts.data
 
+import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto

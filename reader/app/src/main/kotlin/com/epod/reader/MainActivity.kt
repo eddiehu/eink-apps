@@ -47,7 +47,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.epod.reader.data.KompaktPreviewMode
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.reader.ui.AppRoute
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.KompaktPreviewContainer

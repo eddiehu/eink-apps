@@ -1,5 +1,6 @@
 package com.epod.reader.testutil
 
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.reader.api.BookSessionPayload
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.ReaderApi
@@ -13,7 +14,6 @@ import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
-import com.epod.reader.data.KompaktPreviewMode
 import com.epod.reader.data.NetworkMonitor
 import com.epod.reader.data.NetworkState
 import com.epod.reader.data.OutboxDao

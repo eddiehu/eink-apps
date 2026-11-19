@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.eink.system
 
 import android.content.ComponentName
 import android.content.Context

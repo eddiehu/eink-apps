@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook

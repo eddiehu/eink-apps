@@ -1,10 +1,15 @@
-package com.epod.reader.engine
+package com.epod.eink.storage
 
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
+/**
+ * Maps upstream identifiers and URLs to safe single-component file stems.
+ * Standard alphanumeric/UUID stems (`^[A-Za-z0-9_-]{1,128}$`) are preserved 1:1;
+ * any other input is hashed to `"id_<sha256>"` and verified against `parentDir`.
+ */
 object SafeKey {
     private val SAFE_STEM_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
     private const val HEX_CHARS = "0123456789abcdef"
@@ -25,7 +30,7 @@ object SafeKey {
         return "id_$hex"
     }
 
-    fun resolveChildFile(parentDir: File, rawId: String, suffix: String): File {
+    fun resolveChildFile(parentDir: File, rawId: String, suffix: String = ""): File {
         val stem = toSafeFileStem(rawId)
         val candidate = File(parentDir, "$stem$suffix")
         val parentCanonical = parentDir.canonicalFile

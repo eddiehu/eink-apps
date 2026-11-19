@@ -1,9 +1,9 @@
 package com.epod.podcasts.ui
 
-import com.epod.podcasts.data.KompaktPreviewMode
-import com.epod.podcasts.ui.components.KOMPAKT_WIDTH_INCHES
-import com.epod.podcasts.ui.components.computeKompaktViewport
-import com.epod.podcasts.ui.components.formatKompaktPreviewSummary
+import com.epod.eink.preview.KOMPAKT_WIDTH_INCHES
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.preview.computeKompaktViewport
+import com.epod.eink.preview.formatKompaktPreviewSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

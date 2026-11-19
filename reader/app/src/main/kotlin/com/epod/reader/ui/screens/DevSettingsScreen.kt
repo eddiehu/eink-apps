@@ -21,10 +21,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.epod.reader.PerformanceDiagnostics
-import com.epod.reader.PerformanceSnapshot
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.preview.formatActiveKompaktViewportSummary
+import com.epod.eink.preview.formatKompaktPreviewSummary
+import com.epod.eink.system.PerformanceDiagnostics
+import com.epod.eink.system.PerformanceSnapshot
 import com.epod.reader.ReaderApplication
-import com.epod.reader.data.KompaktPreviewMode
 import com.epod.reader.data.StorageStats
 import com.epod.reader.ui.components.EInkBackButton
 import com.epod.reader.ui.components.EInkButton
@@ -32,8 +34,6 @@ import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EInkSegmentedToggle
 import com.epod.reader.ui.components.EInkTopBar
 import com.epod.reader.ui.components.LocalKompaktViewportSpec
-import com.epod.reader.ui.components.formatActiveKompaktViewportSummary
-import com.epod.reader.ui.components.formatKompaktPreviewSummary
 import com.epod.reader.ui.theme.EInkTheme
 import com.epod.reader.ui.theme.EInkTypography
 import java.util.Locale
@@ -67,7 +67,7 @@ fun DevSettingsScreen(
     LaunchedEffect(Unit) {
         onRefreshStorageStats()
         perfSnapshot = withContext(Dispatchers.IO) {
-            PerformanceDiagnostics.sampleSnapshot()
+            PerformanceDiagnostics.sampleSnapshot(ReaderApplication.coldStartFullyDrawnMs)
         }
     }
 
@@ -173,7 +173,7 @@ fun DevSettingsScreen(
                         onRefreshStorageStats()
                         coroutineScope.launch {
                             perfSnapshot = withContext(Dispatchers.IO) {
-                                PerformanceDiagnostics.sampleSnapshot()
+                                PerformanceDiagnostics.sampleSnapshot(ReaderApplication.coldStartFullyDrawnMs)
                             }
                         }
                     },

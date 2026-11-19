@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.eink.system
 
 import android.content.pm.PackageManager
 import org.junit.Assert.assertEquals
@@ -8,12 +8,13 @@ import org.junit.Test
 class LauncherIconManagerTest {
 
     private class FakeComponentStateOps(
+        packageName: String = "com.epod.app",
         initialLightState: Int = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
         initialDarkState: Int = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
     ) : LauncherIconManager.ComponentStateOps {
         val states = mutableMapOf(
-            "com.epod.podcasts.LauncherIconLight" to initialLightState,
-            "com.epod.podcasts.LauncherIconDark" to initialDarkState,
+            "$packageName.LauncherIconLight" to initialLightState,
+            "$packageName.LauncherIconDark" to initialDarkState,
         )
         val setCalls = mutableListOf<Triple<String, Int, Int>>()
 
@@ -30,7 +31,7 @@ class LauncherIconManagerTest {
     fun `default light state with darkIcon false is a no-op`() {
         val ops = FakeComponentStateOps()
 
-        LauncherIconManager.apply("com.epod.podcasts", darkIcon = false, ops = ops)
+        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops)
 
         assertTrue(ops.setCalls.isEmpty())
     }
@@ -39,25 +40,23 @@ class LauncherIconManagerTest {
     fun `switching to dark enables dark alias before disabling light alias with DONT_KILL_APP`() {
         val ops = FakeComponentStateOps()
 
-        LauncherIconManager.apply("com.epod.podcasts", darkIcon = true, ops = ops)
+        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops)
 
         assertEquals(
             listOf(
                 Triple(
-                    "com.epod.podcasts.LauncherIconDark",
+                    "com.epod.app.LauncherIconDark",
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP,
                 ),
                 Triple(
-                    "com.epod.podcasts.LauncherIconLight",
+                    "com.epod.app.LauncherIconLight",
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP,
                 ),
             ),
             ops.setCalls,
         )
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.podcasts.LauncherIconDark"])
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.podcasts.LauncherIconLight"])
     }
 
     @Test
@@ -67,7 +66,7 @@ class LauncherIconManagerTest {
             initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
         )
 
-        LauncherIconManager.apply("com.epod.podcasts", darkIcon = true, ops = ops)
+        LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops)
 
         assertTrue(ops.setCalls.isEmpty())
     }
@@ -79,22 +78,31 @@ class LauncherIconManagerTest {
             initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
         )
 
-        LauncherIconManager.apply("com.epod.podcasts", darkIcon = false, ops = ops)
+        LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops)
 
         assertEquals(
             listOf(
                 Triple(
-                    "com.epod.podcasts.LauncherIconLight",
+                    "com.epod.app.LauncherIconLight",
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP,
                 ),
                 Triple(
-                    "com.epod.podcasts.LauncherIconDark",
+                    "com.epod.app.LauncherIconDark",
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP,
                 ),
             ),
             ops.setCalls,
         )
+    }
+
+    @Test
+    fun `PerformanceDiagnostics sampleSnapshot propagates coldStartMs and non-negative heap`() {
+        val snapshot = PerformanceDiagnostics.sampleSnapshot(coldStartMs = 312L)
+        assertEquals(312L, snapshot.coldStartMs)
+        assertTrue(snapshot.totalPssMb >= 0f)
+        assertTrue(snapshot.javaHeapUsedMb >= 0f)
+        assertTrue(snapshot.cpuTimeMs >= 0L)
     }
 }

@@ -1,6 +1,7 @@
 package com.epod.podcasts
 
 import android.content.Context
+import com.epod.eink.system.LauncherIconManager
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EncryptedPrefsAuthStore
 import com.epod.podcasts.api.PocketCastsApi
@@ -10,7 +11,6 @@ import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.EpisodeDownloadManager
-import com.epod.podcasts.data.LauncherIconManager
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.NetworkMonitor
 import com.epod.podcasts.data.PodcastLocalStore
