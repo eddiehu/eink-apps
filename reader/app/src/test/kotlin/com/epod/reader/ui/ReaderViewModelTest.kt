@@ -1471,6 +1471,32 @@ class ReaderViewModelTest {
             bannerSpec.verticalPaddingDp * 2f + bannerSpec.rowGapDp * 2f + 71f <=
                 bannerSpec.slotHeightDp + 0.01f,
         )
+
+        // Large fontScale (1.5f) with sync banner height reduction also fits without overflow
+        val largeScaleOuterRows = computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f)
+        assertEquals(4, largeScaleOuterRows)
+        val largeScaleBannerSpec = computeFeedRowLayout(
+            availableHeightDp = 611f,
+            fontScale = 1.5f,
+            rowsPerPage = largeScaleOuterRows,
+        )
+        assertEquals(2, largeScaleBannerSpec.snippetMaxLines)
+        assertTrue(
+            largeScaleBannerSpec.verticalPaddingDp * 2f + largeScaleBannerSpec.rowGapDp * 2f + 71f * 1.5f <=
+                largeScaleBannerSpec.slotHeightDp + 0.01f,
+        )
+        val kompaktLargeScaleBannerRows = computeFeedItemsPerPage(availableHeightDp = 413.33f, fontScale = 1.5f)
+        assertEquals(4, kompaktLargeScaleBannerRows)
+        val kompaktLargeScaleBannerSpec = computeFeedRowLayout(
+            availableHeightDp = 374.33f,
+            fontScale = 1.5f,
+            rowsPerPage = kompaktLargeScaleBannerRows,
+        )
+        assertEquals(1, kompaktLargeScaleBannerSpec.snippetMaxLines)
+        assertTrue(
+            kompaktLargeScaleBannerSpec.verticalPaddingDp * 2f + kompaktLargeScaleBannerSpec.rowGapDp * 2f + 54f * 1.5f <=
+                kompaktLargeScaleBannerSpec.slotHeightDp + 0.01f,
+        )
     }
 
     @Test
@@ -2118,6 +2144,87 @@ class ReaderViewModelTest {
         assertTrue(api.listCalls.isEmpty())
         assertEquals(1, api.bulkUpdateCalls.size)
         assertEquals(4, api.bulkUpdateCalls[0].size)
+    }
+
+    @Test
+    fun feedSeenPagination_dynamicSixRowsPerPage_prefetchesOnDynamicFinalPageAndAdvances() = runTest(testDispatcher) {
+        val now = DEFAULT_TEST_NOW_MS
+        val dayMs = 86_400_000L
+        val recentSeen = (1..20).map { idx ->
+            val iso = ReadwiseTimestamps.formatEpochMs(now - idx * 3_600_000L)
+            ReaderApiDocument(
+                id = "fs6_recent_$idx",
+                title = "Seen 6-Row Recent $idx",
+                category = "rss",
+                location = "feed",
+                firstOpenedAt = iso,
+                publishedDate = JsonPrimitive(iso),
+                savedAt = iso,
+                updatedAt = iso,
+            )
+        }
+        val olderSeen = (21..146).map { idx ->
+            val iso = ReadwiseTimestamps.formatEpochMs(now - (idx + 15) * dayMs)
+            ReaderApiDocument(
+                id = "fs6_old_$idx",
+                title = "Seen 6-Row Old $idx",
+                category = "rss",
+                location = "feed",
+                firstOpenedAt = iso,
+                publishedDate = JsonPrimitive(iso),
+                savedAt = iso,
+                updatedAt = iso,
+            )
+        }
+        val api = FakeReaderApi(
+            validToken = "tok",
+            feedDocs = recentSeen + olderSeen,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.syncNow()
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.FEED)
+        harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        harness.viewModel.setFeedItemsPerPage(6)
+
+        // 20 seen items at 6 rows/page = 4 UI pages (0..3)
+        assertEquals(20, harness.viewModel.uiState.value.feedSeenArticles.size)
+        assertEquals(4, ReaderViewModel.homePageCount(20, harness.viewModel.uiState.value.feedItemsPerPage))
+
+        // Flip to non-final page 2 -> no prefetch
+        api.listCalls.clear()
+        harness.viewModel.setFeedSeenPage(2)
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.feedSeenPage)
+        assertFalse(HomePaginationHelper.isAtFinalFeedSeenPage(harness.viewModel.uiState.value))
+        assertTrue(api.listCalls.isEmpty())
+
+        // Flip to dynamic final page 3 -> triggers prefetch, advancePastFinalFeedSeenPage advances to page 4
+        val gate = CompletableDeferred<Unit>()
+        api.onListPageHook = { location, _ ->
+            if (location == DocumentLocations.FEED) {
+                gate.await()
+            }
+        }
+        harness.viewModel.setFeedSeenPage(3)
+        assertEquals(3, harness.viewModel.uiState.value.feedSeenPage)
+        assertTrue(HomePaginationHelper.isAtFinalFeedSeenPage(harness.viewModel.uiState.value))
+
+        harness.viewModel.advancePastFinalFeedSeenPage()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val feedCalls = api.listCalls.filter { it.location == DocumentLocations.FEED }
+        assertEquals(1, feedCalls.size)
+        assertEquals(100, harness.viewModel.uiState.value.feedSeenArticles.size)
+        assertEquals(4, harness.viewModel.uiState.value.feedSeenPage)
+        assertTrue(api.bulkUpdateCalls.isEmpty())
     }
 
     @Test
