@@ -462,4 +462,120 @@ class AudioPlayerControllerTest {
         assertFalse(h.controller.playbackStateFlow.value.isPlaying)
         assertEquals(0, h.adapter.mediaItemCount)
     }
+
+    @Test
+    fun `cold start defers ExoPlayer prepare until play, and seekTo plus play-pause during async prepare preserve pending state`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val ep = makeQueuedEpisode("ep-race", 0, durationSec = 1800L, playedUpToMs = 30_000L)
+            localStore.replaceQueue(listOf(ep))
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val fileLookupGate = CompletableDeferred<File?>()
+            var gateEnabled = false
+            val baseDownloads = FakeEpisodeDownloadController()
+            val gatedDownloads = object : com.epod.podcasts.data.EpisodeDownloadController by baseDownloads {
+                override fun getLocalAudioFileIfReady(episodeUuid: String): File? {
+                    if (gateEnabled) {
+                        kotlinx.coroutines.runBlocking { fileLookupGate.await() }
+                    }
+                    return baseDownloads.getLocalAudioFileIfReady(episodeUuid)
+                }
+            }
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = gatedDownloads,
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+            val adapter = FakeMediaPlayerAdapter()
+            var isLoggedIn = false
+
+            // 1. Logged-out guard (#3): skips cold-start hydration, play(), and seekTo()
+            val loggedOutController = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = baseDownloads,
+                artworkRepository = MonochromeArtworkRepository(
+                    artworkDir = File(tempDir, "art-lo"),
+                    api = api,
+                    ioDispatcher = dispatcher,
+                    imageTranscoder = { it },
+                ),
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = dispatcher,
+                ioDispatcher = dispatcher,
+                playerFactory = { adapter },
+                isLoggedInProvider = { isLoggedIn },
+            )
+            drainTasks()
+            assertNull(loggedOutController.playbackStateFlow.value.episodeUuid)
+            loggedOutController.play()
+            loggedOutController.seekTo(60_000L)
+            drainTasks()
+            assertEquals(0, adapter.mediaItemCount)
+
+            // 2. Logged-in cold start (#4): sets MediaItem for AVRCP without calling prepare() while paused
+            isLoggedIn = true
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = baseDownloads,
+                artworkRepository = MonochromeArtworkRepository(
+                    artworkDir = File(tempDir, "art-li"),
+                    api = api,
+                    ioDispatcher = dispatcher,
+                    imageTranscoder = { it },
+                ),
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = dispatcher,
+                ioDispatcher = dispatcher,
+                playerFactory = { adapter },
+                serviceStarter = {},
+                isLoggedInProvider = { isLoggedIn },
+            )
+            drainTasks()
+            assertEquals(1, adapter.mediaItemCount)
+            assertEquals(0, adapter.prepareCallCount)
+            assertEquals(30_000L, controller.playbackStateFlow.value.positionMs)
+
+            // 3. Async prepare race (#1): start switching to ep2 while finishPrepareEpisodeOnMain hasn't run yet
+            val ep2 = makeQueuedEpisode("ep-race-2", 0, durationSec = 2400L, playedUpToMs = 10_000L)
+            localStore.replaceQueue(listOf(ep2))
+            controller.onActiveEpisodeChanged(ep2, autoPlay = false)
+            // Before dispatcher drains finishPrepareEpisodeOnMain, issue seekTo + play + togglePlayPause (pause) + play!
+            controller.seekTo(540_000L)
+            controller.play()
+            runCurrent()
+            // togglePlayPause while pendingAutoPlay == true cancels autoPlay; second togglePlayPause re-enables it
+            controller.togglePlayPause()
+            drainTasks()
+            assertFalse(controller.playbackStateFlow.value.isPlaying)
+            assertEquals(540_000L, controller.playbackStateFlow.value.positionMs)
+            assertEquals(540_000L, adapter.currentPositionMs)
+
+            controller.onActiveEpisodeChanged(ep2, autoPlay = false)
+            controller.seekTo(720_000L)
+            controller.play()
+            drainTasks()
+            assertTrue(controller.playbackStateFlow.value.isPlaying)
+            assertEquals(720_000L, controller.playbackStateFlow.value.positionMs)
+            assertEquals(720_000L, adapter.currentPositionMs)
+            assertTrue(adapter.prepareCallCount >= 1)
+
+            gateEnabled = false
+            fileLookupGate.complete(null)
+            controller.pause()
+            drainTasks()
+        }
 }

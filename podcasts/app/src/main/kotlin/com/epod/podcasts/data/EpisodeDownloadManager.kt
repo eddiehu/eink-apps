@@ -47,12 +47,36 @@ class EpisodeDownloadManager(
     private val localStore: PodcastLocalStore,
     private val appPreferences: AppPreferences,
     private val networkMonitor: NetworkMonitor,
-    private val httpClient: OkHttpClient,
+    httpClientProvider: () -> OkHttpClient,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onEpisodeDownloaded: (suspend (episodeUuid: String, audioFile: File) -> Unit)? = null,
     internal val maxEpisodeAudioBytes: Long = MAX_EPISODE_AUDIO_BYTES,
 ) : EpisodeDownloadController {
+
+    constructor(
+        episodesDir: File,
+        localStore: PodcastLocalStore,
+        appPreferences: AppPreferences,
+        networkMonitor: NetworkMonitor,
+        httpClient: OkHttpClient,
+        scope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        onEpisodeDownloaded: (suspend (episodeUuid: String, audioFile: File) -> Unit)? = null,
+        maxEpisodeAudioBytes: Long = MAX_EPISODE_AUDIO_BYTES,
+    ) : this(
+        episodesDir = episodesDir,
+        localStore = localStore,
+        appPreferences = appPreferences,
+        networkMonitor = networkMonitor,
+        httpClientProvider = { httpClient },
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+        onEpisodeDownloaded = onEpisodeDownloaded,
+        maxEpisodeAudioBytes = maxEpisodeAudioBytes,
+    )
+
+    private val httpClient: OkHttpClient by lazy { httpClientProvider() }
 
     private val reconcileMutex = Mutex()
     private val cancelledUuids = ConcurrentHashMap.newKeySet<String>()
@@ -129,6 +153,7 @@ class EpisodeDownloadManager(
                     allowedStems.add(stem)
                 }
                 cancelledUuids.removeAll(allowedUuids)
+                activeDownloadUuid?.takeIf { it !in allowedUuids }?.let(cancelledUuids::add)
 
                 // 1. Single directory snapshot: prune orphaned files and index ready .audio files + storage stats
                 val (readyAudioByStem, snapshotStats) = pruneAndSnapshotDirectory(allowedStems)
@@ -187,6 +212,7 @@ class EpisodeDownloadManager(
             val allowedUuids = queue.mapTo(mutableSetOf()) { it.uuid }
             val allowedStems = allowedUuids.mapTo(mutableSetOf()) { SafeKey.toSafeFileStem(it) }
             cancelledUuids.removeAll(allowedUuids)
+            activeDownloadUuid?.takeIf { it !in allowedUuids }?.let(cancelledUuids::add)
             val (_, stats) = pruneAndSnapshotDirectory(allowedStems)
             _storageStatsFlow.value = stats
         }
@@ -342,6 +368,12 @@ class EpisodeDownloadManager(
                                 runCatching { out.fd.sync() }
                             }
                         }
+                    }
+                    if (streamOutcome == StreamAttemptOutcome.COMPLETED &&
+                        (bytesWritten <= 0L || partFile.length() <= 0L)
+                    ) {
+                        partFile.delete()
+                        throw IOException("Downloaded enclosure is empty")
                     }
                     streamOutcome
                 }

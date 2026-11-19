@@ -13,6 +13,7 @@ data class EpisodeNotesAndChapters(
     val episodeUuid: String,
     val showNotes: ParsedShowNotes,
     val chapters: List<ChapterEntity>,
+    val hasTransientFailure: Boolean = false,
 )
 
 /**
@@ -39,6 +40,7 @@ class ChapterExtractor(
 
         // `getShowNotes` returns `null` only when never fetched; `""` sentinel means fetched & empty.
         val needsRemoteFetch = forceRefreshRemote || cachedHtml == null
+        var hasTransientFailure = false
 
         if (needsRemoteFetch && episode.podcastUuid.isNotBlank()) {
             val showNotesResponse = runCatching {
@@ -58,7 +60,9 @@ class ChapterExtractor(
                 for (siblingUuid in siblingUuids) {
                     val dto = remoteByUuid[siblingUuid]
                     if (dto?.chaptersUrl.isNullOrBlank()) {
-                        notesBatch[siblingUuid] = dto?.showNotes?.takeIf { it.isNotBlank() }.orEmpty()
+                        notesBatch[siblingUuid] = capShowNotesHtml(
+                            dto?.showNotes?.takeIf { it.isNotBlank() }.orEmpty(),
+                        )
                     }
                     if (dto != null && !dto.chapters.isNullOrEmpty()) {
                         val siblingChapters = mapPodcastIndexChapters(siblingUuid, dto.chapters)
@@ -69,7 +73,9 @@ class ChapterExtractor(
                 }
 
                 val episodeNotes = remoteByUuid[episode.uuid]
-                val targetNotesHtml = episodeNotes?.showNotes?.takeIf { it.isNotBlank() }.orEmpty()
+                val targetNotesHtml = capShowNotesHtml(
+                    episodeNotes?.showNotes?.takeIf { it.isNotBlank() }.orEmpty(),
+                )
                 val targetChaptersUrl = episodeNotes?.chaptersUrl?.takeIf { it.isNotBlank() }
                 val inlineChapters = episodeNotes?.chapters.orEmpty()
                 val mappedInlineChapters = mapPodcastIndexChapters(episode.uuid, inlineChapters)
@@ -107,11 +113,15 @@ class ChapterExtractor(
 
                 if (shouldCacheTargetNotes) {
                     notesBatch[episode.uuid] = targetNotesHtml
+                } else {
+                    hasTransientFailure = true
                 }
                 if (notesBatch.isNotEmpty()) {
                     localStore.saveShowNotes(notesBatch)
                 }
                 cachedHtml = targetNotesHtml
+            } else {
+                hasTransientFailure = true
             }
         }
 
@@ -130,6 +140,7 @@ class ChapterExtractor(
             episodeUuid = episode.uuid,
             showNotes = ShowNotesParser.parse(cachedHtml),
             chapters = cachedChapters,
+            hasTransientFailure = hasTransientFailure,
         )
     }
 
@@ -168,20 +179,37 @@ class ChapterExtractor(
             val startMs = (dto.startTime * 1000.0).roundToLong().coerceAtLeast(0L)
             val explicitEndMs = dto.endTime?.takeIf { it > dto.startTime }?.let { (it * 1000.0).roundToLong() }
             val nextStartMs = filtered.getOrNull(idx + 1)?.let { (it.startTime * 1000.0).roundToLong() }
+            val safeTitle = dto.title
+                ?.trim()
+                ?.take(MAX_CHAPTER_TITLE_CHARS)
+                ?.takeUnless { it.isBlank() }
+                ?: "Chapter ${idx + 1}"
+            val safeUrl = dto.url
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it.length <= MAX_CHAPTER_URL_CHARS }
             ChapterEntity(
                 episodeUuid = episodeUuid,
                 chapterIndex = idx,
                 startTimeMs = startMs,
                 endTimeMs = explicitEndMs ?: nextStartMs,
-                title = dto.title?.trim().takeUnless { it.isNullOrBlank() } ?: "Chapter ${idx + 1}",
-                url = dto.url?.trim()?.takeIf { it.isNotBlank() },
+                title = safeTitle,
+                url = safeUrl,
                 source = ChapterSource.PODCAST_INDEX_JSON,
             )
         }
     }
 
+    private fun capShowNotesHtml(html: String): String =
+        if (html.length > ShowNotesParser.MAX_SHOW_NOTES_CHARS) {
+            html.substring(0, ShowNotesParser.MAX_SHOW_NOTES_CHARS)
+        } else {
+            html
+        }
+
     companion object {
         const val MAX_CHAPTER_COUNT = 4096
+        const val MAX_CHAPTER_TITLE_CHARS = 512
+        const val MAX_CHAPTER_URL_CHARS = 2_048
         private const val MAX_RAW_CHAPTER_DTOS = 16_384
 
         fun activeChapterIndexAt(chapters: List<ChapterEntity>, positionMs: Long): Int {
@@ -199,6 +227,22 @@ class ChapterExtractor(
                 }
             }
             return activeIdx
+        }
+
+        fun nextChapterStartMs(chapters: List<ChapterEntity>, positionMs: Long): Long? =
+            chapters.firstOrNull { it.startTimeMs > positionMs.coerceAtLeast(0L) + 500L }?.startTimeMs
+
+        fun previousChapterTargetMs(chapters: List<ChapterEntity>, positionMs: Long): Long? {
+            if (chapters.isEmpty()) return null
+            val pos = positionMs.coerceAtLeast(0L)
+            val idx = chapters.indexOfLast { it.startTimeMs <= pos }
+            return when {
+                idx < 0 -> if (pos > 3_000L) 0L else null
+                pos - chapters[idx].startTimeMs > 3_000L -> chapters[idx].startTimeMs
+                idx > 0 -> chapters[idx - 1].startTimeMs
+                chapters[0].startTimeMs > 0L && pos > 0L -> 0L
+                else -> null
+            }
         }
     }
 }

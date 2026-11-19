@@ -10,6 +10,7 @@ import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
+import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.data.MonochromeArtworkRepository
@@ -20,11 +21,13 @@ import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -66,6 +69,7 @@ data class NotesChaptersUiState(
     val podcastTitle: String = "",
     val episodeTitle: String = "",
     val isLoading: Boolean = false,
+    val hasTransientFailure: Boolean = false,
     val showNotes: ParsedShowNotes = ParsedShowNotes("", emptyList()),
     val chapters: List<ChapterEntity> = emptyList(),
 )
@@ -171,7 +175,7 @@ class PodcastsViewModel(
         appPreferences.playbackSpeedFlow,
     ) { session, nightMode, wifiOnly, speed ->
         CoreSnapshot(session, nightMode, wifiOnly, speed)
-    }
+    }.distinctUntilChanged()
 
     private val mediaFlow = combine(
         syncCoordinator.queueFlow,
@@ -179,19 +183,15 @@ class PodcastsViewModel(
         playerController.playbackStateFlow,
         downloadController.storageStatsFlow,
     ) { queue, nowPlaying, playbackState, storageStats ->
-        // Strip transient download/checkpoint fields from nowPlayingEpisode so background download
-        // and 15s SQLite progress ticks never recompose NowPlayingScreen while QueueScreen observes `queue`.
+        // Strip transient download/checkpoint fields from nowPlayingEpisode and index-0 checkpoint
+        // timestamps from queue so 15s SQLite progress ticks and index-0 downloads never cause spurious recompositions.
         MediaSnapshot(
-            queue = queue,
-            nowPlaying = nowPlaying?.copy(
-                downloadProgressPct = 0,
-                playedUpToMs = 0L,
-                localModifiedAtMs = 0L,
-            ),
+            queue = normalizeQueueForUi(queue),
+            nowPlaying = normalizeNowPlayingForUi(nowPlaying),
             playbackState = playbackState,
             storageStats = storageStats,
         )
-    }
+    }.distinctUntilChanged()
 
     private val localUiFlow = combine(
         _route,
@@ -200,7 +200,7 @@ class PodcastsViewModel(
         _notesState,
     ) { route, topBarMode, loginState, notesState ->
         LocalUiSnapshot(route, topBarMode, loginState, notesState)
-    }
+    }.distinctUntilChanged()
 
     val uiState: StateFlow<PodcastsUiState> = combine(
         coreFlow,
@@ -237,12 +237,8 @@ class PodcastsViewModel(
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
-            queue = syncCoordinator.queueFlow.value,
-            nowPlayingEpisode = syncCoordinator.nowPlayingFlow.value?.copy(
-                downloadProgressPct = 0,
-                playedUpToMs = 0L,
-                localModifiedAtMs = 0L,
-            ),
+            queue = normalizeQueueForUi(syncCoordinator.queueFlow.value),
+            nowPlayingEpisode = normalizeNowPlayingForUi(syncCoordinator.nowPlayingFlow.value),
             playbackState = playerController.playbackStateFlow.value,
             storageStats = downloadController.storageStatsFlow.value,
         ),
@@ -400,9 +396,7 @@ class PodcastsViewModel(
 
     private fun ensureNotesAndChaptersLoaded(episode: QueuedEpisodeEntity) {
         val current = _notesState.value
-        if (current.episodeUuid != episode.uuid ||
-            (!current.isLoading && current.chapters.isEmpty() && current.showNotes.blocks.isEmpty())
-        ) {
+        if (current.episodeUuid != episode.uuid || (!current.isLoading && current.hasTransientFailure)) {
             loadNotesAndChapters(episode)
         }
     }
@@ -529,32 +523,38 @@ class PodcastsViewModel(
     }
 
     fun skipToNextChapter() {
-        val activeUuid = playerController.playbackStateFlow.value.episodeUuid
+        val initialUuid = playerController.playbackStateFlow.value.episodeUuid
             ?: syncCoordinator.nowPlayingFlow.value?.uuid
             ?: return
-        val notes = _notesState.value
-        if (notes.episodeUuid != activeUuid || notes.chapters.isEmpty()) return
-        val posMs = playerController.playbackStateFlow.value.positionMs.coerceAtLeast(0L)
-        val next = notes.chapters.firstOrNull { it.startTimeMs > posMs + 500L } ?: return
-        playerController.seekTo(next.startTimeMs)
+        if (_notesState.value.episodeUuid != initialUuid || _notesState.value.chapters.isEmpty()) return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val livePosMs = playerController.readCurrentPositionMs().coerceAtLeast(0L)
+            val activeUuid = playerController.playbackStateFlow.value.episodeUuid
+                ?: syncCoordinator.nowPlayingFlow.value?.uuid
+                ?: return@launch
+            val notes = _notesState.value
+            if (notes.episodeUuid != activeUuid || notes.chapters.isEmpty()) return@launch
+            val targetMs = ChapterExtractor.nextChapterStartMs(notes.chapters, livePosMs) ?: return@launch
+            playerController.seekTo(targetMs)
+        }
     }
 
     fun skipToPreviousChapter() {
-        val activeUuid = playerController.playbackStateFlow.value.episodeUuid
+        val initialUuid = playerController.playbackStateFlow.value.episodeUuid
             ?: syncCoordinator.nowPlayingFlow.value?.uuid
             ?: return
-        val notes = _notesState.value
-        val chapters = notes.chapters
-        if (notes.episodeUuid != activeUuid || chapters.isEmpty()) return
-        val posMs = playerController.playbackStateFlow.value.positionMs.coerceAtLeast(0L)
-        val idx = chapters.indexOfLast { it.startTimeMs <= posMs }
-        val targetMs = when {
-            idx < 0 -> 0L
-            posMs - chapters[idx].startTimeMs > 3_000L -> chapters[idx].startTimeMs
-            idx > 0 -> chapters[idx - 1].startTimeMs
-            else -> 0L
+        if (_notesState.value.episodeUuid != initialUuid || _notesState.value.chapters.isEmpty()) return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val livePosMs = playerController.readCurrentPositionMs().coerceAtLeast(0L)
+            val activeUuid = playerController.playbackStateFlow.value.episodeUuid
+                ?: syncCoordinator.nowPlayingFlow.value?.uuid
+                ?: return@launch
+            val notes = _notesState.value
+            if (notes.episodeUuid != activeUuid || notes.chapters.isEmpty()) return@launch
+            val targetMs = ChapterExtractor.previousChapterTargetMs(notes.chapters, livePosMs)
+                ?: if (livePosMs > 0L) 0L else return@launch
+            playerController.seekTo(targetMs)
         }
-        playerController.seekTo(targetMs)
     }
 
     fun seekTo(positionMs: Long) {
@@ -627,6 +627,7 @@ class PodcastsViewModel(
             podcastTitle = episode.podcastTitle,
             episodeTitle = episode.title,
             isLoading = true,
+            hasTransientFailure = false,
             showNotes = _notesState.value.takeIf { it.episodeUuid == episode.uuid }?.showNotes
                 ?: ParsedShowNotes("", emptyList()),
             chapters = _notesState.value.takeIf { it.episodeUuid == episode.uuid }?.chapters
@@ -634,15 +635,17 @@ class PodcastsViewModel(
         )
 
         chaptersObserverJob = viewModelScope.launch {
-            chapterExtractor.observeChapters(episode.uuid).collect { liveChapters ->
-                _notesState.update { state ->
-                    if (state.episodeUuid == episode.uuid) {
-                        state.copy(chapters = liveChapters)
-                    } else {
-                        state
+            chapterExtractor.observeChapters(episode.uuid)
+                .catch { emit(emptyList()) }
+                .collect { liveChapters ->
+                    _notesState.update { state ->
+                        if (state.episodeUuid == episode.uuid) {
+                            state.copy(chapters = liveChapters)
+                        } else {
+                            state
+                        }
                     }
                 }
-            }
         }
 
         notesLoadJob = viewModelScope.launch {
@@ -654,11 +657,15 @@ class PodcastsViewModel(
                     if (loaded != null) {
                         state.copy(
                             isLoading = false,
+                            hasTransientFailure = loaded.hasTransientFailure,
                             showNotes = loaded.showNotes,
                             chapters = loaded.chapters.ifEmpty { state.chapters },
                         )
                     } else {
-                        state.copy(isLoading = false)
+                        state.copy(
+                            isLoading = false,
+                            hasTransientFailure = true,
+                        )
                     }
                 } else {
                     state
@@ -723,42 +730,80 @@ class PodcastsViewModel(
         return resolveEpisodeForUuid(activeUuid)
     }
 
+    private fun normalizeNowPlayingForUi(episode: QueuedEpisodeEntity?): QueuedEpisodeEntity? =
+        episode?.copy(
+            playingStatus = 0,
+            downloadStatus = DownloadStatus.PENDING,
+            downloadProgressPct = 0,
+            localAudioPath = null,
+            playedUpToMs = 0L,
+            localModifiedAtMs = 0L,
+        )
+
+    private fun normalizeQueueForUi(queue: List<QueuedEpisodeEntity>): List<QueuedEpisodeEntity> {
+        if (queue.isEmpty()) return queue
+        val head = queue[0]
+        return if (head.playedUpToMs != 0L || head.localModifiedAtMs != 0L) {
+            val normalizedHead = head.copy(
+                playedUpToMs = 0L,
+                localModifiedAtMs = 0L,
+            )
+            if (queue.size == 1) listOf(normalizedHead) else listOf(normalizedHead) + queue.drop(1)
+        } else {
+            queue
+        }
+    }
+
     class Factory(
-        private val authStore: AuthStore,
-        private val appPreferences: AppPreferences,
-        private val syncCoordinator: SyncCoordinator,
-        private val downloadController: EpisodeDownloadController,
-        private val chapterExtractor: ChapterExtractor,
-        private val playerController: PlayerController,
-        private val artworkRepository: MonochromeArtworkRepository,
+        private val creator: () -> PodcastsViewModel,
     ) : ViewModelProvider.Factory {
+        constructor(
+            authStore: AuthStore,
+            appPreferences: AppPreferences,
+            syncCoordinator: SyncCoordinator,
+            downloadController: EpisodeDownloadController,
+            chapterExtractor: ChapterExtractor,
+            playerController: PlayerController,
+            artworkRepository: MonochromeArtworkRepository,
+        ) : this(
+            creator = {
+                PodcastsViewModel(
+                    authStore = authStore,
+                    appPreferences = appPreferences,
+                    syncCoordinator = syncCoordinator,
+                    downloadController = downloadController,
+                    chapterExtractor = chapterExtractor,
+                    playerController = playerController,
+                    cachedArtworkLookup = artworkRepository::peekCachedBitmapOrNull,
+                    artworkLoader = { podcastUuid, fallbackUrl ->
+                        artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
+                    },
+                )
+            },
+        )
+
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return PodcastsViewModel(
-                authStore = authStore,
-                appPreferences = appPreferences,
-                syncCoordinator = syncCoordinator,
-                downloadController = downloadController,
-                chapterExtractor = chapterExtractor,
-                playerController = playerController,
-                cachedArtworkLookup = artworkRepository::peekCachedBitmapOrNull,
-                artworkLoader = { podcastUuid, fallbackUrl ->
-                    artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
-                },
-            ) as T
+            return creator() as T
         }
 
         companion object {
             fun fromContainer(container: AppContainer): ViewModelProvider.Factory =
-                Factory(
-                    authStore = container.authStore,
-                    appPreferences = container.appPreferences,
-                    syncCoordinator = container.syncCoordinator,
-                    downloadController = container.downloadController,
-                    chapterExtractor = container.chapterExtractor,
-                    playerController = container.playerController,
-                    artworkRepository = container.artworkRepository,
-                )
+                Factory {
+                    val artworkRepository = container.artworkRepository
+                    PodcastsViewModel(
+                        authStore = container.authStore,
+                        appPreferences = container.appPreferences,
+                        syncCoordinator = container.syncCoordinator,
+                        downloadController = container.downloadController,
+                        chapterExtractor = container.chapterExtractor,
+                        playerController = container.playerController,
+                        cachedArtworkLookup = artworkRepository::peekCachedBitmapOrNull,
+                        artworkLoader = { podcastUuid, fallbackUrl ->
+                            artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
+                        },
+                    )
+                }
         }
     }
 }

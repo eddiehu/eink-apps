@@ -26,6 +26,8 @@ interface AppPreferences {
 
     var upNextServerModified: Long
 
+    fun getSessionOwnerUserUuid(): String?
+    fun setSessionOwnerUserUuid(uuid: String?)
     fun setNightMode(enabled: Boolean)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPlaybackSpeed(speed: Float)
@@ -45,7 +47,11 @@ class InMemoryAppPreferences(
     override var upNextServerModified: Long = 0L,
     lastSyncEpochMs: Long? = null,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    sessionOwnerUserUuid: String? = null,
 ) : AppPreferences {
+    @Volatile
+    private var sessionOwnerUuid: String? = sessionOwnerUserUuid?.takeIf { it.isNotBlank() }
+
     private val _nightModeFlow = MutableStateFlow(nightMode)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
@@ -58,6 +64,12 @@ class InMemoryAppPreferences(
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> =
         _kompaktPreviewModeFlow.asStateFlow()
+
+    override fun getSessionOwnerUserUuid(): String? = sessionOwnerUuid
+
+    override fun setSessionOwnerUserUuid(uuid: String?) {
+        sessionOwnerUuid = uuid?.takeIf { it.isNotBlank() }
+    }
 
     override fun setNightMode(enabled: Boolean) {
         _nightModeFlow.value = enabled
@@ -114,6 +126,18 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             prefs.edit().putLong(KEY_UP_NEXT_SERVER_MODIFIED, value).apply()
         }
 
+    override fun getSessionOwnerUserUuid(): String? =
+        prefs.getString(KEY_SESSION_OWNER_USER_UUID, null)?.takeIf { it.isNotBlank() }
+
+    override fun setSessionOwnerUserUuid(uuid: String?) {
+        val normalized = uuid?.takeIf { it.isNotBlank() }
+        if (normalized == null) {
+            prefs.edit().remove(KEY_SESSION_OWNER_USER_UUID).apply()
+        } else {
+            prefs.edit().putString(KEY_SESSION_OWNER_USER_UUID, normalized).apply()
+        }
+    }
+
     override fun setNightMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
         _nightModeFlow.value = enabled
@@ -156,5 +180,6 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_UP_NEXT_SERVER_MODIFIED = "up_next_server_modified"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
+        private const val KEY_SESSION_OWNER_USER_UUID = "session_owner_user_uuid"
     }
 }

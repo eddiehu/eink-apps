@@ -670,4 +670,141 @@ class SyncCoordinatorTest {
         assertEquals("listener@example.com", result.getOrNull()?.email)
         assertTrue(coordinator.syncStatusFlow.value is SyncStatus.Error)
     }
+
+    @Test
+    fun `persisted sessionOwnerUserUuid purges orphan User A outbox on cold-start mismatch before User B syncs`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            // Simulate cold launch after Keystore wipe: authStore is empty, but SQLite + AppPreferences still hold User A's state
+            val authStore = InMemoryAuthStore(null)
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(
+                upNextServerModified = 500L,
+                sessionOwnerUserUuid = "user-A",
+            )
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            localStore.replaceQueue(listOf(makeQueuedEpisode("userA-ep", 0, podcastUuid = "pod-A")))
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.EPISODE_PROGRESS,
+                    episodeUuid = "userA-ep",
+                    podcastUuid = "pod-A",
+                    positionSec = 600L,
+                    durationSec = 1800L,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    clientModifiedMs = 12_000L,
+                ),
+            )
+
+            api.loginHandler = { email, _ ->
+                AuthSession("tok-b", "ref-b", email, "user-B").also(authStore::saveSession)
+            }
+            api.onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 900L,
+                        episodes = listOf(
+                            UpNextEpisodeDto(uuid = "userB-ep", title = "B Ep", url = "https://cdn/b.mp3", podcast = "pod-B"),
+                        ),
+                    ),
+                )
+            }
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+
+            // Sign in as User B BEFORE draining init coroutine -> User A's outbox must still NEVER be flushed!
+            val signInRes = coordinator.signIn("b@epod.dev", "secret")
+            assertTrue(signInRes.isSuccess)
+            drainTasks()
+
+            assertTrue(api.episodeProgressRequests.isEmpty())
+            assertTrue(api.upNextRequests.single().upNext.changes.isEmpty())
+            assertEquals(listOf("userB-ep"), localStore.getQueue().map { it.uuid })
+            assertEquals("user-B", prefs.getSessionOwnerUserUuid())
+        }
+
+    @Test
+    fun `transient null metadata lookup retries on next sync and pushes enriched head metadata when paused`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@b.c", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L)
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            localStore.replaceQueue(
+                listOf(
+                    makeQueuedEpisode(
+                        uuid = "E1",
+                        pos = 0,
+                        podcastUuid = "pod-retry",
+                        podcastTitle = "",
+                        enclosureUrl = "",
+                        durationSec = 0L,
+                    ),
+                ),
+            )
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+
+            // Sync 1: transient failure -> fetchPodcastMetadata returns null
+            var failMetadata = true
+            api.onFetchPodcastMetadata = { podUuid, _ ->
+                if (failMetadata) {
+                    null
+                } else {
+                    PodcastCacheInfoDto(
+                        uuid = podUuid,
+                        title = "Recovered Show",
+                        episodes = listOf(
+                            PodcastCacheEpisodeDto(
+                                uuid = "E1",
+                                duration = 1500.0,
+                                url = "https://cdn.example.com/E1-recovered.mp3",
+                            ),
+                        ),
+                    )
+                }
+            }
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+            coordinator.playbackBridge = bridge
+
+            coordinator.syncNow().getOrThrow()
+            assertEquals("", localStore.getEpisode("E1")?.enclosureUrl)
+            assertTrue(bridge.activeChanges.isEmpty())
+
+            // Sync 2: metadata recovers -> E1 is NOT blacklisted and paused player receives enriched E1!
+            failMetadata = false
+            coordinator.syncNow().getOrThrow()
+
+            val enriched = localStore.getEpisode("E1")!!
+            assertEquals("Recovered Show", enriched.podcastTitle)
+            assertEquals(1500L, enriched.durationSec)
+            assertEquals("https://cdn.example.com/E1-recovered.mp3", enriched.enclosureUrl)
+            assertEquals(listOf("E1" to false), bridge.activeChanges)
+        }
 }

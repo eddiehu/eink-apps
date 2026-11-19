@@ -78,10 +78,6 @@ class MonochromeArtworkRepository(
         runCatching { bmp.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
     }
 
-    init {
-        artworkDir.mkdirs()
-    }
-
     /**
      * Non-blocking synchronous RAM cache lookup for immediate playback/UI switching without IO dispatch.
      */

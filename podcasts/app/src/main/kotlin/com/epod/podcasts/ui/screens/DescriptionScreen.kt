@@ -5,14 +5,11 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,7 +23,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -40,71 +36,16 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import com.epod.podcasts.data.ChapterEntity
-import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.ShowNotesBlock
 import com.epod.podcasts.data.TimestampSpan
-import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.NotesChaptersUiState
+import com.epod.podcasts.ui.components.EInkCollapseTopBar
 import com.epod.podcasts.ui.components.EInkDivider
-import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkPagedContainer
-import com.epod.podcasts.ui.components.VerticalChevronGlyph
-import com.epod.podcasts.ui.components.eInkClickable
 import com.epod.podcasts.ui.components.eInkHorizontalSwipe
 import com.epod.podcasts.ui.components.eInkVerticalSwipe
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
-
-/**
- * Left sibling pane of `NowPlayingScreen` (`Chapters <-> Now Playing <-> Description`).
- * Swiping left returns to `Now Playing`; tapping `∨ Chapters` or swiping down collapses straight to `Up Next`.
- */
-@Composable
-fun ChaptersScreen(
-    chapters: List<ChapterEntity>,
-    episodeUuid: String?,
-    isLoading: Boolean,
-    positionMs: Long,
-    onCollapseToQueue: () -> Unit,
-    onSwipeToNowPlaying: () -> Unit,
-    onChapterClick: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = EInkTheme.colors
-    var chaptersPage by remember(episodeUuid) { mutableIntStateOf(0) }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
-    ) {
-        PaneCollapseTopBar(
-            title = "Chapters",
-            collapseContentDescription = "Collapse Chapters to Up Next",
-            onCollapseToQueue = onCollapseToQueue,
-            onSwipeLeft = onSwipeToNowPlaying,
-        )
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .eInkVerticalSwipe(onSwipeDown = onCollapseToQueue),
-        ) {
-            ChaptersTabContent(
-                chapters = chapters,
-                isLoading = isLoading,
-                positionMs = positionMs,
-                currentPage = chaptersPage,
-                onPageChange = { chaptersPage = it },
-                onSwipeToNowPlaying = onSwipeToNowPlaying,
-                onChapterClick = onChapterClick,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-    }
-}
 
 /**
  * Right sibling pane of `NowPlayingScreen` (`Chapters <-> Now Playing <-> Description`).
@@ -113,7 +54,8 @@ fun ChaptersScreen(
 @Composable
 fun DescriptionScreen(
     notesState: NotesChaptersUiState,
-    playbackState: PlaybackState,
+    fallbackPodcastTitle: String,
+    fallbackEpisodeTitle: String,
     onCollapseToQueue: () -> Unit,
     onSwipeToNowPlaying: () -> Unit,
     onTimestampClick: (Long) -> Unit,
@@ -122,10 +64,10 @@ fun DescriptionScreen(
     val colors = EInkTheme.colors
     var notesPage by remember(notesState.episodeUuid) { mutableIntStateOf(0) }
     val resolvedPodcastTitle = notesState.podcastTitle
-        .ifBlank { playbackState.podcastTitle }
+        .ifBlank { fallbackPodcastTitle }
         .trim()
     val resolvedEpisodeTitle = notesState.episodeTitle
-        .ifBlank { playbackState.episodeTitle }
+        .ifBlank { fallbackEpisodeTitle }
         .trim()
 
     Column(
@@ -133,10 +75,10 @@ fun DescriptionScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        PaneCollapseTopBar(
+        EInkCollapseTopBar(
             title = "Description",
             collapseContentDescription = "Collapse Description to Up Next",
-            onCollapseToQueue = onCollapseToQueue,
+            onCollapse = onCollapseToQueue,
             onSwipeRight = onSwipeToNowPlaying,
         )
 
@@ -146,7 +88,7 @@ fun DescriptionScreen(
                 .fillMaxWidth()
                 .eInkVerticalSwipe(onSwipeDown = onCollapseToQueue),
         ) {
-            NotesTabContent(
+            DescriptionContent(
                 notesState = notesState,
                 podcastTitle = resolvedPodcastTitle,
                 episodeTitle = resolvedEpisodeTitle,
@@ -161,60 +103,7 @@ fun DescriptionScreen(
 }
 
 @Composable
-private fun PaneCollapseTopBar(
-    title: String,
-    collapseContentDescription: String,
-    onCollapseToQueue: () -> Unit,
-    onSwipeLeft: (() -> Unit)? = null,
-    onSwipeRight: (() -> Unit)? = null,
-) {
-    val colors = EInkTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 46.dp)
-            .background(colors.background)
-            .eInkVerticalSwipe(
-                threshold = 36.dp,
-                onSwipeDown = onCollapseToQueue,
-            )
-            .eInkHorizontalSwipe(
-                onSwipeLeft = onSwipeLeft,
-                onSwipeRight = onSwipeRight,
-            )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .defaultMinSize(minHeight = 32.dp)
-                .eInkClickable(
-                    contentDescription = collapseContentDescription,
-                    onClick = onCollapseToQueue,
-                )
-                .padding(start = 2.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            VerticalChevronGlyph(
-                color = colors.ink,
-                directionDown = true,
-                modifier = Modifier.size(16.dp),
-            )
-            BasicText(
-                text = title,
-                style = EInkTypography.headerTitle.copy(color = colors.ink),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-    EInkDivider(thickness = 2.dp)
-}
-
-@Composable
-private fun NotesTabContent(
+private fun DescriptionContent(
     notesState: NotesChaptersUiState,
     podcastTitle: String,
     episodeTitle: String,
@@ -228,34 +117,12 @@ private fun NotesTabContent(
     val blocks = notesState.showNotes.blocks
     val hasEpisodeHeader = podcastTitle.isNotEmpty() || episodeTitle.isNotEmpty()
 
-    if (notesState.isLoading && blocks.isEmpty()) {
-        Column(
-            modifier = modifier
-                .eInkHorizontalSwipe(onSwipeRight = onSwipeToNowPlaying)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        ) {
-            if (hasEpisodeHeader) {
-                DescriptionEpisodeHeader(
-                    podcastTitle = podcastTitle,
-                    episodeTitle = episodeTitle,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                BasicText(
-                    text = "Loading description…",
-                    style = EInkTypography.body.copy(color = colors.ink),
-                )
-            }
-        }
-        return
-    }
-
     if (blocks.isEmpty()) {
+        val placeholderText = if (notesState.isLoading) {
+            "Loading description…"
+        } else {
+            "No description available for this episode."
+        }
         Column(
             modifier = modifier
                 .eInkHorizontalSwipe(onSwipeRight = onSwipeToNowPlaying)
@@ -275,7 +142,7 @@ private fun NotesTabContent(
                 contentAlignment = Alignment.Center,
             ) {
                 BasicText(
-                    text = "No description available for this episode.",
+                    text = placeholderText,
                     style = EInkTypography.body.copy(color = colors.ink),
                 )
             }
@@ -293,21 +160,21 @@ private fun NotesTabContent(
         onPageChange = onPageChange,
         swipeFlipsPages = false,
         onSwipePastStart = onSwipeToNowPlaying,
-        paginate = { availableWidth, availableHeight ->
+        paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
             val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
             val heightPx = with(density) { (availableHeight - 20.dp).coerceAtLeast(1.dp).roundToPx() }
             val blockSpacingPx = with(density) { 10.dp.roundToPx() }
-            remember(
-                blocks,
+
+            val firstPageHeaderHeightPx = remember(
+                hasEpisodeHeader,
                 podcastTitle,
                 episodeTitle,
                 widthPx,
-                heightPx,
+                density.density,
                 density.fontScale,
-                colors.ink,
             ) {
-                val measureConstraints = Constraints(maxWidth = widthPx)
-                val firstPageHeaderHeightPx = if (hasEpisodeHeader) {
+                if (hasEpisodeHeader) {
+                    val measureConstraints = Constraints(maxWidth = widthPx)
                     val podcastH = if (podcastTitle.isNotEmpty()) {
                         textMeasurer.measure(
                             text = AnnotatedString(podcastTitle.uppercase()),
@@ -328,6 +195,8 @@ private fun NotesTabContent(
                         textMeasurer.measure(
                             text = AnnotatedString(episodeTitle),
                             style = EInkTypography.episodeTitle,
+                            maxLines = DESCRIPTION_EPISODE_TITLE_MAX_LINES,
+                            overflow = TextOverflow.Ellipsis,
                             constraints = measureConstraints,
                         ).size.height
                     } else {
@@ -336,11 +205,21 @@ private fun NotesTabContent(
                     val dividerAndGapPx = with(density) {
                         10.dp.roundToPx() + 1.dp.roundToPx().coerceAtLeast(1)
                     }
-                    (podcastH + titleGapPx + episodeH + dividerAndGapPx)
-                        .coerceAtMost((heightPx * 2) / 3)
+                    podcastH + titleGapPx + episodeH + dividerAndGapPx
                 } else {
                     0
                 }
+            }
+
+            remember(
+                blocks,
+                firstPageHeaderHeightPx,
+                widthPx,
+                heightPx,
+                density.fontScale,
+                colors.ink,
+                stopAfterPages,
+            ) {
                 paginateShowNotesBlocks(
                     blocks = blocks,
                     textMeasurer = textMeasurer,
@@ -350,6 +229,7 @@ private fun NotesTabContent(
                     headingStyle = headingStyle,
                     bodyStyle = bodyStyle,
                     firstPageHeaderHeightPx = firstPageHeaderHeightPx,
+                    stopAfterPages = stopAfterPages,
                 )
             }
         },
@@ -402,6 +282,8 @@ private fun DescriptionEpisodeHeader(
             BasicText(
                 text = episodeTitle,
                 style = EInkTypography.episodeTitle.copy(color = colors.ink),
+                maxLines = DESCRIPTION_EPISODE_TITLE_MAX_LINES,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -471,146 +353,6 @@ private fun ShowNotesBlockText(
     )
 }
 
-@Composable
-private fun ChaptersTabContent(
-    chapters: List<ChapterEntity>,
-    isLoading: Boolean,
-    positionMs: Long,
-    currentPage: Int,
-    onPageChange: (Int) -> Unit,
-    onSwipeToNowPlaying: () -> Unit,
-    onChapterClick: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = EInkTheme.colors
-
-    if (chapters.isEmpty()) {
-        Box(
-            modifier = modifier
-                .eInkHorizontalSwipe(onSwipeLeft = onSwipeToNowPlaying)
-                .padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            BasicText(
-                text = if (isLoading) {
-                    "Loading chapters…"
-                } else {
-                    "No chapters found for this episode."
-                },
-                style = EInkTypography.body.copy(color = colors.ink),
-            )
-        }
-        return
-    }
-
-    val activeIdx = ChapterExtractor.activeChapterIndexAt(chapters, positionMs)
-    val density = LocalDensity.current
-    val fontScale = density.fontScale
-    val textMeasurer = rememberTextMeasurer(cacheSize = 256)
-
-    EInkPagedContainer(
-        currentPage = currentPage,
-        onPageChange = onPageChange,
-        swipeFlipsPages = false,
-        onSwipePastEnd = onSwipeToNowPlaying,
-        paginate = { availableWidth, availableHeight ->
-            val widthPx = with(density) { availableWidth.roundToPx() }
-            val heightPx = with(density) { availableHeight.roundToPx() }
-            val horizPaddingPx = with(density) { 2 * 16.dp.roundToPx() }
-            val gapPx = with(density) { 10.dp.roundToPx() }
-            val minTitleWidthPx = with(density) { 60.dp.roundToPx() }
-            val verticalPaddingPx = with(density) { 2 * 10.dp.roundToPx() }
-            val minRowHeightPx = with(density) { 48.dp.roundToPx() }
-            val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
-
-            remember(chapters, activeIdx, widthPx, heightPx, fontScale) {
-                EInkFormatters.paginateItemsByHeight(
-                    items = chapters.withIndex().toList(),
-                    availableHeightPx = heightPx,
-                ) { indexedChapter ->
-                    val isActive = indexedChapter.index == activeIdx
-                    val chapter = indexedChapter.value
-                    val timeLabel = if (isActive) {
-                        "▶ ${EInkFormatters.formatClockTime(chapter.startTimeMs)}"
-                    } else {
-                        EInkFormatters.formatClockTime(chapter.startTimeMs)
-                    }
-                    val timeSize = textMeasurer.measure(
-                        text = AnnotatedString(timeLabel),
-                        style = EInkTypography.caption,
-                        maxLines = 1,
-                    ).size
-                    val titleWidthPx = (widthPx - horizPaddingPx - gapPx - timeSize.width)
-                        .coerceAtLeast(minTitleWidthPx)
-                    val titleHeight = textMeasurer.measure(
-                        text = AnnotatedString(chapter.title),
-                        style = EInkTypography.rowTitle,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        constraints = Constraints(maxWidth = titleWidthPx),
-                    ).size.height
-
-                    val rowBoxPx = maxOf(
-                        minRowHeightPx,
-                        verticalPaddingPx + maxOf(timeSize.height, titleHeight),
-                    )
-                    rowBoxPx + dividerPx
-                }
-            }
-        },
-        modifier = modifier,
-    ) { pageItems, _, _ ->
-        Column(modifier = Modifier.fillMaxSize()) {
-            pageItems.forEach { indexedChapter ->
-                val isActive = indexedChapter.index == activeIdx
-                val chapter = indexedChapter.value
-                ChapterRow(
-                    chapter = chapter,
-                    isActive = isActive,
-                    onClick = { onChapterClick(chapter.startTimeMs) },
-                )
-                EInkDivider(thickness = 1.dp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChapterRow(
-    chapter: ChapterEntity,
-    isActive: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = EInkTheme.colors
-    val rowBg = if (isActive) colors.ink else colors.background
-    val rowFg = if (isActive) colors.background else colors.ink
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .background(rowBg)
-            .semantics { selected = isActive }
-            .eInkClickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        BasicText(
-            text = if (isActive) "▶ ${EInkFormatters.formatClockTime(chapter.startTimeMs)}" else EInkFormatters.formatClockTime(chapter.startTimeMs),
-            style = EInkTypography.caption.copy(color = rowFg),
-            maxLines = 1,
-        )
-        BasicText(
-            text = chapter.title,
-            style = EInkTypography.rowTitle.copy(color = rowFg),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
 internal fun sliceBlockRangeWithTimestamps(
     block: ShowNotesBlock,
     charStart: Int,
@@ -650,15 +392,18 @@ internal fun paginateShowNotesBlocks(
     headingStyle: TextStyle,
     bodyStyle: TextStyle,
     firstPageHeaderHeightPx: Int = 0,
+    stopAfterPages: Int = Int.MAX_VALUE,
 ): List<List<ShowNotesBlock>> {
     val constraints = Constraints(maxWidth = maxWidthPx)
+    val maxPages = stopAfterPages.coerceAtLeast(1)
+    val hasPageLimit = stopAfterPages < Int.MAX_VALUE
     val pages = mutableListOf<List<ShowNotesBlock>>()
     var currentPage = mutableListOf<ShowNotesBlock>()
     var hasHeaderOnCurrentPage = firstPageHeaderHeightPx > 0
     var usedHeight = firstPageHeaderHeightPx.coerceAtLeast(0)
 
-    for (rawBlock in blocks) {
-        var remainingBlock: ShowNotesBlock? = rawBlock
+    for (blockIdx in blocks.indices) {
+        var remainingBlock: ShowNotesBlock? = blocks[blockIdx]
         var isFirstSlice = true
 
         while (remainingBlock != null) {
@@ -708,6 +453,13 @@ internal fun paginateShowNotesBlocks(
                     if (currentPage.isNotEmpty() || hasHeaderOnCurrentPage) {
                         pages.add(currentPage)
                     }
+                    if (hasPageLimit) {
+                        if (pages.size >= maxPages) return pages
+                        if (tailSlice != null && pages.size + 1 >= maxPages) {
+                            pages.add(listOf(tailSlice))
+                            return pages
+                        }
+                    }
                     currentPage = mutableListOf()
                     hasHeaderOnCurrentPage = false
                     usedHeight = 0
@@ -715,6 +467,13 @@ internal fun paginateShowNotesBlocks(
                     isFirstSlice = false
                 } else if (!pageIsCompletelyEmpty) {
                     pages.add(currentPage)
+                    if (hasPageLimit) {
+                        if (pages.size >= maxPages) return pages
+                        if (pages.size + 1 >= maxPages) {
+                            pages.add(listOf(activeBlock))
+                            return pages
+                        }
+                    }
                     currentPage = mutableListOf()
                     hasHeaderOnCurrentPage = false
                     usedHeight = 0
@@ -741,6 +500,14 @@ internal fun paginateShowNotesBlocks(
                     if (headSlice != null) {
                         pages.add(listOf(headSlice))
                     }
+                    if (hasPageLimit) {
+                        if (pages.size >= maxPages) return pages
+                        val nextOverflowItem = tailSlice ?: blocks.getOrNull(blockIdx + 1)
+                        if (nextOverflowItem != null && pages.size + 1 >= maxPages) {
+                            pages.add(listOf(nextOverflowItem))
+                            return pages
+                        }
+                    }
                     remainingBlock = tailSlice
                     isFirstSlice = false
                 }
@@ -748,8 +515,10 @@ internal fun paginateShowNotesBlocks(
         }
     }
 
-    if (currentPage.isNotEmpty() || (pages.isEmpty() && hasHeaderOnCurrentPage)) {
+    if ((currentPage.isNotEmpty() || (pages.isEmpty() && hasHeaderOnCurrentPage)) && pages.size < maxPages) {
         pages.add(currentPage)
     }
     return pages.ifEmpty { listOf(emptyList()) }
 }
+
+private const val DESCRIPTION_EPISODE_TITLE_MAX_LINES = 4

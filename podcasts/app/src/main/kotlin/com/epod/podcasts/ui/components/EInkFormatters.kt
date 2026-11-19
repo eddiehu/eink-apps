@@ -36,6 +36,31 @@ object EInkFormatters {
         return "-${formatClockTime(remainingMs)}"
     }
 
+    fun timestampDurationTier(
+        durationMs: Long,
+        positionMs: Long = 0L,
+    ): Int {
+        val maxSec = (maxOf(durationMs, positionMs).coerceAtLeast(0L)) / 1000L
+        val hours = maxSec / 3600L
+        return when {
+            hours >= 1000L -> 5
+            hours >= 100L -> 4
+            hours >= 10L -> 3
+            hours >= 1L -> 2
+            durationMs > 0L && maxSec < 600L -> 0
+            else -> 1
+        }
+    }
+
+    fun timestampTemplatesForTier(tier: Int): Pair<List<String>, List<String>> = when (tier) {
+        5 -> listOf("99:59:59", "999h59m", "99999h") to listOf("-99:59:59", "-999h59m", "-99999h")
+        4 -> listOf("99:59:59", "999h59m") to listOf("-99:59:59", "-999h59m")
+        3 -> listOf("99:59:59") to listOf("-99:59:59")
+        2 -> listOf("9:59:59") to listOf("-9:59:59")
+        0 -> listOf("9:59") to listOf("-9:59")
+        else -> listOf("59:59") to listOf("-59:59")
+    }
+
     /**
      * Returns worst-case (leftElapsedTemplates, rightRemainingTemplates) for a given episode's
      * duration tier so inline timestamp slots stay compact on normal episodes, never shift width
@@ -44,24 +69,8 @@ object EInkFormatters {
     fun timestampTemplatesForDuration(
         durationMs: Long,
         positionMs: Long = 0L,
-    ): Pair<List<String>, List<String>> {
-        val maxSec = (maxOf(durationMs, positionMs).coerceAtLeast(0L)) / 1000L
-        val hours = maxSec / 3600L
-        return when {
-            hours >= 1000L ->
-                listOf("99:59:59", "999h59m", "99999h") to listOf("-99:59:59", "-999h59m", "-99999h")
-            hours >= 100L ->
-                listOf("99:59:59", "999h59m") to listOf("-99:59:59", "-999h59m")
-            hours >= 10L ->
-                listOf("99:59:59") to listOf("-99:59:59")
-            hours >= 1L ->
-                listOf("9:59:59") to listOf("-9:59:59")
-            durationMs > 0L && maxSec < 600L ->
-                listOf("9:59") to listOf("-9:59")
-            else ->
-                listOf("59:59") to listOf("-59:59")
-        }
-    }
+    ): Pair<List<String>, List<String>> =
+        timestampTemplatesForTier(timestampDurationTier(durationMs = durationMs, positionMs = positionMs))
 
     fun formatShortDuration(seconds: Long): String {
         val clamped = seconds.coerceAtLeast(0L)
@@ -122,10 +131,13 @@ object EInkFormatters {
     fun <T> paginateItemsByHeight(
         items: List<T>,
         availableHeightPx: Int,
+        stopAfterPages: Int = Int.MAX_VALUE,
         measureItemHeightPx: (T) -> Int,
     ): List<List<T>> {
         if (items.isEmpty()) return listOf(emptyList())
         val maxPx = availableHeightPx.coerceAtLeast(1)
+        val maxPages = stopAfterPages.coerceAtLeast(1)
+        val hasPageLimit = stopAfterPages < Int.MAX_VALUE
         val pages = mutableListOf<List<T>>()
         var currentPage = mutableListOf<T>()
         var usedPx = 0
@@ -134,14 +146,21 @@ object EInkFormatters {
             val itemHeightPx = measureItemHeightPx(item).coerceAtLeast(1)
             if (currentPage.isNotEmpty() && usedPx + itemHeightPx > maxPx) {
                 pages.add(currentPage)
+                if (hasPageLimit && pages.size >= maxPages) {
+                    return pages
+                }
                 currentPage = mutableListOf(item)
                 usedPx = itemHeightPx
+                if (hasPageLimit && pages.size + 1 >= maxPages) {
+                    pages.add(currentPage)
+                    return pages
+                }
             } else {
                 currentPage.add(item)
                 usedPx += itemHeightPx
             }
         }
-        if (currentPage.isNotEmpty()) {
+        if (currentPage.isNotEmpty() && (!hasPageLimit || pages.size < maxPages)) {
             pages.add(currentPage)
         }
         return pages

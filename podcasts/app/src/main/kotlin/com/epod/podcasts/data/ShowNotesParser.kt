@@ -137,15 +137,106 @@ object ShowNotesParser {
         )
     }
 
+    private data class TagHeader(
+        val tagName: String,
+        val isClosing: Boolean,
+        val isSelfClosing: Boolean,
+        val isDeclarationOrPi: Boolean = false,
+    )
+
+    private fun parseHtmlTagName(s: String, ltIndex: Int, gtPos: Int): TagHeader? {
+        if (gtPos <= ltIndex + 1 || gtPos >= s.length) return null
+        val next = s[ltIndex + 1]
+
+        if (next == '!') {
+            if (s.startsWith("<!--", ltIndex) || s.startsWith("<![CDATA[", ltIndex)) {
+                return TagHeader("!", isClosing = false, isSelfClosing = true, isDeclarationOrPi = true)
+            }
+            if (ltIndex + 9 <= gtPos &&
+                s.regionMatches(ltIndex + 2, "DOCTYPE", 0, 7, ignoreCase = true) &&
+                (ltIndex + 9 == gtPos || s[ltIndex + 9].isWhitespace())
+            ) {
+                return TagHeader("!doctype", isClosing = false, isSelfClosing = true, isDeclarationOrPi = true)
+            }
+            return null
+        }
+
+        if (next == '?') {
+            if (ltIndex + 2 < gtPos && isAsciiLetter(s[ltIndex + 2])) {
+                return TagHeader("?", isClosing = false, isSelfClosing = true, isDeclarationOrPi = true)
+            }
+            return null
+        }
+
+        var isClosing = false
+        var pos = ltIndex + 1
+        if (next == '/') {
+            isClosing = true
+            pos++
+            while (pos < gtPos && s[pos].isWhitespace()) {
+                pos++
+            }
+        }
+
+        if (pos >= gtPos || !isAsciiLetter(s[pos])) return null
+        val nameStart = pos
+        pos++
+        while (pos < gtPos && (isAsciiAlphaNum(s[pos]) || s[pos] == '-')) {
+            pos++
+        }
+
+        if (pos < gtPos && s[pos] == ':') {
+            // Allow XML namespace tags (e.g. <itunes:summary>) ONLY when ':' is followed by an ASCII letter;
+            // rejects autolinks such as <https://example.com> where ':' is followed by '/'.
+            if (pos + 1 < gtPos && isAsciiLetter(s[pos + 1])) {
+                pos += 2
+                while (pos < gtPos && (isAsciiAlphaNum(s[pos]) || s[pos] == '-')) {
+                    pos++
+                }
+            } else {
+                return null
+            }
+        }
+
+        val nameEnd = pos
+        val validBoundary = nameEnd == gtPos ||
+            s[nameEnd].isWhitespace() ||
+            (!isClosing && s[nameEnd] == '/' && nameEnd + 1 == gtPos)
+        if (!validBoundary) {
+            return null
+        }
+
+        var trailingIdx = gtPos - 1
+        while (trailingIdx >= nameEnd && s[trailingIdx].isWhitespace()) {
+            trailingIdx--
+        }
+        val isSelfClosing = !isClosing && trailingIdx >= nameEnd && s[trailingIdx] == '/'
+
+        return TagHeader(
+            tagName = s.substring(nameStart, nameEnd).lowercase(),
+            isClosing = isClosing,
+            isSelfClosing = isSelfClosing,
+        )
+    }
+
     private fun containsHtmlTags(s: String): Boolean {
         val len = s.length
         var i = 0
+        var nextGtPos = -2
         while (i < len) {
             if (s[i] == '<' && i + 1 < len) {
-                if (s.startsWith("<!--", i)) return true
+                if (s.startsWith("<!--", i) || s.startsWith("<![CDATA[", i)) return true
                 val next = s[i + 1]
                 if (next == '/' || next == '!' || next == '?' || isAsciiLetter(next)) {
-                    return s.indexOf('>', i + 2) >= 0 || s.indexOf("<!--", i + 2) >= 0
+                    if (nextGtPos != -1 && nextGtPos <= i + 1) {
+                        nextGtPos = s.indexOf('>', i + 2)
+                    }
+                    if (nextGtPos < 0) {
+                        return s.indexOf("<!--", i + 1) >= 0 || s.indexOf("<![CDATA[", i + 1) >= 0
+                    }
+                    if (parseHtmlTagName(s, i, nextGtPos) != null) {
+                        return true
+                    }
                 }
             }
             i++
@@ -176,6 +267,17 @@ object ShowNotesParser {
                     i = if (commentEnd >= 0) commentEnd + 3 else len
                     continue
                 }
+                if (s.startsWith("<![CDATA[", i)) {
+                    val cdataEnd = s.indexOf("]]>", i + 9)
+                    if (cdataEnd >= 0) {
+                        out.append(s, i + 9, cdataEnd)
+                        i = cdataEnd + 3
+                    } else {
+                        out.append(s, i + 9, len)
+                        i = len
+                    }
+                    continue
+                }
 
                 val next = s[i + 1]
                 if (next == '/' || next == '!' || next == '?' || isAsciiLetter(next)) {
@@ -184,35 +286,16 @@ object ShowNotesParser {
                     }
                     if (nextGtPos >= 0) {
                         val gtPos = nextGtPos
-                        if (next == '!' || next == '?') {
-                            i = gtPos + 1
-                            continue
-                        }
-
-                        var isClosing = false
-                        var nameStart = i + 1
-                        if (next == '/') {
-                            isClosing = true
-                            nameStart++
-                            while (nameStart < gtPos && s[nameStart].isWhitespace()) {
-                                nameStart++
+                        val header = parseHtmlTagName(s, i, gtPos)
+                        if (header != null) {
+                            if (header.isDeclarationOrPi) {
+                                i = gtPos + 1
+                                continue
                             }
-                        }
-                        var nameEnd = nameStart
-                        while (nameEnd < gtPos && isAsciiAlphaNum(s[nameEnd])) {
-                            nameEnd++
-                        }
 
-                        if (nameEnd > nameStart) {
-                            val tagName = s.substring(nameStart, nameEnd).lowercase()
-                            var trailingIdx = gtPos - 1
-                            while (trailingIdx >= nameEnd && s[trailingIdx].isWhitespace()) {
-                                trailingIdx--
-                            }
-                            val isSelfClosing = !isClosing && trailingIdx >= nameEnd && s[trailingIdx] == '/'
-
+                            val tagName = header.tagName
                             if (tagName in IGNORED_SUBTREE_TAGS) {
-                                i = if (!isClosing && !isSelfClosing) {
+                                i = if (!header.isClosing && !header.isSelfClosing) {
                                     findClosingTagEnd(s, tagName, gtPos + 1)
                                 } else {
                                     gtPos + 1
@@ -223,14 +306,14 @@ object ShowNotesParser {
                             when {
                                 tagName == "br" -> out.append('\n')
                                 tagName in HEADING_TAGS -> {
-                                    if (!isClosing) {
+                                    if (!header.isClosing) {
                                         out.append("\n\n").append(HEADING_MARKER)
                                     } else {
                                         out.append("\n\n").append(END_MARKER).append("\n\n")
                                     }
                                 }
                                 tagName == "li" -> {
-                                    if (!isClosing) {
+                                    if (!header.isClosing) {
                                         out.append('\n').append(BULLET_MARKER)
                                     } else {
                                         out.append('\n').append(END_MARKER).append('\n')

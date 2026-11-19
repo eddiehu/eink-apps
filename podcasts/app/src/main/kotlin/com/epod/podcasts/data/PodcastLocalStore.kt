@@ -132,7 +132,7 @@ class RoomPodcastLocalStore(
         val entities = notesByEpisodeUuid.map { (uuid, html) ->
             EpisodeShowNotesEntity(
                 episodeUuid = uuid,
-                html = html,
+                html = capSavedShowNotesHtml(html),
                 fetchedAtMs = fetchedAtMs,
             )
         }
@@ -309,7 +309,7 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         for ((uuid, html) in notesByEpisodeUuid) {
             showNotesMap[uuid] = EpisodeShowNotesEntity(
                 episodeUuid = uuid,
-                html = html,
+                html = capSavedShowNotesHtml(html),
                 fetchedAtMs = fetchedAtMs,
             )
         }
@@ -370,3 +370,10 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         showNotesMap.clear()
     }
 }
+
+private fun capSavedShowNotesHtml(html: String): String =
+    if (html.length > ShowNotesParser.MAX_SHOW_NOTES_CHARS) {
+        html.substring(0, ShowNotesParser.MAX_SHOW_NOTES_CHARS)
+    } else {
+        html
+    }

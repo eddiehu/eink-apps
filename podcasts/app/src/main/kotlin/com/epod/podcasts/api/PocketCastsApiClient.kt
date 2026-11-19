@@ -33,7 +33,7 @@ interface PocketCastsApi {
 
 class PocketCastsApiClient(
     private val authStore: AuthStore,
-    baseHttpClient: OkHttpClient = defaultBaseHttpClient(),
+    baseHttpClientProvider: () -> OkHttpClient,
     private val apiBaseUrl: String = PocketCastsConstants.DEFAULT_API_BASE_URL,
     private val cacheBaseUrl: String = PocketCastsConstants.DEFAULT_CACHE_BASE_URL,
     private val staticBaseUrl: String = PocketCastsConstants.DEFAULT_STATIC_BASE_URL,
@@ -41,21 +41,43 @@ class PocketCastsApiClient(
     internal val maxApiJsonBytes: Long = MAX_API_JSON_BYTES,
 ) : PocketCastsApi, TokenRefresher {
 
-    private val unauthenticatedClient: OkHttpClient = baseHttpClient.newBuilder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .apply {
-            if (interceptors().none { it is UserAgentInterceptor }) {
-                addInterceptor(UserAgentInterceptor)
-            }
-        }
-        .build()
+    constructor(
+        authStore: AuthStore,
+        baseHttpClient: OkHttpClient = defaultBaseHttpClient(),
+        apiBaseUrl: String = PocketCastsConstants.DEFAULT_API_BASE_URL,
+        cacheBaseUrl: String = PocketCastsConstants.DEFAULT_CACHE_BASE_URL,
+        staticBaseUrl: String = PocketCastsConstants.DEFAULT_STATIC_BASE_URL,
+        json: Json = defaultJson(),
+        maxApiJsonBytes: Long = MAX_API_JSON_BYTES,
+    ) : this(
+        authStore = authStore,
+        baseHttpClientProvider = { baseHttpClient },
+        apiBaseUrl = apiBaseUrl,
+        cacheBaseUrl = cacheBaseUrl,
+        staticBaseUrl = staticBaseUrl,
+        json = json,
+        maxApiJsonBytes = maxApiJsonBytes,
+    )
 
-    val authenticatedClient: OkHttpClient = unauthenticatedClient.newBuilder()
-        .addInterceptor(BearerAuthInterceptor(authStore))
-        .authenticator(TokenRefreshAuthenticator(authStore, this))
-        .build()
+    private val unauthenticatedClient: OkHttpClient by lazy {
+        baseHttpClientProvider().newBuilder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .apply {
+                if (interceptors().none { it is UserAgentInterceptor }) {
+                    addInterceptor(UserAgentInterceptor)
+                }
+            }
+            .build()
+    }
+
+    val authenticatedClient: OkHttpClient by lazy {
+        unauthenticatedClient.newBuilder()
+            .addInterceptor(BearerAuthInterceptor(authStore))
+            .authenticator(TokenRefreshAuthenticator(authStore, this))
+            .build()
+    }
 
     override suspend fun login(email: String, password: String): AuthSession = withContext(Dispatchers.IO) {
         val payload = json.encodeToString(
@@ -70,8 +92,11 @@ class PocketCastsApiClient(
             pathSegments = "user/login_pocket_casts",
             jsonPayload = payload,
             skipAuth = true,
-        ) { _, bodyStr ->
-            val tokenResponse = json.decodeFromString<LoginTokenResponse>(bodyStr)
+        ) { _, body ->
+            val tokenResponse = decodeBoundedJsonStreamOrNull<LoginTokenResponse>(
+                body = body,
+                maxBytes = maxApiJsonBytes,
+            ) ?: throw IOException("Empty login response")
             val session = AuthSession(
                 accessToken = tokenResponse.accessToken,
                 refreshToken = tokenResponse.refreshToken,
@@ -95,8 +120,11 @@ class PocketCastsApiClient(
             pathSegments = "user/token",
             jsonPayload = payload,
             skipAuth = true,
-        ) { _, bodyStr ->
-            json.decodeFromString<LoginTokenResponse>(bodyStr)
+        ) { _, body ->
+            decodeBoundedJsonStreamOrNull<LoginTokenResponse>(
+                body = body,
+                maxBytes = maxApiJsonBytes,
+            ) ?: throw IOException("Empty token refresh response")
         }
     }
 
@@ -106,15 +134,14 @@ class PocketCastsApiClient(
             client = authenticatedClient,
             pathSegments = "up_next/sync",
             jsonPayload = payload,
-        ) { code, bodyStr ->
+        ) { code, body ->
             if (code == 304) {
                 UpNextSyncResult.NotModified
             } else {
-                val parsed = if (bodyStr.isBlank()) {
-                    UpNextSyncResponse()
-                } else {
-                    json.decodeFromString<UpNextSyncResponse>(bodyStr)
-                }
+                val parsed = decodeBoundedJsonStreamOrNull<UpNextSyncResponse>(
+                    body = body,
+                    maxBytes = maxApiJsonBytes,
+                ) ?: UpNextSyncResponse()
                 UpNextSyncResult.Success(parsed)
             }
         }
@@ -136,12 +163,11 @@ class PocketCastsApiClient(
                 client = authenticatedClient,
                 pathSegments = "user/podcast/episodes",
                 jsonPayload = payload,
-            ) { _, bodyStr ->
-                if (bodyStr.isBlank()) {
-                    emptyList()
-                } else {
-                    json.decodeFromString<PodcastEpisodesResponse>(bodyStr).episodes.orEmpty()
-                }
+            ) { _, body ->
+                decodeBoundedJsonStreamOrNull<PodcastEpisodesResponse>(
+                    body = body,
+                    maxBytes = maxApiJsonBytes,
+                )?.episodes.orEmpty()
             }
         }
 
@@ -254,7 +280,12 @@ class PocketCastsApiClient(
                 .build()
 
             unauthenticatedClient.newCall(req).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
+                if (!response.isSuccessful) {
+                    if (response.code == 408 || response.code == 429 || response.code >= 500) {
+                        throw IOException("Failed to fetch chapters: HTTP ${response.code}")
+                    }
+                    return@withContext emptyList()
+                }
                 decodeBoundedJsonStreamOrNull<RawChaptersResponse>(
                     body = response.body,
                     maxBytes = maxApiJsonBytes,
@@ -297,7 +328,7 @@ class PocketCastsApiClient(
         pathSegments: String,
         jsonPayload: String,
         skipAuth: Boolean = false,
-        block: (code: Int, bodyStr: String) -> T,
+        block: (code: Int, body: ResponseBody?) -> T,
     ): T {
         val url = apiBaseUrl.toHttpUrl().newBuilder()
             .addPathSegments(pathSegments.trimStart('/'))
@@ -310,14 +341,13 @@ class PocketCastsApiClient(
         }
         return client.newCall(requestBuilder.build()).execute().use { response ->
             if (response.code == 304) {
-                return@use block(304, "")
+                return@use block(304, null)
             }
-            val maxBytes = if (response.isSuccessful) MAX_API_JSON_BYTES else MAX_ERROR_BODY_BYTES
-            val bodyStr = response.body?.readBoundedUtf8(maxBytes).orEmpty()
             if (!response.isSuccessful) {
-                throw parseApiError(response.code, bodyStr)
+                val errStr = response.body?.readBoundedUtf8(MAX_ERROR_BODY_BYTES).orEmpty()
+                throw parseApiError(response.code, errStr)
             }
-            block(response.code, bodyStr)
+            block(response.code, response.body)
         }
     }
 

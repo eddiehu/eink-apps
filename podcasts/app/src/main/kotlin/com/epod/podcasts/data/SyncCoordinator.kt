@@ -66,7 +66,11 @@ class SyncCoordinator(
     var playbackBridge: PlaybackSyncBridge? = null
 
     @Volatile
-    private var lastActiveUserUuid: String? = authStore.currentSession?.uuid?.takeIf { it.isNotBlank() }
+    private var lastActiveUserUuid: String? =
+        appPreferences.getSessionOwnerUserUuid()
+            ?: authStore.currentSession?.uuid?.takeIf { it.isNotBlank() }?.also { sessionUuid ->
+                appPreferences.setSessionOwnerUserUuid(sessionUuid)
+            }
 
     @Volatile
     private var hadActiveSession: Boolean = authStore.currentSession != null
@@ -89,30 +93,43 @@ class SyncCoordinator(
         .stateIn(scope, SharingStarted.Eagerly, queueFlow.value.firstOrNull())
 
     init {
-        // Watch session state so 4xx refresh-token rejections or external account changes purge local user state.
+        // Watch session state so 4xx refresh-token rejections, cold-start logged-out orphans, or account changes purge local user state.
         scope.launch(ioDispatcher) {
             authStore.sessionFlow.collect { session ->
                 if (session == null) {
-                    if (hadActiveSession) {
-                        syncMutex.withLock {
-                            if (!authStore.isLoggedIn && hadActiveSession) {
-                                purgeLocalSessionDataLocked()
-                            }
+                    syncMutex.withLock {
+                        if (!authStore.isLoggedIn && hasResidualSessionStateLocked()) {
+                            purgeLocalSessionDataLocked()
                         }
                     }
                 } else {
-                    val prevUuid = lastActiveUserUuid
-                    if (prevUuid != null && session.uuid.isNotBlank() && prevUuid != session.uuid) {
+                    val trackedOwner = appPreferences.getSessionOwnerUserUuid() ?: lastActiveUserUuid
+                    if (trackedOwner != null && session.uuid.isNotBlank() && trackedOwner != session.uuid) {
                         syncMutex.withLock {
                             val current = authStore.currentSession
-                            if (current != null && lastActiveUserUuid != null && lastActiveUserUuid != current.uuid) {
+                            val ownerNow = appPreferences.getSessionOwnerUserUuid() ?: lastActiveUserUuid
+                            if (current != null &&
+                                ownerNow != null &&
+                                current.uuid.isNotBlank() &&
+                                ownerNow != current.uuid
+                            ) {
                                 purgeLocalSessionDataLocked()
-                                lastActiveUserUuid = current.uuid.takeIf { it.isNotBlank() }
+                                lastActiveUserUuid = current.uuid
+                                appPreferences.setSessionOwnerUserUuid(current.uuid)
                                 hadActiveSession = true
                             }
                         }
                     } else {
-                        if (session.uuid.isNotBlank()) {
+                        if (session.uuid.isNotBlank() && trackedOwner == null) {
+                            syncMutex.withLock {
+                                val current = authStore.currentSession
+                                val ownerNow = appPreferences.getSessionOwnerUserUuid() ?: lastActiveUserUuid
+                                if (current != null && ownerNow == null && current.uuid.isNotBlank()) {
+                                    lastActiveUserUuid = current.uuid
+                                    appPreferences.setSessionOwnerUserUuid(current.uuid)
+                                }
+                            }
+                        } else if (session.uuid.isNotBlank()) {
                             lastActiveUserUuid = session.uuid
                         }
                         hadActiveSession = true
@@ -139,16 +156,33 @@ class SyncCoordinator(
 
     suspend fun signIn(email: String, password: String): Result<AuthSession> = withContext(ioDispatcher) {
         runCatching {
-            val previousUuid = lastActiveUserUuid
+            val (previousOwnerUuid, hadOrphanDataBeforeLogin) = syncMutex.withLock {
+                val prevOwner = appPreferences.getSessionOwnerUserUuid() ?: lastActiveUserUuid
+                val hasOrphans = !authStore.isLoggedIn && (
+                    localStore.getQueue().isNotEmpty() ||
+                        localStore.getOutboxEntries().isNotEmpty()
+                    )
+                if (hasOrphans) {
+                    purgeLocalSessionDataLocked()
+                }
+                prevOwner to hasOrphans
+            }
             val session = api.login(email, password)
             syncMutex.withLock {
-                if (previousUuid != null && previousUuid != session.uuid) {
+                val trackedOwner = previousOwnerUuid
+                    ?: appPreferences.getSessionOwnerUserUuid()
+                    ?: lastActiveUserUuid
+                val shouldPurge = (trackedOwner != null && session.uuid.isNotBlank() && trackedOwner != session.uuid) ||
+                    (trackedOwner == null && (hadOrphanDataBeforeLogin || localStore.getQueue().isNotEmpty() || localStore.getOutboxEntries().isNotEmpty()))
+                if (shouldPurge) {
                     purgeLocalSessionDataLocked()
                 } else {
                     appPreferences.resetSyncState()
                     resetInMemorySyncCachesLocked()
                 }
-                lastActiveUserUuid = session.uuid.takeIf { it.isNotBlank() }
+                val normalizedUuid = session.uuid.takeIf { it.isNotBlank() }
+                lastActiveUserUuid = normalizedUuid
+                appPreferences.setSessionOwnerUserUuid(normalizedUuid)
                 hadActiveSession = true
             }
             val syncResult = syncNow(silent = false)
@@ -169,9 +203,42 @@ class SyncCoordinator(
         }
     }
 
+    private suspend fun hasResidualSessionStateLocked(): Boolean {
+        return hadActiveSession ||
+            lastActiveUserUuid != null ||
+            appPreferences.getSessionOwnerUserUuid() != null ||
+            localStore.getQueue().isNotEmpty() ||
+            localStore.getOutboxEntries().isNotEmpty()
+    }
+
+    private suspend fun verifySessionOwnerOrPurgeLocked(): AuthSession? {
+        val session = authStore.currentSession
+        if (session == null) {
+            if (hasResidualSessionStateLocked()) {
+                purgeLocalSessionDataLocked()
+            } else {
+                _syncStatusFlow.value = SyncStatus.Idle
+            }
+            return null
+        }
+        val trackedOwner = appPreferences.getSessionOwnerUserUuid() ?: lastActiveUserUuid
+        if (trackedOwner != null && session.uuid.isNotBlank() && trackedOwner != session.uuid) {
+            purgeLocalSessionDataLocked()
+            lastActiveUserUuid = session.uuid
+            appPreferences.setSessionOwnerUserUuid(session.uuid)
+            hadActiveSession = true
+        } else if (trackedOwner == null && session.uuid.isNotBlank()) {
+            lastActiveUserUuid = session.uuid
+            appPreferences.setSessionOwnerUserUuid(session.uuid)
+            hadActiveSession = true
+        }
+        return session
+    }
+
     private suspend fun purgeLocalSessionDataLocked() {
         hadActiveSession = false
         lastActiveUserUuid = null
+        appPreferences.setSessionOwnerUserUuid(null)
         resetInMemorySyncCachesLocked()
         playbackBridge?.onActiveEpisodeChanged(null, autoPlay = false)
         appPreferences.resetSyncState()
@@ -204,7 +271,7 @@ class SyncCoordinator(
 
     suspend fun flushProgressOutbox() = withContext(ioDispatcher) {
         syncMutex.withLock {
-            if (!authStore.isLoggedIn || !networkMonitor.isOnline) {
+            if (verifySessionOwnerOrPurgeLocked() == null || !networkMonitor.isOnline) {
                 return@withLock
             }
             runCatching {
@@ -366,12 +433,7 @@ class SyncCoordinator(
 
     suspend fun syncNow(silent: Boolean = false): Result<Unit> = withContext(ioDispatcher) {
         syncMutex.withLock {
-            if (!authStore.isLoggedIn) {
-                if (hadActiveSession) {
-                    purgeLocalSessionDataLocked()
-                } else {
-                    _syncStatusFlow.value = SyncStatus.Idle
-                }
+            if (verifySessionOwnerOrPurgeLocked() == null) {
                 return@withLock Result.success(Unit)
             }
             if (!networkMonitor.isOnline) {
@@ -387,7 +449,8 @@ class SyncCoordinator(
 
             runCatching {
                 val initialQueue = localStore.getQueue()
-                val previousIndexZeroUuid = initialQueue.firstOrNull()?.uuid
+                val previousHead = initialQueue.firstOrNull()
+                val previousIndexZeroUuid = previousHead?.uuid
                 val hadPendingOutboxAtStart = localStore.getOutboxEntries().isNotEmpty()
 
                 // 1. Flush episode progress & mark-played outbox actions first
@@ -419,18 +482,46 @@ class SyncCoordinator(
                 val fullyReconciledQueue = enrichAndReconcileEpisodes(queueAfterUpNext, syncStartedMs)
                 lastFullReconcileEpochMs = clockMs()
 
+                // Prune in-memory podcast/episode metadata caches to active queue identifiers
+                val activePodcastIds = fullyReconciledQueue.mapNotNullTo(HashSet()) {
+                    it.podcastUuid.takeIf(String::isNotBlank)
+                }
+                val activeEpisodeIds = fullyReconciledQueue.mapTo(HashSet()) { it.uuid }
+                podcastMetadataCache.keys.retainAll(activePodcastIds)
+                for ((podId, cachedMeta) in podcastMetadataCache.entries) {
+                    if (cachedMeta?.episodes != null && cachedMeta.episodes.any { it.uuid !in activeEpisodeIds }) {
+                        podcastMetadataCache[podId] = cachedMeta.copy(
+                            episodes = cachedMeta.episodes.filter { it.uuid in activeEpisodeIds },
+                        )
+                    }
+                }
+                fullCatalogFetchedPodcasts.retainAll(activePodcastIds)
+                episodeLookupAttemptedUuids.retainAll(activeEpisodeIds)
+
                 // 4. Prune removed/played audio files, chapters, show notes, and artwork; enqueue downloads for 0..N
                 downloadController.reconcileWithQueue(fullyReconciledQueue)
                 pruneOrphanedCaches(fullyReconciledQueue)
 
-                // 5. Notify playback engine if index 0 changed due to remote queue edits and nothing is actively playing
+                // 5. Notify playback engine if index 0 changed or gained enriched metadata while paused
                 val newIndexZero = fullyReconciledQueue.firstOrNull()
                 val anyActivelyPlaying = fullyReconciledQueue.any {
                     playbackBridge?.isActivelyPlaying(it.uuid) == true
                 } || (previousIndexZeroUuid != null && playbackBridge?.isActivelyPlaying(previousIndexZeroUuid) == true)
 
-                if (newIndexZero?.uuid != previousIndexZeroUuid && !anyActivelyPlaying) {
-                    playbackBridge?.onActiveEpisodeChanged(newIndexZero, autoPlay = false)
+                if (!anyActivelyPlaying) {
+                    val headChanged = newIndexZero?.uuid != previousIndexZeroUuid
+                    val headMetadataEnriched = newIndexZero != null &&
+                        previousHead != null &&
+                        newIndexZero.uuid == previousHead.uuid &&
+                        (
+                            newIndexZero.enclosureUrl != previousHead.enclosureUrl ||
+                                newIndexZero.podcastTitle != previousHead.podcastTitle ||
+                                newIndexZero.title != previousHead.title ||
+                                newIndexZero.durationSec != previousHead.durationSec
+                            )
+                    if (headChanged || headMetadataEnriched) {
+                        playbackBridge?.onActiveEpisodeChanged(newIndexZero, autoPlay = false)
+                    }
                 }
 
                 val finishedMs = clockMs()
@@ -660,6 +751,7 @@ class SyncCoordinator(
         }
 
         // Resolve missing podcast/episode metadata outside localMutationMutex, handling sibling episodes cleanly
+        val activeQueueUuids = queue.mapTo(HashSet(queue.size)) { it.uuid }
         for (ep in queue) {
             if (ep.podcastUuid.isBlank()) continue
             val needsMeta = ep.podcastTitle.isBlank() || ep.durationSec <= 0L || ep.enclosureUrl.isBlank()
@@ -670,9 +762,12 @@ class SyncCoordinator(
                 ep.uuid !in episodeLookupAttemptedUuids &&
                 ep.podcastUuid !in fullCatalogFetchedPodcasts
             ) {
-                episodeLookupAttemptedUuids.add(ep.uuid)
-                meta = runCatching { api.fetchPodcastMetadata(ep.podcastUuid, ep.uuid) }.getOrNull()
-                if (meta != null) {
+                val singleMeta = runCatching { api.fetchPodcastMetadata(ep.podcastUuid, ep.uuid) }.getOrNull()
+                if (singleMeta != null) {
+                    episodeLookupAttemptedUuids.add(ep.uuid)
+                    meta = singleMeta.copy(
+                        episodes = singleMeta.episodes?.filter { it.uuid in activeQueueUuids },
+                    )
                     podcastMetadataCache[ep.podcastUuid] = meta
                 }
             }
@@ -680,12 +775,18 @@ class SyncCoordinator(
             val metaEp = meta?.episodes?.firstOrNull { it.uuid == ep.uuid }
             val needsEpisodeFields = ep.durationSec <= 0L || ep.enclosureUrl.isBlank()
             if ((meta == null || (metaEp == null && needsEpisodeFields)) &&
-                ep.podcastUuid !in fullCatalogFetchedPodcasts
+                (ep.podcastUuid !in fullCatalogFetchedPodcasts || ep.uuid !in episodeLookupAttemptedUuids)
             ) {
-                fullCatalogFetchedPodcasts.add(ep.podcastUuid)
                 val fullMeta = runCatching { api.fetchPodcastMetadata(ep.podcastUuid, episodeUuid = null) }.getOrNull()
                 if (fullMeta != null) {
+                    fullCatalogFetchedPodcasts.add(ep.podcastUuid)
+                    for (queued in queue) {
+                        if (queued.podcastUuid == ep.podcastUuid) {
+                            episodeLookupAttemptedUuids.add(queued.uuid)
+                        }
+                    }
                     val mergedEpisodes = (fullMeta.episodes.orEmpty() + meta?.episodes.orEmpty())
+                        .filter { it.uuid in activeQueueUuids }
                         .distinctBy { it.uuid }
                     meta = fullMeta.copy(
                         title = fullMeta.title?.takeIf { it.isNotBlank() } ?: meta?.title,

@@ -230,6 +230,7 @@ class AudioPlayerController internal constructor(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val playerFactory: (() -> MediaPlayerAdapter)? = null,
     private val serviceStarter: (() -> Unit)? = null,
+    private val isLoggedInProvider: () -> Boolean = { true },
 ) : PlayerController, PlaybackSyncBridge {
 
     constructor(
@@ -240,6 +241,7 @@ class AudioPlayerController internal constructor(
         artworkRepository: MonochromeArtworkRepository,
         syncCoordinator: SyncCoordinator,
         appScope: CoroutineScope,
+        isLoggedInProvider: () -> Boolean = { true },
     ) : this(
         appContext = appContext,
         localStore = localStore,
@@ -250,6 +252,7 @@ class AudioPlayerController internal constructor(
         appScope = appScope,
         mainDispatcher = Dispatchers.Main.immediate,
         ioDispatcher = Dispatchers.IO,
+        isLoggedInProvider = isLoggedInProvider,
     )
 
     private var exoPlayer: ExoPlayer? = null
@@ -260,6 +263,8 @@ class AudioPlayerController internal constructor(
     private var prepareToken: Long = 0L
     private var lastRemoteFlushEpochMs: Long = 0L
     private var loadedEpisodeUuid: String? = null
+    private var pendingAutoPlay: Boolean = false
+    private var pendingSeekPositionMs: Long? = null
     private var suppressPausePersistence: Boolean = false
 
     private val _playbackStateFlow = MutableStateFlow(
@@ -319,12 +324,23 @@ class AudioPlayerController internal constructor(
         syncCoordinator.playbackBridge = this
 
         // Hydrate initial index-0 episode metadata from local DB on launch without auto-playing.
-        appScope.launch(mainDispatcher) {
-            val initialHead = withContext(ioDispatcher) {
-                localStore.getQueue().firstOrNull()
-            }
-            if (initialHead != null && loadedEpisodeUuid == null) {
-                startEpisodePrepareOnMain(initialHead, autoPlay = false)
+        if (isLoggedInProvider()) {
+            appScope.launch(mainDispatcher) {
+                if (!isLoggedInProvider()) return@launch
+                val initialHead = withContext(ioDispatcher) {
+                    if (!isLoggedInProvider()) null else localStore.getQueue().firstOrNull()
+                }
+                if (initialHead != null &&
+                    loadedEpisodeUuid == null &&
+                    prepareJob?.isActive != true &&
+                    isLoggedInProvider()
+                ) {
+                    startEpisodePrepareOnMain(
+                        episode = initialHead,
+                        autoPlay = pendingAutoPlay,
+                        initialSeekPositionMs = pendingSeekPositionMs,
+                    )
+                }
             }
         }
     }
@@ -364,9 +380,18 @@ class AudioPlayerController internal constructor(
 
     override fun play() {
         appScope.launch(mainDispatcher) {
+            if (!isLoggedInProvider()) return@launch
+            if (prepareJob?.isActive == true && loadedEpisodeUuid != null) {
+                pendingAutoPlay = true
+                _playbackStateFlow.update { it.copy(isBuffering = true, errorMessage = null) }
+                return@launch
+            }
+
             val player = getOrCreatePlayer()
             if (player.mediaItemCount == 0) {
+                pendingAutoPlay = true
                 val head = withContext(ioDispatcher) {
+                    if (!isLoggedInProvider()) return@withContext null
                     val currentUuid = loadedEpisodeUuid
                     if (currentUuid != null) {
                         localStore.getEpisode(currentUuid) ?: localStore.getQueue().firstOrNull()
@@ -374,8 +399,24 @@ class AudioPlayerController internal constructor(
                         localStore.getQueue().firstOrNull()
                     }
                 }
+                if (!isLoggedInProvider()) {
+                    pendingAutoPlay = false
+                    return@launch
+                }
+                if (prepareJob?.isActive == true && loadedEpisodeUuid != null) {
+                    if (pendingAutoPlay) {
+                        _playbackStateFlow.update { it.copy(isBuffering = true, errorMessage = null) }
+                    }
+                    return@launch
+                }
                 if (head != null) {
-                    startEpisodePrepareOnMain(head, autoPlay = true)
+                    startEpisodePrepareOnMain(
+                        episode = head,
+                        autoPlay = pendingAutoPlay,
+                        initialSeekPositionMs = pendingSeekPositionMs,
+                    )
+                } else {
+                    pendingAutoPlay = false
                 }
                 return@launch
             }
@@ -399,16 +440,24 @@ class AudioPlayerController internal constructor(
 
     override fun pause() {
         appScope.launch(mainDispatcher) {
+            pendingAutoPlay = false
+            if (prepareJob?.isActive == true) {
+                _playbackStateFlow.update { it.copy(isPlaying = false, isBuffering = false) }
+            }
             val player = mediaPlayer ?: return@launch
             player.pause()
-            syncSnapshotFromPlayer(player)
+            if (prepareJob?.isActive != true) {
+                syncSnapshotFromPlayer(player)
+            }
         }
     }
 
     override fun togglePlayPause() {
         appScope.launch(mainDispatcher) {
             val player = getOrCreatePlayer()
-            if (isPlayerActiveOrBuffering(player)) {
+            val preparingToPlay = (prepareJob?.isActive == true && pendingAutoPlay) ||
+                (player.mediaItemCount == 0 && pendingAutoPlay)
+            if (preparingToPlay || isPlayerActiveOrBuffering(player)) {
                 pause()
             } else {
                 play()
@@ -418,20 +467,23 @@ class AudioPlayerController internal constructor(
 
     override fun seekTo(positionMs: Long) {
         appScope.launch(mainDispatcher) {
+            if (!isLoggedInProvider()) return@launch
             seekToOnMain(positionMs)
         }
     }
 
     override fun seekRelative(deltaMs: Long) {
         appScope.launch(mainDispatcher) {
+            if (!isLoggedInProvider()) return@launch
             val player = getOrCreatePlayer()
-            val basePos = if (player.mediaItemCount > 0) {
-                player.currentPositionMs.coerceAtLeast(0L)
-            } else {
-                val statePos = _playbackStateFlow.value.positionMs
-                if (statePos > 0L || loadedEpisodeUuid != null) {
-                    statePos.coerceAtLeast(0L)
-                } else {
+            val basePos = when {
+                prepareJob?.isActive == true && pendingSeekPositionMs != null ->
+                    pendingSeekPositionMs!!.coerceAtLeast(0L)
+                player.mediaItemCount > 0 && prepareJob?.isActive != true ->
+                    player.currentPositionMs.coerceAtLeast(0L)
+                _playbackStateFlow.value.positionMs > 0L || loadedEpisodeUuid != null ->
+                    _playbackStateFlow.value.positionMs.coerceAtLeast(0L)
+                else -> {
                     val head = withContext(ioDispatcher) { localStore.getQueue().firstOrNull() }
                     head?.playedUpToMs?.coerceAtLeast(0L) ?: 0L
                 }
@@ -441,20 +493,61 @@ class AudioPlayerController internal constructor(
     }
 
     private suspend fun seekToOnMain(positionMs: Long) {
+        if (!isLoggedInProvider()) return
+        val activeUuid = loadedEpisodeUuid
+        if (prepareJob?.isActive == true && activeUuid != null) {
+            val duration = _playbackStateFlow.value.durationMs
+            val target = if (duration > 0L) {
+                positionMs.coerceIn(0L, duration)
+            } else {
+                positionMs.coerceAtLeast(0L)
+            }
+            pendingSeekPositionMs = target
+            _playbackStateFlow.update { it.copy(positionMs = target) }
+            persistProgressForUuid(
+                uuid = activeUuid,
+                posMs = target,
+                durMs = duration,
+                flushRemote = true,
+            )
+            return
+        }
+
         val player = getOrCreatePlayer()
         if (player.mediaItemCount == 0 && loadedEpisodeUuid == null) {
-            val head = withContext(ioDispatcher) { localStore.getQueue().firstOrNull() } ?: return
+            val head = withContext(ioDispatcher) {
+                if (!isLoggedInProvider()) null else localStore.getQueue().firstOrNull()
+            } ?: return
+            if (!isLoggedInProvider()) return
             val fallbackDurMs = head.durationSec.coerceAtLeast(0L) * 1000L
             val target = if (fallbackDurMs > 0L) {
                 positionMs.coerceIn(0L, fallbackDurMs)
             } else {
                 positionMs.coerceAtLeast(0L)
             }
-            startEpisodePrepareOnMain(head.copy(playedUpToMs = target), autoPlay = false)
-            syncCoordinator.recordPlaybackProgress(
+            if (prepareJob?.isActive == true && loadedEpisodeUuid != null) {
+                val currentUuid = loadedEpisodeUuid!!
+                val dur = _playbackStateFlow.value.durationMs.takeIf { it > 0L } ?: fallbackDurMs
+                val clampedTarget = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+                pendingSeekPositionMs = clampedTarget
+                _playbackStateFlow.update { it.copy(positionMs = clampedTarget) }
+                persistProgressForUuid(
+                    uuid = currentUuid,
+                    posMs = clampedTarget,
+                    durMs = dur,
+                    flushRemote = true,
+                )
+                return
+            }
+            startEpisodePrepareOnMain(
+                episode = head.copy(playedUpToMs = target),
+                autoPlay = pendingAutoPlay,
+                initialSeekPositionMs = target,
+            )
+            persistProgressForUuid(
                 uuid = head.uuid,
-                positionMs = target,
-                durationMs = fallbackDurMs,
+                posMs = target,
+                durMs = fallbackDurMs,
                 flushRemote = true,
             )
             return
@@ -467,10 +560,14 @@ class AudioPlayerController internal constructor(
             positionMs.coerceAtLeast(0L)
         }
 
-        if (!maybeUpgradeToLocalFile(player, targetPositionMs = target)) {
-            player.seekTo(target)
+        if (player.mediaItemCount > 0) {
+            if (!maybeUpgradeToLocalFile(player, targetPositionMs = target)) {
+                player.seekTo(target)
+            }
+            syncSnapshotFromPlayer(player, overridePositionMs = target)
+        } else {
+            _playbackStateFlow.update { it.copy(positionMs = target) }
         }
-        syncSnapshotFromPlayer(player, overridePositionMs = target)
         persistProgressForUuid(
             uuid = loadedEpisodeUuid,
             posMs = target,
@@ -530,6 +627,8 @@ class AudioPlayerController internal constructor(
                 prepareToken++
                 prepareJob?.cancel()
                 prepareJob = null
+                pendingAutoPlay = false
+                pendingSeekPositionMs = null
                 artworkUpdateJob?.cancel()
                 artworkUpdateJob = null
                 stopCheckpointLoop()
@@ -554,6 +653,9 @@ class AudioPlayerController internal constructor(
         withContext(mainDispatcher) {
             if (loadedEpisodeUuid == episodeUuid && mediaPlayer?.let(::isPlayerActiveOrBuffering) != true) {
                 val clamped = positionMs.coerceAtLeast(0L)
+                if (prepareJob?.isActive == true) {
+                    pendingSeekPositionMs = clamped
+                }
                 if (mediaPlayer?.mediaItemCount ?: 0 > 0) {
                     mediaPlayer?.seekTo(clamped)
                 }
@@ -566,6 +668,8 @@ class AudioPlayerController internal constructor(
         prepareToken++
         prepareJob?.cancel()
         prepareJob = null
+        pendingAutoPlay = false
+        pendingSeekPositionMs = null
         artworkUpdateJob?.cancel()
         artworkUpdateJob = null
         stopCheckpointLoop()
@@ -581,6 +685,7 @@ class AudioPlayerController internal constructor(
     private fun startEpisodePrepareOnMain(
         episode: QueuedEpisodeEntity,
         autoPlay: Boolean,
+        initialSeekPositionMs: Long? = null,
     ) {
         val token = ++prepareToken
         prepareJob?.cancel()
@@ -616,8 +721,15 @@ class AudioPlayerController internal constructor(
         }
 
         loadedEpisodeUuid = episode.uuid
+        pendingAutoPlay = autoPlay
+        pendingSeekPositionMs = initialSeekPositionMs
         val fallbackDurationMs = episode.durationSec.coerceAtLeast(0L) * 1000L
-        val resumePosMs = episode.playedUpToMs.coerceAtLeast(0L)
+        val rawResumePosMs = (initialSeekPositionMs ?: episode.playedUpToMs).coerceAtLeast(0L)
+        val resumePosMs = if (fallbackDurationMs > 0L) {
+            rawResumePosMs.coerceIn(0L, fallbackDurationMs)
+        } else {
+            rawResumePosMs
+        }
 
         _playbackStateFlow.value = PlaybackState(
             episodeUuid = episode.uuid,
@@ -643,13 +755,12 @@ class AudioPlayerController internal constructor(
                 )
             }
             if (token != prepareToken || loadedEpisodeUuid != episode.uuid) return@launch
-            finishPrepareEpisodeOnMain(episode, autoPlay = autoPlay, token = token)
+            finishPrepareEpisodeOnMain(episode, token = token)
         }
     }
 
     private suspend fun finishPrepareEpisodeOnMain(
         episode: QueuedEpisodeEntity,
-        autoPlay: Boolean,
         token: Long,
     ) {
         val localFile: File? = withContext(ioDispatcher) {
@@ -658,26 +769,49 @@ class AudioPlayerController internal constructor(
         }
         if (token != prepareToken || loadedEpisodeUuid != episode.uuid) return
 
+        val effectiveAutoPlay = pendingAutoPlay
+        val fallbackDurationMs = _playbackStateFlow.value.durationMs
+            .takeIf { it > 0L }
+            ?: (episode.durationSec.coerceAtLeast(0L) * 1000L)
+        val rawPosMs = (pendingSeekPositionMs ?: episode.playedUpToMs).coerceAtLeast(0L)
+        val effectivePosMs = if (fallbackDurationMs > 0L) {
+            rawPosMs.coerceIn(0L, fallbackDurationMs)
+        } else {
+            rawPosMs
+        }
+        pendingSeekPositionMs = null
+
         val player = getOrCreatePlayer()
         val usingLocal = localFile != null
         val resolvedUri: String = when {
             localFile != null -> localFile.toURI().toString()
             episode.enclosureUrl.isBlank() -> {
+                pendingAutoPlay = false
                 _playbackStateFlow.update {
-                    it.copy(isPlaying = false, isBuffering = false, errorMessage = "Missing episode audio URL")
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        positionMs = effectivePosMs,
+                        errorMessage = "Missing episode audio URL",
+                    )
                 }
                 return
             }
             !isValidStreamUrl(episode.enclosureUrl) -> {
+                pendingAutoPlay = false
                 _playbackStateFlow.update {
-                    it.copy(isPlaying = false, isBuffering = false, errorMessage = "Unsupported episode audio URL")
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        positionMs = effectivePosMs,
+                        errorMessage = "Unsupported episode audio URL",
+                    )
                 }
                 return
             }
             else -> episode.enclosureUrl.trim()
         }
 
-        val resumePosMs = episode.playedUpToMs.coerceAtLeast(0L)
         val cachedArtworkBytes = artworkRepository.getCachedPngBytesOrNull(episode.podcastUuid)
         val mediaRequest = PlayerMediaRequest(
             mediaId = episode.uuid,
@@ -688,10 +822,11 @@ class AudioPlayerController internal constructor(
         )
 
         player.setPlaybackSpeed(appPreferences.playbackSpeedFlow.value)
-        player.setMediaItem(mediaRequest, resumePosMs)
-        if (autoPlay) {
+        player.setMediaItem(mediaRequest, effectivePosMs)
+        if (effectiveAutoPlay) {
             invokeServiceStarter()
             player.play()
+            player.prepare()
         } else {
             suppressPausePersistence = true
             try {
@@ -700,7 +835,6 @@ class AudioPlayerController internal constructor(
                 suppressPausePersistence = false
             }
         }
-        player.prepare()
 
         _playbackStateFlow.update {
             it.copy(
@@ -709,7 +843,7 @@ class AudioPlayerController internal constructor(
                 errorMessage = null,
             )
         }
-        syncSnapshotFromPlayer(player, overridePositionMs = resumePosMs)
+        syncSnapshotFromPlayer(player, overridePositionMs = effectivePosMs)
 
         // Fetch artwork asynchronously on cache miss so playback starts immediately without waiting on network
         if (cachedArtworkBytes == null && episode.podcastUuid.isNotBlank()) {

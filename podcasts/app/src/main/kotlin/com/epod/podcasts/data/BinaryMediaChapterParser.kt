@@ -10,10 +10,17 @@ import java.nio.charset.StandardCharsets
  * 1. MP3 ID3v2.3 & ID3v2.4 `CHAP` frames (`TIT2` title + `WXXX`/`WOAR` URL sub-frames)
  * 2. MP4/M4A ISO BMFF `chpl` chapter boxes (`moov -> udta -> chpl`, v0 & v1)
  *
- * Uses random-access seeking so multi-hundred-MB `.audio` files are inspected in <2 ms
- * without allocating audio payload buffers on the heap.
+ * Uses random-access seeking so multi-hundred-MB `.audio` files and embedded `APIC` chapter art
+ * are inspected in <2 ms without allocating audio or image payload buffers on the heap.
  */
 object BinaryMediaChapterParser {
+
+    internal data class RawChapter(
+        val startTimeMs: Long,
+        val endTimeMs: Long?,
+        val title: String,
+        val url: String?,
+    )
 
     fun parseFile(episodeUuid: String, file: File): List<ChapterEntity> {
         if (!file.exists() || file.length() < 12L) return emptyList()
@@ -92,14 +99,7 @@ object BinaryMediaChapterParser {
             cursor += extTotal
         }
 
-        data class RawChap(
-            val startTimeMs: Long,
-            val endTimeMs: Long?,
-            val title: String,
-            val url: String?,
-        )
-
-        val rawChapters = mutableListOf<RawChap>()
+        val rawChapters = mutableListOf<RawChapter>()
         val stepCounter = IntArray(1)
 
         while (tagEnd - cursor >= 10L) {
@@ -121,11 +121,14 @@ object BinaryMediaChapterParser {
             }
 
             val payloadStart = cursor + 10L
-            if (frameId == "CHAP" && frameSize <= MAX_SINGLE_FRAME_BYTES) {
-                val payload = source.readBytesAt(payloadStart, frameSize.toInt())
-                parseSingleChapPayload(payload, majorVersion, stepCounter)?.let { chap ->
-                    rawChapters.add(RawChap(chap.first, chap.second, chap.third, chap.fourth))
-                }
+            if (frameId == "CHAP" && frameSize <= MAX_CHAP_FRAME_BYTES) {
+                parseSingleChapPayload(
+                    source = source,
+                    payloadStart = payloadStart,
+                    frameSize = frameSize,
+                    majorVersion = majorVersion,
+                    stepCounter = stepCounter,
+                )?.let(rawChapters::add)
                 if (rawChapters.size >= MAX_CHAPTER_COUNT) {
                     break
                 }
@@ -144,78 +147,106 @@ object BinaryMediaChapterParser {
                     chapterIndex = idx,
                     startTimeMs = raw.startTimeMs,
                     endTimeMs = raw.endTimeMs,
-                    title = raw.title.ifBlank { "Chapter ${idx + 1}" },
+                    title = raw.title.take(ChapterExtractor.MAX_CHAPTER_TITLE_CHARS).ifBlank { "Chapter ${idx + 1}" },
                     url = raw.url,
                     source = ChapterSource.EMBEDDED_ID3,
                 )
             }
     }
 
-    private data class Quad(
-        val first: Long,
-        val second: Long?,
-        val third: String,
-        val fourth: String?,
+    internal fun parseSingleChapPayload(
+        payload: ByteArray,
+        majorVersion: Int,
+        stepCounter: IntArray = IntArray(1),
+    ): RawChapter? = parseSingleChapPayload(
+        source = ByteArrayByteSource(payload),
+        payloadStart = 0L,
+        frameSize = payload.size.toLong(),
+        majorVersion = majorVersion,
+        stepCounter = stepCounter,
     )
 
     private fun parseSingleChapPayload(
-        payload: ByteArray,
+        source: SeekableByteSource,
+        payloadStart: Long,
+        frameSize: Long,
         majorVersion: Int,
         stepCounter: IntArray,
-    ): Quad? {
+    ): RawChapter? {
+        val frameEnd = payloadStart + frameSize
+        if (frameSize < 17L || frameEnd > source.length) return null
+
         // Null-terminated Element ID (ISO-8859-1) + 16 bytes (startTime, endTime, startOffset, endOffset)
+        val probeLen = minOf(frameSize, MAX_CHAP_HEADER_PROBE_BYTES.toLong()).toInt()
+        val probe = source.readBytesAt(payloadStart, probeLen)
         var nullPos = -1
-        for (i in payload.indices) {
-            if (payload[i] == 0.toByte()) {
+        for (i in probe.indices) {
+            if (probe[i] == 0.toByte()) {
                 nullPos = i
                 break
             }
         }
-        if (nullPos < 0 || payload.size - nullPos < 17) return null
+        if (nullPos < 0 || probe.size - nullPos < 17) return null
 
         val timesOffset = nullPos + 1
-        val startTimeRaw = readUint32Be(payload, timesOffset)
+        val startTimeRaw = readUint32Be(probe, timesOffset)
         if (startTimeRaw == 0xFFFF_FFFFL) return null
-        val endTimeRaw = readUint32Be(payload, timesOffset + 4)
+        val endTimeRaw = readUint32Be(probe, timesOffset + 4)
         val endTimeMs = if (endTimeRaw == 0xFFFF_FFFFL || endTimeRaw < startTimeRaw) null else endTimeRaw
 
-        var subCursor = timesOffset + 16
+        var subCursor = payloadStart + (timesOffset + 16).toLong()
         var title = ""
         var url: String? = null
 
-        while (payload.size - subCursor >= 10) {
+        while (frameEnd - subCursor >= 10L) {
             if (++stepCounter[0] > MAX_CONTAINER_SCAN_STEPS) break
-            if (payload[subCursor] == 0.toByte()) break
-            val subId = String(payload, subCursor, 4, StandardCharsets.ISO_8859_1)
+            val subHeader = source.readBytesAt(subCursor, 10)
+            if (subHeader.size < 10 || subHeader[0] == 0.toByte()) break
+            val subId = String(subHeader, 0, 4, StandardCharsets.ISO_8859_1)
             val subSize = if (majorVersion == 4) {
-                decodeSynchsafeInt(payload, subCursor + 4).toLong()
+                decodeSynchsafeInt(subHeader, 4).toLong()
             } else {
-                readUint32Be(payload, subCursor + 4)
+                readUint32Be(subHeader, 4)
             }
-            val remaining = payload.size - subCursor - 10
-            if (subSize <= 0L || subSize > remaining.toLong()) break
+            val remaining = frameEnd - subCursor - 10L
+            if (subSize <= 0L || subSize > remaining) break
 
-            val subStart = subCursor + 10
-            val subLen = subSize.toInt()
+            val subPayloadStart = subCursor + 10L
             when (subId) {
                 "TIT2" -> {
-                    title = decodeId3TextFrame(payload, subStart, subLen)
+                    val readLen = minOf(subSize, MAX_TEXT_SUBFRAME_BYTES.toLong()).toInt()
+                    val subBytes = source.readBytesAt(subPayloadStart, readLen)
+                    title = decodeId3TextFrame(subBytes, 0, subBytes.size)
+                        .take(ChapterExtractor.MAX_CHAPTER_TITLE_CHARS)
                 }
                 "WXXX" -> {
-                    url = decodeId3WxxxFrame(payload, subStart, subLen)
-                }
-                "WOAR", "WPAY", "WOAF", "WORS" -> {
-                    if (url == null) {
-                        url = String(payload, subStart, subLen, StandardCharsets.ISO_8859_1)
-                            .trim { it <= ' ' || it == '\u0000' }
-                            .takeIf { it.isNotBlank() }
+                    if (subSize <= MAX_TEXT_SUBFRAME_BYTES.toLong()) {
+                        val subBytes = source.readBytesAt(subPayloadStart, subSize.toInt())
+                        url = decodeId3WxxxFrame(subBytes, 0, subBytes.size)
+                            ?.takeIf { it.length <= ChapterExtractor.MAX_CHAPTER_URL_CHARS }
+                    } else {
+                        url = null
                     }
                 }
+                "WOAR", "WPAY", "WOAF", "WORS" -> {
+                    if (url == null && subSize <= MAX_TEXT_SUBFRAME_BYTES.toLong()) {
+                        val subBytes = source.readBytesAt(subPayloadStart, subSize.toInt())
+                        url = String(subBytes, 0, subBytes.size, StandardCharsets.ISO_8859_1)
+                            .trim { it <= ' ' || it == '\u0000' }
+                            .takeIf { it.isNotBlank() && it.length <= ChapterExtractor.MAX_CHAPTER_URL_CHARS }
+                    }
+                }
+                // Non-text sub-frames such as `APIC` chapter artwork are skipped cleanly via `subCursor += 10L + subSize`
             }
-            subCursor += 10 + subLen
+            subCursor += 10L + subSize
         }
 
-        return Quad(startTimeRaw, endTimeMs, title, url)
+        return RawChapter(
+            startTimeMs = startTimeRaw,
+            endTimeMs = endTimeMs,
+            title = title,
+            url = url,
+        )
     }
 
     private fun decodeId3TextFrame(data: ByteArray, offset: Int, length: Int): String {
@@ -383,7 +414,9 @@ object BinaryMediaChapterParser {
             cursor += 1
             if (payload.size - cursor < titleLen) break
 
-            val title = String(payload, cursor, titleLen, StandardCharsets.UTF_8).trim()
+            val title = String(payload, cursor, titleLen, StandardCharsets.UTF_8)
+                .trim()
+                .take(ChapterExtractor.MAX_CHAPTER_TITLE_CHARS)
             cursor += titleLen
 
             // Nero `chpl` timestamps are in 100-nanosecond (10^-7 s) units -> divide by 10,000 for ms
@@ -437,7 +470,7 @@ object BinaryMediaChapterParser {
             (bytes[offset + 7].toLong() and 0xFFL)
     }
 
-    private interface SeekableByteSource {
+    internal interface SeekableByteSource {
         val length: Long
         fun readBytesAt(position: Long, count: Int): ByteArray
     }
@@ -459,7 +492,7 @@ object BinaryMediaChapterParser {
         }
     }
 
-    private class ByteArrayByteSource(
+    internal class ByteArrayByteSource(
         private val data: ByteArray,
     ) : SeekableByteSource {
         override val length: Long = data.size.toLong()
@@ -475,6 +508,9 @@ object BinaryMediaChapterParser {
     private val MP4_TOP_LEVEL_TYPES = setOf("ftyp", "moov", "styp", "free", "skip", "mdat", "wide")
     private val MP4_CONTAINER_TYPES = setOf("moov", "udta", "meta", "trak", "mdia", "minf", "stbl")
     private const val MAX_SINGLE_FRAME_BYTES = 2L * 1024L * 1024L
+    private const val MAX_CHAP_FRAME_BYTES = 64L * 1024L * 1024L
+    private const val MAX_CHAP_HEADER_PROBE_BYTES = 272
+    internal const val MAX_TEXT_SUBFRAME_BYTES = 16 * 1024
     internal const val MAX_MP4_BOX_DEPTH = 16
     const val MAX_CHAPTER_COUNT = 4096
     internal const val MAX_CONTAINER_SCAN_STEPS = 16_384

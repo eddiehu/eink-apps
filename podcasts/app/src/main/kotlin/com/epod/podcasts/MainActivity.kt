@@ -1,11 +1,6 @@
 package com.epod.podcasts
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.os.Bundle
-import android.os.PowerManager
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -18,14 +13,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -34,10 +24,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.KompaktPreviewMode
 import com.epod.podcasts.ui.AppRoute
+import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.PodcastsViewModel
 import com.epod.podcasts.ui.components.KompaktPreviewContainer
+import com.epod.podcasts.ui.components.rememberIsScreenInteractive
 import com.epod.podcasts.ui.screens.ChaptersScreen
 import com.epod.podcasts.ui.screens.DescriptionScreen
 import com.epod.podcasts.ui.screens.DevSettingsScreen
@@ -89,12 +82,8 @@ private fun PodcastsAppShell(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val artworkBitmap by viewModel.artworkBitmapFlow.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-
-    var isScreenInteractive by remember {
-        mutableStateOf(queryPowerInteractive(context))
-    }
+    val isScreenInteractive = rememberIsScreenInteractive()
 
     // Report exact Time-To-Full-Display once the first UI frame completes layout & composition
     LaunchedEffect(Unit) {
@@ -102,43 +91,15 @@ private fun PodcastsAppShell(
         onFirstFrameDrawn()
     }
 
-    // Trigger immediate sync on foreground start and refresh screen interactivity on resume
-    DisposableEffect(lifecycleOwner, context) {
+    // Trigger immediate sync on foreground start
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
                 viewModel.onForegroundStart()
             }
-            if (event == Lifecycle.Event.ON_RESUME) {
-                isScreenInteractive = queryPowerInteractive(context)
-            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    DisposableEffect(context) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                isScreenInteractive = when (intent?.action) {
-                    Intent.ACTION_SCREEN_OFF -> false
-                    Intent.ACTION_SCREEN_ON -> true
-                    else -> queryPowerInteractive(context)
-                }
-            }
-        }
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-        }
-        runCatching {
-            ContextCompat.registerReceiver(
-                context,
-                receiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-        }
-        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     // Lightweight 60-second queue reconciliation loop ONLY while app UI is RESUMED and screen is interactive
@@ -148,6 +109,34 @@ private fun PodcastsAppShell(
             while (isActive) {
                 delay(FOREGROUND_SYNC_POLL_MS)
                 viewModel.onBackgroundPollSync()
+            }
+        }
+    }
+
+    val activeEpisodeUuid = state.playbackState.episodeUuid ?: state.nowPlayingEpisode?.uuid
+    val activeChapters = state.notesState
+        .takeIf { activeEpisodeUuid != null && it.episodeUuid == activeEpisodeUuid }
+        ?.chapters
+        .orEmpty()
+    val shouldPollPlaybackPosition = isScreenInteractive && (
+        state.route == AppRoute.NowPlaying ||
+            (state.route is AppRoute.Chapters && activeChapters.isNotEmpty())
+        )
+
+    // Single 5-second awake-only playback position ticker (0 Hz when paused, backgrounded, or screen off)
+    LaunchedEffect(
+        lifecycleOwner,
+        shouldPollPlaybackPosition,
+        state.playbackState.isPlaying,
+        activeEpisodeUuid,
+    ) {
+        if (!shouldPollPlaybackPosition) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.refreshPlaybackPosition()
+            if (!state.playbackState.isPlaying) return@repeatOnLifecycle
+            while (isActive) {
+                delay(POSITION_POLL_INTERVAL_MS)
+                viewModel.refreshPlaybackPosition()
             }
         }
     }
@@ -184,13 +173,18 @@ private fun PodcastsAppShell(
                     }
 
                     is AppRoute.Chapters -> {
-                        val activeEpisodeUuid = state.playbackState.episodeUuid ?: state.nowPlayingEpisode?.uuid
-                        val matchingNotes = state.notesState.takeIf { it.episodeUuid == (activeEpisodeUuid ?: route.episodeUuid) }
+                        val targetUuid = activeEpisodeUuid ?: route.episodeUuid
+                        val matchingNotes = state.notesState.takeIf { it.episodeUuid == targetUuid }
+                        val matchingChapters = matchingNotes?.chapters.orEmpty()
+                        val activeChapterIndex = ChapterExtractor.activeChapterIndexAt(
+                            matchingChapters,
+                            state.playbackState.positionMs,
+                        )
                         ChaptersScreen(
-                            chapters = matchingNotes?.chapters.orEmpty(),
-                            episodeUuid = matchingNotes?.episodeUuid ?: route.episodeUuid,
+                            chapters = matchingChapters,
+                            episodeUuid = matchingNotes?.episodeUuid ?: targetUuid,
                             isLoading = matchingNotes?.isLoading ?: false,
-                            positionMs = state.playbackState.positionMs,
+                            activeChapterIndex = activeChapterIndex,
                             onCollapseToQueue = viewModel::openQueue,
                             onSwipeToNowPlaying = viewModel::openNowPlaying,
                             onChapterClick = viewModel::seekToTimestampAndReturnToPlayer,
@@ -198,11 +192,6 @@ private fun PodcastsAppShell(
                     }
 
                     AppRoute.NowPlaying -> {
-                        val activeEpisodeUuid = state.playbackState.episodeUuid ?: state.nowPlayingEpisode?.uuid
-                        val activeChapters = state.notesState
-                            .takeIf { activeEpisodeUuid != null && it.episodeUuid == activeEpisodeUuid }
-                            ?.chapters
-                            .orEmpty()
                         NowPlayingScreen(
                             playbackState = state.playbackState,
                             nowPlayingEpisode = state.nowPlayingEpisode,
@@ -219,7 +208,6 @@ private fun PodcastsAppShell(
                             onPreviousChapter = viewModel::skipToPreviousChapter,
                             onNextChapter = viewModel::skipToNextChapter,
                             onSeekTo = viewModel::seekTo,
-                            onRefreshPosition = viewModel::refreshPlaybackPosition,
                             onSpeedButtonClicked = viewModel::onSpeedButtonClicked,
                             onSpeedSelected = viewModel::onSpeedSelected,
                             onMarkPlayedClicked = viewModel::onMarkPlayedClicked,
@@ -229,9 +217,20 @@ private fun PodcastsAppShell(
                     }
 
                     is AppRoute.Description -> {
+                        val targetUuid = activeEpisodeUuid ?: route.episodeUuid
+                        val matchingNotesState = state.notesState.takeIf { it.episodeUuid == targetUuid }
+                            ?: NotesChaptersUiState(
+                                episodeUuid = targetUuid,
+                                isLoading = state.isLoggedIn,
+                            )
+                        val fallbackPodcastTitle = state.playbackState.podcastTitle
+                            .ifBlank { state.nowPlayingEpisode?.podcastTitle.orEmpty() }
+                        val fallbackEpisodeTitle = state.playbackState.episodeTitle
+                            .ifBlank { state.nowPlayingEpisode?.title.orEmpty() }
                         DescriptionScreen(
-                            notesState = state.notesState,
-                            playbackState = state.playbackState,
+                            notesState = matchingNotesState,
+                            fallbackPodcastTitle = fallbackPodcastTitle,
+                            fallbackEpisodeTitle = fallbackEpisodeTitle,
                             onCollapseToQueue = viewModel::openQueue,
                             onSwipeToNowPlaying = viewModel::openNowPlaying,
                             onTimestampClick = viewModel::seekToTimestampAndReturnToPlayer,
@@ -279,9 +278,5 @@ private fun PodcastsAppShell(
     }
 }
 
-private fun queryPowerInteractive(context: Context): Boolean {
-    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
-    return pm.isInteractive
-}
-
 private const val FOREGROUND_SYNC_POLL_MS = 60_000L
+private const val POSITION_POLL_INTERVAL_MS = 5_000L

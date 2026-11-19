@@ -638,4 +638,109 @@ class EpisodeDownloadManagerTest {
             assertTrue(netPart.exists())
             assertEquals(512L, netPart.length())
         }
+
+    @Test
+    fun `rejects 0-byte 200 OK enclosure as FAILED and reconcileWithQueue cancels removed activeDownloadUuid`() =
+        runTest {
+            val ep1ChunkRead = CountDownLatch(1)
+            val allowEp1Continue = CountDownLatch(1)
+
+            val client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val path = chain.request().url.encodedPath
+                    if (path == "/ep-removed.mp3") {
+                        val stream = object : InputStream() {
+                            private var step = 0
+                            override fun read(): Int = 0
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                return when (step++) {
+                                    0 -> {
+                                        ep1ChunkRead.countDown()
+                                        minOf(len, 128)
+                                    }
+                                    1 -> {
+                                        allowEp1Continue.await(2, TimeUnit.SECONDS)
+                                        minOf(len, 128)
+                                    }
+                                    else -> -1
+                                }
+                            }
+                        }
+                        val body = object : ResponseBody() {
+                            override fun contentType() = "audio/mpeg".toMediaType()
+                            override fun contentLength(): Long = 256L
+                            override fun source(): BufferedSource = stream.source().buffer()
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(body)
+                            .build()
+                    } else {
+                        // 0-byte 200 OK enclosure
+                        val emptyBody = object : ResponseBody() {
+                            override fun contentType() = "audio/mpeg".toMediaType()
+                            override fun contentLength(): Long = 0L
+                            override fun source(): BufferedSource = Buffer()
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(emptyBody)
+                            .build()
+                    }
+                }
+                .build()
+
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val manager = EpisodeDownloadManager(
+                episodesDir = tempDir,
+                localStore = localStore,
+                appPreferences = prefs,
+                networkMonitor = network,
+                httpClient = client,
+                scope = backgroundScope,
+                ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+            )
+
+            val epRemoved = QueuedEpisodeEntity(
+                uuid = "ep-removed",
+                queuePosition = 0,
+                podcastUuid = "pod-1",
+                enclosureUrl = "https://cdn.example.com/ep-removed.mp3",
+            )
+            val epEmpty = QueuedEpisodeEntity(
+                uuid = "ep-empty",
+                queuePosition = 1,
+                podcastUuid = "pod-1",
+                enclosureUrl = "https://cdn.example.com/ep-empty.mp3",
+            )
+            localStore.replaceQueue(listOf(epRemoved, epEmpty))
+            manager.reconcileWithQueue(listOf(epRemoved, epEmpty))
+
+            assertTrue(ep1ChunkRead.await(2, TimeUnit.SECONDS))
+            // Remote queue sync drops ep-removed WITHOUT calling deleteEpisodeFiles directly
+            localStore.replaceQueue(listOf(epEmpty.copy(queuePosition = 0)))
+            manager.reconcileWithQueue(listOf(epEmpty.copy(queuePosition = 0)))
+            allowEp1Continue.countDown()
+
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (localStore.getEpisode("ep-empty")?.downloadStatus != DownloadStatus.FAILED &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(10)
+            }
+
+            assertFalse(File(tempDir, "ep-removed.audio").exists())
+            assertFalse(File(tempDir, "ep-removed.part").exists())
+            assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-empty")?.downloadStatus)
+            assertFalse(File(tempDir, "ep-empty.audio").exists())
+            assertFalse(File(tempDir, "ep-empty.part").exists())
+        }
 }

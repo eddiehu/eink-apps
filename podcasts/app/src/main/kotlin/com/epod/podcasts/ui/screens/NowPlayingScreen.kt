@@ -1,11 +1,6 @@
 package com.epod.podcasts.ui.screens
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Bitmap
-import android.os.PowerManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,13 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,7 +27,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -48,11 +36,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
@@ -63,20 +46,17 @@ import com.epod.podcasts.ui.components.CheckmarkGlyph
 import com.epod.podcasts.ui.components.ChevronGlyph
 import com.epod.podcasts.ui.components.EInkButton
 import com.epod.podcasts.ui.components.EInkButtonShape
+import com.epod.podcasts.ui.components.EInkCollapseTitle
 import com.epod.podcasts.ui.components.EInkDivider
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.components.EInkIconButton
 import com.epod.podcasts.ui.components.EInkSeekBar
 import com.epod.podcasts.ui.components.PlayPauseGlyph
-import com.epod.podcasts.ui.components.VerticalChevronGlyph
 import com.epod.podcasts.ui.components.eInkClickable
-import com.epod.podcasts.ui.components.eInkHorizontalSwipe
-import com.epod.podcasts.ui.components.eInkVerticalSwipe
+import com.epod.podcasts.ui.components.eInkDirectionalSwipe
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
 import kotlin.math.abs
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 
 @Composable
 fun NowPlayingScreen(
@@ -95,7 +75,6 @@ fun NowPlayingScreen(
     onPreviousChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onSeekTo: (Long) -> Unit,
-    onRefreshPosition: () -> Unit,
     onSpeedButtonClicked: () -> Unit,
     onSpeedSelected: (Float) -> Unit,
     onMarkPlayedClicked: () -> Unit,
@@ -104,61 +83,6 @@ fun NowPlayingScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    var isScreenInteractive by remember {
-        mutableStateOf(queryPowerInteractive(context))
-    }
-
-    DisposableEffect(lifecycleOwner, context) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                isScreenInteractive = queryPowerInteractive(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    DisposableEffect(context) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                isScreenInteractive = when (intent?.action) {
-                    Intent.ACTION_SCREEN_OFF -> false
-                    Intent.ACTION_SCREEN_ON -> true
-                    else -> queryPowerInteractive(context)
-                }
-            }
-        }
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-        }
-        runCatching {
-            ContextCompat.registerReceiver(
-                context,
-                receiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-        }
-        onDispose { runCatching { context.unregisterReceiver(receiver) } }
-    }
-
-    // 5-second awake-only progress ticker (0 Hz when paused, backgrounded, or screen is off)
-    val currentOnRefreshPosition by rememberUpdatedState(onRefreshPosition)
-    LaunchedEffect(lifecycleOwner, playbackState.isPlaying, isScreenInteractive, playbackState.episodeUuid) {
-        if (!isScreenInteractive) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            currentOnRefreshPosition()
-            if (!playbackState.isPlaying) return@repeatOnLifecycle
-            while (isActive) {
-                delay(POSITION_POLL_INTERVAL_MS)
-                currentOnRefreshPosition()
-            }
-        }
-    }
 
     val episodeTitle = playbackState.episodeTitle
         .ifBlank { nowPlayingEpisode?.title.orEmpty() }
@@ -171,6 +95,20 @@ fun NowPlayingScreen(
     val positionMs = playbackState.positionMs.coerceAtLeast(0L)
     val hasEpisode = (playbackState.episodeUuid ?: nowPlayingEpisode?.uuid) != null
     val imageBitmap = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
+
+    val hasChapters = chapters.isNotEmpty()
+    val activeChapterIdx = if (hasChapters) {
+        ChapterExtractor.activeChapterIndexAt(chapters, positionMs)
+    } else {
+        -1
+    }
+    val displayTitle = if (hasChapters) {
+        chapters.getOrNull(activeChapterIdx)?.title ?: episodeTitle
+    } else {
+        episodeTitle
+    }
+    val canPrevChapter = hasChapters && ChapterExtractor.previousChapterTargetMs(chapters, positionMs) != null
+    val canNextChapter = hasChapters && ChapterExtractor.nextChapterStartMs(chapters, positionMs) != null
 
     Column(
         modifier = modifier
@@ -199,16 +137,9 @@ fun NowPlayingScreen(
 
         val density = LocalDensity.current
         val textMeasurer = rememberTextMeasurer(cacheSize = 8)
-        val timestampBaseStyle = remember(colors.ink) {
-            EInkTypography.caption.copy(
-                color = colors.ink,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                fontFeatureSettings = "tnum",
-            )
-        }
-        val (leftTemplates, rightTemplates) = remember(durationMs, positionMs) {
-            EInkFormatters.timestampTemplatesForDuration(durationMs = durationMs, positionMs = positionMs)
+        val tier = EInkFormatters.timestampDurationTier(durationMs = durationMs, positionMs = positionMs)
+        val (leftTemplates, rightTemplates) = remember(tier) {
+            EInkFormatters.timestampTemplatesForTier(tier)
         }
         val (leftSlotWidthDp, rightSlotWidthDp) = remember(
             textMeasurer,
@@ -240,10 +171,11 @@ fun NowPlayingScreen(
         ) {
             ArtworkAndMetadataSection(
                 podcastTitle = podcastTitle,
-                episodeTitle = episodeTitle,
+                displayTitle = displayTitle,
                 statusOverride = statusOverride,
-                chapters = chapters,
-                positionMs = positionMs,
+                hasChapters = hasChapters,
+                canPrevChapter = canPrevChapter,
+                canNextChapter = canNextChapter,
                 imageBitmap = imageBitmap,
                 hasEpisode = hasEpisode,
                 onOpenQueue = onOpenQueue,
@@ -256,37 +188,15 @@ fun NowPlayingScreen(
                     .fillMaxWidth(),
             )
 
-            // 1. Inline Playback Bar: edge-pinned per-tier tabular timestamps + constant-width seek bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                BasicText(
-                    text = EInkFormatters.formatClockTime(positionMs),
-                    style = timestampBaseStyle.copy(textAlign = TextAlign.Start),
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.width(leftSlotWidthDp),
-                )
-                EInkSeekBar(
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    onSeekTo = onSeekTo,
-                    enabled = hasEpisode && durationMs > 0L,
-                    touchHeight = 26.dp,
-                    modifier = Modifier.weight(1f),
-                )
-                BasicText(
-                    text = EInkFormatters.formatRemainingClockTime(positionMs, durationMs),
-                    style = timestampBaseStyle.copy(textAlign = TextAlign.End),
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.width(rightSlotWidthDp),
-                )
-            }
+            // 1. Inline Playback Bar: isolated composable so 5s ticks skip artwork, metadata, and transport rows
+            NowPlayingSeekRow(
+                positionMs = positionMs,
+                durationMs = durationMs,
+                leftSlotWidthDp = leftSlotWidthDp,
+                rightSlotWidthDp = rightSlotWidthDp,
+                enabled = hasEpisode && durationMs > 0L,
+                onSeekTo = onSeekTo,
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -333,6 +243,58 @@ fun NowPlayingScreen(
 }
 
 @Composable
+private fun NowPlayingSeekRow(
+    positionMs: Long,
+    durationMs: Long,
+    leftSlotWidthDp: Dp,
+    rightSlotWidthDp: Dp,
+    enabled: Boolean,
+    onSeekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val timestampBaseStyle = remember(colors.ink) {
+        EInkTypography.caption.copy(
+            color = colors.ink,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontFeatureSettings = "tnum",
+        )
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BasicText(
+            text = EInkFormatters.formatClockTime(positionMs),
+            style = timestampBaseStyle.copy(textAlign = TextAlign.Start),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(leftSlotWidthDp),
+        )
+        EInkSeekBar(
+            positionMs = positionMs,
+            durationMs = durationMs,
+            onSeekTo = onSeekTo,
+            enabled = enabled,
+            touchHeight = 26.dp,
+            modifier = Modifier.weight(1f),
+        )
+        BasicText(
+            text = EInkFormatters.formatRemainingClockTime(positionMs, durationMs),
+            style = timestampBaseStyle.copy(textAlign = TextAlign.End),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(rightSlotWidthDp),
+        )
+    }
+}
+
+@Composable
 private fun NowPlayingTopBar(
     mode: NowPlayingTopBarMode,
     playbackSpeed: Float,
@@ -355,11 +317,9 @@ private fun NowPlayingTopBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
-            .eInkVerticalSwipe(
-                threshold = 36.dp,
+            .eInkDirectionalSwipe(
+                verticalThreshold = 36.dp,
                 onSwipeDown = if (isDefaultMode) onOpenQueue else null,
-            )
-            .eInkHorizontalSwipe(
                 onSwipeLeft = if (isDefaultMode && hasEpisode) onOpenDescription else null,
                 onSwipeRight = if (isDefaultMode && hasEpisode) onOpenChapters else null,
             )
@@ -373,30 +333,12 @@ private fun NowPlayingTopBar(
     ) {
         when (mode) {
             NowPlayingTopBarMode.Default -> {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 32.dp)
-                        .eInkClickable(
-                            contentDescription = "Collapse Now Playing to Up Next",
-                            onClick = onOpenQueue,
-                        )
-                        .padding(start = 2.dp, end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    VerticalChevronGlyph(
-                        color = colors.ink,
-                        directionDown = true,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    BasicText(
-                        text = "Now Playing",
-                        style = EInkTypography.headerTitle.copy(color = colors.ink),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                EInkCollapseTitle(
+                    title = "Now Playing",
+                    collapseContentDescription = "Collapse Now Playing to Up Next",
+                    onCollapse = onOpenQueue,
+                    modifier = Modifier.weight(1f),
+                )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -482,10 +424,11 @@ private fun NowPlayingTopBar(
 @Composable
 private fun ArtworkAndMetadataSection(
     podcastTitle: String,
-    episodeTitle: String,
+    displayTitle: String,
     statusOverride: String?,
-    chapters: List<ChapterEntity>,
-    positionMs: Long,
+    hasChapters: Boolean,
+    canPrevChapter: Boolean,
+    canNextChapter: Boolean,
     imageBitmap: ImageBitmap?,
     hasEpisode: Boolean,
     onOpenQueue: () -> Unit,
@@ -499,12 +442,11 @@ private fun ArtworkAndMetadataSection(
 
     // Instant E-Ink gesture zone: down -> Queue, right -> Chapters (left pane), left -> Description (right pane)
     Layout(
-        modifier = modifier
-            .eInkVerticalSwipe(onSwipeDown = onOpenQueue)
-            .eInkHorizontalSwipe(
-                onSwipeLeft = if (hasEpisode) onOpenDescription else null,
-                onSwipeRight = if (hasEpisode) onOpenChapters else null,
-            ),
+        modifier = modifier.eInkDirectionalSwipe(
+            onSwipeDown = onOpenQueue,
+            onSwipeLeft = if (hasEpisode) onOpenDescription else null,
+            onSwipeRight = if (hasEpisode) onOpenChapters else null,
+        ),
         content = {
             // Child 0: Metadata block (eyebrow + 1-2 line episode title or active chapter title with chevrons)
             Column(
@@ -527,13 +469,7 @@ private fun ArtworkAndMetadataSection(
                         .padding(horizontal = 4.dp),
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                if (chapters.isNotEmpty()) {
-                    val activeIdx = ChapterExtractor.activeChapterIndexAt(chapters, positionMs)
-                    val displayTitle = chapters.getOrNull(activeIdx)?.title ?: episodeTitle
-                    val currentOrPrevIdx = chapters.indexOfLast { it.startTimeMs <= positionMs }
-                    val canPrev = currentOrPrevIdx > 0 || positionMs > 3_000L
-                    val canNext = chapters.any { it.startTimeMs > positionMs + 500L }
-
+                if (hasChapters) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -542,7 +478,7 @@ private fun ArtworkAndMetadataSection(
                             modifier = Modifier
                                 .size(32.dp)
                                 .then(
-                                    if (canPrev) {
+                                    if (canPrevChapter) {
                                         Modifier.eInkClickable(
                                             contentDescription = "Previous chapter",
                                             onClick = onPreviousChapter,
@@ -553,7 +489,7 @@ private fun ArtworkAndMetadataSection(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (canPrev) {
+                            if (canPrevChapter) {
                                 ChevronGlyph(
                                     color = colors.ink,
                                     directionLeft = true,
@@ -579,7 +515,7 @@ private fun ArtworkAndMetadataSection(
                             modifier = Modifier
                                 .size(32.dp)
                                 .then(
-                                    if (canNext) {
+                                    if (canNextChapter) {
                                         Modifier.eInkClickable(
                                             contentDescription = "Next chapter",
                                             onClick = onNextChapter,
@@ -590,7 +526,7 @@ private fun ArtworkAndMetadataSection(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (canNext) {
+                            if (canNextChapter) {
                                 ChevronGlyph(
                                     color = colors.ink,
                                     directionLeft = false,
@@ -601,7 +537,7 @@ private fun ArtworkAndMetadataSection(
                     }
                 } else {
                     BasicText(
-                        text = episodeTitle,
+                        text = displayTitle,
                         style = EInkTypography.rowTitle.copy(
                             color = colors.ink,
                             textAlign = TextAlign.Center,
@@ -728,10 +664,3 @@ private fun PlayPauseTransportButton(
         )
     }
 }
-
-private fun queryPowerInteractive(context: Context): Boolean {
-    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
-    return pm.isInteractive
-}
-
-private const val POSITION_POLL_INTERVAL_MS = 5_000L

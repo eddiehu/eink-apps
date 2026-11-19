@@ -42,7 +42,7 @@ class AppContainer(context: Context) {
     private val apiClient: PocketCastsApiClient by lazy {
         PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = baseHttpClient,
+            baseHttpClientProvider = { baseHttpClient },
         )
     }
     val api: PocketCastsApi
@@ -61,7 +61,7 @@ class AppContainer(context: Context) {
             localStore = localStore,
             appPreferences = appPreferences,
             networkMonitor = networkMonitor,
-            httpClient = baseHttpClient,
+            httpClientProvider = { baseHttpClient },
             scope = appScope,
             onEpisodeDownloaded = { episodeUuid, audioFile ->
                 chapterExtractor.extractEmbeddedFromAudioFile(episodeUuid, audioFile)
@@ -100,6 +100,7 @@ class AppContainer(context: Context) {
             artworkRepository = artworkRepository,
             syncCoordinator = syncCoordinator,
             appScope = appScope,
+            isLoggedInProvider = { authStore.isLoggedIn },
         )
     }
     val playerController: PlayerController
@@ -127,9 +128,11 @@ class AppContainer(context: Context) {
             downloadManager
             artworkRepository
             syncCoordinator
-            val headPodcastUuid = runCatching { localStore.getQueue().firstOrNull()?.podcastUuid }.getOrNull()
-            if (!headPodcastUuid.isNullOrBlank()) {
-                artworkRepository.warmDiskCachedBitmapIfPresent(headPodcastUuid)
+            if (authStore.isLoggedIn) {
+                val headPodcastUuid = runCatching { localStore.getQueue().firstOrNull()?.podcastUuid }.getOrNull()
+                if (!headPodcastUuid.isNullOrBlank()) {
+                    artworkRepository.warmDiskCachedBitmapIfPresent(headPodcastUuid)
+                }
             }
             audioPlayerController
         }

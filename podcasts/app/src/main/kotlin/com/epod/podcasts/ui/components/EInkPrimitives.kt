@@ -1,9 +1,16 @@
 package com.epod.podcasts.ui.components
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -28,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +51,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,14 +64,75 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.podcasts.ui.theme.EInkTheme
 import com.epod.podcasts.ui.theme.EInkTypography
+import kotlin.math.abs
 
 /**
  * Shared 8.dp rounded corner shape for interactive buttons, toggles, and input boxes,
  * contrasting against sharp 0.dp structural dividers and 1:1 podcast artwork frames.
  */
 val EInkButtonShape = RoundedCornerShape(8.dp)
+
+/**
+ * Tracks whether the physical E-Ink display is interactive (`ACTION_SCREEN_ON` / `ACTION_SCREEN_OFF`
+ * + `Lifecycle.Event.ON_RESUME` re-check) so UI polling loops drop to `0 Hz` when the screen sleeps.
+ */
+@Composable
+fun rememberIsScreenInteractive(): Boolean {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var isScreenInteractive by remember {
+        mutableStateOf(queryPowerInteractive(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isScreenInteractive = queryPowerInteractive(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                isScreenInteractive = when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> false
+                    Intent.ACTION_SCREEN_ON -> true
+                    else -> queryPowerInteractive(context)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    return isScreenInteractive
+}
+
+private fun queryPowerInteractive(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isInteractive
+}
 
 /**
  * Zero-ripple, zero-animation clickable modifier for E-Ink screens.
@@ -152,6 +223,98 @@ fun Modifier.eInkHorizontalSwipe(
                 totalDragX = 0f
             },
         )
+    }
+}
+
+/**
+ * Mutually axis-locked 2D swipe modifier for surfaces supporting both vertical sheet collapse/expand
+ * and horizontal pane switching. Locks onto either `HORIZONTAL` or `VERTICAL` once `touchSlop` is
+ * exceeded so diagonal gestures invoke at most one callback.
+ */
+@Composable
+fun Modifier.eInkDirectionalSwipe(
+    verticalThreshold: Dp = 56.dp,
+    horizontalThreshold: Dp = 64.dp,
+    onSwipeUp: (() -> Unit)? = null,
+    onSwipeDown: (() -> Unit)? = null,
+    onSwipeLeft: (() -> Unit)? = null,
+    onSwipeRight: (() -> Unit)? = null,
+): Modifier {
+    val hasVertical = onSwipeUp != null || onSwipeDown != null
+    val hasHorizontal = onSwipeLeft != null || onSwipeRight != null
+    if (!hasVertical && !hasHorizontal) return this
+
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val currentOnSwipeDown by rememberUpdatedState(onSwipeDown)
+    val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val currentOnSwipeRight by rememberUpdatedState(onSwipeRight)
+
+    return this.pointerInput(verticalThreshold, horizontalThreshold, hasVertical, hasHorizontal) {
+        val vThresholdPx = verticalThreshold.toPx()
+        val hThresholdPx = horizontalThreshold.toPx()
+        val touchSlop = viewConfiguration.touchSlop
+
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val pointerId = down.id
+            var totalDx = 0f
+            var totalDy = 0f
+            var lockedAxis = 0 // 0 = unlocked, 1 = horizontal, 2 = vertical
+            var cancelled = false
+
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == pointerId }
+                if (change == null) {
+                    cancelled = true
+                    break
+                }
+                if (!change.pressed) {
+                    break
+                }
+                if (lockedAxis == 0 && change.isConsumed) {
+                    cancelled = true
+                    break
+                }
+
+                val delta = change.positionChange()
+                totalDx += delta.x
+                totalDy += delta.y
+
+                if (lockedAxis == 0) {
+                    val absX = abs(totalDx)
+                    val absY = abs(totalDy)
+                    if (absX > touchSlop || absY > touchSlop) {
+                        lockedAxis = when {
+                            hasHorizontal && hasVertical -> if (absX > absY) 1 else 2
+                            hasHorizontal && absX > absY -> 1
+                            hasVertical && absY >= absX -> 2
+                            else -> 0
+                        }
+                    }
+                }
+
+                if (lockedAxis != 0) {
+                    change.consume()
+                }
+            }
+
+            if (!cancelled && lockedAxis != 0) {
+                if (lockedAxis == 1) {
+                    if (totalDx <= -hThresholdPx) {
+                        currentOnSwipeLeft?.invoke()
+                    } else if (totalDx >= hThresholdPx) {
+                        currentOnSwipeRight?.invoke()
+                    }
+                } else if (lockedAxis == 2) {
+                    if (totalDy <= -vThresholdPx) {
+                        currentOnSwipeUp?.invoke()
+                    } else if (totalDy >= vThresholdPx) {
+                        currentOnSwipeDown?.invoke()
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -339,6 +502,73 @@ fun EInkTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             content = rightContent,
+        )
+    }
+    EInkDivider(thickness = 2.dp)
+}
+
+@Composable
+fun EInkCollapseTitle(
+    title: String,
+    collapseContentDescription: String,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 32.dp)
+            .eInkClickable(
+                contentDescription = collapseContentDescription,
+                onClick = onCollapse,
+            )
+            .padding(start = 2.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        VerticalChevronGlyph(
+            color = colors.ink,
+            directionDown = true,
+            modifier = Modifier.size(16.dp),
+        )
+        BasicText(
+            text = title,
+            style = EInkTypography.headerTitle.copy(color = colors.ink),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun EInkCollapseTopBar(
+    title: String,
+    collapseContentDescription: String,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+    onSwipeLeft: (() -> Unit)? = null,
+    onSwipeRight: (() -> Unit)? = null,
+) {
+    val colors = EInkTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 46.dp)
+            .background(colors.background)
+            .eInkDirectionalSwipe(
+                verticalThreshold = 36.dp,
+                onSwipeDown = onCollapse,
+                onSwipeLeft = onSwipeLeft,
+                onSwipeRight = onSwipeRight,
+            )
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EInkCollapseTitle(
+            title = title,
+            collapseContentDescription = collapseContentDescription,
+            onCollapse = onCollapse,
+            modifier = Modifier.weight(1f),
         )
     }
     EInkDivider(thickness = 2.dp)
@@ -617,7 +847,7 @@ fun InstantPageFlipContainer(
 fun <P> EInkPagedContainer(
     currentPage: Int,
     onPageChange: (Int) -> Unit,
-    paginate: @Composable (availableWidth: Dp, availableHeight: Dp) -> List<P>,
+    paginate: (@Composable (availableWidth: Dp, availableHeight: Dp) -> List<P>)? = null,
     modifier: Modifier = Modifier,
     showPagerBar: Boolean = true,
     swipeFlipsPages: Boolean = true,
@@ -625,13 +855,22 @@ fun <P> EInkPagedContainer(
     onTotalPagesChanged: ((Int) -> Unit)? = null,
     onSwipePastStart: (() -> Unit)? = null,
     onSwipePastEnd: (() -> Unit)? = null,
+    paginateWithLimit: (@Composable (availableWidth: Dp, availableHeight: Dp, stopAfterPages: Int) -> List<P>)? = null,
     pageContent: @Composable (page: P, pageIndex: Int, totalPages: Int) -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier) {
-        val fullPages = paginate(maxWidth, maxHeight)
+        val runPaginate: @Composable (Dp, Dp, Int) -> List<P> = { w, h, limit ->
+            when {
+                paginateWithLimit != null -> paginateWithLimit(w, h, limit)
+                paginate != null -> paginate(w, h)
+                else -> emptyList()
+            }
+        }
+        val pass1Limit = if (showPagerBar) 2 else Int.MAX_VALUE
+        val fullPages = runPaginate(maxWidth, maxHeight, pass1Limit)
         val pages = if (showPagerBar && fullPages.size > 1) {
             val availableContentHeight = (maxHeight - pagerReserveHeight).coerceAtLeast(80.dp)
-            paginate(maxWidth, availableContentHeight)
+            runPaginate(maxWidth, availableContentHeight, Int.MAX_VALUE)
         } else {
             fullPages
         }

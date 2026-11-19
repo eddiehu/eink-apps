@@ -304,6 +304,44 @@ class ChapterExtractorAndShowNotesTest {
     }
 
     @Test
+    fun `ShowNotesParser preserves angle-bracket URLs and emails while stripping XML namespace tags, and caps chapter and notes sizes`() =
+        runTest {
+            val plainWithAngleLinks = "Links: <https://example.com/notes> and <host@podcast.org>\n02:15 Intro"
+            val parsedPlain = ShowNotesParser.parse(plainWithAngleLinks)
+            assertEquals(2, parsedPlain.blocks.size)
+            assertEquals("Links: <https://example.com/notes> and <host@podcast.org>", parsedPlain.blocks[0].text)
+            assertEquals("02:15 Intro", parsedPlain.blocks[1].text)
+            assertEquals(listOf(135_000L), parsedPlain.allTimestamps.map { it.positionMs })
+
+            val htmlWithNamespaceAndAutolinks =
+                "<p><itunes:summary>Contact <host@podcast.org> or visit <https://example.com/x></itunes:summary></p>"
+            val parsedHtml = ShowNotesParser.parse(htmlWithAngleLinks(htmlWithNamespaceAndAutolinks))
+            assertEquals(1, parsedHtml.blocks.size)
+            assertEquals("Contact <host@podcast.org> or visit <https://example.com/x>", parsedHtml.blocks[0].text)
+
+            val store = InMemoryPodcastLocalStore()
+            val overlongNotes = "A".repeat(ShowNotesParser.MAX_SHOW_NOTES_CHARS + 1024)
+            store.saveShowNotes(mapOf("ep-cap-notes" to overlongNotes))
+            assertEquals(ShowNotesParser.MAX_SHOW_NOTES_CHARS, store.getShowNotes("ep-cap-notes")?.length)
+
+            val extractor = ChapterExtractor(api = FakePocketCastsApi(), localStore = store)
+            val mapped = extractor.mapPodcastIndexChapters(
+                episodeUuid = "ep-cap-chap",
+                dtos = listOf(
+                    PodcastIndexChapterDto(
+                        startTime = 0.0,
+                        title = "T".repeat(1_000),
+                        url = "https://example.com/" + "u".repeat(3_000),
+                    ),
+                ),
+            )
+            assertEquals(ChapterExtractor.MAX_CHAPTER_TITLE_CHARS, mapped.single().title.length)
+            assertEquals(null, mapped.single().url)
+        }
+
+    private fun htmlWithAngleLinks(s: String): String = s
+
+    @Test
     fun `MonochromeLuminanceConverter composites transparent pixels over white matte and outputs opaque grayscale`() {
         assertEquals(960, MonochromeArtworkRepository.MAX_ARTWORK_DIMENSION_PX)
         val tmpDir = Files.createTempDirectory("art_suffix_test").toFile()
