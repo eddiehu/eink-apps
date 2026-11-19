@@ -34,6 +34,7 @@ interface AppPreferences {
     val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val lastSyncEpochMsFlow: StateFlow<Long?>
+    val readingCharsPerMinuteFlow: StateFlow<Float>
 
     var lastReaderSyncIso: String?
     var lastFullSyncEpochMs: Long
@@ -49,6 +50,7 @@ interface AppPreferences {
     fun setFooterMetricMode(mode: ReaderFooterMetricMode)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setLastSyncEpochMs(epochMs: Long?)
+    fun setReadingCharsPerMinute(charsPerMinute: Float)
     fun resetSyncState()
 
     companion object {
@@ -114,6 +116,11 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
+    private val _readingCharsPerMinuteFlow = MutableStateFlow(
+        (prefs.getFloat(KEY_READING_CHARS_PER_MINUTE, ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+            .takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE),
+    )
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
@@ -127,6 +134,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
+    override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
 
     override var lastReaderSyncIso: String?
         get() = prefs.getString(KEY_LAST_READER_SYNC_ISO, null)?.takeIf { it.isNotBlank() }
@@ -210,6 +218,13 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         _lastSyncEpochMsFlow.value = epochMs
     }
 
+    override fun setReadingCharsPerMinute(charsPerMinute: Float) {
+        val clamped = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
+        prefs.edit().putFloat(KEY_READING_CHARS_PER_MINUTE, clamped).apply()
+        _readingCharsPerMinuteFlow.value = clamped
+    }
+
     override fun resetSyncState() {
         prefs.edit()
             .remove(KEY_LAST_READER_SYNC_ISO)
@@ -245,5 +260,6 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"
         private const val KEY_LAST_FULL_SYNC_MS = "last_full_sync_epoch_ms"
+        private const val KEY_READING_CHARS_PER_MINUTE = "reading_chars_per_minute"
     }
 }

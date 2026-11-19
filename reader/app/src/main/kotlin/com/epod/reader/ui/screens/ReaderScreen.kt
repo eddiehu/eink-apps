@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.PageSlice
@@ -73,6 +74,7 @@ fun ReaderScreen(
     currentPage: Int,
     formatting: ReaderFormatting,
     footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
+    readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     nightMode: Boolean,
     isDownloading: Boolean,
     isLoading: Boolean,
@@ -351,6 +353,7 @@ fun ReaderScreen(
             paginatedDocument = paginatedDocument,
             currentPage = currentPage,
             footerMetricMode = footerMetricMode,
+            readingCharsPerMinute = readingCharsPerMinute,
             onCycleMode = onCycleFooterMetricMode,
         )
     }
@@ -609,6 +612,7 @@ private fun ReaderBottomStatusStrip(
     paginatedDocument: PaginatedDocument?,
     currentPage: Int,
     footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
+    readingCharsPerMinute: Float,
     onCycleMode: () -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -624,6 +628,7 @@ private fun ReaderBottomStatusStrip(
             paginated = paginatedDocument,
             pageIndex = safeIndex,
             mode = footerMetricMode,
+            charsPerMinute = readingCharsPerMinute,
         )
     } else {
         "—"

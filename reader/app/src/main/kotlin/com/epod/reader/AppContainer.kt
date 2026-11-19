@@ -1,6 +1,7 @@
 package com.epod.reader
 
 import android.content.Context
+import android.os.SystemClock
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.EncryptedPrefsAuthStore
 import com.epod.reader.api.ReaderApi
@@ -15,6 +16,7 @@ import com.epod.reader.data.NetworkMonitor
 import com.epod.reader.data.OutboxDao
 import com.epod.reader.data.ReaderDatabase
 import com.epod.reader.data.ReaderDocumentDao
+import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
@@ -99,6 +101,10 @@ class AppContainer(context: Context) {
 
     val sessionTracker: ReadingSessionTracker by lazy {
         ReadingSessionTracker()
+    }
+
+    val readingPaceTracker: ReadingPaceTracker by lazy {
+        ReadingPaceTracker(nowMs = SystemClock::elapsedRealtime)
     }
 
     val syncCoordinator: SyncCoordinator by lazy {

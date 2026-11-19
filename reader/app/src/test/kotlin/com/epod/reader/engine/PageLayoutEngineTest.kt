@@ -432,4 +432,98 @@ class PageLayoutEngineTest {
         mode = mode.next(isBook = true)
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, mode)
     }
+
+    @Test
+    fun formatters_adaptArticleAndFooterTimeEstimatesToCharsPerMinute() {
+        val baseArticle = ReaderDocumentEntity(
+            id = "art_fmt",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Speed Test",
+            sourceName = "Example",
+            wordCount = 1_000,
+            readingMinutes = 5,
+            charCount = 6_400,
+            readingProgress = 0.25f,
+            isDownloaded = true,
+        )
+        // 6400 chars at 1280 CPM -> 5 min; at 2560 CPM -> 3 min (2.5 rounds to 3); at 640 CPM -> 10 min
+        assertEquals("Example · 5 min · 25%", EInkFormatters.formatArticleMeta(baseArticle, isDownloading = false, charsPerMinute = 1_280f))
+        assertEquals("Example · 3 min · 25%", EInkFormatters.formatArticleMeta(baseArticle, isDownloading = false, charsPerMinute = 2_560f))
+        assertEquals("Example · 10 min · 25%", EInkFormatters.formatArticleMeta(baseArticle, isDownloading = false, charsPerMinute = 640f))
+
+        // Fallback to wordCount * 5.6 when charCount == 0: 1000 * 5.6 = 5600 chars / 2800 CPM = 2 min
+        val wordFallback = baseArticle.copy(charCount = 0, wordCount = 1_000)
+        assertEquals("Example · 2 min · 25%", EInkFormatters.formatArticleMeta(wordFallback, isDownloading = false, charsPerMinute = 2_800f))
+
+        // Fallback to readingMinutes * 1280 when both charCount and wordCount == 0: 4 * 1280 / 640 = 8 min
+        val minFallback = baseArticle.copy(charCount = 0, wordCount = 0, readingMinutes = 4)
+        assertEquals("Example · 8 min · 25%", EInkFormatters.formatArticleMeta(minFallback, isDownloading = false, charsPerMinute = 640f))
+
+        // Footer right label adapts TIME_LEFT_IN_BOOK and TIME_LEFT_IN_CHAPTER and maps article chapter modes
+        val longBody = "a".repeat(3_200)
+        val ch2Body = "b".repeat(1_600)
+        val doc = ParsedDocument.create(
+            docId = "fmt_book",
+            title = "Book",
+            author = "Ada",
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain(longBody)),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain(ch2Body)),
+            ),
+            toc = listOf(
+                TocEntry("Ch 1", 0, 0),
+                TocEntry("Ch 2", 2, 0),
+            ),
+        )
+        val paginated = engine.paginate(doc, 400, 800, ReaderFormatting(), finalPageFooterReservePx = 0)
+        val bookEntity = ReaderDocumentEntity(
+            id = "fmt_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book",
+        )
+        val articleEntity = bookEntity.copy(kind = DocumentKinds.ARTICLE)
+
+        // Total 4800 chars: at 400 CPM -> 12m left in book; at 2400 CPM -> 2m left in book
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = bookEntity,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                charsPerMinute = 400f,
+            ).startsWith("12m left in book · "),
+        )
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = bookEntity,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                charsPerMinute = 2_400f,
+            ).startsWith("2m left in book · "),
+        )
+        // Chapter 1 has 3200 chars: at 800 CPM -> 4m left in chapter
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = bookEntity,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
+                charsPerMinute = 800f,
+            ).startsWith("4m left in chapter · "),
+        )
+        // Non-book with TIME_LEFT_IN_CHAPTER maps cleanly to TIME_LEFT_IN_BOOK ("... left · ...")
+        assertTrue(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = articleEntity,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
+                charsPerMinute = 2_400f,
+            ).startsWith("2m left · "),
+        )
+    }
 }

@@ -8,6 +8,7 @@ import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.MutationTypes
 import com.epod.reader.data.NetworkState
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.PageLayoutEngine
@@ -682,6 +683,141 @@ class ReaderViewModelTest {
         assertEquals(AppRoute.Login, harness.viewModel.uiState.value.route)
     }
 
+    @Test
+    fun adaptiveReadingSpeed_updatesAcrossArticleAndBookPageTurnsIgnoresTocJumpsAndPersistsAcrossSignOut() = runTest(testDispatcher) {
+        var clockMs = 1_800_000_000_000L
+        val bodyChunkA = List(40) { "AlphaSentence$it with enough words for realistic pace measurement." }.joinToString(" ")
+        val bodyChunkB = List(40) { "BetaSentence$it continuing on page two for measurement." }.joinToString(" ")
+        val api = FakeReaderApi(
+            validToken = "tok",
+            docById = mutableMapOf(
+                "art_pace" to ReaderApiDocument(
+                    id = "art_pace",
+                    title = "Pace Article",
+                    author = "Ada",
+                    location = "later",
+                    category = "article",
+                    htmlContent = "<p>$bodyChunkA</p><p>$bodyChunkB</p>",
+                ),
+            ),
+        )
+        val article = ReaderDocumentEntity(
+            id = "art_pace",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Pace Article",
+            isDownloaded = false,
+        )
+
+        val epubFile = File(tempDir, "pace_book.epub")
+        val ch1Body = List(35) { "ChapterOneToken$it for book pace tracking." }.joinToString(" ")
+        val ch2Body = List(35) { "ChapterTwoToken$it for sequential page turn tracking." }.joinToString(" ")
+        ReaderTestFixtures.writeZip(
+            epubFile,
+            mapOf(
+                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
+                "content.opf" to """
+                    <package version="3.0">
+                      <metadata><dc:title>Pace Book</dc:title></metadata>
+                      <manifest>
+                        <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "nav.xhtml" to """
+                    <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                      <nav epub:type="toc"><ol>
+                        <li><a href="ch1.xhtml">Chapter 1</a></li>
+                        <li><a href="ch2.xhtml">Chapter 2</a></li>
+                      </ol></nav>
+                    </body></html>
+                """.trimIndent().toByteArray(),
+                "ch1.xhtml" to "<html><body><h1>Chapter 1</h1><p>$ch1Body</p></body></html>".toByteArray(),
+                "ch2.xhtml" to "<html><body><h1>Chapter 2</h1><p>$ch2Body</p></body></html>".toByteArray(),
+            ),
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_pace",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "rw_pace",
+            title = "Pace Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+        )
+
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = listOf(article, book),
+            sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
+            nowMs = { clockMs },
+        )
+        advanceUntilIdle()
+
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // 1. Open and paginate article -> charCount populated in DB, page 0 displayed
+        harness.viewModel.openDocument(article)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+
+        val dbArticle = harness.documentDao.getById("art_pace")!!
+        val artPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        assertTrue(artPaginated.pageCount >= 2)
+        assertEquals(artPaginated.totalChars, dbArticle.charCount)
+
+        // Read page 0 slowly (45s) then turn to page 1 -> CPM decreases below 1280
+        clockMs += 45_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val cpmAfterArticle = harness.viewModel.uiState.value.readingCharsPerMinute
+        assertTrue("Expected slower CPM (< 1280) after 45s page read, got $cpmAfterArticle", cpmAfterArticle < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+        assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinuteFlow.value, 0.01f)
+
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        // 2. Open and paginate book -> charCount populated in DB
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+
+        val bookPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        val bookParsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertTrue(bookPaginated.pageCount >= 3)
+        assertEquals(bookPaginated.totalChars, harness.documentDao.getById("book_pace")!!.charCount)
+
+        // Open TOC after 20s and jump to Chapter 2 -> TOC jump must NOT update CPM even if it lands on next page!
+        clockMs += 20_000L
+        harness.viewModel.openToc()
+        harness.viewModel.jumpToTocEntry(bookParsed.toc[1])
+        advanceUntilIdle()
+        assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // Sequential forward turn from Chapter 2 start after fast 12s read -> CPM increases
+        val ch2Start = harness.viewModel.uiState.value.currentReaderPage
+        if (ch2Start < bookPaginated.pageCount - 1) {
+            clockMs += 12_000L
+            harness.viewModel.nextReaderPage()
+            advanceUntilIdle()
+            val cpmAfterBookTurn = harness.viewModel.uiState.value.readingCharsPerMinute
+            assertTrue("Expected CPM to increase after fast 12s book page turn ($cpmAfterBookTurn vs $cpmAfterArticle)", cpmAfterBookTurn > cpmAfterArticle)
+        }
+
+        // 3. signOut preserves learned readingCharsPerMinute
+        val learnedCpm = harness.viewModel.uiState.value.readingCharsPerMinute
+        harness.viewModel.signOut()
+        advanceUntilIdle()
+        assertEquals(learnedCpm, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        assertEquals(learnedCpm, harness.preferences.readingCharsPerMinuteFlow.value, 0.01f)
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray {
         val f = File(tempDir, "tmp_dl.epub")
         ReaderTestFixtures.writeZip(
@@ -705,6 +841,7 @@ class ReaderViewModelTest {
         val viewModel: ReaderViewModel,
         val documentDao: InMemoryReaderDocumentDao,
         val outboxDao: InMemoryOutboxDao,
+        val preferences: InMemoryAppPreferences,
     )
 
     private fun createHarness(
@@ -769,6 +906,6 @@ class ReaderViewModelTest {
             defaultDispatcher = testDispatcher,
             nowMs = nowMs,
         )
-        return Harness(vm, documentDao, outboxDao)
+        return Harness(vm, documentDao, outboxDao, preferences)
     }
 }

@@ -18,6 +18,7 @@ import com.epod.reader.data.OutboxDao
 import com.epod.reader.data.OutboxMutationEntity
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.MeasureRequest
 import com.epod.reader.engine.MeasuredParagraph
@@ -86,6 +87,7 @@ class InMemoryAppPreferences(
     footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     lastSyncEpochMs: Long? = null,
+    readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     override var lastReaderSyncIso: String? = null,
     override var lastFullSyncEpochMs: Long = 0L,
 ) : AppPreferences {
@@ -116,6 +118,10 @@ class InMemoryAppPreferences(
     private val _footerMetricModeFlow = MutableStateFlow(footerMetricMode)
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
+    private val _readingCharsPerMinuteFlow = MutableStateFlow(
+        (readingCharsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE),
+    )
 
     override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
@@ -129,6 +135,7 @@ class InMemoryAppPreferences(
     override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
+    override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
 
     override fun setNightMode(enabled: Boolean) {
         _nightModeFlow.value = enabled
@@ -180,6 +187,12 @@ class InMemoryAppPreferences(
 
     override fun setLastSyncEpochMs(epochMs: Long?) {
         _lastSyncEpochMsFlow.value = epochMs
+    }
+
+    override fun setReadingCharsPerMinute(charsPerMinute: Float) {
+        _readingCharsPerMinuteFlow.value =
+            (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+                .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
     }
 
     override fun resetSyncState() {
@@ -289,6 +302,7 @@ class InMemoryReaderDocumentDao(
         localContentPath: String?,
         localCoverPath: String?,
         clearCover: Boolean,
+        charCount: Int,
     ) {
         state.update { current ->
             val cur = current[id] ?: return@update current
@@ -297,7 +311,17 @@ class InMemoryReaderDocumentDao(
                 isDownloaded = isDownloaded,
                 localContentPath = localContentPath,
                 localCoverPath = if (clearCover) null else (localCoverPath ?: cur.localCoverPath),
+                charCount = if (charCount > 0) charCount else cur.charCount,
             )
+            next
+        }
+    }
+
+    override suspend fun updateCharCount(id: String, charCount: Int) {
+        state.update { current ->
+            val cur = current[id] ?: return@update current
+            val next = LinkedHashMap(current)
+            next[id] = cur.copy(charCount = charCount)
             next
         }
     }

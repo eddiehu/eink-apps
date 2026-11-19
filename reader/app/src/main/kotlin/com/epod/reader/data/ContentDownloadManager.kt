@@ -9,6 +9,7 @@ import com.epod.reader.engine.ImageHeaderSniffer
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ResolvedImageAsset
 import com.epod.reader.engine.SafeKey
+import com.epod.reader.engine.charLength
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipFile
@@ -115,6 +116,7 @@ class ContentDownloadManager(
 
                 // Parse image URLs and prefetch/monochrome-dither inline http(s) images
                 val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
                 val remoteImageUrls = parsedPreview.blocks
                     .filterIsInstance<DocBlock.ImageBlock>()
                     .map { it.src.trim() }
@@ -154,10 +156,12 @@ class ContentDownloadManager(
                     isDownloaded = true,
                     localContentPath = destHtmlFile.absolutePath,
                     localCoverPath = current.localCoverPath,
+                    charCount = parsedCharCount,
                 )
                 documentDao.getById(doc.id) ?: current.copy(
                     isDownloaded = true,
                     localContentPath = destHtmlFile.absolutePath,
+                    charCount = parsedCharCount,
                 )
             } finally {
                 markDownloading(doc.id, false)

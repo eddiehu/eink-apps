@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.ui.ArticleFilter
 import com.epod.reader.ui.HomeTab
@@ -83,6 +84,7 @@ fun HomeScreen(
     archivePage: Int,
     booksPage: Int,
     activeDownloads: Set<String>,
+    readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     isSyncing: Boolean,
     syncProgress: SyncProgress = SyncProgress(),
     syncError: String?,
@@ -268,6 +270,7 @@ fun HomeScreen(
                             ArticlesFixedSixRowPage(
                                 items = pageItems,
                                 activeDownloads = activeDownloads,
+                                readingCharsPerMinute = readingCharsPerMinute,
                                 onOpenDocument = onOpenDocument,
                             )
                         }
@@ -494,6 +497,7 @@ private fun HomeEmptyState(message: String) {
 private fun ArticlesFixedSixRowPage(
     items: List<ReaderDocumentEntity>,
     activeDownloads: Set<String>,
+    readingCharsPerMinute: Float,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -515,6 +519,7 @@ private fun ArticlesFixedSixRowPage(
                     ArticleUniformRow(
                         doc = doc,
                         isDownloading = doc.id in activeDownloads,
+                        readingCharsPerMinute = readingCharsPerMinute,
                         titleMaxLines = titleMaxLines,
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
@@ -539,6 +544,7 @@ private fun ArticlesFixedSixRowPage(
 private fun ArticleUniformRow(
     doc: ReaderDocumentEntity,
     isDownloading: Boolean,
+    readingCharsPerMinute: Float,
     titleMaxLines: Int,
     verticalPadding: Dp,
     rowGap: Dp,
@@ -557,7 +563,7 @@ private fun ArticleUniformRow(
             verticalArrangement = Arrangement.spacedBy(rowGap),
         ) {
             BasicText(
-                text = EInkFormatters.formatArticleMeta(doc, isDownloading),
+                text = EInkFormatters.formatArticleMeta(doc, isDownloading, readingCharsPerMinute),
                 style = EInkTypography.caption.copy(
                     color = colors.ink,
                     fontFeatureSettings = "tnum",

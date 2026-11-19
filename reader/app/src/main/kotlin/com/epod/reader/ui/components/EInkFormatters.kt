@@ -1,6 +1,7 @@
 package com.epod.reader.ui.components
 
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -24,9 +25,18 @@ object EInkFormatters {
     fun formatArticleMeta(
         doc: ReaderDocumentEntity,
         isDownloading: Boolean,
+        charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     ): String {
         val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Article" }
-        val mins = doc.readingMinutes.coerceAtLeast(1)
+        val estimatedChars = when {
+            doc.charCount > 0 -> doc.charCount.toFloat()
+            doc.wordCount > 0 -> doc.wordCount.toFloat() * ReadingPaceTracker.STANDARD_CHARS_PER_WORD
+            doc.readingMinutes > 0 -> doc.readingMinutes.toFloat() * ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+            else -> ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+        }
+        val safeCpm = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
+        val mins = (estimatedChars / safeCpm).roundToInt().coerceAtLeast(1)
         val pct = formatProgressPercent(doc.readingProgress)
         val suffix = when {
             isDownloading -> " · DL…"
@@ -45,31 +55,28 @@ object EInkFormatters {
         else -> "${formatProgressPercent(doc.readingProgress)}%"
     }
 
-    private const val DEFAULT_CHARS_PER_MINUTE = 1_280f
-
     fun formatReaderFooterRightLabel(
         doc: ReaderDocumentEntity?,
         paginated: PaginatedDocument,
         pageIndex: Int,
         mode: ReaderFooterMetricMode,
+        charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     ): String {
         val safeIdx = pageIndex.coerceIn(0, (paginated.pageCount - 1).coerceAtLeast(0))
         val pct = formatProgressPercent(paginated.progressForPage(safeIdx))
         val isBook = doc?.isBook == true
-        val effectiveMode = if (!isBook &&
-            (mode == ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER ||
-                mode == ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER)
-        ) {
-            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK
+        val effectiveMode = if (!isBook) {
+            when (mode) {
+                ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER -> ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK
+                ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER -> ReaderFooterMetricMode.TIME_LEFT_IN_BOOK
+                else -> mode
+            }
         } else {
             mode
         }
 
-        val charsPerMinute = if (doc != null && doc.readingMinutes > 0 && paginated.totalChars > 0) {
-            (paginated.totalChars.toFloat() / doc.readingMinutes.toFloat()).coerceIn(700f, 2_200f)
-        } else {
-            DEFAULT_CHARS_PER_MINUTE
-        }
+        val effectiveCpm = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
 
         val metricText = when (effectiveMode) {
             ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK -> {
@@ -80,7 +87,7 @@ object EInkFormatters {
 
             ReaderFooterMetricMode.TIME_LEFT_IN_BOOK -> {
                 val remChars = paginated.remainingCharsInBook(safeIdx)
-                val dur = formatRemainingDuration(remChars, charsPerMinute)
+                val dur = formatRemainingDuration(remChars, effectiveCpm)
                 if (isBook) "$dur left in book" else "$dur left"
             }
 
@@ -91,7 +98,7 @@ object EInkFormatters {
 
             ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER -> {
                 val remChars = paginated.remainingCharsInChapter(safeIdx)
-                val dur = formatRemainingDuration(remChars, charsPerMinute)
+                val dur = formatRemainingDuration(remChars, effectiveCpm)
                 "$dur left in chapter"
             }
         }

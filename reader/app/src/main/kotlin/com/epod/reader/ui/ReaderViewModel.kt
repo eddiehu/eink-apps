@@ -15,6 +15,7 @@ import com.epod.reader.data.KompaktPreviewMode
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.SyncCoordinator
@@ -93,6 +94,7 @@ data class ReaderUiState(
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val formatting: ReaderFormatting = ReaderFormatting(),
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+    val readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     val storageStats: StorageStats = StorageStats(0, 0, 0L, 0L, 0L),
     val activeDoc: ReaderDocumentEntity? = null,
     val isDownloadingDocument: Boolean = false,
@@ -129,6 +131,7 @@ class ReaderViewModel(
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val appScope: CoroutineScope? = null,
+    private val readingPaceTracker: ReadingPaceTracker = ReadingPaceTracker(nowMs = nowMs),
 ) : ViewModel() {
 
     private val initialLoggedIn = authStore.isLoggedIn
@@ -142,12 +145,15 @@ class ReaderViewModel(
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             formatting = preferences.formattingFlow.value,
             footerMetricMode = preferences.footerMetricModeFlow.value,
+            readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
         ),
     )
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
     @Volatile
     private var isScreenInteractive: Boolean = true
+    @Volatile
+    private var isAppInForeground: Boolean = true
     private var loadDocumentJob: Job? = null
     private var paginateJob: Job? = null
     private var progressPersistJob: Job? = null
@@ -257,6 +263,11 @@ class ReaderViewModel(
         viewModelScope.launch {
             preferences.footerMetricModeFlow.collect { mode ->
                 _uiState.update { it.copy(footerMetricMode = mode) }
+            }
+        }
+        viewModelScope.launch {
+            preferences.readingCharsPerMinuteFlow.collect { cpm ->
+                _uiState.update { it.copy(readingCharsPerMinute = cpm) }
             }
         }
     }
@@ -383,6 +394,7 @@ class ReaderViewModel(
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
+        readingPaceTracker.clearSession()
 
         val prevState = _uiState.value
         val previousDoc = prevState.activeDoc
@@ -507,25 +519,68 @@ class ReaderViewModel(
                     currentReaderPage = resolvedPage,
                 )
             }
-            val doc = _uiState.value.activeDoc
+            val updatedState = _uiState.value
+            if (updatedState.parsedDocument?.docId == parsed.docId) {
+                readingPaceTracker.onPageDisplayed(
+                    docId = parsed.docId,
+                    pageIndex = resolvedPage,
+                    pageChars = pageCharCount(paginated, resolvedPage),
+                    isActive = isReaderPageActivelyVisible(updatedState),
+                )
+            }
+            val doc = updatedState.activeDoc
             if (doc != null && doc.id == parsed.docId && doc.isBook && doc.pageCount <= 0) {
                 sessionTracker.updateBookMetadata(doc.readwiseBookId, paginated.pageCount)
+            }
+            if (doc != null && doc.id == parsed.docId && doc.charCount != paginated.totalChars && paginated.totalChars > 0) {
+                viewModelScope.launch(ioDispatcher) {
+                    documentDao.updateCharCount(doc.id, paginated.totalChars)
+                }
             }
         }
     }
 
     fun goToReaderPage(pageIndex: Int) {
+        goToReaderPageInternal(pageIndex, recordPaceSample = true)
+    }
+
+    private fun goToReaderPageInternal(
+        pageIndex: Int,
+        recordPaceSample: Boolean,
+    ) {
         val state = _uiState.value
         val paginated = state.paginatedDocument ?: return
         val doc = state.activeDoc ?: return
         val total = paginated.pageCount.coerceAtLeast(1)
         val clamped = pageIndex.coerceIn(0, total - 1)
+        val previousPage = state.currentReaderPage
         val newProgress = paginated.progressForPage(clamped)
 
         _uiState.update {
             it.copy(
                 currentReaderPage = clamped,
                 anchoredProgress = newProgress,
+            )
+        }
+
+        if (recordPaceSample) {
+            if (clamped != previousPage) {
+                readingPaceTracker.onPageChanged(
+                    docId = doc.id,
+                    newPageIndex = clamped,
+                    newPageChars = pageCharCount(paginated, clamped),
+                    currentCpm = state.readingCharsPerMinute,
+                    isActive = isReaderPageActivelyVisible(),
+                )?.let { updatedCpm ->
+                    preferences.setReadingCharsPerMinute(updatedCpm)
+                }
+            }
+        } else {
+            readingPaceTracker.onPageDisplayed(
+                docId = doc.id,
+                pageIndex = clamped,
+                pageChars = pageCharCount(paginated, clamped),
+                isActive = isReaderPageActivelyVisible(),
             )
         }
 
@@ -568,6 +623,7 @@ class ReaderViewModel(
                 confirmAction = if (next) cur.confirmAction else ConfirmAction.NONE,
             )
         }
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
     }
 
     fun hideReaderOverlay() {
@@ -578,6 +634,7 @@ class ReaderViewModel(
                 confirmAction = ConfirmAction.NONE,
             )
         }
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
     }
 
     fun toggleFormattingSheet() {
@@ -588,6 +645,7 @@ class ReaderViewModel(
                 confirmAction = ConfirmAction.NONE,
             )
         }
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
     }
 
     fun requestConfirmAction(action: ConfirmAction? = null) {
@@ -613,6 +671,7 @@ class ReaderViewModel(
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
+        readingPaceTracker.clearSession()
         pageLayoutEngine.clearCache()
 
         _uiState.update {
@@ -649,6 +708,7 @@ class ReaderViewModel(
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
+        readingPaceTracker.clearSession()
         pageLayoutEngine.clearCache()
 
         val state = _uiState.value
@@ -694,6 +754,7 @@ class ReaderViewModel(
                 confirmAction = ConfirmAction.NONE,
             )
         }
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
     }
 
     fun setTocPage(page: Int) {
@@ -730,7 +791,9 @@ class ReaderViewModel(
         }
         ensureBookSessionActive(_uiState.value)
         if (paginated != null) {
-            goToReaderPage(targetPage)
+            goToReaderPageInternal(targetPage, recordPaceSample = false)
+        } else {
+            readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
         }
     }
 
@@ -759,6 +822,7 @@ class ReaderViewModel(
                     )
                 }
                 ensureBookSessionActive(_uiState.value)
+                readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
             }
             is AppRoute.Reader -> {
                 when {
@@ -823,6 +887,7 @@ class ReaderViewModel(
 
     fun onScreenInteractiveChanged(interactive: Boolean) {
         isScreenInteractive = interactive
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
         val session = sessionTracker.onScreenInteractive(interactive)
         if (session != null) {
             viewModelScope.launch { syncCoordinator.recordCompletedSession(session) }
@@ -830,6 +895,8 @@ class ReaderViewModel(
     }
 
     fun onForegroundStart() {
+        isAppInForeground = true
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
         val state = _uiState.value
         if (state.route.isDocumentSessionRoute()) {
             ensureBookSessionActive(state)
@@ -847,6 +914,8 @@ class ReaderViewModel(
     }
 
     fun onBackgroundStop() {
+        isAppInForeground = false
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
         progressPersistJob?.cancel()
         progressPersistJob = null
 
@@ -903,6 +972,7 @@ class ReaderViewModel(
         paginateJob?.cancel()
         progressPersistJob?.cancel()
         progressPersistJob = null
+        readingPaceTracker.clearSession()
         lastForegroundSyncAttemptMs = 0L
         viewModelScope.launch {
             syncCoordinator.signOutAndClearLocalData()
@@ -916,6 +986,8 @@ class ReaderViewModel(
                     postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     formatting = preferences.formattingFlow.value,
+                    footerMetricMode = preferences.footerMetricModeFlow.value,
+                    readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
                 )
             }
         }
@@ -940,6 +1012,7 @@ class ReaderViewModel(
     override fun onCleared() {
         progressPersistJob?.cancel()
         progressPersistJob = null
+        readingPaceTracker.clearSession()
         val closed = sessionTracker.closeSession(_uiState.value.anchoredProgress)
         if (closed != null) {
             appScope?.launch {
@@ -963,6 +1036,23 @@ class ReaderViewModel(
                 viewModelScope.launch { syncCoordinator.recordCompletedSession(closedPrev) }
             }
         }
+    }
+
+    private fun isReaderPageActivelyVisible(state: ReaderUiState = _uiState.value): Boolean =
+        isAppInForeground &&
+            isScreenInteractive &&
+            state.route is AppRoute.Reader &&
+            !state.showOverlay &&
+            !state.isLoadingDocument &&
+            !state.isDownloadingDocument &&
+            state.documentLoadError == null
+
+    private fun pageCharCount(
+        paginated: PaginatedDocument,
+        pageIndex: Int,
+    ): Int {
+        val page = paginated.pages.getOrNull(pageIndex) ?: return 0
+        return (page.endCharOffset - page.startCharOffset).coerceAtLeast(0)
     }
 
     private fun AppRoute.isDocumentSessionRoute(): Boolean =
@@ -1021,6 +1111,7 @@ class ReaderViewModel(
                 sessionTracker = container.sessionTracker,
                 pageLayoutEngine = container.pageLayoutEngine,
                 appScope = container.appScope,
+                readingPaceTracker = container.readingPaceTracker,
             ) as T
         }
 
