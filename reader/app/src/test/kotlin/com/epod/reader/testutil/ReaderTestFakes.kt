@@ -491,6 +491,15 @@ class InMemoryReaderDocumentDao(
         }
     }
 
+    override suspend fun updateSourceUrl(id: String, sourceUrl: String?) {
+        state.update { current ->
+            val cur = current[id] ?: return@update current
+            val next = LinkedHashMap(current)
+            next[id] = cur.copy(sourceUrl = sourceUrl)
+            next
+        }
+    }
+
     override suspend fun updateLocalCoverPath(id: String, localCoverPath: String?) {
         state.update { current ->
             val cur = current[id] ?: return@update current

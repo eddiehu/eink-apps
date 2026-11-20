@@ -1,6 +1,58 @@
 package com.epod.reader.engine
 
+import java.net.URI
 import java.util.Locale
+
+private const val MAX_EXTERNAL_HTTP_URL_CHARS = 2048
+
+/**
+ * Validates and resolves [rawHref] (optionally against [baseUrl]) to an ASCII `http`/`https` URL.
+ * Rejects blank inputs, `#...` fragment-only links, unsafe schemes (`javascript:`, `data:`, etc.),
+ * control characters, missing hosts, and URLs exceeding 2048 characters.
+ */
+fun resolveExternalHttpUrl(rawHref: String?, baseUrl: String? = null): String? {
+    val trimmed = rawHref?.trim() ?: return null
+    if (trimmed.isEmpty() || trimmed.startsWith('#') || trimmed.length > MAX_EXTERNAL_HTTP_URL_CHARS) {
+        return null
+    }
+    if (trimmed.any { it.code <= 0x1F || it.code == 0x7F }) {
+        return null
+    }
+
+    val candidate = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+    val parsed = runCatching { URI(candidate) }.getOrNull() ?: return null
+
+    val resolved = if (parsed.scheme != null) {
+        parsed
+    } else {
+        val base = parseValidHttpBaseUri(baseUrl) ?: return null
+        runCatching { base.resolve(parsed) }.getOrNull() ?: return null
+    }
+
+    val scheme = resolved.scheme?.lowercase(Locale.US) ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    if (resolved.host.isNullOrBlank()) return null
+
+    val ascii = runCatching { resolved.toASCIIString() }.getOrNull() ?: return null
+    return ascii.takeIf { it.length <= MAX_EXTERNAL_HTTP_URL_CHARS }
+}
+
+private fun parseValidHttpBaseUri(baseUrl: String?): URI? {
+    val trimmed = baseUrl?.trim() ?: return null
+    if (trimmed.isEmpty() || trimmed.length > MAX_EXTERNAL_HTTP_URL_CHARS) return null
+    if (trimmed.any { it.code <= 0x1F || it.code == 0x7F }) return null
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    if (uri.host.isNullOrBlank()) return null
+    return if (uri.rawPath.isNullOrEmpty()) {
+        runCatching {
+            URI(uri.scheme, uri.rawUserInfo, uri.host, uri.port, "/", uri.rawQuery, null)
+        }.getOrDefault(uri)
+    } else {
+        uri
+    }
+}
 
 enum class InlineStyle {
     BOLD,
@@ -15,9 +67,16 @@ data class InlineStyleSpan(
     val style: InlineStyle,
 )
 
+data class InlineLinkSpan(
+    val start: Int,
+    val end: Int,
+    val url: String,
+)
+
 data class RichText(
     val plainText: String,
     val spans: List<InlineStyleSpan> = emptyList(),
+    val links: List<InlineLinkSpan> = emptyList(),
 ) {
     val length: Int
         get() = plainText.length
@@ -25,7 +84,7 @@ data class RichText(
     fun isBlank(): Boolean = plainText.isBlank()
 
     companion object {
-        fun plain(text: String): RichText = RichText(text, emptyList())
+        fun plain(text: String): RichText = RichText(text, emptyList(), emptyList())
     }
 }
 
@@ -33,6 +92,7 @@ sealed interface DocBlock {
     data class Heading(
         val level: Int,
         val text: RichText,
+        val linkUrl: String? = null,
     ) : DocBlock
 
     data class Paragraph(
@@ -149,10 +209,12 @@ data class ParsedDocument(
     fun withArticleHeader(
         title: String,
         metaLine: String?,
+        titleUrl: String? = null,
     ): ParsedDocument {
         val cleanTitle = title.trim()
         val cleanMeta = metaLine?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanTitle.isEmpty() && cleanMeta == null) return this
+        val validTitleUrl = resolveExternalHttpUrl(titleUrl)
 
         val normalizeHeading: (String) -> String = { raw ->
             raw.lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
@@ -166,7 +228,7 @@ data class ParsedDocument(
         val bodyBlocks = if (dropLeadingHeading) blocks.drop(1) else blocks
         val headerBlocks = buildList {
             if (cleanTitle.isNotEmpty()) {
-                add(DocBlock.Heading(level = 1, text = RichText.plain(cleanTitle)))
+                add(DocBlock.Heading(level = 1, text = RichText.plain(cleanTitle), linkUrl = validTitleUrl))
             }
             if (cleanMeta != null) {
                 add(DocBlock.ArticleMeta(RichText.plain(cleanMeta)))

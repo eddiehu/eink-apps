@@ -1154,6 +1154,188 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun resolveExternalHttpUrl_validatesSchemesRelativeUrlsAndSecurityBounds() {
+        assertEquals("https://example.com/post", resolveExternalHttpUrl("  https://example.com/post  "))
+        assertEquals("http://example.com/a?x=1#top", resolveExternalHttpUrl("http://example.com/a?x=1#top"))
+        assertEquals("https://cdn.example.com/lib.js", resolveExternalHttpUrl("//cdn.example.com/lib.js"))
+        assertEquals(
+            "https://blog.example.com/posts/bar",
+            resolveExternalHttpUrl("/posts/bar", baseUrl = "https://blog.example.com/articles/one"),
+        )
+        assertEquals(
+            "https://blog.example.com/articles/about.html",
+            resolveExternalHttpUrl("about.html", baseUrl = "https://blog.example.com/articles/one"),
+        )
+        assertEquals(
+            "https://blog.example.com/about.html",
+            resolveExternalHttpUrl("about.html", baseUrl = "https://blog.example.com"),
+        )
+
+        // Reject blank, fragments, control chars, oversized URLs, and unsafe schemes
+        assertNull(resolveExternalHttpUrl(null))
+        assertNull(resolveExternalHttpUrl("   "))
+        assertNull(resolveExternalHttpUrl("#section-2"))
+        assertNull(resolveExternalHttpUrl("https://example.com/\nfoo"))
+        assertNull(resolveExternalHttpUrl("https://example.com/\u007Ffoo"))
+        assertNull(resolveExternalHttpUrl("https://example.com/" + "a".repeat(2040)))
+        assertNull(resolveExternalHttpUrl("javascript:alert(1)"))
+        assertNull(resolveExternalHttpUrl("JaVaScRiPt:alert(1)"))
+        assertNull(resolveExternalHttpUrl("data:text/html,<script>alert(1)</script>"))
+        assertNull(resolveExternalHttpUrl("mailto:user@example.com"))
+        assertNull(resolveExternalHttpUrl("tel:+15551234567"))
+        assertNull(resolveExternalHttpUrl("file:///etc/passwd"))
+        assertNull(resolveExternalHttpUrl("intent://scan/#Intent;end"))
+        assertNull(resolveExternalHttpUrl("content://media/external/file/1"))
+        assertNull(resolveExternalHttpUrl("///missing-host"))
+        assertNull(resolveExternalHttpUrl("/relative/without-base", baseUrl = null))
+        assertNull(resolveExternalHttpUrl("/relative/bad-base", baseUrl = "javascript:alert(1)"))
+        assertNull(
+            resolveExternalHttpUrl(
+                "/" + "x".repeat(2040),
+                baseUrl = "https://example.com/base",
+            ),
+        )
+    }
+
+    @Test
+    fun htmlBlockParser_parsesInlineLinksRemapsWhitespaceMergesAdjacentAndPreservesCaptionsAndTables() {
+        val html = """
+            <html><body>
+              <p>  See <a href="https://example.com/path?a=1&amp;b=2">  the   link  </a>,
+                 <a href="/posts/rel">relative</a>,
+                 <a href="javascript:alert(1)">unsafe</a>,
+                 <a href="#top">fragment</a>,
+                 <a><a href="https://nested.example.com">nested</a></a>,
+                 and <a href="https://same.example.com">part1</a><a href="https://same.example.com">part2</a>.
+              </p>
+              <figure>
+                <img src="https://img.example.com/pic.png" alt="Pic">
+                <figcaption>Photo by <a href="https://credit.example.com">Photographer</a></figcaption>
+              </figure>
+              <table>
+                <tr><th><a href="https://hdr.example.com">Col1</a></th><th>Col2</th></tr>
+                <tr><td>Left</td><td><a href="https://cell.example.com">Right</a></td></tr>
+              </table>
+              <p><a href="https://cross.example.com">First block</p><p>Second block</a></p>
+              <a href="https://card.example.com"><h2>Card Title</h2><p>Card summary</p></a>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = HtmlBlockParser.parseBlocks(html, baseUrl = "https://blog.example.com/entry")
+        val p0 = parsed.blocks[0] as DocBlock.Paragraph
+        assertEquals(
+            "See the link , relative, unsafe, fragment, nested, and part1part2.",
+            p0.text.plainText,
+        )
+        assertEquals(
+            listOf(
+                InlineLinkSpan(4, 13, "https://example.com/path?a=1&b=2"),
+                InlineLinkSpan(15, 23, "https://blog.example.com/posts/rel"),
+                InlineLinkSpan(43, 49, "https://nested.example.com"),
+                InlineLinkSpan(55, 65, "https://same.example.com"),
+            ),
+            p0.text.links,
+        )
+        assertEquals("the link ", p0.text.plainText.substring(4, 13))
+        assertEquals("relative", p0.text.plainText.substring(15, 23))
+        assertEquals("nested", p0.text.plainText.substring(43, 49))
+        assertEquals("part1part2", p0.text.plainText.substring(55, 65))
+
+        val caption = parsed.blocks[2] as DocBlock.Paragraph
+        assertTrue(caption.isCaption)
+        assertEquals("Photo by Photographer", caption.text.plainText)
+        assertEquals(
+            listOf(InlineLinkSpan(9, 21, "https://credit.example.com")),
+            caption.text.links,
+        )
+
+        val tableHeader = parsed.blocks[3] as DocBlock.Paragraph
+        assertEquals("Col1 | Col2", tableHeader.text.plainText)
+        assertEquals(listOf(InlineLinkSpan(0, 4, "https://hdr.example.com")), tableHeader.text.links)
+
+        val tableRow = parsed.blocks[4] as DocBlock.Paragraph
+        assertEquals("Left | Right", tableRow.text.plainText)
+        assertEquals(listOf(InlineLinkSpan(7, 12, "https://cell.example.com")), tableRow.text.links)
+
+        val cross1 = parsed.blocks[5] as DocBlock.Paragraph
+        val cross2 = parsed.blocks[6] as DocBlock.Paragraph
+        assertEquals(listOf(InlineLinkSpan(0, cross1.text.length, "https://cross.example.com")), cross1.text.links)
+        assertEquals(listOf(InlineLinkSpan(0, cross2.text.length, "https://cross.example.com")), cross2.text.links)
+
+        val cardHeading = parsed.blocks[7] as DocBlock.Heading
+        val cardSummary = parsed.blocks[8] as DocBlock.Paragraph
+        assertEquals(listOf(InlineLinkSpan(0, cardHeading.text.length, "https://card.example.com")), cardHeading.text.links)
+        assertEquals(listOf(InlineLinkSpan(0, cardSummary.text.length, "https://card.example.com")), cardSummary.text.links)
+    }
+
+    @Test
+    fun parsedDocument_withArticleHeaderSetsValidTitleLinkUrlAndLoadParsedDocumentPassesSourceUrl() {
+        val baseDoc = HtmlBlockParser.parseDocument(
+            docId = "art_link_hdr",
+            title = "Original Title",
+            author = "Alice",
+            html = "<h1>Original Title</h1><p>Read <a href=\"/more\">more</a>.</p>",
+            baseUrl = "https://news.example.com/2026/story",
+        )
+        val withValidUrl = baseDoc.withArticleHeader(
+            title = "Original Title",
+            metaLine = "News · 2 min",
+            titleUrl = "https://news.example.com/2026/story",
+        )
+        val headerHeading = withValidUrl.blocks[0] as DocBlock.Heading
+        assertEquals("https://news.example.com/2026/story", headerHeading.linkUrl)
+        val bodyPara = withValidUrl.blocks[3] as DocBlock.Paragraph
+        assertEquals(
+            listOf(InlineLinkSpan(5, 9, "https://news.example.com/more")),
+            bodyPara.text.links,
+        )
+
+        val withUnsafeUrl = baseDoc.withArticleHeader(
+            title = "Original Title",
+            metaLine = "News · 2 min",
+            titleUrl = "javascript:alert(1)",
+        )
+        assertNull((withUnsafeUrl.blocks[0] as DocBlock.Heading).linkUrl)
+
+        // End-to-end through ContentDownloadManager.loadParsedDocument
+        val tempDir = Files.createTempDirectory("cdm_links_test").toFile()
+        try {
+            val api = com.epod.reader.testutil.FakeReaderApi()
+            val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val dm = com.epod.reader.data.ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = dao,
+                artworkRepository = artwork,
+            )
+            val htmlFile = File(tempDir, "linked_article.html").apply {
+                writeText("<p>Visit <a href=\"/docs\">docs</a>.</p>")
+            }
+            val doc = com.epod.reader.data.ReaderDocumentEntity(
+                id = "art_src_url",
+                kind = com.epod.reader.data.DocumentKinds.ARTICLE,
+                location = com.epod.reader.data.DocumentLocations.LATER,
+                title = "Linked Article",
+                sourceName = "Example",
+                sourceUrl = "https://example.com/posts/1",
+                isDownloaded = true,
+                localContentPath = htmlFile.absolutePath,
+            )
+            val loaded = kotlinx.coroutines.runBlocking { dm.loadParsedDocument(doc) }
+            assertEquals("https://example.com/posts/1", (loaded.blocks[0] as DocBlock.Heading).linkUrl)
+            val loadedPara = loaded.blocks.filterIsInstance<DocBlock.Paragraph>().single()
+            assertEquals(
+                listOf(InlineLinkSpan(6, 10, "https://example.com/docs")),
+                loadedPara.text.links,
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

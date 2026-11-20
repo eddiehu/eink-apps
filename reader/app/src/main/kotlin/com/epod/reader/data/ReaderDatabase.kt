@@ -72,6 +72,7 @@ data class ReaderDocumentEntity(
     val addedAtMs: Long = 0L,
     val feedPublishedAtMs: Long = 0L,
     val sortTimestampMs: Long = 0L,
+    val sourceUrl: String? = null,
 ) {
     val isBook: Boolean
         get() = kind == DocumentKinds.BOOK
@@ -216,6 +217,9 @@ interface ReaderDocumentDao {
     @Query("UPDATE reader_documents SET charCount = :charCount WHERE id = :id")
     suspend fun updateCharCount(id: String, charCount: Int)
 
+    @Query("UPDATE reader_documents SET sourceUrl = :sourceUrl WHERE id = :id")
+    suspend fun updateSourceUrl(id: String, sourceUrl: String?)
+
     @Query(
         """
         UPDATE reader_documents
@@ -294,7 +298,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -330,13 +334,19 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN sourceUrl TEXT")
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 ReaderDatabase::class.java,
                 "epod_reader.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigration()
                 .build()
         }

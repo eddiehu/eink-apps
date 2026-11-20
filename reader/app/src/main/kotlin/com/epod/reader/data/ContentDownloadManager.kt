@@ -2,6 +2,7 @@ package com.epod.reader.data
 
 import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.storage.SafeKey
+import com.epod.reader.api.PlainTextSanitizer
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.engine.DocBlock
@@ -155,9 +156,14 @@ class ContentDownloadManager(
 
                 markDownloading(doc.id, true)
                 try {
+                    var resolvedSourceUrl: String? = null
                     val rawHtmlContent = preloadedHtml?.takeIf { it.isNotBlank() }
                         ?: run {
                             val fetched = readerApi.fetchDocumentById(doc.id, withHtmlContent = true)
+                            if (current.sourceUrl.isNullOrBlank() && fetched != null) {
+                                resolvedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
+                                    ?: PlainTextSanitizer.sanitizeHttpUrl(fetched.url)
+                            }
                             fetched?.htmlContent?.takeIf { it.isNotBlank() }
                                 ?: fetched?.summary?.takeIf { it.isNotBlank() }?.let { "<p>${escapeBasicHtml(it)}</p>" }
                         }
@@ -196,10 +202,14 @@ class ContentDownloadManager(
                         localCoverPath = current.localCoverPath,
                         charCount = parsedCharCount,
                     )
+                    if (current.sourceUrl.isNullOrBlank() && resolvedSourceUrl != null) {
+                        documentDao.updateSourceUrl(doc.id, resolvedSourceUrl)
+                    }
                     documentDao.getById(doc.id) ?: current.copy(
                         isDownloaded = true,
                         localContentPath = destHtmlFile.absolutePath,
                         charCount = parsedCharCount,
+                        sourceUrl = resolvedSourceUrl ?: current.sourceUrl,
                     )
                 } finally {
                     markDownloading(doc.id, false)
@@ -491,6 +501,7 @@ class ContentDownloadManager(
                     author = ensured.author.takeIf { it.isNotBlank() },
                     html = html,
                     imageResolver = { src -> resolveCachedArticleImage(ensured.id, src) },
+                    baseUrl = ensured.sourceUrl,
                 )
                 val docForMeta = if (ensured.charCount > 0) {
                     ensured
@@ -505,6 +516,7 @@ class ContentDownloadManager(
                 parsed.withArticleHeader(
                     title = ensured.title,
                     metaLine = metaLine,
+                    titleUrl = ensured.sourceUrl,
                 )
             }
         }

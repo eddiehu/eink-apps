@@ -343,9 +343,19 @@ fun ReaderScreen(
                                     }
                                     if (embedHit != null &&
                                         latestCanOpenExternalUrls &&
-                                        tryOpenExternalEmbedUrl(context, embedHit.url)
+                                        tryOpenExternalUrl(context, embedHit.url)
                                     ) {
                                         return@detectTapGestures
+                                    }
+                                    if (!latestShowOverlay && latestCanOpenExternalUrls) {
+                                        val textLinkUrl = latestPageData.items
+                                            .filterIsInstance<PageSlice.TextSlice>()
+                                            .firstNotNullOfOrNull { slice ->
+                                                AndroidStaticLayoutMeasurer.findLinkUrlAt(slice, offset.x, offset.y)
+                                            }
+                                        if (textLinkUrl != null && tryOpenExternalUrl(context, textLinkUrl)) {
+                                            return@detectTapGestures
+                                        }
                                     }
                                     val third = size.width / 3f
                                     when {
@@ -1282,7 +1292,7 @@ private fun canResolveHttpViewIntent(context: Context): Boolean {
     return queryViewActivities(context, probe).isNotEmpty()
 }
 
-private fun tryOpenExternalEmbedUrl(context: Context, rawUrl: String): Boolean {
+private fun tryOpenExternalUrl(context: Context, rawUrl: String): Boolean {
     val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
     if (scheme != "http" && scheme != "https") return false

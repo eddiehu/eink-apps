@@ -9,6 +9,7 @@ import com.epod.reader.ui.components.EInkFormatters
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1280,6 +1281,154 @@ class PageLayoutEngineTest {
             }
         }
         assertEquals(doc.totalChars, paginated.pages.last().endCharOffset)
+    }
+
+    @Test
+    fun paginate_preservesHeadingBlockLinkUrlAndInlineLinksAcrossSplitsAndInvalidatesStamp() {
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.SMALL,
+            justified = false,
+        )
+        val longParaText = (1..20).joinToString(" ") { idx -> "LineToken$idx" }
+        val token2Start = longParaText.indexOf("LineToken2 ")
+        val token2End = token2Start + "LineToken2".length
+        val token19Start = longParaText.indexOf("LineToken19")
+        val token19End = token19Start + "LineToken19".length
+        val firstLink = InlineLinkSpan(token2Start, token2End, "https://example.com/two")
+        val lastLink = InlineLinkSpan(token19Start, token19End, "https://example.com/nineteen")
+
+        val docWithoutTitleUrl = ParsedDocument.create(
+            docId = "links_layout",
+            title = "Linked Header",
+            author = null,
+            blocks = listOf(
+                DocBlock.Heading(level = 1, text = RichText.plain("Linked Header"), linkUrl = null),
+                DocBlock.Paragraph(
+                    RichText(
+                        plainText = longParaText,
+                        links = listOf(firstLink, lastLink),
+                    ),
+                ),
+            ),
+        )
+        val docWithTitleUrl = ParsedDocument.create(
+            docId = "links_layout",
+            title = "Linked Header",
+            author = null,
+            blocks = listOf(
+                DocBlock.Heading(
+                    level = 1,
+                    text = RichText.plain("Linked Header"),
+                    linkUrl = "https://example.com/article",
+                ),
+                DocBlock.Paragraph(
+                    RichText(
+                        plainText = longParaText,
+                        links = listOf(firstLink, lastLink),
+                    ),
+                ),
+            ),
+        )
+        assertFalse(
+            PageLayoutEngine.computeContentStamp(docWithoutTitleUrl) ==
+                PageLayoutEngine.computeContentStamp(docWithTitleUrl),
+        )
+
+        // Single-block multi-line split via rebalanceFinalPageForFooter must slice links cleanly
+        val splitDoc = ParsedDocument.create(
+            docId = "split_links",
+            title = "Split Links",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(
+                    RichText(
+                        plainText = longParaText,
+                        links = listOf(firstLink, lastLink),
+                    ),
+                ),
+            ),
+        )
+        val splitPaginated = engine.paginate(splitDoc, 320, 300, fmt, finalPageFooterReservePx = 110)
+        assertEquals(2, splitPaginated.pageCount)
+        val headSlice = splitPaginated.pages[0].items.single() as PageSlice.TextSlice
+        val tailSlice = splitPaginated.pages[1].items.single() as PageSlice.TextSlice
+        assertEquals(listOf(firstLink), headSlice.links)
+        assertEquals(listOf(lastLink), tailSlice.links)
+
+        // Heading blockLinkUrl propagates to TextSlice and findLinkUrlAt checks slice bounds
+        val headingPaginated = engine.paginate(docWithTitleUrl, 320, 600, fmt, finalPageFooterReservePx = 0)
+        val headingSlice = headingPaginated.pages[0].items[0] as PageSlice.TextSlice
+        assertEquals("https://example.com/article", headingSlice.blockLinkUrl)
+        assertEquals(
+            "https://example.com/article",
+            AndroidStaticLayoutMeasurer.findLinkUrlAt(
+                headingSlice,
+                headingSlice.xPx + 4f,
+                headingSlice.yPx + 4f,
+            ),
+        )
+        assertNull(
+            AndroidStaticLayoutMeasurer.findLinkUrlAt(
+                headingSlice,
+                headingSlice.xPx - 2f,
+                headingSlice.yPx + 4f,
+            ),
+        )
+        assertNull(
+            AndroidStaticLayoutMeasurer.findLinkUrlAt(
+                headingSlice,
+                headingSlice.xPx + 4f,
+                headingSlice.yPx + headingSlice.heightPx + 2f,
+            ),
+        )
+    }
+
+    @Test
+    fun androidStaticLayoutMeasurer_matchLinkUrlAtOffsetHandlesBoundariesAndAdjacentLinks() {
+        val links = listOf(
+            InlineLinkSpan(start = 10, end = 15, url = "https://example.com/one"),
+            InlineLinkSpan(start = 15, end = 20, url = "https://example.com/two"),
+        )
+        // 10px per char starting at 0f
+        val horizontalAt: (Int) -> Float = { idx -> idx * 10f }
+
+        // Interior of first link
+        assertEquals(
+            "https://example.com/one",
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 12, layoutX = 122f, horizontalAt),
+        )
+        // Left half of start char (offset == 10, layoutX >= 100 - 1)
+        assertEquals(
+            "https://example.com/one",
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 10, layoutX = 100f, horizontalAt),
+        )
+        // Before start char (offset == 10, layoutX < 100 - 1) -> null
+        assertNull(
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 10, layoutX = 95f, horizontalAt),
+        )
+        // Boundary between adjacent links [10, 15) and [15, 20):
+        // Right half of char 14 (offset == 15, layoutX = 148 < 150 - 1) -> first link
+        assertEquals(
+            "https://example.com/one",
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 15, layoutX = 148f, horizontalAt),
+        )
+        // Left half of char 15 (offset == 15, layoutX = 152 >= 150) -> second link
+        assertEquals(
+            "https://example.com/two",
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 15, layoutX = 152f, horizontalAt),
+        )
+        // Right half of char 19 (offset == 20, layoutX <= 200 + 1) -> second link
+        assertEquals(
+            "https://example.com/two",
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 20, layoutX = 200.5f, horizontalAt),
+        )
+        // Well past end of second link (offset == 20, layoutX > 201) -> null
+        assertNull(
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 20, layoutX = 205f, horizontalAt),
+        )
     }
 
     private fun assertNullOrEquals(expected: String?, actual: String?) {

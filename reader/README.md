@@ -22,7 +22,7 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
   - **Later**: Fixed 6-row article pages (`Later | Archive`); reaching or swiping/Volume-Down past the end of `Archive` lazily loads older Archive pages.
   - **Books**: `2×2` cover grid (`Books (N)`).
   - Pull down to refresh, swipe or press **Volume Up/Down** to flip pages, and tap `[x / y]` to jump to page 1.
-- **Reader Screen**: Extends page background seamlessly into display cutouts and hides the status bar while reading; tap left/right thirds, swipe, or press **Volume Up/Down** to turn pages; tap embed cards to open external links when a browser is installed (falling through to page-turn zones otherwise); tap center or swipe down to reveal the status bar and top overlay (`< Back`, `TOC`, `Aa` live-preview formatting, 2-step `CheckmarkGlyph` completion for `Later`/`Archive`/`Books`, or 1-tap **`Later` / `Save to Later`** in-place and **`Unseen` / `Mark Unseen`** for `Feed` items).
+- **Reader Screen**: Extends page background seamlessly into display cutouts and hides the status bar while reading; tap left/right thirds, swipe, or press **Volume Up/Down** to turn pages; tap article titles (opening the original article URL), underlined inline hyperlinks, or embed cards to open external links when a browser is installed (falling through to page-turn zones otherwise); tap center or swipe down to reveal the status bar and top overlay (`< Back`, `TOC`, `Aa` live-preview formatting, 2-step `CheckmarkGlyph` completion for `Later`/`Archive`/`Books`, or 1-tap **`Later` / `Save to Later`** in-place and **`Unseen` / `Mark Unseen`** for `Feed` items).
 
 ## Module Layout
 

@@ -226,6 +226,12 @@ class AndroidStaticLayoutMeasurer(
                 }
             }
         }
+        for (link in rich.links) {
+            val s = link.start.coerceIn(0, len)
+            val e = link.end.coerceIn(0, len)
+            if (e <= s) continue
+            ssb.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         return ssb
     }
 
@@ -316,6 +322,59 @@ class AndroidStaticLayoutMeasurer(
             canvas.translate(slice.xPx.toFloat(), (slice.yPx - sliceTop).toFloat())
             staticLayout.draw(canvas)
             canvas.restore()
+        }
+
+        fun findLinkUrlAt(
+            slice: PageSlice.TextSlice,
+            tapX: Float,
+            tapY: Float,
+        ): String? {
+            if (tapX < slice.xPx || tapX > slice.xPx + slice.widthPx ||
+                tapY < slice.yPx || tapY > slice.yPx + slice.heightPx
+            ) {
+                return null
+            }
+            if (slice.blockLinkUrl != null) return slice.blockLinkUrl
+            if (slice.links.isEmpty()) return null
+            val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return null
+            val layoutX = tapX - slice.xPx
+            val layoutY = (tapY - slice.yPx) + slice.measuredParagraph.getLineTop(slice.firstLine)
+            val line = staticLayout.getLineForVertical(layoutY.toInt())
+            if (line !in slice.firstLine..slice.lastLine) return null
+            if (layoutX < staticLayout.getLineLeft(line) || layoutX > staticLayout.getLineRight(line)) {
+                return null
+            }
+            val offset = staticLayout.getOffsetForHorizontal(line, layoutX)
+            val lineEnd = staticLayout.getLineEnd(line)
+            return matchLinkUrlAtOffset(slice.links, offset, layoutX) { charIdx ->
+                if (charIdx >= lineEnd && staticLayout.getLineForOffset(charIdx) != line) {
+                    staticLayout.getLineRight(line)
+                } else {
+                    staticLayout.getPrimaryHorizontal(charIdx)
+                }
+            }
+        }
+
+        internal fun matchLinkUrlAtOffset(
+            links: List<InlineLinkSpan>,
+            offset: Int,
+            layoutX: Float,
+            horizontalAtOffset: (Int) -> Float,
+        ): String? {
+            for (link in links) {
+                if (offset > link.start && offset < link.end) {
+                    return link.url
+                }
+                if (offset == link.start && layoutX >= horizontalAtOffset(link.start) - 1f) {
+                    return link.url
+                }
+            }
+            for (link in links) {
+                if (offset == link.end && layoutX <= horizontalAtOffset(link.end) + 1f) {
+                    return link.url
+                }
+            }
+            return null
         }
     }
 }

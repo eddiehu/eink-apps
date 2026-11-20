@@ -2829,4 +2829,94 @@ class ReadingSessionAndSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun catalogReconcilerAndDownloadManager_persistSanitizedSourceUrlWithFallbacks() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("source_url_test").toFile()
+        try {
+            val now = 1_750_200_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val docDao = InMemoryReaderDocumentDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakeReaderApi(
+                laterDocs = listOf(
+                    ReaderApiDocument(
+                        id = "art_direct_src",
+                        url = "https://read.readwise.io/read/art_direct_src",
+                        sourceUrl = "https://blog.example.com/direct",
+                        title = "Direct Source",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Body 1</p>",
+                        updatedAt = "2025-06-16T10:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "art_fallback_url",
+                        url = "https://read.readwise.io/read/art_fallback_url",
+                        sourceUrl = "javascript:alert(1)",
+                        title = "Fallback URL",
+                        category = "article",
+                        location = "later",
+                        htmlContent = "<p>Body 2</p>",
+                        updatedAt = "2025-06-16T10:00:00Z",
+                    ),
+                ),
+                docById = mutableMapOf(
+                    "art_backfill_src" to ReaderApiDocument(
+                        id = "art_backfill_src",
+                        url = "https://read.readwise.io/read/art_backfill_src",
+                        sourceUrl = "https://example.org/original-post",
+                        title = "Backfilled Source",
+                        category = "article",
+                        location = "archive",
+                        htmlContent = "<p>Fetched body</p>",
+                    ),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                preferences = prefs,
+                readerApi = api,
+                nowMs = { now },
+            )
+
+            assertTrue(harness.syncCoordinator.syncAll())
+            assertEquals("https://blog.example.com/direct", docDao.getById("art_direct_src")?.sourceUrl)
+            assertEquals("https://read.readwise.io/read/art_fallback_url", docDao.getById("art_fallback_url")?.sourceUrl)
+
+            // Subsequent sync where remote omits sourceUrl retains local sourceUrl
+            api.laterDocs = listOf(
+                api.laterDocs[0].copy(
+                    sourceUrl = null,
+                    url = "https://read.readwise.io/read/art_direct_src",
+                    updatedAt = "2025-06-17T10:00:00Z",
+                ),
+            )
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = true))
+            assertEquals("https://blog.example.com/direct", docDao.getById("art_direct_src")?.sourceUrl)
+
+            // downloadDocument on an existing entity with blank sourceUrl persists fetched sourceUrl
+            val legacyEntity = ReaderDocumentEntity(
+                id = "art_backfill_src",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Backfilled Source",
+                sourceUrl = null,
+                isDownloaded = false,
+            )
+            docDao.upsert(legacyEntity)
+            val downloaded = harness.downloadManager.downloadDocument(legacyEntity)
+            assertNotNull(downloaded)
+            assertEquals("https://example.org/original-post", downloaded?.sourceUrl)
+            assertEquals("https://example.org/original-post", docDao.getById("art_backfill_src")?.sourceUrl)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

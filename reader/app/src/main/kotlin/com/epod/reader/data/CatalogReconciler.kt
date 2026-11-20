@@ -293,6 +293,9 @@ internal class CatalogReconciler(
             .ifEmpty { "Untitled Article" }
         val sanitizedAuthor = PlainTextSanitizer.sanitizeAuthor(remote.author)
         val sanitizedCoverUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.imageUrl)
+        val sanitizedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.sourceUrl)
+            ?: PlainTextSanitizer.sanitizeHttpUrl(local?.sourceUrl)
+            ?: PlainTextSanitizer.sanitizeHttpUrl(remote.url)
 
         return ReaderDocumentEntity(
             id = remote.id,
@@ -319,6 +322,7 @@ internal class CatalogReconciler(
             addedAtMs = addedMs,
             feedPublishedAtMs = feedPublishedMs,
             sortTimestampMs = sortTs,
+            sourceUrl = sanitizedSourceUrl,
         )
     }
 

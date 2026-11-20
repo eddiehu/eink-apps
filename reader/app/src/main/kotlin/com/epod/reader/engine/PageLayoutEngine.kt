@@ -62,6 +62,8 @@ sealed interface PageSlice {
         val quoteBarWidthPx: Int = 0,
         val listPrefix: String? = null,
         val listPrefixX: Int = 0,
+        val links: List<InlineLinkSpan> = emptyList(),
+        val blockLinkUrl: String? = null,
     ) : PageSlice
 
     data class RuleSlice(
@@ -646,6 +648,8 @@ class PageLayoutEngine(
                         val rawPlain = spec.richText.plainText
                         val safeSubStart = localStart.coerceIn(0, rawPlain.length)
                         val safeSubEnd = localEnd.coerceIn(safeSubStart, rawPlain.length)
+                        val sliceLinks = filterLinksForRange(spec.richText.links, safeSubStart, safeSubEnd)
+                        val blockLinkUrl = (block as? DocBlock.Heading)?.linkUrl
 
                         currentPage.addSlice(
                             slice = PageSlice.TextSlice(
@@ -664,6 +668,8 @@ class PageLayoutEngine(
                                 quoteBarWidthPx = spec.quoteBarWidthPx,
                                 listPrefix = if (firstLine == 0) spec.listPrefix else null,
                                 listPrefixX = spec.listPrefixX,
+                                links = sliceLinks,
+                                blockLinkUrl = blockLinkUrl,
                             ),
                             charStart = blockGlobalStart + localStart,
                             charEnd = blockGlobalStart + localEnd,
@@ -901,12 +907,25 @@ class PageLayoutEngine(
             )
         }
         val headY = if (prefixSlices.isEmpty()) contentTopPx else textSlice.yPx
+        val headStart = mp.getLineCharStart(textSlice.firstLine).coerceIn(0, rawPlain.length)
+        val headEnd = if (splitAfter >= mp.lineCount - 1) {
+            rawPlain.length
+        } else {
+            mp.getLineCharEnd(splitAfter).coerceIn(headStart, rawPlain.length)
+        }
+        val tailStart = mp.getLineCharStart(splitAfter + 1).coerceIn(0, rawPlain.length)
+        val tailEnd = if (textSlice.lastLine >= mp.lineCount - 1) {
+            rawPlain.length
+        } else {
+            mp.getLineCharEnd(textSlice.lastLine).coerceIn(tailStart, rawPlain.length)
+        }
         headPage.addSlice(
             slice = textSlice.copy(
                 yPx = headY,
                 heightPx = headHeight,
                 lastLine = splitAfter,
                 plainTextSlice = slicePlainText(mp, rawPlain, textSlice.firstLine, splitAfter),
+                links = filterLinksForRange(textSlice.links, headStart, headEnd),
             ),
             charStart = targetBounds.charStart,
             charEnd = midChar,
@@ -921,6 +940,7 @@ class PageLayoutEngine(
                 firstLine = splitAfter + 1,
                 plainTextSlice = slicePlainText(mp, rawPlain, splitAfter + 1, textSlice.lastLine),
                 listPrefix = null,
+                links = filterLinksForRange(textSlice.links, tailStart, tailEnd),
             ),
             charStart = midChar,
             charEnd = targetBounds.charEnd,
@@ -930,6 +950,15 @@ class PageLayoutEngine(
         rawPages[lastIdx] = headPage
         rawPages.add(tailPage)
         return true
+    }
+
+    private fun filterLinksForRange(
+        links: List<InlineLinkSpan>,
+        rangeStart: Int,
+        rangeEnd: Int,
+    ): List<InlineLinkSpan> {
+        if (links.isEmpty() || rangeEnd <= rangeStart) return emptyList()
+        return links.filter { it.end > rangeStart && it.start < rangeEnd }
     }
 
     private fun slicePlainText(
@@ -1212,6 +1241,8 @@ class PageLayoutEngine(
                     h = 31 * h + (block.title?.hashCode() ?: 0)
                 } else if (block is DocBlock.ArticleMeta) {
                     h = 31 * h + block.text.plainText.hashCode()
+                } else if (block is DocBlock.Heading) {
+                    h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
                 }
             }
             return h

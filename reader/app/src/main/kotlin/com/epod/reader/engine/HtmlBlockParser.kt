@@ -21,9 +21,10 @@ object HtmlBlockParser {
         title: String,
         author: String?,
         html: String,
+        baseUrl: String? = null,
         imageResolver: ((String) -> ResolvedImageAsset?)? = null,
     ): ParsedDocument {
-        val result = parseBlocks(html, imageResolver)
+        val result = parseBlocks(html, baseUrl = baseUrl, imageResolver = imageResolver)
         return ParsedDocument.create(
             docId = docId,
             title = title,
@@ -35,6 +36,7 @@ object HtmlBlockParser {
 
     fun parseBlocks(
         html: String,
+        baseUrl: String? = null,
         imageResolver: ((String) -> ResolvedImageAsset?)? = null,
     ): HtmlParseResult {
         if (html.isBlank()) {
@@ -48,6 +50,8 @@ object HtmlBlockParser {
         val activeText = StringBuilder()
         val openInlineStack = ArrayList<OpenInlineSpan>()
         val closedSpans = ArrayList<InlineStyleSpan>()
+        val openLinkStack = ArrayList<OpenLinkSpan>()
+        val closedLinks = ArrayList<InlineLinkSpan>()
 
         var activeBlockKind: ActiveBlockKind = ActiveBlockKind.PARAGRAPH
         var activeHeadingLevel = 1
@@ -88,6 +92,10 @@ object HtmlBlockParser {
             if (activeText.isEmpty()) {
                 openInlineStack.clear()
                 closedSpans.clear()
+                closedLinks.clear()
+                for (i in openLinkStack.indices) {
+                    openLinkStack[i] = openLinkStack[i].copy(start = 0)
+                }
                 return null
             }
             val rawLen = activeText.length
@@ -96,6 +104,14 @@ object HtmlBlockParser {
             for (open in openInlineStack) {
                 if (rawLen > open.start) {
                     allSpans.add(InlineStyleSpan(open.start, rawLen, open.style))
+                }
+            }
+            val allLinks = ArrayList<InlineLinkSpan>(closedLinks.size + openLinkStack.size)
+            allLinks.addAll(closedLinks)
+            for (open in openLinkStack) {
+                val url = open.url
+                if (url != null && rawLen > open.start) {
+                    allLinks.add(InlineLinkSpan(open.start, rawLen, url))
                 }
             }
 
@@ -111,8 +127,12 @@ object HtmlBlockParser {
             if (trimStart >= trimEnd) {
                 activeText.setLength(0)
                 closedSpans.clear()
+                closedLinks.clear()
                 for (i in openInlineStack.indices) {
                     openInlineStack[i] = openInlineStack[i].copy(start = 0)
+                }
+                for (i in openLinkStack.indices) {
+                    openLinkStack[i] = openLinkStack[i].copy(start = 0)
                 }
                 return null
             }
@@ -150,15 +170,31 @@ object HtmlBlockParser {
                     remappedSpans.add(InlineStyleSpan(ns, ne, span.style))
                 }
             }
+            val remappedLinks = ArrayList<InlineLinkSpan>(allLinks.size)
+            for (link in allLinks) {
+                val ns = indexMap[link.start.coerceIn(0, rawLen)]
+                val ne = indexMap[link.end.coerceIn(0, rawLen)]
+                if (ne > ns) {
+                    remappedLinks.add(InlineLinkSpan(ns, ne, link.url))
+                }
+            }
 
             activeText.setLength(0)
             closedSpans.clear()
+            closedLinks.clear()
             for (i in openInlineStack.indices) {
                 openInlineStack[i] = openInlineStack[i].copy(start = 0)
             }
+            for (i in openLinkStack.indices) {
+                openLinkStack[i] = openLinkStack[i].copy(start = 0)
+            }
 
             if (finalLen == 0) return null
-            return RichText(cleaned.toString(), mergeAdjacentSpans(remappedSpans))
+            return RichText(
+                plainText = cleaned.toString(),
+                spans = mergeAdjacentSpans(remappedSpans),
+                links = mergeAdjacentLinks(remappedLinks),
+            )
         }
 
         fun flushActiveBlock() {
@@ -209,7 +245,7 @@ object HtmlBlockParser {
                     }
                     blocks.add(
                         DocBlock.Paragraph(
-                            text = RichText(rich.plainText, mergeAdjacentSpans(italicSpans)),
+                            text = RichText(rich.plainText, mergeAdjacentSpans(italicSpans), rich.links),
                             isCaption = true,
                         ),
                     )
@@ -244,7 +280,7 @@ object HtmlBlockParser {
                     add(InlineStyleSpan(0, cellRich.length, InlineStyle.BOLD))
                     addAll(cellRich.spans)
                 }
-                currentRowCells.add(RichText(cellRich.plainText, mergeAdjacentSpans(bolded)))
+                currentRowCells.add(RichText(cellRich.plainText, mergeAdjacentSpans(bolded), cellRich.links))
             } else {
                 currentRowCells.add(cellRich)
             }
@@ -256,6 +292,7 @@ object HtmlBlockParser {
             if (currentRowCells.isEmpty()) return
             val sb = StringBuilder()
             val spans = ArrayList<InlineStyleSpan>()
+            val links = ArrayList<InlineLinkSpan>()
             for ((idx, cell) in currentRowCells.withIndex()) {
                 if (idx > 0) sb.append(" | ")
                 val offset = sb.length
@@ -263,10 +300,17 @@ object HtmlBlockParser {
                 for (sp in cell.spans) {
                     spans.add(InlineStyleSpan(offset + sp.start, offset + sp.end, sp.style))
                 }
+                for (lk in cell.links) {
+                    links.add(InlineLinkSpan(offset + lk.start, offset + lk.end, lk.url))
+                }
             }
             currentRowCells.clear()
             if (sb.isNotBlank()) {
-                blocks.add(DocBlock.Paragraph(RichText(sb.toString(), mergeAdjacentSpans(spans))))
+                blocks.add(
+                    DocBlock.Paragraph(
+                        RichText(sb.toString(), mergeAdjacentSpans(spans), mergeAdjacentLinks(links)),
+                    ),
+                )
             }
         }
 
@@ -642,6 +686,13 @@ object HtmlBlockParser {
                                     currentCellIsHeader = (tag == "th")
                                 }
                             }
+                            "a" -> {
+                                if (preDepth == 0 && !token.isSelfClosing) {
+                                    val decodedHref = token.attrs["href"]?.let(HtmlEntities::decode)
+                                    val resolvedUrl = resolveExternalHttpUrl(decodedHref, baseUrl)
+                                    openLinkStack.add(OpenLinkSpan(url = resolvedUrl, start = activeText.length))
+                                }
+                            }
                             "b", "strong" -> if (preDepth == 0) pushInlineStyle(InlineStyle.BOLD)
                             "i", "em", "cite", "dfn" -> if (preDepth == 0) pushInlineStyle(InlineStyle.ITALIC)
                             "u", "ins" -> if (preDepth == 0) pushInlineStyle(InlineStyle.UNDERLINE)
@@ -721,6 +772,15 @@ object HtmlBlockParser {
                                 flushTableRow()
                                 inTable = false
                             }
+                            "a" -> {
+                                if (preDepth == 0 && openLinkStack.isNotEmpty()) {
+                                    val opened = openLinkStack.removeAt(openLinkStack.lastIndex)
+                                    val endPos = activeText.length
+                                    if (opened.url != null && endPos > opened.start) {
+                                        closedLinks.add(InlineLinkSpan(opened.start, endPos, opened.url))
+                                    }
+                                }
+                            }
                             "b", "strong" -> if (preDepth == 0) popInlineStyle(InlineStyle.BOLD)
                             "i", "em", "cite", "dfn" -> if (preDepth == 0) popInlineStyle(InlineStyle.ITALIC)
                             "u", "ins" -> if (preDepth == 0) popInlineStyle(InlineStyle.UNDERLINE)
@@ -772,6 +832,22 @@ object HtmlBlockParser {
             }
         }
         return merged.sortedWith(compareBy<InlineStyleSpan> { it.start }.thenBy { it.end })
+    }
+
+    private fun mergeAdjacentLinks(links: List<InlineLinkSpan>): List<InlineLinkSpan> {
+        if (links.size <= 1) return links.filter { it.end > it.start }
+        val sorted = links.sortedWith(compareBy<InlineLinkSpan> { it.start }.thenBy { it.end })
+        val merged = ArrayList<InlineLinkSpan>(sorted.size)
+        for (lk in sorted) {
+            if (lk.end <= lk.start) continue
+            val last = merged.lastOrNull()
+            if (last != null && last.url == lk.url && lk.start <= last.end) {
+                merged[merged.lastIndex] = last.copy(end = maxOf(last.end, lk.end))
+            } else {
+                merged.add(lk)
+            }
+        }
+        return merged
     }
 
     private fun extractBestImageUrl(attrs: Map<String, String>): String? {
@@ -954,6 +1030,11 @@ object HtmlBlockParser {
 
     private data class OpenInlineSpan(
         val style: InlineStyle,
+        val start: Int,
+    )
+
+    private data class OpenLinkSpan(
+        val url: String?,
         val start: Int,
     )
 
