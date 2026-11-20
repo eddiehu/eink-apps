@@ -17,6 +17,33 @@ import org.junit.Test
 class HtmlAndEpubParserTest {
 
     @Test
+    fun htmlBlockParser_flowsEmojiGlyphImagesInlineAndKeepsFigureImagesAsBlocks() {
+        val html = """
+            <p>Listening Tour<img class="wp-smiley emoji" src="https://s.w.org/images/core/emoji/15.0.3/72x72/2122.png" alt="™" style="height: 1em"> continues
+            with <img src="https://cdn.example.com/twemoji/1f642.svg" alt="🙂"> smiles.</p>
+            <p>Badge <img src="https://cdn.example.com/badge.png" width="16" height="16"> here.</p>
+            <p>Before</p><img src="https://cdn.example.com/emoji/chart.png" width="800" height="600" alt="™">
+            <figure><img src="https://cdn.example.com/photo.jpg" alt="A photo"></figure>
+        """.trimIndent()
+
+        val blocks = HtmlBlockParser.parseBlocks(html).blocks
+
+        val first = blocks[0] as DocBlock.Paragraph
+        assertEquals("Listening Tour™ continues with 🙂 smiles.", first.text.plainText)
+
+        // No-alt tiny icon inside a text run is flagged as an inline glyph (sized ~1em by layout).
+        val badge = blocks.filterIsInstance<DocBlock.ImageBlock>().first { it.src.endsWith("badge.png") }
+        assertTrue(badge.isInlineGlyph)
+
+        // Large declared dimensions always win: stays a normal full-width block image.
+        val chart = blocks.filterIsInstance<DocBlock.ImageBlock>().first { it.src.endsWith("chart.png") }
+        assertFalse(chart.isInlineGlyph)
+        val photo = blocks.filterIsInstance<DocBlock.ImageBlock>().first { it.src.endsWith("photo.jpg") }
+        assertFalse(photo.isInlineGlyph)
+        assertEquals("A photo", photo.alt)
+    }
+
+    @Test
     fun htmlBlockParser_decodesEntitiesStripsNoisePreservesSpansAndRecordsAnchors() {
         val html = """
             <html>

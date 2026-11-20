@@ -5,6 +5,7 @@ import kotlin.math.roundToInt
 
 internal const val PARAGRAPH_GAP_EM = 0.85f
 internal const val IMAGE_CAPTION_GAP_EM = 0.38f
+internal const val INLINE_GLYPH_SIZE_EM = 1.2f
 
 data class BlockTextStyle(
     val fontFamily: ReaderFontFamily,
@@ -492,13 +493,23 @@ class PageLayoutEngine(
 
                 is DocBlock.ImageBlock -> {
                     val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
-                    val maxImgHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
-                    val (drawW, drawH) = computeImageDimensions(
-                        intrinsicW = block.intrinsicWidth,
-                        intrinsicH = block.intrinsicHeight,
-                        maxWidthPx = contentWidthPx,
-                        maxHeightPx = maxImgHeight,
-                    )
+                    val (drawW, drawH) = if (block.isInlineGlyph) {
+                        val glyphPx = (bodyTextSizePx * INLINE_GLYPH_SIZE_EM).roundToInt().coerceAtLeast(16)
+                        computeImageDimensions(
+                            intrinsicW = block.intrinsicWidth.takeIf { it > 0 } ?: glyphPx,
+                            intrinsicH = block.intrinsicHeight.takeIf { it > 0 } ?: glyphPx,
+                            maxWidthPx = minOf(contentWidthPx, glyphPx * 4),
+                            maxHeightPx = glyphPx,
+                        )
+                    } else {
+                        val maxImgHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
+                        computeImageDimensions(
+                            intrinsicW = block.intrinsicWidth,
+                            intrinsicH = block.intrinsicHeight,
+                            maxWidthPx = contentWidthPx,
+                            maxHeightPx = maxImgHeight,
+                        )
+                    }
                     if (currentPage.items.isNotEmpty() &&
                         currentPage.cursorY + topGap + drawH > contentBottomLimitPx
                     ) {

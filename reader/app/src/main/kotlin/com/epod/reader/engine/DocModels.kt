@@ -131,6 +131,8 @@ sealed interface DocBlock {
         val intrinsicWidth: Int = 0,
         val intrinsicHeight: Int = 0,
         val isAnimated: Boolean = false,
+        /** Emoji/glyph image without usable alt text; laid out at ~text size instead of full width. */
+        val isInlineGlyph: Boolean = false,
     ) : DocBlock
 
     /**

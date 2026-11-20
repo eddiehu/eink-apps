@@ -1,5 +1,7 @@
 package com.epod.reader.engine
 
+import java.util.Locale
+
 data class ResolvedImageAsset(
     val resolvedSrc: String? = null,
     val localPath: String? = null,
@@ -565,15 +567,22 @@ object HtmlBlockParser {
                             }
                             "img", "image" -> {
                                 val decodedSrc = extractBestImageUrl(token.attrs)
-                                if (decodedSrc != null && !decodedSrc.startsWith("data:", ignoreCase = true)) {
+                                val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
+                                val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
+                                val altText = token.attrs["alt"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
+                                val inTextRun = preDepth == 0 && activeText.isNotBlank()
+                                val inlineGlyph = decodedSrc != null &&
+                                    isInlineGlyphImage(token.attrs, decodedSrc, attrW, attrH, inTextRun)
+                                val inlineAltText = altText?.takeIf { inlineGlyph && it.length <= MAX_INLINE_GLYPH_ALT_CHARS }
+                                if (inlineAltText != null && preDepth == 0) {
+                                    // Emoji/glyph images (™, ®, 🙂 …) flow with the text as their alt glyph.
+                                    appendDecodedText(inlineAltText)
+                                } else if (decodedSrc != null && !decodedSrc.startsWith("data:", ignoreCase = true)) {
                                     if (!inTableCell && preDepth == 0) {
                                         flushActiveBlock()
                                     }
                                     val resolved = imageResolver?.invoke(decodedSrc)
                                     val finalSrc = resolved?.resolvedSrc ?: decodedSrc
-                                    val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
-                                    val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
-                                    val altText = token.attrs["alt"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
                                     val isAnimated = if (resolved?.localPath != null) {
                                         resolved.isAnimated
                                     } else {
@@ -589,6 +598,7 @@ object HtmlBlockParser {
                                             intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
                                             intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
                                             isAnimated = isAnimated,
+                                            isInlineGlyph = inlineGlyph,
                                         ),
                                     )
                                 }
@@ -850,6 +860,28 @@ object HtmlBlockParser {
         return merged
     }
 
+    /**
+     * True when an `<img>` is an inline glyph (emoji, ™/® marks, smileys) rather than an in-flow
+     * figure: emoji class tokens, known emoji CDNs, `height: 1em`-style sizing, or tiny (≤32px)
+     * declared dimensions while inside a running text paragraph.
+     */
+    private fun isInlineGlyphImage(
+        attrs: Map<String, String>,
+        src: String,
+        attrW: Int,
+        attrH: Int,
+        inTextRun: Boolean,
+    ): Boolean {
+        if (attrW > MAX_INLINE_GLYPH_DECLARED_PX || attrH > MAX_INLINE_GLYPH_DECLARED_PX) return false
+        val classTokens = attrs["class"].orEmpty().lowercase(Locale.US).split(' ', '\t', '\n').filter { it.isNotEmpty() }
+        if (classTokens.any { token -> INLINE_GLYPH_CLASS_MARKERS.any { token.contains(it) } }) return true
+        val lowerSrc = src.lowercase(Locale.US)
+        if (INLINE_GLYPH_SRC_MARKERS.any { lowerSrc.contains(it) }) return true
+        val style = attrs["style"].orEmpty().lowercase(Locale.US).replace(" ", "")
+        if (style.contains("height:1em") || style.contains("width:1em")) return true
+        return inTextRun && attrW in 1..MAX_INLINE_GLYPH_PX && attrH in 1..MAX_INLINE_GLYPH_PX
+    }
+
     private fun extractBestImageUrl(attrs: Map<String, String>): String? {
         decodeUsableAttr(attrs["src"])?.let { return it }
         decodeUsableAttr(attrs["data-src"])?.let { return it }
@@ -1059,6 +1091,18 @@ object HtmlBlockParser {
     )
 
     private const val TARGET_SRCSET_MIN_WIDTH_PX = 720
+    private const val MAX_INLINE_GLYPH_PX = 32
+    private const val MAX_INLINE_GLYPH_DECLARED_PX = 96
+    private const val MAX_INLINE_GLYPH_ALT_CHARS = 8
+    private val INLINE_GLYPH_CLASS_MARKERS = listOf("emoji", "smiley", "emoticon")
+    private val INLINE_GLYPH_SRC_MARKERS = listOf(
+        "s.w.org/images/core/emoji",
+        "twemoji",
+        "/emoji/",
+        "emojicdn",
+        "notoemoji",
+        "twimg.com/emoji",
+    )
     private val SUBSTACK_VIDEO_ID = Regex("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"")
     private val SUBSTACK_URL = Regex("\"url\"\\s*:\\s*\"([^\"]{1,2048})\"")
 
