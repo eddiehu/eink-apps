@@ -37,6 +37,16 @@ enum class ReaderFooterMetricMode {
     PAGES_LEFT_IN_CHAPTER,
     TIME_LEFT_IN_CHAPTER;
 
+    fun normalized(isBook: Boolean): ReaderFooterMetricMode = if (isBook) {
+        this
+    } else {
+        when (this) {
+            PAGES_LEFT_IN_CHAPTER -> PAGES_LEFT_IN_BOOK
+            TIME_LEFT_IN_CHAPTER -> TIME_LEFT_IN_BOOK
+            PAGES_LEFT_IN_BOOK, TIME_LEFT_IN_BOOK -> this
+        }
+    }
+
     fun next(isBook: Boolean): ReaderFooterMetricMode = if (isBook) {
         when (this) {
             PAGES_LEFT_IN_BOOK -> TIME_LEFT_IN_BOOK

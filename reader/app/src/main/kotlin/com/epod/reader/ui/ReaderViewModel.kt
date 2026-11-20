@@ -12,6 +12,7 @@ import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
@@ -163,12 +164,13 @@ class ReaderViewModel(
 ) : ViewModel() {
 
     private val initialLoggedIn = authStore.isLoggedIn
+    private val initialTab = preferences.selectedHomeTabFlow.value.toHomeTab()
     private val _sessionSeenIds = MutableStateFlow<Set<String>>(emptySet())
     private val _uiState = MutableStateFlow(
         ReaderUiState(
             isLoggedIn = initialLoggedIn,
             route = if (initialLoggedIn) AppRoute.Home else AppRoute.Login,
-            selectedTab = preferences.selectedHomeTabFlow.value.toHomeTab(),
+            selectedTab = initialTab,
             nightMode = preferences.nightModeFlow.value,
             darkAppIcon = preferences.darkAppIconFlow.value,
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
@@ -176,7 +178,11 @@ class ReaderViewModel(
             nonEInkMode = preferences.nonEInkModeFlow.value,
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             formatting = preferences.formattingFlow.value,
-            footerMetricMode = preferences.footerMetricModeFlow.value,
+            footerMetricMode = resolveFooterMetricMode(
+                activeDoc = null,
+                selectedTab = initialTab,
+                modes = preferences.footerMetricModesFlow.value,
+            ),
             readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
         ),
     )
@@ -321,6 +327,11 @@ class ReaderViewModel(
                             activeDownloads = snap.downloads,
                             isSyncing = snap.syncing,
                             activeDoc = updatedActiveDoc,
+                            footerMetricMode = resolveFooterMetricMode(
+                                activeDoc = updatedActiveDoc,
+                                selectedTab = cur.selectedTab,
+                                modes = preferences.footerMetricModesFlow.value,
+                            ),
                         ),
                         feedUnseenCount = feedUnseen.size,
                         feedSeenCount = feedSeen.size,
@@ -378,16 +389,20 @@ class ReaderViewModel(
         viewModelScope.launch {
             combine(
                 preferences.darkAppIconFlow,
-                preferences.footerMetricModeFlow,
+                preferences.footerMetricModesFlow,
                 preferences.readingCharsPerMinuteFlow,
                 preferences.nonEInkModeFlow,
-            ) { darkIcon, footerMode, cpm, nonEInkMode ->
-                SecondaryPrefSnapshot(darkIcon, footerMode, cpm, nonEInkMode)
+            ) { darkIcon, footerModes, cpm, nonEInkMode ->
+                SecondaryPrefSnapshot(darkIcon, footerModes, cpm, nonEInkMode)
             }.collect { prefs ->
                 _uiState.update { cur ->
                     cur.copy(
                         darkAppIcon = prefs.darkAppIcon,
-                        footerMetricMode = prefs.footerMetricMode,
+                        footerMetricMode = resolveFooterMetricMode(
+                            activeDoc = cur.activeDoc,
+                            selectedTab = cur.selectedTab,
+                            modes = prefs.footerMetricModes,
+                        ),
                         readingCharsPerMinute = prefs.readingCharsPerMinute,
                         nonEInkMode = prefs.nonEInkMode,
                     )
@@ -397,9 +412,19 @@ class ReaderViewModel(
     }
 
     fun cycleFooterMetricMode() {
-        val isBook = _uiState.value.activeDoc?.isBook == true
-        val next = _uiState.value.footerMetricMode.next(isBook = isBook)
-        preferences.setFooterMetricMode(next)
+        val state = _uiState.value
+        val itemType = state.activeDoc?.footerItemType() ?: state.selectedTab.toPreferenceKey()
+        val next = state.footerMetricMode.next(isBook = itemType == HomeTabKey.BOOKS)
+        preferences.setFooterMetricMode(itemType, next)
+        _uiState.update { cur ->
+            cur.copy(
+                footerMetricMode = resolveFooterMetricMode(
+                    activeDoc = cur.activeDoc,
+                    selectedTab = cur.selectedTab,
+                    modes = preferences.footerMetricModesFlow.value,
+                ),
+            )
+        }
     }
 
     fun clearLoginError() {
@@ -467,7 +492,16 @@ class ReaderViewModel(
             clearFeedSessionSeenAndFlush()
         }
         preferences.setSelectedHomeTab(tab.toPreferenceKey())
-        _uiState.update { it.copy(selectedTab = tab) }
+        _uiState.update { cur ->
+            cur.copy(
+                selectedTab = tab,
+                footerMetricMode = resolveFooterMetricMode(
+                    activeDoc = cur.activeDoc,
+                    selectedTab = tab,
+                    modes = preferences.footerMetricModesFlow.value,
+                ),
+            )
+        }
         if (prevTab != tab && tab == HomeTab.FEED) {
             syncIfCooldownElapsed(flushOutboxWhenSkipped = false)
         }
@@ -778,6 +812,11 @@ class ReaderViewModel(
             it.copy(
                 route = AppRoute.Reader(doc.id),
                 activeDoc = doc,
+                footerMetricMode = resolveFooterMetricMode(
+                    activeDoc = doc,
+                    selectedTab = it.selectedTab,
+                    modes = preferences.footerMetricModesFlow.value,
+                ),
                 isDownloadingDocument = !doc.isDownloaded,
                 isLoadingDocument = true,
                 documentLoadError = null,
@@ -1131,8 +1170,14 @@ class ReaderViewModel(
             if (cur.activeDoc?.id != doc.id) {
                 cur.copy(sessionSeenIds = _sessionSeenIds.value)
             } else {
+                val updatedDoc = doc.copy(location = DocumentLocations.LATER, isSeen = true)
                 cur.copy(
-                    activeDoc = doc.copy(location = DocumentLocations.LATER, isSeen = true),
+                    activeDoc = updatedDoc,
+                    footerMetricMode = resolveFooterMetricMode(
+                        activeDoc = updatedDoc,
+                        selectedTab = cur.selectedTab,
+                        modes = preferences.footerMetricModesFlow.value,
+                    ),
                     showOverlay = false,
                     confirmAction = ConfirmAction.NONE,
                     sessionSeenIds = _sessionSeenIds.value,
@@ -1187,6 +1232,11 @@ class ReaderViewModel(
                 cur.copy(
                     route = AppRoute.Home,
                     activeDoc = null,
+                    footerMetricMode = resolveFooterMetricMode(
+                        activeDoc = null,
+                        selectedTab = cur.selectedTab,
+                        modes = preferences.footerMetricModesFlow.value,
+                    ),
                     parsedDocument = null,
                     paginatedDocument = null,
                     showOverlay = false,
@@ -1517,10 +1567,11 @@ class ReaderViewModel(
             syncCoordinator.signOutAndClearLocalData()
             pageLayoutEngine.clearCache()
             _uiState.update {
+                val tab = preferences.selectedHomeTabFlow.value.toHomeTab()
                 ReaderUiState(
                     isLoggedIn = false,
                     route = AppRoute.Login,
-                    selectedTab = preferences.selectedHomeTabFlow.value.toHomeTab(),
+                    selectedTab = tab,
                     nightMode = preferences.nightModeFlow.value,
                     darkAppIcon = preferences.darkAppIconFlow.value,
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
@@ -1529,7 +1580,11 @@ class ReaderViewModel(
                     isScreenInteractive = isScreenInteractive,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     formatting = preferences.formattingFlow.value,
-                    footerMetricMode = preferences.footerMetricModeFlow.value,
+                    footerMetricMode = resolveFooterMetricMode(
+                        activeDoc = null,
+                        selectedTab = tab,
+                        modes = preferences.footerMetricModesFlow.value,
+                    ),
                     readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
                 )
             }
@@ -1655,6 +1710,16 @@ class ReaderViewModel(
         }
     }
 
+    private fun resolveFooterMetricMode(
+        activeDoc: ReaderDocumentEntity?,
+        selectedTab: HomeTab,
+        modes: Map<HomeTabKey, ReaderFooterMetricMode>,
+    ): ReaderFooterMetricMode {
+        val itemType = activeDoc?.footerItemType() ?: selectedTab.toPreferenceKey()
+        return (modes[itemType] ?: ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK)
+            .normalized(isBook = itemType == HomeTabKey.BOOKS)
+    }
+
     private fun defaultConfirmActionFor(doc: ReaderDocumentEntity): ConfirmAction = when {
         doc.isBook -> ConfirmAction.FINISH_BOOK
         doc.isArchived -> ConfirmAction.MOVE_TO_LATER
@@ -1711,7 +1776,7 @@ class ReaderViewModel(
 
     private data class SecondaryPrefSnapshot(
         val darkAppIcon: Boolean,
-        val footerMetricMode: ReaderFooterMetricMode,
+        val footerMetricModes: Map<HomeTabKey, ReaderFooterMetricMode>,
         val readingCharsPerMinute: Float,
         val nonEInkMode: Boolean,
     )
@@ -1753,4 +1818,10 @@ class ReaderViewModel(
         fun homePageCount(itemCount: Int, pageSize: Int): Int =
             HomePaginationHelper.homePageCount(itemCount, pageSize)
     }
+}
+
+internal fun ReaderDocumentEntity.footerItemType(): HomeTabKey = when {
+    isBook -> HomeTabKey.BOOKS
+    isFeed -> HomeTabKey.FEED
+    else -> HomeTabKey.LATER
 }

@@ -1,5 +1,6 @@
 package com.epod.reader.ui
 
+import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
@@ -16,8 +17,10 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SessionCheckpointStore
+import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
@@ -2425,6 +2428,245 @@ class ReaderViewModelTest {
         val bookParsed = harness.viewModel.uiState.value.parsedDocument!!
         assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.DocBlock.ArticleMeta })
         assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.DocBlock.ArticleHeaderRule })
+    }
+
+    @Test
+    fun footerMetricMode_persistsIndependentlyPerItemTypeAndRestoresAcrossViewModelRecreation() = runTest(testDispatcher) {
+        val articleHtml = File(tempDir, "footer_mode_article.html").apply {
+            writeText("<html><body><p>Short article body for footer mode test.</p></body></html>")
+        }
+        val epubFile = File(tempDir, "footer_mode_book.epub")
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Footer Mode Book",
+            chapters = listOf("Chapter 1" to "<html><body><p>Book body.</p></body></html>"),
+            includeNav = false,
+        )
+
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_footer_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Item",
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_footer_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Item",
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val archiveDoc = ReaderDocumentEntity(
+            id = "arch_footer_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Archive Item",
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_footer_1",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book Item",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+
+        val sharedPrefs = InMemoryAppPreferences()
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(feedDoc, laterDoc, archiveDoc, bookDoc),
+            preferences = sharedPrefs,
+        )
+        advanceUntilIdle()
+
+        // Feed cycles independently to TIME_LEFT_IN_BOOK
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Later starts at default PAGES_LEFT_IN_BOOK; Archive shares Later's mode
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        harness.viewModel.openDocument(archiveDoc)
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Cycle Archive back to PAGES_LEFT_IN_BOOK so Feed, Later, and Books each hold distinct modes
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Books keeps its own 4-state mode (TIME_LEFT_IN_CHAPTER)
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode() // TIME_LEFT_IN_BOOK
+        harness.viewModel.cycleFooterMetricMode() // PAGES_LEFT_IN_CHAPTER
+        harness.viewModel.cycleFooterMetricMode() // TIME_LEFT_IN_CHAPTER
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Saving an open Feed doc to Later switches active footer mode to Later's persisted mode
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.saveActiveFeedArticleToLater()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Recreating ReaderViewModel with the same preferences restores all 3 item-type modes
+        val recreatedHarness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(feedDoc, laterDoc, archiveDoc, bookDoc),
+            preferences = sharedPrefs,
+        )
+        advanceUntilIdle()
+
+        recreatedHarness.viewModel.openDocument(feedDoc)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, recreatedHarness.viewModel.uiState.value.footerMetricMode)
+
+        recreatedHarness.viewModel.openDocument(laterDoc)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, recreatedHarness.viewModel.uiState.value.footerMetricMode)
+
+        recreatedHarness.viewModel.openDocument(archiveDoc)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, recreatedHarness.viewModel.uiState.value.footerMetricMode)
+
+        recreatedHarness.viewModel.openDocument(bookDoc)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, recreatedHarness.viewModel.uiState.value.footerMetricMode)
+    }
+
+    @Test
+    fun footerMetricMode_normalizesChapterModesForNonBooksAndCyclesFourModesForBooks() = runTest(testDispatcher) {
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER.normalized(isBook = false))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER.normalized(isBook = false))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER.normalized(isBook = true))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER.normalized(isBook = true))
+
+        val prefs = InMemoryAppPreferences()
+        prefs.setFooterMetricMode(HomeTabKey.FEED, ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER)
+        prefs.setFooterMetricMode(HomeTabKey.LATER, ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, prefs.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, prefs.footerMetricMode(HomeTabKey.LATER))
+
+        val articleHtml = File(tempDir, "norm_article.html").apply {
+            writeText("<html><body><p>Body.</p></body></html>")
+        }
+        val epubFile = File(tempDir, "norm_book.epub")
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Norm Book",
+            chapters = listOf("Ch1" to "<html><body><p>Chapter 1.</p></body></html>"),
+            includeNav = false,
+        )
+
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_norm",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed",
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_norm",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later",
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_norm",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(feedDoc, laterDoc, bookDoc),
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        // Feed alternates strictly between the 2 non-book modes
+        harness.viewModel.openDocument(feedDoc)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Later starts normalized to TIME_LEFT_IN_BOOK and cycles back to PAGES_LEFT_IN_BOOK
+        harness.viewModel.openDocument(laterDoc)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Books cycles through all 4 modes
+        harness.viewModel.openDocument(bookDoc)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+    }
+
+    @Test
+    fun sharedPrefsAppPreferences_migratesLegacyFooterMetricModeAndPersistsPerTypeAcrossInstances() {
+        val backingPrefs = EphemeralMemorySharedPreferences()
+        backingPrefs.edit()
+            .putString("footer_metric_mode", ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER.name)
+            .apply()
+
+        val first = SharedPrefsAppPreferences(backingPrefs)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, first.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, first.footerMetricMode(HomeTabKey.LATER))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, first.footerMetricMode(HomeTabKey.BOOKS))
+
+        // Updating Feed and Books writes only their respective keys without overwriting Later
+        first.setFooterMetricMode(HomeTabKey.FEED, ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK)
+        first.setFooterMetricMode(HomeTabKey.BOOKS, ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER)
+
+        val second = SharedPrefsAppPreferences(backingPrefs)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.LATER))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, second.footerMetricMode(HomeTabKey.BOOKS))
+
+        // Setting a chapter mode for Later normalizes before persisting
+        second.setFooterMetricMode(HomeTabKey.LATER, ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.LATER))
+
+        // resetSyncState preserves user footer metric preferences
+        second.setFooterMetricMode(HomeTabKey.FEED, ReaderFooterMetricMode.TIME_LEFT_IN_BOOK)
+        second.resetSyncState()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.LATER))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, second.footerMetricMode(HomeTabKey.BOOKS))
+
+        val third = SharedPrefsAppPreferences(backingPrefs)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, third.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, third.footerMetricMode(HomeTabKey.LATER))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, third.footerMetricMode(HomeTabKey.BOOKS))
     }
 
     private fun buildMinimalEpubBytes(): ByteArray =

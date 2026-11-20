@@ -129,15 +129,7 @@ object EInkFormatters {
         val safeIdx = pageIndex.coerceIn(0, (paginated.pageCount - 1).coerceAtLeast(0))
         val pct = formatProgressPercent(paginated.progressForPage(safeIdx))
         val isBook = doc?.isBook == true
-        val effectiveMode = if (!isBook) {
-            when (mode) {
-                ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER -> ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK
-                ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER -> ReaderFooterMetricMode.TIME_LEFT_IN_BOOK
-                else -> mode
-            }
-        } else {
-            mode
-        }
+        val effectiveMode = mode.normalized(isBook = isBook)
 
         val effectiveCpm = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
             .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)

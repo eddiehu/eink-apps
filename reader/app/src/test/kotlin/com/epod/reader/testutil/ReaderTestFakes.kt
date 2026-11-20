@@ -98,6 +98,7 @@ class InMemoryAppPreferences(
     lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
     marginPreset: MarginPreset = MarginPreset.SMALL,
     justified: Boolean = ReaderFormatting.DEFAULT_JUSTIFIED,
+    footerMetricModes: Map<HomeTabKey, ReaderFooterMetricMode> = emptyMap(),
     footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     lastSyncEpochMs: Long? = null,
@@ -148,7 +149,12 @@ class InMemoryAppPreferences(
             justified = justified,
         ),
     )
-    private val _footerMetricModeFlow = MutableStateFlow(footerMetricMode)
+    private val _footerMetricModesFlow = MutableStateFlow(
+        HomeTabKey.entries.associateWith { tab ->
+            (footerMetricModes[tab] ?: footerMetricMode)
+                .normalized(isBook = tab == HomeTabKey.BOOKS)
+        },
+    )
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
     private val _readingCharsPerMinuteFlow = MutableStateFlow(
@@ -176,7 +182,8 @@ class InMemoryAppPreferences(
     override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
     override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
-    override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
+    override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> =
+        _footerMetricModesFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
@@ -294,8 +301,9 @@ class InMemoryAppPreferences(
         rebuildFormatting()
     }
 
-    override fun setFooterMetricMode(mode: ReaderFooterMetricMode) {
-        _footerMetricModeFlow.value = mode
+    override fun setFooterMetricMode(itemType: HomeTabKey, mode: ReaderFooterMetricMode) {
+        val normalized = mode.normalized(isBook = itemType == HomeTabKey.BOOKS)
+        _footerMetricModesFlow.value = _footerMetricModesFlow.value + (itemType to normalized)
     }
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {

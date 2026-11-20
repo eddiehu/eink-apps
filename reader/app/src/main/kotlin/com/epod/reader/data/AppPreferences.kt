@@ -40,7 +40,7 @@ interface AppPreferences {
     val marginPresetFlow: StateFlow<MarginPreset>
     val justifiedFlow: StateFlow<Boolean>
     val formattingFlow: StateFlow<ReaderFormatting>
-    val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode>
+    val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val lastSyncEpochMsFlow: StateFlow<Long?>
     val readingCharsPerMinuteFlow: StateFlow<Float>
@@ -90,7 +90,10 @@ interface AppPreferences {
     fun setLineHeightMultiplier(multiplier: Float)
     fun setMarginPreset(preset: MarginPreset)
     fun setJustified(justified: Boolean)
-    fun setFooterMetricMode(mode: ReaderFooterMetricMode)
+    fun footerMetricMode(itemType: HomeTabKey): ReaderFooterMetricMode =
+        (footerMetricModesFlow.value[itemType] ?: ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK)
+            .normalized(isBook = itemType == HomeTabKey.BOOKS)
+    fun setFooterMetricMode(itemType: HomeTabKey, mode: ReaderFooterMetricMode)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setLastSyncEpochMs(epochMs: Long?)
     fun setReadingCharsPerMinute(charsPerMinute: Float)
@@ -108,20 +111,28 @@ interface AppPreferences {
     }
 }
 
-class SharedPrefsAppPreferences(context: Context) : AppPreferences {
-    private val appContext = context.applicationContext
-    private val prefs: SharedPreferences =
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { sp ->
-            if (!sp.getBoolean(KEY_FORMATTING_DEFAULTS_V2, false)) {
-                sp.edit()
-                    .putInt(KEY_FONT_SIZE_SP, ReaderFormatting.DEFAULT_FONT_SIZE_SP)
-                    .putFloat(KEY_LINE_HEIGHT, ReaderFormatting.DEFAULT_LINE_HEIGHT)
-                    .putString(KEY_MARGIN_PRESET, MarginPreset.SMALL.name)
-                    .putBoolean(KEY_JUSTIFIED, ReaderFormatting.DEFAULT_JUSTIFIED)
-                    .putBoolean(KEY_FORMATTING_DEFAULTS_V2, true)
-                    .apply()
-            }
+class SharedPrefsAppPreferences internal constructor(
+    private val prefs: SharedPreferences,
+    private val onApplyDarkAppIcon: (Boolean) -> Unit = {},
+) : AppPreferences {
+    constructor(context: Context) : this(
+        prefs = createSharedPrefs(context.applicationContext),
+        onApplyDarkAppIcon = { darkIcon ->
+            LauncherIconManager.apply(context.applicationContext, darkIcon)
+        },
+    )
+
+    init {
+        if (!prefs.getBoolean(KEY_FORMATTING_DEFAULTS_V2, false)) {
+            prefs.edit()
+                .putInt(KEY_FONT_SIZE_SP, ReaderFormatting.DEFAULT_FONT_SIZE_SP)
+                .putFloat(KEY_LINE_HEIGHT, ReaderFormatting.DEFAULT_LINE_HEIGHT)
+                .putString(KEY_MARGIN_PRESET, MarginPreset.SMALL.name)
+                .putBoolean(KEY_JUSTIFIED, ReaderFormatting.DEFAULT_JUSTIFIED)
+                .putBoolean(KEY_FORMATTING_DEFAULTS_V2, true)
+                .apply()
         }
+    }
 
     private val _nightModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_MODE, false))
     private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
@@ -160,9 +171,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
             justified = _justifiedFlow.value,
         ),
     )
-    private val _footerMetricModeFlow = MutableStateFlow(
-        ReaderFooterMetricMode.fromStorageKey(prefs.getString(KEY_FOOTER_METRIC_MODE, null)),
-    )
+    private val _footerMetricModesFlow = MutableStateFlow(loadFooterMetricModes())
     private val _kompaktPreviewModeFlow = MutableStateFlow(
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
     )
@@ -197,7 +206,8 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
     override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
-    override val footerMetricModeFlow: StateFlow<ReaderFooterMetricMode> = _footerMetricModeFlow.asStateFlow()
+    override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> =
+        _footerMetricModesFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
@@ -348,7 +358,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override fun setDarkAppIcon(darkIcon: Boolean) {
         prefs.edit().putBoolean(KEY_DARK_APP_ICON, darkIcon).apply()
         _darkAppIconFlow.value = darkIcon
-        LauncherIconManager.apply(appContext, darkIcon)
+        onApplyDarkAppIcon(darkIcon)
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
@@ -403,9 +413,10 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         rebuildFormatting()
     }
 
-    override fun setFooterMetricMode(mode: ReaderFooterMetricMode) {
-        prefs.edit().putString(KEY_FOOTER_METRIC_MODE, mode.name).apply()
-        _footerMetricModeFlow.value = mode
+    override fun setFooterMetricMode(itemType: HomeTabKey, mode: ReaderFooterMetricMode) {
+        val normalized = mode.normalized(isBook = itemType == HomeTabKey.BOOKS)
+        prefs.edit().putString(footerMetricPrefKey(itemType), normalized.name).apply()
+        _footerMetricModesFlow.value = _footerMetricModesFlow.value + (itemType to normalized)
     }
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
@@ -453,6 +464,21 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         _canLoadMoreFeedFlow.value = !feedHistoryExhausted
     }
 
+    private fun loadFooterMetricModes(): Map<HomeTabKey, ReaderFooterMetricMode> {
+        val legacyRaw = prefs.getString(KEY_FOOTER_METRIC_MODE, null)
+        return HomeTabKey.entries.associateWith { tab ->
+            val raw = prefs.getString(footerMetricPrefKey(tab), null) ?: legacyRaw
+            ReaderFooterMetricMode.fromStorageKey(raw)
+                .normalized(isBook = tab == HomeTabKey.BOOKS)
+        }
+    }
+
+    private fun footerMetricPrefKey(itemType: HomeTabKey): String = when (itemType) {
+        HomeTabKey.FEED -> KEY_FOOTER_METRIC_MODE_FEED
+        HomeTabKey.LATER -> KEY_FOOTER_METRIC_MODE_LATER
+        HomeTabKey.BOOKS -> KEY_FOOTER_METRIC_MODE_BOOKS
+    }
+
     private fun rebuildFormatting() {
         _formattingFlow.value = ReaderFormatting(
             fontFamily = _fontFamilyFlow.value,
@@ -478,6 +504,9 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_JUSTIFIED = "justified"
         private const val KEY_FORMATTING_DEFAULTS_V2 = "formatting_defaults_v2"
         private const val KEY_FOOTER_METRIC_MODE = "footer_metric_mode"
+        private const val KEY_FOOTER_METRIC_MODE_FEED = "footer_metric_mode_feed"
+        private const val KEY_FOOTER_METRIC_MODE_LATER = "footer_metric_mode_later"
+        private const val KEY_FOOTER_METRIC_MODE_BOOKS = "footer_metric_mode_books"
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"
@@ -492,5 +521,8 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         private const val KEY_FEED_PAGINATION_INITIALIZED = "feed_pagination_initialized"
         private const val KEY_FEED_HISTORY_EXHAUSTED = "feed_history_exhausted"
         private const val KEY_OLDEST_LOADED_FEED_CUTOFF_MS = "oldest_loaded_feed_cutoff_ms"
+
+        private fun createSharedPrefs(appContext: Context): SharedPreferences =
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 }
