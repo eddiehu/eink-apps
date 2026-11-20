@@ -1398,36 +1398,109 @@ class PageLayoutEngineTest {
         // Interior of first link
         assertEquals(
             "https://example.com/one",
-            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 12, layoutX = 122f, horizontalAt),
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = links,
+                lineStart = 0,
+                lineEnd = 30,
+                offset = 12,
+                layoutX = 122f,
+                horizontalAtOffset = horizontalAt,
+            ),
         )
         // Left half of start char (offset == 10, layoutX >= 100 - 1)
         assertEquals(
             "https://example.com/one",
-            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 10, layoutX = 100f, horizontalAt),
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = links,
+                lineStart = 0,
+                lineEnd = 30,
+                offset = 10,
+                layoutX = 100f,
+                horizontalAtOffset = horizontalAt,
+            ),
         )
         // Before start char (offset == 10, layoutX < 100 - 1) -> null
         assertNull(
-            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 10, layoutX = 95f, horizontalAt),
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = links,
+                lineStart = 0,
+                lineEnd = 30,
+                offset = 10,
+                layoutX = 95f,
+                horizontalAtOffset = horizontalAt,
+            ),
         )
         // Boundary between adjacent links [10, 15) and [15, 20):
         // Right half of char 14 (offset == 15, layoutX = 148 < 150 - 1) -> first link
         assertEquals(
             "https://example.com/one",
-            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 15, layoutX = 148f, horizontalAt),
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = links,
+                lineStart = 0,
+                lineEnd = 30,
+                offset = 15,
+                layoutX = 148f,
+                horizontalAtOffset = horizontalAt,
+            ),
         )
         // Left half of char 15 (offset == 15, layoutX = 152 >= 150) -> second link
         assertEquals(
             "https://example.com/two",
-            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 15, layoutX = 152f, horizontalAt),
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = links,
+                lineStart = 0,
+                lineEnd = 30,
+                offset = 15,
+                layoutX = 152f,
+                horizontalAtOffset = horizontalAt,
+            ),
         )
         // Right half of char 19 (offset == 20, layoutX <= 200 + 1) -> second link
         assertEquals(
             "https://example.com/two",
-            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 20, layoutX = 200.5f, horizontalAt),
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = links,
+                lineStart = 0,
+                lineEnd = 30,
+                offset = 20,
+                layoutX = 200.5f,
+                horizontalAtOffset = horizontalAt,
+            ),
         )
         // Well past end of second link (offset == 20, layoutX > 201) -> null
         assertNull(
-            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(links, offset = 20, layoutX = 205f, horizontalAt),
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = links,
+                lineStart = 0,
+                lineEnd = 30,
+                offset = 20,
+                layoutX = 205f,
+                horizontalAtOffset = horizontalAt,
+            ),
+        )
+
+        // Line-boundary isolation:
+        // Link starting at lineEnd of line 0 ([10, 15)) must NOT trigger when tapping end of line 0 [0, 10)
+        assertNull(
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = links,
+                lineStart = 0,
+                lineEnd = 10,
+                offset = 10,
+                layoutX = 100f,
+                horizontalAtOffset = horizontalAt,
+            ),
+        )
+        // Link ending at lineStart of line 1 ([10, 15)) must NOT trigger when tapping start of line 1 [15, 25)
+        assertNull(
+            AndroidStaticLayoutMeasurer.matchLinkUrlAtOffset(
+                links = listOf(InlineLinkSpan(start = 10, end = 15, url = "https://example.com/one")),
+                lineStart = 15,
+                lineEnd = 25,
+                offset = 15,
+                layoutX = 0f,
+                horizontalAtOffset = { 0f },
+            ),
         )
     }
 

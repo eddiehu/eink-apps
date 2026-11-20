@@ -344,24 +344,38 @@ class AndroidStaticLayoutMeasurer(
             if (layoutX < staticLayout.getLineLeft(line) || layoutX > staticLayout.getLineRight(line)) {
                 return null
             }
-            val offset = staticLayout.getOffsetForHorizontal(line, layoutX)
+            val lineStart = staticLayout.getLineStart(line)
             val lineEnd = staticLayout.getLineEnd(line)
-            return matchLinkUrlAtOffset(slice.links, offset, layoutX) { charIdx ->
-                if (charIdx >= lineEnd && staticLayout.getLineForOffset(charIdx) != line) {
+            val offset = staticLayout.getOffsetForHorizontal(line, layoutX)
+            val textLen = staticLayout.text.length
+            return matchLinkUrlAtOffset(
+                links = slice.links,
+                lineStart = lineStart,
+                lineEnd = lineEnd,
+                offset = offset,
+                layoutX = layoutX,
+            ) { charIdx ->
+                val safeIdx = charIdx.coerceIn(0, textLen)
+                if (safeIdx >= lineEnd && staticLayout.getLineForOffset(safeIdx) != line) {
                     staticLayout.getLineRight(line)
                 } else {
-                    staticLayout.getPrimaryHorizontal(charIdx)
+                    staticLayout.getPrimaryHorizontal(safeIdx)
                 }
             }
         }
 
         internal fun matchLinkUrlAtOffset(
             links: List<InlineLinkSpan>,
+            lineStart: Int,
+            lineEnd: Int,
             offset: Int,
             layoutX: Float,
             horizontalAtOffset: (Int) -> Float,
         ): String? {
-            for (link in links) {
+            if (lineEnd <= lineStart) return null
+            val lineLinks = links.filter { it.end > lineStart && it.start < lineEnd }
+            if (lineLinks.isEmpty()) return null
+            for (link in lineLinks) {
                 if (offset > link.start && offset < link.end) {
                     return link.url
                 }
@@ -369,7 +383,7 @@ class AndroidStaticLayoutMeasurer(
                     return link.url
                 }
             }
-            for (link in links) {
+            for (link in lineLinks) {
                 if (offset == link.end && layoutX <= horizontalAtOffset(link.end) + 1f) {
                     return link.url
                 }
