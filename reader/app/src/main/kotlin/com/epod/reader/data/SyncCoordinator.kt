@@ -160,6 +160,7 @@ class SyncCoordinator(
     }
 
     private suspend fun wipeLocalUserDataUnderFlushLock() {
+        authSessionEpoch.incrementAndGet()
         downloadManager.invalidateActiveDownloads()
         sessionTracker.clearAndDiscard()
         booksMcpApi.clearSession()
@@ -250,7 +251,12 @@ class SyncCoordinator(
                 if (authSessionEpoch.get() != startEpoch) {
                     return@withLock false
                 }
-                if (!ensureSessionOwnerIntegrityUnderSyncLocks()) {
+                val sessionOk = archiveLoadMutex.withLock {
+                    feedLoadMutex.withLock {
+                        ensureSessionOwnerIntegrityUnderSyncLocks()
+                    }
+                }
+                if (!sessionOk) {
                     return@withLock false
                 }
                 val callerEpoch = authSessionEpoch.get()

@@ -32,7 +32,7 @@
 - **Launcher Icon Switching (`LauncherIconManager`)**: Toggles `.LauncherIconLight` / `.LauncherIconDark` `<activity-alias>` components with `DONT_KILL_APP`, using atomic `PackageManager.setComponentEnabledSettings` on API 33+ and enable-before-disable sequential calls on API 28–32 so the package never transiently lacks a `LAUNCHER` activity.
 
 ## Unit-Test Patterns
-- Constructor-inject `CoroutineDispatcher`, clock lambdas (`nowMs`/`clockMs`), and `OkHttpClient`/`Call.Factory` (`MockWebServer` / fakes).
+- Constructor-inject `CoroutineDispatcher`, clock lambdas (`nowMs`/`clockMs`), and `OkHttpClient`/`Call.Factory`. Never call `runBlocking` inside a single-threaded `StandardTestDispatcher` test (use a manually queued `CoroutineDispatcher` gate); `Test` tasks enforce a 2-minute timeout, and headless `--no-daemon` runs should pass `-Dkotlin.compiler.execution.strategy=in-process`.
 - JVM unit tests have `isReturnDefaultValues = true` (`BitmapFactory` returns `null`); test image paths via `ImageHeaderSniffer` or injected bitmap/transcoder fakes.
 
 ## Progressive Context Pointers

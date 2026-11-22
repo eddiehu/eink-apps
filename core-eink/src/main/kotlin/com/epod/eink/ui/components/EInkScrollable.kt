@@ -168,9 +168,10 @@ private fun NearEndPaginationEffect(
 ) {
     val currentOnNearEnd by rememberUpdatedState(onNearEnd)
     val currentLastVisibleIndex by rememberUpdatedState(lastVisibleIndexProvider)
+    val currentIsLoadingMore by rememberUpdatedState(isLoadingMore)
 
-    LaunchedEffect(scrollStateKey, itemCount, nearEndThreshold, isLoadingMore, onNearEnd != null) {
-        if (onNearEnd == null || itemCount <= 0 || isLoadingMore) return@LaunchedEffect
+    LaunchedEffect(scrollStateKey, itemCount, nearEndThreshold, onNearEnd != null) {
+        if (onNearEnd == null || itemCount <= 0) return@LaunchedEffect
         var firedForCurrentSize = false
         snapshotFlow { currentLastVisibleIndex() }
             .distinctUntilChanged()
@@ -179,7 +180,7 @@ private fun NearEndPaginationEffect(
                     lastVisibleItemIndex = lastVisible,
                     itemCount = itemCount,
                     nearEndThreshold = nearEndThreshold,
-                    isLoadingMore = isLoadingMore,
+                    isLoadingMore = currentIsLoadingMore,
                     firedForCurrentSize = firedForCurrentSize,
                 )
                 firedForCurrentSize = step.nextFiredForCurrentSize
