@@ -8,6 +8,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.AppContainer
 import com.epod.reader.api.ReaderApi
+import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
@@ -195,6 +196,8 @@ class ReaderViewModel(
     private var isAppInForeground: Boolean = true
     @Volatile
     private var suppressFeedUnseenUntilCleared: Boolean = false
+    @Volatile
+    private var pendingFavoriteOverride: FavoriteOverride? = null
     private var loadDocumentJob: Job? = null
     private var reloadImagesJob: Job? = null
     private var paginateJob: Job? = null
@@ -1163,6 +1166,38 @@ class ReaderViewModel(
         }
     }
 
+    fun toggleActiveDocumentFavorite() {
+        val doc = _uiState.value.activeDoc ?: return
+        val nextFavorite = !doc.isFavorite
+        val nextTagsJson = ReadwiseTags.encodeTagsJson(
+            ReadwiseTags.withFavoriteTag(
+                ReadwiseTags.decodeTagsJson(doc.tagsJson),
+                nextFavorite,
+            ),
+        )
+        pendingFavoriteOverride = FavoriteOverride(
+            docId = doc.id,
+            isFavorite = nextFavorite,
+            tagsJson = nextTagsJson,
+        )
+        _uiState.update { cur ->
+            val active = cur.activeDoc
+            if (active == null || active.id != doc.id) {
+                cur
+            } else {
+                cur.copy(
+                    activeDoc = active.copy(
+                        isFavorite = nextFavorite,
+                        tagsJson = nextTagsJson,
+                    ),
+                )
+            }
+        }
+        viewModelScope.launch {
+            syncCoordinator.setDocumentFavorite(doc.id, nextFavorite)
+        }
+    }
+
     fun saveActiveFeedArticleToLater() {
         val doc = _uiState.value.activeDoc ?: return
         if (!doc.isFeed) return
@@ -1562,6 +1597,7 @@ class ReaderViewModel(
         feedLoadMoreJob?.cancel()
         feedLoadMoreJob = null
         _sessionSeenIds.value = emptySet()
+        pendingFavoriteOverride = null
         readingPaceTracker.clearSession()
         lastForegroundSyncAttemptMs = 0L
         viewModelScope.launch {
@@ -1686,15 +1722,36 @@ class ReaderViewModel(
         currentActive: ReaderDocumentEntity?,
         loaded: ReaderDocumentEntity,
     ): ReaderDocumentEntity {
-        if (currentActive != null &&
+        var resolved = if (currentActive != null &&
             currentActive.id == loaded.id &&
             currentActive.location == DocumentLocations.LATER &&
             loaded.isFeed
         ) {
-            return loaded.copy(location = DocumentLocations.LATER, isSeen = true)
+            loaded.copy(location = DocumentLocations.LATER, isSeen = true)
+        } else {
+            loaded
         }
-        return loaded
+        val favOverride = pendingFavoriteOverride
+        if (favOverride != null && favOverride.docId == resolved.id) {
+            if (resolved.isFavorite == favOverride.isFavorite && resolved.tagsJson == favOverride.tagsJson) {
+                if (pendingFavoriteOverride === favOverride) {
+                    pendingFavoriteOverride = null
+                }
+            } else {
+                resolved = resolved.copy(
+                    isFavorite = favOverride.isFavorite,
+                    tagsJson = favOverride.tagsJson,
+                )
+            }
+        }
+        return resolved
     }
+
+    private data class FavoriteOverride(
+        val docId: String,
+        val isFavorite: Boolean,
+        val tagsJson: String,
+    )
 
     private fun isOnlyProgressTimestampChange(
         a: ReaderDocumentEntity,

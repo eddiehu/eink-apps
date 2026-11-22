@@ -1123,6 +1123,102 @@ class ReadwiseApiAndMcpTest {
         assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
     }
 
+    @Test
+    fun readerTagsAndUpdateDocument_parseDictAndArrayTagsAndSendTagsPatchIncludingEmptyList() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("rw_tags_tok")
+        val client = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = auth,
+            baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            sleepFn = {},
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "count": 3,
+                      "nextPageCursor": null,
+                      "results": [
+                        {
+                          "id": "doc_dict_tags",
+                          "title": "Dict Tags",
+                          "category": "article",
+                          "location": "later",
+                          "tags": {
+                            "favorites": {"name": "Favorites", "type": "manual"},
+                            "deep-work": {"name": "Deep Work"},
+                            "fallback_key": {}
+                          }
+                        },
+                        {
+                          "id": "doc_array_tags",
+                          "title": "Array Tags",
+                          "category": "epub",
+                          "location": "later",
+                          "tags": ["  Tech  ", {"name": "favorites"}, "tech", ""]
+                        },
+                        {
+                          "id": "doc_empty_tags",
+                          "title": "Empty Tags",
+                          "category": "article",
+                          "location": "later",
+                          "tags": {}
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val docs = client.listAllDocuments(location = "later")
+        assertEquals(3, docs.size)
+        server.takeRequest()
+
+        assertEquals(listOf("Favorites", "Deep Work", "fallback_key"), docs[0].parsedTagNames())
+        assertTrue(ReadwiseTags.hasFavoriteTag(docs[0].parsedTagNames()))
+
+        assertEquals(listOf("Tech", "favorites"), docs[1].parsedTagNames())
+        assertTrue(ReadwiseTags.hasFavoriteTag(docs[1].parsedTagNames()))
+
+        assertEquals(emptyList<String>(), docs[2].parsedTagNames())
+        assertFalse(ReadwiseTags.hasFavoriteTag(docs[2].parsedTagNames()))
+
+        // ReadwiseTags add/remove/json helpers
+        assertEquals(listOf("Tech", "favorites"), ReadwiseTags.withFavoriteTag(listOf("Tech", "tech"), true))
+        assertEquals(listOf("Tech"), ReadwiseTags.withFavoriteTag(listOf("Tech", "Favorites", "FAVORITES"), false))
+        assertEquals(emptyList<String>(), ReadwiseTags.decodeTagsJson(null))
+        assertEquals(emptyList<String>(), ReadwiseTags.decodeTagsJson("not valid json"))
+        val encoded = ReadwiseTags.encodeTagsJson(listOf("Reading", "favorites", "reading"))
+        assertEquals(listOf("Reading", "favorites"), ReadwiseTags.decodeTagsJson(encoded))
+
+        // updateDocument with tags=null omits tags
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        client.updateDocument(docId = "doc_dict_tags", readingProgress = 0.5f, tags = null)
+        val noTagsBody = server.takeRequest().body.readUtf8()
+        assertFalse(noTagsBody.contains("\"tags\""))
+
+        // updateDocument with emptyList() sends explicit "tags":[] to clear the last tag
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        client.updateDocument(docId = "doc_dict_tags", tags = emptyList())
+        val emptyTagsBody = server.takeRequest().body.readUtf8()
+        assertEquals("""{"tags":[]}""", emptyTagsBody)
+
+        // updateDocument with tags trims, drops blanks, and dedupes case-insensitively
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        client.updateDocument(docId = "doc_array_tags", tags = listOf("  Reading ", "favorites", "Favorites", ""))
+        val normalizedBody = server.takeRequest().body.readUtf8()
+        assertEquals("""{"tags":["Reading","favorites"]}""", normalizedBody)
+
+        // All-null updateDocument returns without network call
+        client.updateDocument(docId = "doc_array_tags")
+        assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+    }
+
     companion object {
         private lateinit var server: MockWebServer
         private lateinit var okHttp: OkHttpClient

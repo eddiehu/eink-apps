@@ -342,6 +342,7 @@ private fun ReaderAppShell(
                             onCancelConfirmAction = viewModel::cancelConfirmAction,
                             onSaveFeedToLater = viewModel::saveActiveFeedArticleToLater,
                             onMarkFeedUnseen = viewModel::markActiveFeedArticleUnseen,
+                            onToggleFavorite = viewModel::toggleActiveDocumentFavorite,
                             onRetryLoad = viewModel::retryOpenActiveDocument,
                             onSetFontFamily = viewModel::setFontFamily,
                             onSetFontSizeSp = viewModel::setFontSizeSp,

@@ -107,6 +107,7 @@ class InMemoryAppPreferences(
     lastReaderSyncIso: String? = null,
     lastFullSyncEpochMs: Long = 0L,
     override var hasCompletedFeedBackfill: Boolean = true,
+    override var hasCompletedTagsBackfill: Boolean = true,
     override var persistedBookSessionJson: String? = null,
     archiveNextPageCursor: String? = null,
     archivePaginationInitialized: Boolean = false,
@@ -325,6 +326,7 @@ class InMemoryAppPreferences(
         _lastReaderSyncIso = null
         _lastFullSyncEpochMs = 0L
         hasCompletedFeedBackfill = false
+        hasCompletedTagsBackfill = false
         persistedBookSessionJson = null
         _archiveNextPageCursor = null
         _archivePaginationInitialized = false
@@ -548,6 +550,15 @@ class InMemoryReaderDocumentDao(
             next
         }
     }
+
+    override suspend fun updateFavoriteState(id: String, isFavorite: Boolean, tagsJson: String) {
+        state.update { current ->
+            val cur = current[id] ?: return@update current
+            val next = LinkedHashMap(current)
+            next[id] = cur.copy(isFavorite = isFavorite, tagsJson = tagsJson)
+            next
+        }
+    }
 }
 
 class InMemoryOutboxDao : OutboxDao {
@@ -723,6 +734,8 @@ class FakeReaderApi(
     val updatedLocations = HashMap<String, String>()
     val updatedProgress = HashMap<String, Float>()
     val updatedSeen = HashMap<String, Boolean>()
+    val updatedTags = HashMap<String, List<String>>()
+    val tagUpdateCalls = ArrayList<Pair<String, List<String>>>()
     val lastFetchIncludeAuthByUrl = HashMap<String, Boolean>()
     val lastFetchAcceptHeaderByUrl = HashMap<String, String?>()
     val streamedBytesReadByUrl = HashMap<String, Long>()
@@ -878,11 +891,16 @@ class FakeReaderApi(
         readingProgress: Float?,
         location: String?,
         seen: Boolean?,
+        tags: List<String>?,
     ) {
         updates.add(Triple(docId, readingProgress, location))
         readingProgress?.let { updatedProgress[docId] = it }
         location?.let { updatedLocations[docId] = it }
         seen?.let { updatedSeen[docId] = it }
+        tags?.let {
+            updatedTags[docId] = it.toList()
+            tagUpdateCalls.add(docId to it.toList())
+        }
     }
 
     override suspend fun bulkUpdateDocuments(updates: List<ReaderBulkUpdateItem>): BulkUpdateOutcome {

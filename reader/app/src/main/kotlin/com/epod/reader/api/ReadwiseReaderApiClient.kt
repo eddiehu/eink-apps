@@ -74,6 +74,7 @@ interface ReaderApi {
         readingProgress: Float? = null,
         location: String? = null,
         seen: Boolean? = null,
+        tags: List<String>? = null,
     )
 
     suspend fun bulkUpdateDocuments(
@@ -297,16 +298,21 @@ class ReadwiseReaderApiClient(
         readingProgress: Float?,
         location: String?,
         seen: Boolean?,
+        tags: List<String>?,
     ) = withContext(ioDispatcher) {
         require(docId.isNotBlank()) { "docId must not be blank" }
         val (clampedProgress, normalizedLocation) = sanitizePatchFields(readingProgress, location)
-        if (clampedProgress == null && normalizedLocation == null && seen == null) return@withContext
+        val normalizedTags = tags?.let(ReadwiseTags::normalizeTagList)
+        if (clampedProgress == null && normalizedLocation == null && seen == null && normalizedTags == null) {
+            return@withContext
+        }
 
         val token = authStore.requireToken()
         val payload = ReaderUpdateRequest(
             readingProgress = clampedProgress,
             location = normalizedLocation,
             seen = seen,
+            tags = normalizedTags,
         )
         val jsonBody = ReadwiseJson.encodeToString(payload)
         val url = "$normalizedBaseUrl/api/v3/update/".toHttpUrl().newBuilder()

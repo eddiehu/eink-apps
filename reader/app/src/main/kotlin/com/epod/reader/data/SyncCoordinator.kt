@@ -7,6 +7,7 @@ import com.epod.reader.api.ReaderPageBatch
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseJson
+import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.api.TokenStorage
 import java.util.concurrent.atomic.AtomicLong
@@ -132,6 +133,7 @@ class SyncCoordinator(
                     val lastFullSyncMs = preferences.lastFullSyncEpochMs
                     val isFullSync = forceFullSync ||
                         !preferences.hasCompletedFeedBackfill ||
+                        !preferences.hasCompletedTagsBackfill ||
                         lastSyncIso == null ||
                         lastSyncMs <= 0L ||
                         isInitialBootstrap ||
@@ -139,6 +141,7 @@ class SyncCoordinator(
                         (syncStartedMs - lastFullSyncMs >= FULL_SYNC_INTERVAL_MS)
                     val sweepFeedAndArchiveFull = forceFullSync ||
                         !preferences.hasCompletedFeedBackfill ||
+                        !preferences.hasCompletedTagsBackfill ||
                         lastSyncIso == null ||
                         lastSyncMs <= 0L ||
                         isInitialBootstrap
@@ -377,6 +380,7 @@ class SyncCoordinator(
                         if (isFullSync) {
                             preferences.lastFullSyncEpochMs = syncStartedMs
                             preferences.hasCompletedFeedBackfill = true
+                            preferences.hasCompletedTagsBackfill = true
                             val fetchedArchive = archiveBatch
                             if (fetchedArchive != null) {
                                 if (fetchedArchive.nextPageCursor == null) {
@@ -1313,6 +1317,45 @@ class SyncCoordinator(
             downloadManager.pruneDocumentContent(cleanId, clearCover = true)
             artworkRepository.removeCover(cleanId)
             flushOutboxIfIdle(callerEpoch)
+        }
+    }
+
+    suspend fun setDocumentFavorite(docId: String, isFavorite: Boolean) {
+        val callerEpoch = authSessionEpoch.get()
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
+        withContext(ioDispatcher) {
+            val updated = outboxMutex.withLock {
+                if (!isSessionValid(callerEpoch)) return@withLock false
+                val existing = documentDao.getById(cleanId) ?: return@withLock false
+                val updatedTags = ReadwiseTags.withFavoriteTag(
+                    ReadwiseTags.decodeTagsJson(existing.tagsJson),
+                    isFavorite,
+                )
+                val now = nowMs()
+                documentDao.updateFavoriteState(
+                    id = cleanId,
+                    isFavorite = isFavorite,
+                    tagsJson = ReadwiseTags.encodeTagsJson(updatedTags),
+                )
+                outboxProcessor.enqueueMutationLocked(
+                    docId = cleanId,
+                    replaceTypes = listOf(MutationTypes.SET_FAVORITE),
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = ReadwiseJson.encodeToString(
+                        SetFavoriteMutationPayload.serializer(),
+                        SetFavoriteMutationPayload(
+                            isFavorite = isFavorite,
+                            fallbackTags = updatedTags,
+                        ),
+                    ),
+                    createdAtMs = now,
+                )
+                true
+            }
+            if (updated) {
+                flushOutboxIfIdle(callerEpoch)
+            }
         }
     }
 

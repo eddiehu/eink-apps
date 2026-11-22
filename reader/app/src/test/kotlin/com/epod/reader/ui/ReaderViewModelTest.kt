@@ -2786,6 +2786,85 @@ class ReaderViewModelTest {
         assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, SharedPrefsAppPreferences(legacyPrefs).nightModeSettingFlow.value)
     }
 
+    @Test
+    fun toggleActiveDocumentFavorite_updatesStateImmediatelyWithoutConfirmAndPersistsTags() = runTest(testDispatcher) {
+        val articleHtml = File(tempDir, "fav_article.html").apply {
+            writeText("<html><body><p>Favorite test article.</p></body></html>")
+        }
+        val epubFile = File(tempDir, "fav_book.epub")
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Fav Book",
+            chapters = listOf("Ch1" to "<html><body><p>Book chapter.</p></body></html>"),
+            includeNav = false,
+        )
+        val favArticle = ReaderDocumentEntity(
+            id = "art_fav",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Favorite Article",
+            localContentPath = articleHtml.absolutePath,
+            isDownloaded = true,
+            isFavorite = true,
+            tagsJson = """["favorites","reading"]""",
+        )
+        val plainBook = ReaderDocumentEntity(
+            id = "book_plain",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Fav Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            isFavorite = false,
+            tagsJson = """["philosophy"]""",
+        )
+        val api = FakeReaderApi(validToken = "tok")
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = listOf(favArticle, plainBook),
+        )
+        advanceUntilIdle()
+
+        // 1. Opening a favorite doc exposes activeDoc.isFavorite == true immediately
+        harness.viewModel.openDocument(favArticle)
+        assertTrue(harness.viewModel.uiState.value.activeDoc?.isFavorite == true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.activeDoc?.isFavorite == true)
+
+        // 2. Toggling favorite removes "favorites" immediately without triggering confirmAction or changing showOverlay
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        harness.viewModel.toggleActiveDocumentFavorite()
+        assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        advanceUntilIdle()
+
+        assertFalse(harness.documentDao.getById("art_fav")!!.isFavorite)
+        assertEquals(listOf("reading"), api.updatedTags["art_fav"])
+
+        // 3. Toggling again re-adds "favorites" while preserving "reading"
+        harness.viewModel.toggleActiveDocumentFavorite()
+        assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        advanceUntilIdle()
+
+        assertTrue(harness.documentDao.getById("art_fav")!!.isFavorite)
+        assertEquals(listOf("reading", "favorites"), api.updatedTags["art_fav"])
+
+        // 4. Works identically for books (preserving existing book tags)
+        harness.viewModel.openDocument(plainBook)
+        assertFalse(harness.viewModel.uiState.value.activeDoc?.isFavorite == true)
+        harness.viewModel.toggleActiveDocumentFavorite()
+        assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        advanceUntilIdle()
+
+        assertTrue(harness.documentDao.getById("book_plain")!!.isFavorite)
+        assertEquals(listOf("philosophy", "favorites"), api.updatedTags["book_plain"])
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray =
         ReaderTestFixtures.minimalEpubBytes(
             title = "Offline Book",

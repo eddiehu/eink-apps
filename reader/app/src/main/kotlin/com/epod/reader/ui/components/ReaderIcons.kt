@@ -109,6 +109,72 @@ fun EyeGlyph(
 }
 
 @Composable
+fun HeartGlyph(
+    filled: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    val baseModifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier
+    val semanticsModifier = if (contentDescription != null) {
+        baseModifier.semantics { this.contentDescription = contentDescription }
+    } else {
+        baseModifier
+    }
+    Canvas(modifier = semanticsModifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (size.minDimension * 0.115f).coerceAtLeast(1.3.dp.toPx())
+        val inset = if (filled) size.minDimension * 0.06f else stroke * 0.65f
+        val left = inset
+        val right = w - inset
+        val top = inset + h * 0.04f
+        val bottom = h - inset
+        val cx = w * 0.5f
+        val drawW = right - left
+        val drawH = bottom - top
+
+        val notchY = top + drawH * 0.28f
+        val sideY = top + drawH * 0.34f
+
+        val path = Path().apply {
+            moveTo(cx, notchY)
+            cubicTo(
+                cx - drawW * 0.08f, top,
+                left, top,
+                left, sideY,
+            )
+            cubicTo(
+                left, top + drawH * 0.56f,
+                cx - drawW * 0.30f, top + drawH * 0.74f,
+                cx, bottom,
+            )
+            cubicTo(
+                cx + drawW * 0.30f, top + drawH * 0.74f,
+                right, top + drawH * 0.56f,
+                right, sideY,
+            )
+            cubicTo(
+                right, top,
+                cx + drawW * 0.08f, top,
+                cx, notchY,
+            )
+            close()
+        }
+
+        if (filled) {
+            drawPath(path = path, color = color)
+        } else {
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
+@Composable
 fun BookCoverFallback(
     title: String,
     author: String,

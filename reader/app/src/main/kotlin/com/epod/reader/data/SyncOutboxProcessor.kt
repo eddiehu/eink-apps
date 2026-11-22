@@ -8,6 +8,7 @@ import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseJson
 import com.epod.reader.api.ReadwiseMcpException
+import com.epod.reader.api.ReadwiseTags
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +26,12 @@ internal data class FinishBookMutationPayload(
     val title: String = "",
     val author: String = "",
     val pageCount: Int = 0,
+)
+
+@Serializable
+internal data class SetFavoriteMutationPayload(
+    val isFavorite: Boolean,
+    val fallbackTags: List<String> = emptyList(),
 )
 
 internal data class OutboxFlushOutcome(
@@ -91,11 +98,13 @@ internal class SyncOutboxProcessor(
 
             val latestProgressIdByDoc = HashMap<String, Long>()
             val latestSeenIdByDoc = HashMap<String, Long>()
+            val latestFavoriteIdByDoc = HashMap<String, Long>()
             val docsWithTerminalStatusChange = HashSet<String>()
             for (item in rawQueue) {
                 when (item.mutationType) {
                     MutationTypes.UPDATE_PROGRESS -> latestProgressIdByDoc[item.docId] = item.id
                     MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> latestSeenIdByDoc[item.docId] = item.id
+                    MutationTypes.SET_FAVORITE -> latestFavoriteIdByDoc[item.docId] = item.id
                     MutationTypes.ARCHIVE_ARTICLE, MutationTypes.FINISH_BOOK -> {
                         docsWithTerminalStatusChange.add(item.docId)
                     }
@@ -116,6 +125,12 @@ internal class SyncOutboxProcessor(
                     }
                     MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> {
                         if (latestSeenIdByDoc[item.docId] != item.id) {
+                            supersededIds.add(item.id)
+                            continue
+                        }
+                    }
+                    MutationTypes.SET_FAVORITE -> {
+                        if (latestFavoriteIdByDoc[item.docId] != item.id) {
                             supersededIds.add(item.id)
                             continue
                         }
@@ -326,6 +341,52 @@ internal class SyncOutboxProcessor(
                                 postToFeed = preferences.postSessionsToFeedFlow.value,
                             ),
                         )
+                    }
+
+                    MutationTypes.SET_FAVORITE -> {
+                        val payload = ReadwiseJson.decodeFromString(
+                            SetFavoriteMutationPayload.serializer(),
+                            item.payloadJson,
+                        )
+                        val remoteDoc = try {
+                            readerApi.fetchDocumentById(
+                                docId = item.docId,
+                                withHtmlContent = false,
+                                withRawSourceUrl = false,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val baseTags = if (remoteDoc?.tags != null) {
+                            remoteDoc.parsedTagNames()
+                        } else {
+                            val localDoc = outboxMutex.withLock { documentDao.getById(item.docId) }
+                            val localTags = ReadwiseTags.decodeTagsJson(localDoc?.tagsJson)
+                            if (localTags.isNotEmpty()) localTags else payload.fallbackTags
+                        }
+                        val targetTags = ReadwiseTags.withFavoriteTag(baseTags, payload.isFavorite)
+                        readerApi.updateDocument(
+                            docId = item.docId,
+                            tags = targetTags,
+                        )
+                        outboxMutex.withLock {
+                            if (isSessionValid(callerEpoch)) {
+                                val hasNewerFavorite = outboxDao.getAllOrdered().any {
+                                    it.docId == item.docId &&
+                                        it.mutationType == MutationTypes.SET_FAVORITE &&
+                                        it.id != item.id
+                                }
+                                if (!hasNewerFavorite) {
+                                    documentDao.updateFavoriteState(
+                                        id = item.docId,
+                                        isFavorite = payload.isFavorite,
+                                        tagsJson = ReadwiseTags.encodeTagsJson(targetTags),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 outboxMutex.withLock {
