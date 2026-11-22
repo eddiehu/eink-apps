@@ -24,9 +24,11 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
+import com.epod.reader.ui.screens.VisiblePageItemBounds
 import com.epod.reader.ui.screens.computeFeedItemsPerPage
 import com.epod.reader.ui.screens.computeFeedRowLayout
 import com.epod.reader.ui.screens.computeSavedArticleRowLayout
+import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.DeterministicTestMeasurer
@@ -2964,6 +2966,197 @@ class ReaderViewModelTest {
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
+    }
+
+    @Test
+    fun readerPagination_persistsPerTabIndependentlyAndControlsPaginatedScreen() = runTest(testDispatcher) {
+        val backingPrefs = EphemeralMemorySharedPreferences()
+        val sharedPrefs = SharedPrefsAppPreferences(backingPrefs)
+        assertFalse(sharedPrefs.isReaderPaginationEnabled(HomeTabKey.FEED))
+        assertFalse(sharedPrefs.isReaderPaginationEnabled(HomeTabKey.LATER))
+        assertFalse(sharedPrefs.isReaderPaginationEnabled(HomeTabKey.BOOKS))
+
+        sharedPrefs.setReaderPaginationEnabled(HomeTabKey.FEED, true)
+        sharedPrefs.setReaderPaginationEnabled(HomeTabKey.BOOKS, true)
+
+        val reloadedPrefs = SharedPrefsAppPreferences(backingPrefs)
+        assertTrue(reloadedPrefs.isReaderPaginationEnabled(HomeTabKey.FEED))
+        assertFalse(reloadedPrefs.isReaderPaginationEnabled(HomeTabKey.LATER))
+        assertTrue(reloadedPrefs.isReaderPaginationEnabled(HomeTabKey.BOOKS))
+
+        val feedHtml = File(tempDir, "feed_pag.html").apply {
+            writeText("<html><body><p>Feed item body.</p></body></html>")
+        }
+        val laterHtml = File(tempDir, "later_pag.html").apply {
+            writeText("<html><body><p>Later item body.</p></body></html>")
+        }
+        val epubFile = File(tempDir, "book_pag.epub").apply {
+            writeBytes(buildMinimalEpubBytes())
+        }
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_pag_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Pag",
+            localContentPath = feedHtml.absolutePath,
+            isDownloaded = true,
+        )
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_pag_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Pag",
+            localContentPath = laterHtml.absolutePath,
+            isDownloaded = true,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_pag_1",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book Pag",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+        )
+
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(feedDoc, laterDoc, bookDoc),
+        )
+        advanceUntilIdle()
+
+        // E-Ink mode: Home and Reader are always paginated
+        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+        harness.viewModel.setNonEInkMode(true)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
+
+        // Open Feed doc -> pagination defaults to false in Non-E-Ink mode
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.readerPaginationEnabled)
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
+
+        // Enable pagination for Feed -> only Feed changes
+        harness.viewModel.setReaderPaginationEnabled(true)
+        assertTrue(harness.viewModel.uiState.value.readerPaginationEnabled)
+        assertTrue(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+        assertTrue(harness.preferences.isReaderPaginationEnabled(HomeTabKey.FEED))
+        assertFalse(harness.preferences.isReaderPaginationEnabled(HomeTabKey.LATER))
+        assertFalse(harness.preferences.isReaderPaginationEnabled(HomeTabKey.BOOKS))
+
+        // Open Later doc -> still false
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.readerPaginationEnabled)
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
+
+        // Open Book -> false, Toc stays paginated, Book toggle persists independently
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.readerPaginationEnabled)
+        harness.viewModel.openToc()
+        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+        harness.viewModel.navigateBack()
+        harness.viewModel.setReaderPaginationEnabled(true)
+        assertTrue(harness.preferences.isReaderPaginationEnabled(HomeTabKey.BOOKS))
+        assertFalse(harness.preferences.isReaderPaginationEnabled(HomeTabKey.LATER))
+
+        // Turning off Non-E-Ink mode makes Later effective pagination true again
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        harness.viewModel.setNonEInkMode(false)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+    }
+
+    @Test
+    fun onScrollReaderPageVisible_updatesCurrentPageAndProgressWithoutRedundantWork() = runTest(testDispatcher) {
+        val longParagraph = List(60) { "Sentence $it inside a multi-page scrollable article." }
+            .joinToString(" ")
+        val htmlFile = File(tempDir, "scroll_article.html").apply {
+            writeText("<html><body><p>$longParagraph</p></body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "art_scroll",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Scrollable Article",
+            localContentPath = htmlFile.absolutePath,
+            isDownloaded = true,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(doc),
+            preferences = InMemoryAppPreferences(nonEInkMode = true),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 420,
+            viewportHeightPx = 560,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            footerReservePx = 84,
+        )
+        advanceUntilIdle()
+
+        val pageCount = harness.viewModel.uiState.value.paginatedDocument!!.pageCount
+        assertTrue(pageCount >= 3)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        harness.viewModel.onScrollReaderPageVisible(1)
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertTrue(harness.viewModel.uiState.value.anchoredProgress > 0f)
+
+        // Clamping beyond last page sets final page and progress = 1f
+        harness.viewModel.onScrollReaderPageVisible(pageCount + 5)
+        assertEquals(pageCount - 1, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.001f)
+
+        // Pure visible page index helper checks
+        assertNull(
+            computeVisibleReaderPageIndex(
+                visibleItems = emptyList(),
+                viewportStartOffset = 0,
+                viewportEndOffset = 800,
+                canScrollForward = false,
+                pageCount = 3,
+            ),
+        )
+        assertEquals(
+            1,
+            computeVisibleReaderPageIndex(
+                visibleItems = listOf(
+                    VisiblePageItemBounds(index = 0, offset = -600, size = 700),
+                    VisiblePageItemBounds(index = 1, offset = 100, size = 700),
+                ),
+                viewportStartOffset = 0,
+                viewportEndOffset = 800,
+                canScrollForward = true,
+                pageCount = 3,
+            ),
+        )
+        assertEquals(
+            2,
+            computeVisibleReaderPageIndex(
+                visibleItems = listOf(
+                    VisiblePageItemBounds(index = 1, offset = -200, size = 700),
+                    VisiblePageItemBounds(index = 2, offset = 500, size = 200),
+                    VisiblePageItemBounds(index = 3, offset = 700, size = 100),
+                ),
+                viewportStartOffset = 0,
+                viewportEndOffset = 800,
+                canScrollForward = false,
+                pageCount = 3,
+            ),
+        )
     }
 
     private fun buildMinimalEpubBytes(): ByteArray =

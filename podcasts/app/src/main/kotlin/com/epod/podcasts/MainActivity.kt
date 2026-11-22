@@ -27,6 +27,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
+import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.data.ChapterExtractor
@@ -124,19 +125,24 @@ private fun PodcastsAppShell(
             (state.route is AppRoute.Chapters && activeChapters.isNotEmpty())
         )
 
-    // Single 5-second awake-only playback position ticker (0 Hz when paused, backgrounded, or screen off)
+    // Awake-only playback position ticker: 5s in E-Ink mode, 1s in non-E-Ink mode (0 Hz when paused/bg/screen-off)
     LaunchedEffect(
         lifecycleOwner,
         shouldPollPlaybackPosition,
         state.playbackState.isPlaying,
         activeEpisodeUuid,
+        state.nonEInkMode,
     ) {
         if (!shouldPollPlaybackPosition) return@LaunchedEffect
+        val pollIntervalMs = eInkPollIntervalMs(
+            nonEInkMode = state.nonEInkMode,
+            eInkIntervalMs = POSITION_POLL_INTERVAL_MS,
+        )
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             viewModel.refreshPlaybackPosition()
             if (!state.playbackState.isPlaying) return@repeatOnLifecycle
             while (isActive) {
-                delay(POSITION_POLL_INTERVAL_MS)
+                delay(pollIntervalMs)
                 viewModel.refreshPlaybackPosition()
             }
         }
@@ -243,6 +249,7 @@ private fun PodcastsAppShell(
                             queue = state.queue,
                             nowPlayingTitle = state.playbackState.episodeTitle,
                             isPlaying = state.playbackState.isPlaying || state.playbackState.isBuffering,
+                            nonEInkMode = state.nonEInkMode,
                             onSyncNow = viewModel::syncNow,
                             onOpenSettings = viewModel::openSettings,
                             onEpisodeClicked = viewModel::onQueueEpisodeClicked,

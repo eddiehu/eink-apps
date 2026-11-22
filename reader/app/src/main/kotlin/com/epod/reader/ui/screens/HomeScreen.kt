@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,11 +62,14 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.EInkScrollableGrid
+import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.DayEInkColors
 import com.epod.eink.ui.theme.EInkTheme
@@ -127,17 +131,21 @@ fun HomeScreen(
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
     var showRefreshingToast by remember { mutableStateOf(false) }
 
-    // 5-second E-Ink cadence for sync/download progress updates (instant on start & resume, 0 Hz when idle or off-RESUMED)
+    // Sync/download progress cadence: 5s in E-Ink mode, 1s in non-E-Ink mode (0 Hz when idle or off-RESUMED)
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestSyncProgress by rememberUpdatedState(syncProgress)
     var displayedSyncProgress by remember { mutableStateOf(syncProgress) }
-    LaunchedEffect(syncProgress.active, lifecycleOwner) {
+    LaunchedEffect(syncProgress.active, nonEInkMode, lifecycleOwner) {
         displayedSyncProgress = latestSyncProgress
         if (!syncProgress.active) return@LaunchedEffect
+        val pollIntervalMs = eInkPollIntervalMs(
+            nonEInkMode = nonEInkMode,
+            eInkIntervalMs = SYNC_PROGRESS_POLL_INTERVAL_MS,
+        )
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             displayedSyncProgress = latestSyncProgress
             while (isActive && latestSyncProgress.active) {
-                delay(SYNC_PROGRESS_POLL_INTERVAL_MS)
+                delay(pollIntervalMs)
                 displayedSyncProgress = latestSyncProgress
             }
         }
@@ -230,7 +238,7 @@ fun HomeScreen(
                 }
             },
             rightContent = {
-                if (activeTotalPages > 1) {
+                if (!nonEInkMode && activeTotalPages > 1) {
                     EInkButton(
                         text = "${activePage + 1} / $activeTotalPages",
                         onClick = onResetPageToZero,
@@ -289,15 +297,22 @@ fun HomeScreen(
                     EInkDivider(thickness = 1.dp)
                 }
 
+                val useScrollableList = nonEInkMode && !currentListIsEmpty
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .eInkVerticalSwipe(
-                            threshold = 56.dp,
-                            onSwipeDown = {
-                                refreshToastTrigger++
-                                onSyncNow()
+                        .then(
+                            if (useScrollableList) {
+                                Modifier
+                            } else {
+                                Modifier.eInkVerticalSwipe(
+                                    threshold = 56.dp,
+                                    onSwipeDown = {
+                                        refreshToastTrigger++
+                                        onSyncNow()
+                                    },
+                                )
                             },
                         ),
                 ) {
@@ -319,25 +334,68 @@ fun HomeScreen(
                                 feedFilter == FeedFilter.UNSEEN -> "All caught up.\nPull down to refresh."
                                 else -> "No seen feed items.\nPull down to refresh."
                             }
-                            HomePagedTabBody(
-                                items = activeFeedItems,
-                                currentPage = activePage,
-                                pageSize = effectiveFeedItemsPerPage,
-                                isSyncing = isSyncing,
-                                syncProgress = displayedSyncProgress,
-                                syncingMessage = "Syncing Readwise feed…",
-                                emptyMessage = emptyMessage,
-                                onPageChange = onPageChange,
-                                onSwipePastEnd = swipePastEndHandler,
-                            ) { pageItems ->
-                                FeedRowPage(
-                                    items = pageItems,
-                                    rowsPerPage = effectiveFeedItemsPerPage,
-                                    sessionSeenIds = sessionSeenIds,
-                                    activeDownloads = activeDownloads,
-                                    readingCharsPerMinute = readingCharsPerMinute,
-                                    onOpenDocument = onOpenDocument,
-                                )
+                            if (nonEInkMode) {
+                                if (activeFeedItems.isEmpty()) {
+                                    HomeTabEmptyBody(
+                                        isSyncing = isSyncing,
+                                        syncProgress = displayedSyncProgress,
+                                        syncingMessage = "Syncing Readwise feed…",
+                                        emptyMessage = emptyMessage,
+                                    )
+                                } else {
+                                    val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN) {
+                                        onAdvancePastFinalFeedSeenPage
+                                    } else {
+                                        null
+                                    }
+                                    key(selectedTab, feedFilter) {
+                                        val listState = rememberLazyListState()
+                                        EInkScrollableList(
+                                            items = activeFeedItems,
+                                            state = listState,
+                                            key = { _, doc -> doc.id },
+                                            onPullToRefresh = {
+                                                refreshToastTrigger++
+                                                onSyncNow()
+                                            },
+                                            onNearEnd = scrollableNearEnd,
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) { _, doc ->
+                                            FeedArticleRow(
+                                                doc = doc,
+                                                isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
+                                                isDownloading = doc.id in activeDownloads,
+                                                readingCharsPerMinute = readingCharsPerMinute,
+                                                snippetMaxLines = 2,
+                                                verticalPadding = 10.dp,
+                                                rowGap = 3.dp,
+                                                onOpenDocument = { onOpenDocument(doc) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                HomePagedTabBody(
+                                    items = activeFeedItems,
+                                    currentPage = activePage,
+                                    pageSize = effectiveFeedItemsPerPage,
+                                    isSyncing = isSyncing,
+                                    syncProgress = displayedSyncProgress,
+                                    syncingMessage = "Syncing Readwise feed…",
+                                    emptyMessage = emptyMessage,
+                                    onPageChange = onPageChange,
+                                    onSwipePastEnd = swipePastEndHandler,
+                                ) { pageItems ->
+                                    FeedRowPage(
+                                        items = pageItems,
+                                        rowsPerPage = effectiveFeedItemsPerPage,
+                                        sessionSeenIds = sessionSeenIds,
+                                        activeDownloads = activeDownloads,
+                                        readingCharsPerMinute = readingCharsPerMinute,
+                                        onOpenDocument = onOpenDocument,
+                                    )
+                                }
                             }
                         }
 
@@ -359,23 +417,60 @@ fun HomeScreen(
                                 articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
                                 else -> "Archive is empty.\nPull down to refresh."
                             }
-                            HomePagedTabBody(
-                                items = activeArticles,
-                                currentPage = activePage,
-                                pageSize = ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
-                                isSyncing = isSyncing,
-                                syncProgress = displayedSyncProgress,
-                                syncingMessage = "Syncing Later articles…",
-                                emptyMessage = emptyMessage,
-                                onPageChange = onPageChange,
-                                onSwipePastEnd = swipePastEndHandler,
-                            ) { pageItems ->
-                                SavedArticlesSixRowPage(
-                                    items = pageItems,
-                                    activeDownloads = activeDownloads,
-                                    readingCharsPerMinute = readingCharsPerMinute,
-                                    onOpenDocument = onOpenDocument,
-                                )
+                            if (nonEInkMode) {
+                                if (activeArticles.isEmpty()) {
+                                    HomeTabEmptyBody(
+                                        isSyncing = isSyncing,
+                                        syncProgress = displayedSyncProgress,
+                                        syncingMessage = "Syncing Later articles…",
+                                        emptyMessage = emptyMessage,
+                                    )
+                                } else {
+                                    key(selectedTab, articleFilter) {
+                                        val listState = rememberLazyListState()
+                                        EInkScrollableList(
+                                            items = activeArticles,
+                                            state = listState,
+                                            key = { _, doc -> doc.id },
+                                            onPullToRefresh = {
+                                                refreshToastTrigger++
+                                                onSyncNow()
+                                            },
+                                            onNearEnd = swipePastEndHandler,
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) { _, doc ->
+                                            SavedArticleRow(
+                                                doc = doc,
+                                                isDownloading = doc.id in activeDownloads,
+                                                readingCharsPerMinute = readingCharsPerMinute,
+                                                titleMaxLines = 2,
+                                                verticalPadding = 10.dp,
+                                                rowGap = 3.dp,
+                                                onOpenDocument = { onOpenDocument(doc) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                HomePagedTabBody(
+                                    items = activeArticles,
+                                    currentPage = activePage,
+                                    pageSize = ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
+                                    isSyncing = isSyncing,
+                                    syncProgress = displayedSyncProgress,
+                                    syncingMessage = "Syncing Later articles…",
+                                    emptyMessage = emptyMessage,
+                                    onPageChange = onPageChange,
+                                    onSwipePastEnd = swipePastEndHandler,
+                                ) { pageItems ->
+                                    SavedArticlesSixRowPage(
+                                        items = pageItems,
+                                        activeDownloads = activeDownloads,
+                                        readingCharsPerMinute = readingCharsPerMinute,
+                                        onOpenDocument = onOpenDocument,
+                                    )
+                                }
                             }
                         }
 
@@ -384,24 +479,61 @@ fun HomeScreen(
                                 !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
                                 else -> "No active EPUB books.\nPull down to refresh."
                             }
-                            HomePagedTabBody(
-                                items = activeBooks,
-                                currentPage = activePage,
-                                pageSize = ReaderViewModel.BOOKS_PER_PAGE,
-                                isSyncing = isSyncing,
-                                syncProgress = displayedSyncProgress,
-                                syncingMessage = "Syncing Readwise books…",
-                                emptyMessage = emptyMessage,
-                                onPageChange = onBooksPageChange,
-                            ) { pageItems ->
-                                BooksTwoByTwoGridPage(
-                                    books = pageItems,
-                                    nonEInkMode = nonEInkMode,
-                                    activeDownloads = activeDownloads,
-                                    onOpenDocument = onOpenDocument,
-                                    peekCachedCover = peekCachedCover,
-                                    loadCoverBitmap = loadCoverBitmap,
-                                )
+                            if (nonEInkMode) {
+                                if (activeBooks.isEmpty()) {
+                                    HomeTabEmptyBody(
+                                        isSyncing = isSyncing,
+                                        syncProgress = displayedSyncProgress,
+                                        syncingMessage = "Syncing Readwise books…",
+                                        emptyMessage = emptyMessage,
+                                    )
+                                } else {
+                                    EInkScrollableGrid(
+                                        items = activeBooks,
+                                        columns = 2,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        key = { _, book -> book.id },
+                                        onPullToRefresh = {
+                                            refreshToastTrigger++
+                                            onSyncNow()
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) { _, book ->
+                                        key(book.id, nonEInkMode) {
+                                            BookGridCell(
+                                                book = book,
+                                                nonEInkMode = nonEInkMode,
+                                                isDownloading = book.id in activeDownloads,
+                                                scrollable = true,
+                                                onClick = { onOpenDocument(book) },
+                                                peekCachedCover = peekCachedCover,
+                                                loadCoverBitmap = loadCoverBitmap,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                HomePagedTabBody(
+                                    items = activeBooks,
+                                    currentPage = activePage,
+                                    pageSize = ReaderViewModel.BOOKS_PER_PAGE,
+                                    isSyncing = isSyncing,
+                                    syncProgress = displayedSyncProgress,
+                                    syncingMessage = "Syncing Readwise books…",
+                                    emptyMessage = emptyMessage,
+                                    onPageChange = onBooksPageChange,
+                                ) { pageItems ->
+                                    BooksTwoByTwoGridPage(
+                                        books = pageItems,
+                                        nonEInkMode = nonEInkMode,
+                                        activeDownloads = activeDownloads,
+                                        onOpenDocument = onOpenDocument,
+                                        peekCachedCover = peekCachedCover,
+                                        loadCoverBitmap = loadCoverBitmap,
+                                    )
+                                }
                             }
                         }
                     }
@@ -486,17 +618,32 @@ private fun <T> HomePagedTabBody(
         modifier = Modifier.fillMaxSize(),
     ) {
         if (items.isEmpty()) {
-            if (isSyncing || syncProgress.active) {
-                HomeSyncEmptyState(
-                    progress = syncProgress,
-                    fallbackMessage = syncingMessage,
-                )
-            } else {
-                HomeEmptyState(message = emptyMessage)
-            }
+            HomeTabEmptyBody(
+                isSyncing = isSyncing,
+                syncProgress = syncProgress,
+                syncingMessage = syncingMessage,
+                emptyMessage = emptyMessage,
+            )
         } else {
             pageContent(pageItems)
         }
+    }
+}
+
+@Composable
+private fun HomeTabEmptyBody(
+    isSyncing: Boolean,
+    syncProgress: SyncProgress,
+    syncingMessage: String,
+    emptyMessage: String,
+) {
+    if (isSyncing || syncProgress.active) {
+        HomeSyncEmptyState(
+            progress = syncProgress,
+            fallbackMessage = syncingMessage,
+        )
+    } else {
+        HomeEmptyState(message = emptyMessage)
     }
 }
 
@@ -1065,6 +1212,7 @@ private fun BookGridCell(
     onClick: () -> Unit,
     peekCachedCover: (String) -> Bitmap?,
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
+    scrollable: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val coverBitmap by produceState<Bitmap?>(
@@ -1078,19 +1226,29 @@ private fun BookGridCell(
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .then(if (scrollable) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
             .eInkClickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+                .then(
+                    if (scrollable) {
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(2f / 3f)
+                    } else {
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
-                    .aspectRatio(2f / 3f, matchHeightConstraintsFirst = true)
+                    .aspectRatio(2f / 3f, matchHeightConstraintsFirst = !scrollable)
+                    .then(if (scrollable) Modifier.fillMaxSize() else Modifier)
                     .border(width = 1.5.dp, color = colors.ink)
                     // Never invert covers in Night Mode; keep paper-white backing behind monochrome art
                     .background(if (coverBitmap != null) DayEInkColors.background else colors.background),

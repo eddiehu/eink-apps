@@ -36,6 +36,7 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.PlayPauseGlyph
@@ -54,6 +55,7 @@ fun QueueScreen(
     queue: List<QueuedEpisodeEntity>,
     nowPlayingTitle: String,
     isPlaying: Boolean,
+    nonEInkMode: Boolean = false,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
     onEpisodeClicked: (QueuedEpisodeEntity) -> Unit,
@@ -101,7 +103,7 @@ fun QueueScreen(
                 )
             },
             rightContent = {
-                if (upNextEpisodes.isNotEmpty() && totalPages > 1) {
+                if (!nonEInkMode && upNextEpisodes.isNotEmpty() && totalPages > 1) {
                     val safePage = currentPage.coerceIn(0, totalPages - 1)
                     EInkButton(
                         text = "${safePage + 1} / $totalPages",
@@ -134,15 +136,22 @@ fun QueueScreen(
             },
         )
 
+        val useScrollableList = nonEInkMode && nowPlaying != null && upNextEpisodes.isNotEmpty()
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .eInkVerticalSwipe(
-                    onSwipeUp = if (nowPlaying != null) onOpenNowPlaying else null,
-                    onSwipeDown = {
-                        refreshToastTrigger++
-                        onSyncNow()
+                .then(
+                    if (useScrollableList) {
+                        Modifier
+                    } else {
+                        Modifier.eInkVerticalSwipe(
+                            onSwipeUp = if (nowPlaying != null) onOpenNowPlaying else null,
+                            onSwipeDown = {
+                                refreshToastTrigger++
+                                onSyncNow()
+                            },
+                        )
                     },
                 ),
         ) {
@@ -174,6 +183,27 @@ fun QueueScreen(
                             color = colors.ink,
                             textAlign = TextAlign.Center,
                         ),
+                    )
+                }
+            } else if (nonEInkMode) {
+                EInkScrollableList(
+                    items = upNextEpisodes,
+                    key = { _, ep -> ep.uuid },
+                    onPullToRefresh = {
+                        refreshToastTrigger++
+                        onSyncNow()
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) { index, episode ->
+                    val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (index + 1)
+                    QueueEpisodeRow(
+                        episode = episode,
+                        displayPosition = displayPosition,
+                        titleMaxLines = 2,
+                        verticalPadding = 10.dp,
+                        rowGap = 3.dp,
+                        onClick = { onEpisodeClicked(episode) },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             } else {

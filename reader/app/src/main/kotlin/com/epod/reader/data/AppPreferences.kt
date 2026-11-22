@@ -42,6 +42,7 @@ interface AppPreferences {
     val justifiedFlow: StateFlow<Boolean>
     val formattingFlow: StateFlow<ReaderFormatting>
     val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>>
+    val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val lastSyncEpochMsFlow: StateFlow<Long?>
     val readingCharsPerMinuteFlow: StateFlow<Float>
@@ -96,6 +97,9 @@ interface AppPreferences {
         (footerMetricModesFlow.value[itemType] ?: ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK)
             .normalized(isBook = itemType == HomeTabKey.BOOKS)
     fun setFooterMetricMode(itemType: HomeTabKey, mode: ReaderFooterMetricMode)
+    fun isReaderPaginationEnabled(itemType: HomeTabKey): Boolean =
+        readerPaginationEnabledFlow.value[itemType] ?: false
+    fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setLastSyncEpochMs(epochMs: Long?)
     fun setReadingCharsPerMinute(charsPerMinute: Float)
@@ -174,6 +178,7 @@ class SharedPrefsAppPreferences internal constructor(
         ),
     )
     private val _footerMetricModesFlow = MutableStateFlow(loadFooterMetricModes())
+    private val _readerPaginationEnabledFlow = MutableStateFlow(loadReaderPaginationEnabled())
     private val _kompaktPreviewModeFlow = MutableStateFlow(
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
     )
@@ -210,6 +215,8 @@ class SharedPrefsAppPreferences internal constructor(
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
     override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> =
         _footerMetricModesFlow.asStateFlow()
+    override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> =
+        _readerPaginationEnabledFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
@@ -427,6 +434,11 @@ class SharedPrefsAppPreferences internal constructor(
         _footerMetricModesFlow.value = _footerMetricModesFlow.value + (itemType to normalized)
     }
 
+    override fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean) {
+        prefs.edit().putBoolean(readerPaginationPrefKey(itemType), enabled).apply()
+        _readerPaginationEnabledFlow.value = _readerPaginationEnabledFlow.value + (itemType to enabled)
+    }
+
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         prefs.edit().putString(KEY_KOMPAKT_PREVIEW_MODE, mode.name).apply()
         _kompaktPreviewModeFlow.value = mode
@@ -488,6 +500,17 @@ class SharedPrefsAppPreferences internal constructor(
         HomeTabKey.BOOKS -> KEY_FOOTER_METRIC_MODE_BOOKS
     }
 
+    private fun loadReaderPaginationEnabled(): Map<HomeTabKey, Boolean> =
+        HomeTabKey.entries.associateWith { tab ->
+            prefs.getBoolean(readerPaginationPrefKey(tab), false)
+        }
+
+    private fun readerPaginationPrefKey(itemType: HomeTabKey): String = when (itemType) {
+        HomeTabKey.FEED -> KEY_READER_PAGINATION_FEED
+        HomeTabKey.LATER -> KEY_READER_PAGINATION_LATER
+        HomeTabKey.BOOKS -> KEY_READER_PAGINATION_BOOKS
+    }
+
     private fun rebuildFormatting() {
         _formattingFlow.value = ReaderFormatting(
             fontFamily = _fontFamilyFlow.value,
@@ -515,6 +538,9 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_FOOTER_METRIC_MODE_FEED = "footer_metric_mode_feed"
         private const val KEY_FOOTER_METRIC_MODE_LATER = "footer_metric_mode_later"
         private const val KEY_FOOTER_METRIC_MODE_BOOKS = "footer_metric_mode_books"
+        private const val KEY_READER_PAGINATION_FEED = "reader_pagination_feed"
+        private const val KEY_READER_PAGINATION_LATER = "reader_pagination_later"
+        private const val KEY_READER_PAGINATION_BOOKS = "reader_pagination_books"
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"

@@ -36,6 +36,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import com.epod.eink.ui.theme.NightModeSetting
 import androidx.compose.runtime.Composable
@@ -43,11 +46,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -59,6 +64,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -90,6 +96,7 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.computePageQuoteBarRuns
 import com.epod.eink.ui.components.BackArrowGlyph
 import com.epod.eink.ui.components.CheckmarkGlyph
@@ -112,6 +119,7 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -125,6 +133,7 @@ fun ReaderScreen(
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     nightModeSetting: NightModeSetting,
     nonEInkMode: Boolean = false,
+    paginationEnabled: Boolean = false,
     isScreenInteractive: Boolean = true,
     isDownloading: Boolean,
     isLoading: Boolean,
@@ -141,6 +150,7 @@ fun ReaderScreen(
     ) -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
+    onScrollPageChanged: (Int) -> Unit = {},
     onToggleOverlay: () -> Unit,
     onBack: () -> Unit,
     onOpenToc: () -> Unit,
@@ -158,6 +168,7 @@ fun ReaderScreen(
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightModeSetting: (NightModeSetting) -> Unit,
+    onSetPaginationEnabled: (Boolean) -> Unit = {},
     onCycleFooterMetricMode: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
@@ -187,6 +198,7 @@ fun ReaderScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val shouldPlayAnimation = nonEInkMode && isLifecycleResumed && isScreenInteractive
+    val isPaginated = !nonEInkMode || paginationEnabled
     val canOpenExternalUrls = remember(context) { canResolveHttpViewIntent(context) }
     val currentPageData = paginatedDocument?.pages?.getOrNull(
         currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0)),
@@ -247,84 +259,24 @@ fun ReaderScreen(
                     )
                 }
 
-                isLoading || currentPageData == null -> {
+                isLoading || paginatedDocument == null || currentPageData == null -> {
                     ReaderStatusBox(
                         title = doc?.title.orEmpty(),
                         message = "Formatting pages…",
                     )
                 }
 
-                else -> {
-                    val pageImagePaths = currentPageData.items
-                        .mapNotNull { slice ->
-                            when (slice) {
-                                is PageSlice.ImageSlice -> slice.localPath
-                                is PageSlice.EmbedSlice -> slice.thumbnailLocalPath
-                                else -> null
-                            }
-                        }
-                        .distinct()
-
-                    val warmBitmaps = remember(pageImagePaths, nonEInkMode) {
-                        buildMap {
-                            for (path in pageImagePaths) {
-                                peekInlineImageBitmap(path)?.let { bmp ->
-                                    put(path, bmp.asImageBitmap())
-                                }
-                            }
-                        }
-                    }
-
-                    val decodedImages by produceState<Map<String, ImageBitmap>>(
-                        initialValue = warmBitmaps,
-                        key1 = pageImagePaths,
-                        key2 = nonEInkMode,
-                    ) {
-                        if (pageImagePaths.isEmpty()) {
-                            value = emptyMap()
-                        } else {
-                            val missingPaths = pageImagePaths.filterNot { it in warmBitmaps }
-                            if (missingPaths.isEmpty()) {
-                                value = warmBitmaps
-                            } else {
-                                val loadedMissing = withContext(Dispatchers.IO) {
-                                    buildMap {
-                                        for (path in missingPaths) {
-                                            loadInlineImageBitmap(path)?.let { bmp ->
-                                                put(path, bmp.asImageBitmap())
-                                            }
-                                        }
-                                    }
-                                }
-                                value = warmBitmaps + loadedMissing
-                            }
-                        }
-                    }
-
-                    val pageAccessibilitySummary = remember(currentPageData) {
-                        currentPageData.items
-                            .mapNotNull { slice ->
-                                when (slice) {
-                                    is PageSlice.TextSlice -> slice.plainTextSlice.trim().takeIf { it.isNotEmpty() }
-                                    is PageSlice.ImageSlice -> slice.alt?.trim()?.takeIf { it.isNotEmpty() }
-                                    is PageSlice.RuleSlice -> null
-                                    is PageSlice.EmbedSlice -> listOfNotNull(
-                                        slice.providerLabel,
-                                        slice.title?.trim()?.takeIf { it.isNotEmpty() },
-                                        slice.displayUrl,
-                                    ).joinToString(": ")
-                                }
-                            }
-                            .joinToString("\n")
-                            .ifBlank { "Empty page" }
-                    }
-
+                isPaginated -> {
                     val latestPageData by rememberUpdatedState(currentPageData)
                     val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                     val latestShowOverlay by rememberUpdatedState(showOverlay)
                     val latestOnPrevPage by rememberUpdatedState(onPrevPage)
                     val latestOnNextPage by rememberUpdatedState(onNextPage)
                     val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+                    val paints = rememberReaderDrawPaints(
+                        inkArgb = colors.ink.toArgb(),
+                        formatting = formatting,
+                    )
 
                     Box(
                         modifier = Modifier
@@ -340,33 +292,16 @@ fun ReaderScreen(
                             )
                             .pointerInput(Unit) {
                                 detectTapGestures { offset ->
-                                    val embedHit = if (!latestShowOverlay) {
-                                        latestPageData.items
-                                            .filterIsInstance<PageSlice.EmbedSlice>()
-                                            .firstOrNull { slice ->
-                                                offset.x >= slice.xPx &&
-                                                    offset.x <= slice.xPx + slice.widthPx &&
-                                                    offset.y >= slice.yPx &&
-                                                    offset.y <= slice.yPx + slice.heightPx
-                                            }
-                                    } else {
-                                        null
-                                    }
-                                    if (embedHit != null &&
-                                        latestCanOpenExternalUrls &&
-                                        tryOpenExternalUrl(context, embedHit.url)
+                                    if (tryHandlePageLinkOrEmbedTap(
+                                            context = context,
+                                            page = latestPageData,
+                                            tapX = offset.x,
+                                            tapY = offset.y,
+                                            showOverlay = latestShowOverlay,
+                                            canOpenExternalUrls = latestCanOpenExternalUrls,
+                                        )
                                     ) {
                                         return@detectTapGestures
-                                    }
-                                    if (!latestShowOverlay && latestCanOpenExternalUrls) {
-                                        val textLinkUrl = latestPageData.items
-                                            .filterIsInstance<PageSlice.TextSlice>()
-                                            .firstNotNullOfOrNull { slice ->
-                                                AndroidStaticLayoutMeasurer.findLinkUrlAt(slice, offset.x, offset.y)
-                                            }
-                                        if (textLinkUrl != null && tryOpenExternalUrl(context, textLinkUrl)) {
-                                            return@detectTapGestures
-                                        }
                                     }
                                     val third = size.width / 3f
                                     when {
@@ -377,190 +312,18 @@ fun ReaderScreen(
                                 }
                             },
                     ) {
-                        val inkArgb = colors.ink.toArgb()
-                        val badgeTextPaint = remember(inkArgb, density.density) {
-                            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = inkArgb
-                                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                                textSize = with(density) { 10.sp.toPx() }
-                            }
-                        }
-                        val fallbackTextPaint = remember(inkArgb, density.density) {
-                            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = inkArgb
-                                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-                                textSize = with(density) { 12.sp.toPx() }
-                            }
-                        }
-                        val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
-                            .coerceAtLeast(10f)
-                        val embedMetrics = remember(bodyTextSizePx, density.density) {
-                            EmbedCardMetrics.from(bodyTextSizePx, density.density)
-                        }
-                        val embedProviderPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
-                            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = inkArgb
-                                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                                textSize = embedMetrics.smallTextSizePx
-                            }
-                        }
-                        val embedTitlePaint = remember(inkArgb, embedMetrics.titleTextSizePx) {
-                            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = inkArgb
-                                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                                textSize = embedMetrics.titleTextSizePx
-                            }
-                        }
-                        val embedUrlPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
-                            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = inkArgb
-                                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
-                                textSize = embedMetrics.smallTextSizePx
-                            }
-                        }
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .semantics { contentDescription = pageAccessibilitySummary },
-                        ) {
-                            for (run in computePageQuoteBarRuns(currentPageData.items)) {
-                                drawRect(
-                                    color = colors.ink,
-                                    topLeft = Offset(run.xPx.toFloat(), run.topPx.toFloat()),
-                                    size = Size(run.widthPx.toFloat(), (run.bottomPx - run.topPx).toFloat()),
-                                )
-                            }
-                            val nativeCanvas = drawContext.canvas.nativeCanvas
-                            for (slice in currentPageData.items) {
-                                when (slice) {
-                                    is PageSlice.TextSlice -> {
-                                        AndroidStaticLayoutMeasurer.drawTextSlice(
-                                            canvas = nativeCanvas,
-                                            slice = slice,
-                                            textColorArgb = inkArgb,
-                                        )
-                                    }
-
-                                    is PageSlice.RuleSlice -> {
-                                        val midY = slice.yPx + slice.heightPx * 0.5f
-                                        drawLine(
-                                            color = colors.ink,
-                                            start = Offset(slice.xPx.toFloat(), midY),
-                                            end = Offset((slice.xPx + slice.widthPx).toFloat(), midY),
-                                            strokeWidth = slice.heightPx.toFloat().coerceAtLeast(1f),
-                                        )
-                                    }
-
-                                    is PageSlice.ImageSlice -> {
-                                        val img = slice.localPath?.let { decodedImages[it] }
-                                        if (img != null) {
-                                            drawImage(
-                                                image = img,
-                                                dstOffset = IntOffset(slice.xPx, slice.yPx),
-                                                dstSize = IntSize(slice.widthPx, slice.heightPx),
-                                            )
-                                            if (slice.isAnimated && !nonEInkMode && slice.widthPx >= 64 && slice.heightPx >= 40) {
-                                                val insetPx = 6.dp.toPx()
-                                                val borderPx = 1.dp.toPx()
-                                                val hPadPx = 5.dp.toPx()
-                                                val vPadPx = 3.dp.toPx()
-                                                val textWidth = badgeTextPaint.measureText("GIF")
-                                                val fm = badgeTextPaint.fontMetrics
-                                                val textHeight = fm.descent - fm.ascent
-                                                val badgeW = (textWidth + hPadPx * 2f)
-                                                    .coerceAtMost((slice.widthPx - insetPx * 2f).coerceAtLeast(1f))
-                                                val badgeH = (textHeight + vPadPx * 2f)
-                                                    .coerceAtMost((slice.heightPx - insetPx * 2f).coerceAtLeast(1f))
-                                                val left = slice.xPx + slice.widthPx - insetPx - badgeW
-                                                val top = slice.yPx + slice.heightPx - insetPx - badgeH
-                                                drawRect(
-                                                    color = colors.background,
-                                                    topLeft = Offset(left, top),
-                                                    size = Size(badgeW, badgeH),
-                                                )
-                                                drawRect(
-                                                    color = colors.ink,
-                                                    topLeft = Offset(left, top),
-                                                    size = Size(badgeW, badgeH),
-                                                    style = Stroke(width = borderPx),
-                                                )
-                                                val textX = left + (badgeW - textWidth) * 0.5f
-                                                val textY = top + (badgeH - textHeight) * 0.5f - fm.ascent
-                                                nativeCanvas.drawText("GIF", textX, textY, badgeTextPaint)
-                                            }
-                                        } else {
-                                            val strokePx = 1.dp.toPx()
-                                            val halfStroke = strokePx * 0.5f
-                                            val rectW = (slice.widthPx.toFloat() - strokePx).coerceAtLeast(1f)
-                                            val rectH = (slice.heightPx.toFloat() - strokePx).coerceAtLeast(1f)
-                                            drawRect(
-                                                color = colors.ink,
-                                                topLeft = Offset(slice.xPx + halfStroke, slice.yPx + halfStroke),
-                                                size = Size(rectW, rectH),
-                                                style = Stroke(width = strokePx),
-                                            )
-                                            val label = slice.alt?.trim()?.takeIf { it.isNotEmpty() }
-                                                ?: if (slice.isAnimated) "GIF unavailable offline" else "Image unavailable offline"
-                                            val padPx = 8.dp.toPx().toInt()
-                                            val availW = (slice.widthPx - padPx * 2).coerceAtLeast(0)
-                                            val availH = (slice.heightPx - padPx * 2).coerceAtLeast(0)
-                                            if (availW >= 16 && availH >= 14) {
-                                                val lineHeight = (fallbackTextPaint.fontMetrics.descent - fallbackTextPaint.fontMetrics.ascent)
-                                                    .coerceAtLeast(1f)
-                                                val maxLines = (availH / lineHeight).toInt().coerceIn(1, 4)
-                                                val layout = StaticLayout.Builder
-                                                    .obtain(label, 0, label.length, fallbackTextPaint, availW)
-                                                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                                                    .setMaxLines(maxLines)
-                                                    .setEllipsize(TextUtils.TruncateAt.END)
-                                                    .build()
-                                                val textTop = slice.yPx + ((slice.heightPx - layout.height) * 0.5f)
-                                                    .coerceAtLeast(padPx.toFloat())
-                                                nativeCanvas.save()
-                                                nativeCanvas.clipRect(
-                                                    slice.xPx + padPx,
-                                                    slice.yPx + padPx,
-                                                    slice.xPx + slice.widthPx - padPx,
-                                                    slice.yPx + slice.heightPx - padPx,
-                                                )
-                                                nativeCanvas.translate((slice.xPx + padPx).toFloat(), textTop)
-                                                layout.draw(nativeCanvas)
-                                                nativeCanvas.restore()
-                                            }
-                                        }
-                                    }
-
-                                    is PageSlice.EmbedSlice -> {
-                                        drawEmbedSlice(
-                                            slice = slice,
-                                            thumbnail = slice.thumbnailLocalPath?.let { decodedImages[it] },
-                                            metrics = embedMetrics,
-                                            canOpenExternalUrls = canOpenExternalUrls,
-                                            backgroundColor = colors.background,
-                                            inkColor = colors.ink,
-                                            providerPaint = embedProviderPaint,
-                                            titlePaint = embedTitlePaint,
-                                            urlPaint = embedUrlPaint,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (nonEInkMode) {
-                            val animatedSlices = currentPageData.items
-                                .filterIsInstance<PageSlice.ImageSlice>()
-                                .filter { it.isAnimated }
-                            for (slice in animatedSlices) {
-                                key(slice.blockIndex, slice.src) {
-                                    AnimatedGifSliceOverlay(
-                                        slice = slice,
-                                        shouldPlay = shouldPlayAnimation,
-                                        loadAnimatedMediaFile = loadAnimatedMediaFile,
-                                    )
-                                }
-                            }
-                        }
+                        ReaderPageView(
+                            page = currentPageData,
+                            trimTopPx = 0,
+                            nonEInkMode = nonEInkMode,
+                            shouldPlayAnimation = shouldPlayAnimation,
+                            canOpenExternalUrls = canOpenExternalUrls,
+                            paints = paints,
+                            peekInlineImageBitmap = peekInlineImageBitmap,
+                            loadInlineImageBitmap = loadInlineImageBitmap,
+                            loadAnimatedMediaFile = loadAnimatedMediaFile,
+                            modifier = Modifier.fillMaxSize(),
+                        )
 
                         if (currentPageData.isFinalPage && doc != null) {
                             FinalPageInlineActionBar(
@@ -575,6 +338,166 @@ fun ReaderScreen(
                                     .height(52.dp)
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                             )
+                        }
+                    }
+                }
+
+                else -> {
+                    val activePaginated = paginatedDocument
+                    val listState = rememberLazyListState()
+                    var lastReportedScrollPage by remember(activePaginated, isPaginated) {
+                        mutableIntStateOf(-1)
+                    }
+                    val latestCurrentPage by rememberUpdatedState(currentPage)
+                    val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
+                    val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
+                    val latestShowOverlay by rememberUpdatedState(showOverlay)
+                    val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+                    val paints = rememberReaderDrawPaints(
+                        inkArgb = colors.ink.toArgb(),
+                        formatting = formatting,
+                    )
+                    val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
+                        .coerceAtLeast(10f)
+                    val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
+
+                    LaunchedEffect(activePaginated, isPaginated) {
+                        val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
+                        val target = latestCurrentPage.coerceIn(0, maxIdx)
+                        lastReportedScrollPage = target
+                        if (listState.firstVisibleItemIndex != target) {
+                            listState.scrollToItem(target)
+                        }
+                        snapshotFlow {
+                            computeVisibleReaderPageIndex(
+                                visibleItems = listState.layoutInfo.visibleItemsInfo.map {
+                                    VisiblePageItemBounds(index = it.index, offset = it.offset, size = it.size)
+                                },
+                                viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                                viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                                canScrollForward = listState.canScrollForward,
+                                pageCount = activePaginated.pageCount,
+                            )
+                        }
+                            .distinctUntilChanged()
+                            .collect { visiblePage ->
+                                if (visiblePage != null && visiblePage != latestCurrentPage) {
+                                    lastReportedScrollPage = visiblePage
+                                    latestOnScrollPageChanged(visiblePage)
+                                }
+                            }
+                    }
+
+                    LaunchedEffect(currentPage, activePaginated, isPaginated) {
+                        if (currentPage != lastReportedScrollPage && !listState.isScrollInProgress) {
+                            val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
+                            val target = currentPage.coerceIn(0, maxIdx)
+                            lastReportedScrollPage = target
+                            listState.scrollToItem(target)
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures {
+                                    latestOnToggleOverlay()
+                                }
+                            },
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            itemsIndexed(
+                                items = activePaginated.pages,
+                                key = { index, _ -> "page_$index" },
+                            ) { index, page ->
+                                if (page.items.isEmpty() && index > 0) {
+                                    Spacer(modifier = Modifier.height(0.dp))
+                                } else {
+                                    val trimTopPx = if (index == 0) {
+                                        0
+                                    } else {
+                                        page.items.minOfOrNull { it.yPx } ?: 0
+                                    }
+                                    val topGapPx = if (index > 0 && page.items.isNotEmpty()) {
+                                        val prevLastBlock = activePaginated.pages[index - 1]
+                                            .items.lastOrNull()?.blockIndex
+                                        val curFirstBlock = page.items.first().blockIndex
+                                        if (prevLastBlock != null && prevLastBlock == curFirstBlock) {
+                                            0
+                                        } else {
+                                            paragraphGapPx
+                                        }
+                                    } else {
+                                        0
+                                    }
+                                    val pageContentHeightPx = if (page.items.isEmpty()) {
+                                        page.contentBottomPx.coerceAtLeast(1)
+                                    } else {
+                                        (page.contentBottomPx - trimTopPx).coerceAtLeast(1)
+                                    }
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        if (topGapPx > 0) {
+                                            Spacer(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(with(density) { topGapPx.toDp() }),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(with(density) { pageContentHeightPx.toDp() })
+                                                .pointerInput(page, trimTopPx) {
+                                                    detectTapGestures { offset ->
+                                                        if (tryHandlePageLinkOrEmbedTap(
+                                                                context = context,
+                                                                page = page,
+                                                                tapX = offset.x,
+                                                                tapY = offset.y + trimTopPx,
+                                                                showOverlay = latestShowOverlay,
+                                                                canOpenExternalUrls = latestCanOpenExternalUrls,
+                                                            )
+                                                        ) {
+                                                            return@detectTapGestures
+                                                        }
+                                                        latestOnToggleOverlay()
+                                                    }
+                                                },
+                                        ) {
+                                            ReaderPageView(
+                                                page = page,
+                                                trimTopPx = trimTopPx,
+                                                nonEInkMode = nonEInkMode,
+                                                shouldPlayAnimation = shouldPlayAnimation,
+                                                canOpenExternalUrls = canOpenExternalUrls,
+                                                paints = paints,
+                                                peekInlineImageBitmap = peekInlineImageBitmap,
+                                                loadInlineImageBitmap = loadInlineImageBitmap,
+                                                loadAnimatedMediaFile = loadAnimatedMediaFile,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (doc != null) {
+                                item(key = "final_action_bar") {
+                                    FinalPageInlineActionBar(
+                                        doc = doc,
+                                        onCompleteAction = onConfirmPendingAction,
+                                        onSaveFeedToLater = onSaveFeedToLater,
+                                        onMarkFeedUnseen = onMarkFeedUnseen,
+                                        onToggleFavorite = onToggleFavorite,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 16.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -630,12 +553,15 @@ fun ReaderScreen(
                     FormattingSheet(
                         formatting = formatting,
                         nightModeSetting = nightModeSetting,
+                        nonEInkMode = nonEInkMode,
+                        paginationEnabled = paginationEnabled,
                         onSetFontFamily = onSetFontFamily,
                         onSetFontSizeSp = onSetFontSizeSp,
                         onSetLineHeightMultiplier = onSetLineHeightMultiplier,
                         onSetMarginPreset = onSetMarginPreset,
                         onSetJustified = onSetJustified,
                         onSetNightModeSetting = onSetNightModeSetting,
+                        onSetPaginationEnabled = onSetPaginationEnabled,
                     )
                 }
                 EInkDivider(thickness = 2.dp)
@@ -653,6 +579,372 @@ fun ReaderScreen(
                     onMarkFeedUnseen = onMarkFeedUnseen,
                     onToggleFavorite = onToggleFavorite,
                 )
+            }
+        }
+    }
+}
+
+internal data class VisiblePageItemBounds(
+    val index: Int,
+    val offset: Int,
+    val size: Int,
+)
+
+internal fun computeVisibleReaderPageIndex(
+    visibleItems: List<VisiblePageItemBounds>,
+    viewportStartOffset: Int,
+    viewportEndOffset: Int,
+    canScrollForward: Boolean,
+    pageCount: Int,
+): Int? {
+    if (pageCount <= 0 || visibleItems.isEmpty()) return null
+    val maxPageIdx = pageCount - 1
+    if (!canScrollForward && visibleItems.any { it.index >= maxPageIdx }) {
+        return maxPageIdx
+    }
+    val viewportCenter = (viewportStartOffset + viewportEndOffset) / 2
+    val centered = visibleItems.firstOrNull { item ->
+        item.index <= maxPageIdx &&
+            item.offset <= viewportCenter &&
+            item.offset + item.size >= viewportCenter
+    }
+    return (centered ?: visibleItems.firstOrNull { it.index <= maxPageIdx })
+        ?.index
+        ?.coerceIn(0, maxPageIdx)
+}
+
+private data class ReaderDrawPaints(
+    val inkArgb: Int,
+    val badgeTextPaint: Paint,
+    val fallbackTextPaint: TextPaint,
+    val embedMetrics: EmbedCardMetrics,
+    val embedProviderPaint: TextPaint,
+    val embedTitlePaint: TextPaint,
+    val embedUrlPaint: TextPaint,
+)
+
+@Composable
+private fun rememberReaderDrawPaints(
+    inkArgb: Int,
+    formatting: ReaderFormatting,
+): ReaderDrawPaints {
+    val density = LocalDensity.current
+    val badgeTextPaint = remember(inkArgb, density.density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = with(density) { 10.sp.toPx() }
+        }
+    }
+    val fallbackTextPaint = remember(inkArgb, density.density) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textSize = with(density) { 12.sp.toPx() }
+        }
+    }
+    val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
+        .coerceAtLeast(10f)
+    val embedMetrics = remember(bodyTextSizePx, density.density) {
+        EmbedCardMetrics.from(bodyTextSizePx, density.density)
+    }
+    val embedProviderPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = embedMetrics.smallTextSizePx
+        }
+    }
+    val embedTitlePaint = remember(inkArgb, embedMetrics.titleTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = embedMetrics.titleTextSizePx
+        }
+    }
+    val embedUrlPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            textSize = embedMetrics.smallTextSizePx
+        }
+    }
+    return remember(
+        inkArgb,
+        badgeTextPaint,
+        fallbackTextPaint,
+        embedMetrics,
+        embedProviderPaint,
+        embedTitlePaint,
+        embedUrlPaint,
+    ) {
+        ReaderDrawPaints(
+            inkArgb = inkArgb,
+            badgeTextPaint = badgeTextPaint,
+            fallbackTextPaint = fallbackTextPaint,
+            embedMetrics = embedMetrics,
+            embedProviderPaint = embedProviderPaint,
+            embedTitlePaint = embedTitlePaint,
+            embedUrlPaint = embedUrlPaint,
+        )
+    }
+}
+
+private fun tryHandlePageLinkOrEmbedTap(
+    context: Context,
+    page: RenderedPage,
+    tapX: Float,
+    tapY: Float,
+    showOverlay: Boolean,
+    canOpenExternalUrls: Boolean,
+): Boolean {
+    if (showOverlay || !canOpenExternalUrls) return false
+    val embedHit = page.items
+        .filterIsInstance<PageSlice.EmbedSlice>()
+        .firstOrNull { slice ->
+            tapX >= slice.xPx &&
+                tapX <= slice.xPx + slice.widthPx &&
+                tapY >= slice.yPx &&
+                tapY <= slice.yPx + slice.heightPx
+        }
+    if (embedHit != null && tryOpenExternalUrl(context, embedHit.url)) {
+        return true
+    }
+    val textLinkUrl = page.items
+        .filterIsInstance<PageSlice.TextSlice>()
+        .firstNotNullOfOrNull { slice ->
+            AndroidStaticLayoutMeasurer.findLinkUrlAt(slice, tapX, tapY)
+        }
+    return textLinkUrl != null && tryOpenExternalUrl(context, textLinkUrl)
+}
+
+@Composable
+private fun ReaderPageView(
+    page: RenderedPage,
+    trimTopPx: Int,
+    nonEInkMode: Boolean,
+    shouldPlayAnimation: Boolean,
+    canOpenExternalUrls: Boolean,
+    paints: ReaderDrawPaints,
+    peekInlineImageBitmap: (String) -> Bitmap?,
+    loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    loadAnimatedMediaFile: suspend (String, String?) -> File?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val pageImagePaths = remember(page) {
+        page.items
+            .mapNotNull { slice ->
+                when (slice) {
+                    is PageSlice.ImageSlice -> slice.localPath
+                    is PageSlice.EmbedSlice -> slice.thumbnailLocalPath
+                    else -> null
+                }
+            }
+            .distinct()
+    }
+
+    val warmBitmaps = remember(pageImagePaths, nonEInkMode) {
+        buildMap {
+            for (path in pageImagePaths) {
+                peekInlineImageBitmap(path)?.let { bmp ->
+                    put(path, bmp.asImageBitmap())
+                }
+            }
+        }
+    }
+
+    val decodedImages by produceState<Map<String, ImageBitmap>>(
+        initialValue = warmBitmaps,
+        key1 = pageImagePaths,
+        key2 = nonEInkMode,
+    ) {
+        if (pageImagePaths.isEmpty()) {
+            value = emptyMap()
+        } else {
+            val missingPaths = pageImagePaths.filterNot { it in warmBitmaps }
+            if (missingPaths.isEmpty()) {
+                value = warmBitmaps
+            } else {
+                val loadedMissing = withContext(Dispatchers.IO) {
+                    buildMap {
+                        for (path in missingPaths) {
+                            loadInlineImageBitmap(path)?.let { bmp ->
+                                put(path, bmp.asImageBitmap())
+                            }
+                        }
+                    }
+                }
+                value = warmBitmaps + loadedMissing
+            }
+        }
+    }
+
+    val pageAccessibilitySummary = remember(page) {
+        page.items
+            .mapNotNull { slice ->
+                when (slice) {
+                    is PageSlice.TextSlice -> slice.plainTextSlice.trim().takeIf { it.isNotEmpty() }
+                    is PageSlice.ImageSlice -> slice.alt?.trim()?.takeIf { it.isNotEmpty() }
+                    is PageSlice.RuleSlice -> null
+                    is PageSlice.EmbedSlice -> listOfNotNull(
+                        slice.providerLabel,
+                        slice.title?.trim()?.takeIf { it.isNotEmpty() },
+                        slice.displayUrl,
+                    ).joinToString(": ")
+                }
+            }
+            .joinToString("\n")
+            .ifBlank { "Empty page" }
+    }
+
+    Box(modifier = modifier) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { contentDescription = pageAccessibilitySummary },
+        ) {
+            translate(left = 0f, top = -trimTopPx.toFloat()) {
+                for (run in computePageQuoteBarRuns(page.items)) {
+                    drawRect(
+                        color = colors.ink,
+                        topLeft = Offset(run.xPx.toFloat(), run.topPx.toFloat()),
+                        size = Size(run.widthPx.toFloat(), (run.bottomPx - run.topPx).toFloat()),
+                    )
+                }
+                val nativeCanvas = drawContext.canvas.nativeCanvas
+                for (slice in page.items) {
+                    when (slice) {
+                        is PageSlice.TextSlice -> {
+                            AndroidStaticLayoutMeasurer.drawTextSlice(
+                                canvas = nativeCanvas,
+                                slice = slice,
+                                textColorArgb = paints.inkArgb,
+                            )
+                        }
+
+                        is PageSlice.RuleSlice -> {
+                            val midY = slice.yPx + slice.heightPx * 0.5f
+                            drawLine(
+                                color = colors.ink,
+                                start = Offset(slice.xPx.toFloat(), midY),
+                                end = Offset((slice.xPx + slice.widthPx).toFloat(), midY),
+                                strokeWidth = slice.heightPx.toFloat().coerceAtLeast(1f),
+                            )
+                        }
+
+                        is PageSlice.ImageSlice -> {
+                            val img = slice.localPath?.let { decodedImages[it] }
+                            if (img != null) {
+                                drawImage(
+                                    image = img,
+                                    dstOffset = IntOffset(slice.xPx, slice.yPx),
+                                    dstSize = IntSize(slice.widthPx, slice.heightPx),
+                                )
+                                if (slice.isAnimated && !nonEInkMode && slice.widthPx >= 64 && slice.heightPx >= 40) {
+                                    val insetPx = 6.dp.toPx()
+                                    val borderPx = 1.dp.toPx()
+                                    val hPadPx = 5.dp.toPx()
+                                    val vPadPx = 3.dp.toPx()
+                                    val textWidth = paints.badgeTextPaint.measureText("GIF")
+                                    val fm = paints.badgeTextPaint.fontMetrics
+                                    val textHeight = fm.descent - fm.ascent
+                                    val badgeW = (textWidth + hPadPx * 2f)
+                                        .coerceAtMost((slice.widthPx - insetPx * 2f).coerceAtLeast(1f))
+                                    val badgeH = (textHeight + vPadPx * 2f)
+                                        .coerceAtMost((slice.heightPx - insetPx * 2f).coerceAtLeast(1f))
+                                    val left = slice.xPx + slice.widthPx - insetPx - badgeW
+                                    val top = slice.yPx + slice.heightPx - insetPx - badgeH
+                                    drawRect(
+                                        color = colors.background,
+                                        topLeft = Offset(left, top),
+                                        size = Size(badgeW, badgeH),
+                                    )
+                                    drawRect(
+                                        color = colors.ink,
+                                        topLeft = Offset(left, top),
+                                        size = Size(badgeW, badgeH),
+                                        style = Stroke(width = borderPx),
+                                    )
+                                    val textX = left + (badgeW - textWidth) * 0.5f
+                                    val textY = top + (badgeH - textHeight) * 0.5f - fm.ascent
+                                    nativeCanvas.drawText("GIF", textX, textY, paints.badgeTextPaint)
+                                }
+                            } else {
+                                val strokePx = 1.dp.toPx()
+                                val halfStroke = strokePx * 0.5f
+                                val rectW = (slice.widthPx.toFloat() - strokePx).coerceAtLeast(1f)
+                                val rectH = (slice.heightPx.toFloat() - strokePx).coerceAtLeast(1f)
+                                drawRect(
+                                    color = colors.ink,
+                                    topLeft = Offset(slice.xPx + halfStroke, slice.yPx + halfStroke),
+                                    size = Size(rectW, rectH),
+                                    style = Stroke(width = strokePx),
+                                )
+                                val label = slice.alt?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: if (slice.isAnimated) "GIF unavailable offline" else "Image unavailable offline"
+                                val padPx = 8.dp.toPx().toInt()
+                                val availW = (slice.widthPx - padPx * 2).coerceAtLeast(0)
+                                val availH = (slice.heightPx - padPx * 2).coerceAtLeast(0)
+                                if (availW >= 16 && availH >= 14) {
+                                    val lineHeight = (
+                                        paints.fallbackTextPaint.fontMetrics.descent -
+                                            paints.fallbackTextPaint.fontMetrics.ascent
+                                        ).coerceAtLeast(1f)
+                                    val maxLines = (availH / lineHeight).toInt().coerceIn(1, 4)
+                                    val layout = StaticLayout.Builder
+                                        .obtain(label, 0, label.length, paints.fallbackTextPaint, availW)
+                                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                                        .setMaxLines(maxLines)
+                                        .setEllipsize(TextUtils.TruncateAt.END)
+                                        .build()
+                                    val textTop = slice.yPx + ((slice.heightPx - layout.height) * 0.5f)
+                                        .coerceAtLeast(padPx.toFloat())
+                                    nativeCanvas.save()
+                                    nativeCanvas.clipRect(
+                                        slice.xPx + padPx,
+                                        slice.yPx + padPx,
+                                        slice.xPx + slice.widthPx - padPx,
+                                        slice.yPx + slice.heightPx - padPx,
+                                    )
+                                    nativeCanvas.translate((slice.xPx + padPx).toFloat(), textTop)
+                                    layout.draw(nativeCanvas)
+                                    nativeCanvas.restore()
+                                }
+                            }
+                        }
+
+                        is PageSlice.EmbedSlice -> {
+                            drawEmbedSlice(
+                                slice = slice,
+                                thumbnail = slice.thumbnailLocalPath?.let { decodedImages[it] },
+                                metrics = paints.embedMetrics,
+                                canOpenExternalUrls = canOpenExternalUrls,
+                                backgroundColor = colors.background,
+                                inkColor = colors.ink,
+                                providerPaint = paints.embedProviderPaint,
+                                titlePaint = paints.embedTitlePaint,
+                                urlPaint = paints.embedUrlPaint,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (nonEInkMode) {
+            val animatedSlices = page.items
+                .filterIsInstance<PageSlice.ImageSlice>()
+                .filter { it.isAnimated }
+            for (slice in animatedSlices) {
+                key(slice.blockIndex, slice.src) {
+                    AnimatedGifSliceOverlay(
+                        slice = slice,
+                        yOffsetPx = -trimTopPx,
+                        shouldPlay = shouldPlayAnimation,
+                        loadAnimatedMediaFile = loadAnimatedMediaFile,
+                    )
+                }
             }
         }
     }
@@ -1057,6 +1349,7 @@ private fun ReaderBottomStatusStrip(
 @Composable
 private fun AnimatedGifSliceOverlay(
     slice: PageSlice.ImageSlice,
+    yOffsetPx: Int = 0,
     shouldPlay: Boolean,
     loadAnimatedMediaFile: suspend (String, String?) -> File?,
 ) {
@@ -1130,7 +1423,7 @@ private fun AnimatedGifSliceOverlay(
                 }
             },
             modifier = Modifier
-                .offset { IntOffset(slice.xPx, slice.yPx) }
+                .offset { IntOffset(slice.xPx, slice.yPx + yOffsetPx) }
                 .size(
                     width = with(density) { slice.widthPx.toDp() },
                     height = with(density) { slice.heightPx.toDp() },

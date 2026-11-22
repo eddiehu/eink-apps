@@ -101,6 +101,7 @@ class InMemoryAppPreferences(
     justified: Boolean = ReaderFormatting.DEFAULT_JUSTIFIED,
     footerMetricModes: Map<HomeTabKey, ReaderFooterMetricMode> = emptyMap(),
     footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+    readerPaginationEnabled: Map<HomeTabKey, Boolean> = emptyMap(),
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     lastSyncEpochMs: Long? = null,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
@@ -157,6 +158,9 @@ class InMemoryAppPreferences(
                 .normalized(isBook = tab == HomeTabKey.BOOKS)
         },
     )
+    private val _readerPaginationEnabledFlow = MutableStateFlow(
+        HomeTabKey.entries.associateWith { tab -> readerPaginationEnabled[tab] ?: false },
+    )
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
     private val _readingCharsPerMinuteFlow = MutableStateFlow(
@@ -186,6 +190,8 @@ class InMemoryAppPreferences(
     override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
     override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> =
         _footerMetricModesFlow.asStateFlow()
+    override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> =
+        _readerPaginationEnabledFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
@@ -306,6 +312,10 @@ class InMemoryAppPreferences(
     override fun setFooterMetricMode(itemType: HomeTabKey, mode: ReaderFooterMetricMode) {
         val normalized = mode.normalized(isBook = itemType == HomeTabKey.BOOKS)
         _footerMetricModesFlow.value = _footerMetricModesFlow.value + (itemType to normalized)
+    }
+
+    override fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean) {
+        _readerPaginationEnabledFlow.value = _readerPaginationEnabledFlow.value + (itemType to enabled)
     }
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {

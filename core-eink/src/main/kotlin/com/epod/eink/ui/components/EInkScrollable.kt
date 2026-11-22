@@ -1,0 +1,254 @@
+package com.epod.eink.ui.components
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+const val NON_EINK_POLL_INTERVAL_MS = 1_000L
+
+/**
+ * Resolves UI polling cadence for E-Ink vs non-E-Ink displays, clamping to at least 100 ms.
+ */
+fun eInkPollIntervalMs(
+    nonEInkMode: Boolean,
+    eInkIntervalMs: Long,
+    nonEInkIntervalMs: Long = NON_EINK_POLL_INTERVAL_MS,
+): Long = if (nonEInkMode) {
+    nonEInkIntervalMs.coerceAtLeast(100L)
+} else {
+    eInkIntervalMs.coerceAtLeast(100L)
+}
+
+internal fun accumulatePullOverscroll(
+    currentOverscrollPx: Float,
+    availableY: Float,
+    isUserInput: Boolean,
+): Float {
+    if (!isUserInput) return currentOverscrollPx
+    return when {
+        availableY > 0f -> currentOverscrollPx + availableY
+        availableY < 0f -> (currentOverscrollPx + availableY).coerceAtLeast(0f)
+        else -> currentOverscrollPx
+    }
+}
+
+internal fun shouldTriggerPullToRefresh(
+    overscrollPx: Float,
+    thresholdPx: Float,
+): Boolean = thresholdPx > 0f && overscrollPx >= thresholdPx
+
+internal fun shouldTriggerNearEnd(
+    lastVisibleItemIndex: Int?,
+    itemCount: Int,
+    nearEndThreshold: Int,
+): Boolean {
+    if (lastVisibleItemIndex == null || itemCount <= 0) return false
+    val safeThreshold = nearEndThreshold.coerceAtLeast(0)
+    return lastVisibleItemIndex >= (itemCount - 1) - safeThreshold
+}
+
+/**
+ * Animation-free pull-to-refresh modifier using [NestedScrollConnection] for scrollable containers.
+ */
+@Composable
+fun Modifier.eInkPullToRefresh(
+    enabled: Boolean = true,
+    threshold: Dp = 56.dp,
+    onRefresh: (() -> Unit)? = null,
+): Modifier {
+    if (!enabled || onRefresh == null) return this
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { threshold.toPx() }
+    val currentOnRefresh by rememberUpdatedState(onRefresh)
+
+    val connection = remember(thresholdPx) {
+        object : NestedScrollConnection {
+            var accumulatedOverscrollPx = 0f
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                accumulatedOverscrollPx = if (consumed.y < 0f) {
+                    0f
+                } else {
+                    accumulatePullOverscroll(
+                        currentOverscrollPx = accumulatedOverscrollPx,
+                        availableY = available.y,
+                        isUserInput = source == NestedScrollSource.UserInput,
+                    )
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (shouldTriggerPullToRefresh(accumulatedOverscrollPx, thresholdPx)) {
+                    accumulatedOverscrollPx = 0f
+                    currentOnRefresh()
+                } else {
+                    accumulatedOverscrollPx = 0f
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                accumulatedOverscrollPx = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+
+    return this.nestedScroll(connection)
+}
+
+/**
+ * Reusable zero-animation scrollable list with optional 1.dp dividers, pull-to-refresh,
+ * and debounced near-end pagination callback.
+ */
+@Composable
+fun <T> EInkScrollableList(
+    items: List<T>,
+    modifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    showDividers: Boolean = true,
+    key: ((index: Int, item: T) -> Any)? = null,
+    onPullToRefresh: (() -> Unit)? = null,
+    onNearEnd: (() -> Unit)? = null,
+    nearEndThreshold: Int = 3,
+    itemContent: @Composable (index: Int, item: T) -> Unit,
+) {
+    val currentOnNearEnd by rememberUpdatedState(onNearEnd)
+    val itemCount = items.size
+
+    LaunchedEffect(state, itemCount, nearEndThreshold, onNearEnd != null) {
+        if (onNearEnd == null || itemCount <= 0) return@LaunchedEffect
+        var firedForCurrentSize = false
+        snapshotFlow {
+            state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+        }
+            .distinctUntilChanged()
+            .collect { lastVisible ->
+                if (!firedForCurrentSize &&
+                    shouldTriggerNearEnd(
+                        lastVisibleItemIndex = lastVisible,
+                        itemCount = itemCount,
+                        nearEndThreshold = nearEndThreshold,
+                    )
+                ) {
+                    firedForCurrentSize = true
+                    currentOnNearEnd?.invoke()
+                }
+            }
+    }
+
+    LazyColumn(
+        state = state,
+        contentPadding = contentPadding,
+        modifier = modifier.eInkPullToRefresh(
+            enabled = onPullToRefresh != null,
+            onRefresh = onPullToRefresh,
+        ),
+    ) {
+        itemsIndexed(
+            items = items,
+            key = key,
+        ) { index, item ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (showDividers && index > 0) {
+                    EInkDivider(thickness = 1.dp)
+                }
+                itemContent(index, item)
+            }
+        }
+    }
+}
+
+/**
+ * Reusable zero-animation scrollable grid with pull-to-refresh and debounced near-end callback.
+ */
+@Composable
+fun <T> EInkScrollableGrid(
+    items: List<T>,
+    columns: Int,
+    modifier: Modifier = Modifier,
+    state: LazyGridState = rememberLazyGridState(),
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(0.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(0.dp),
+    key: ((index: Int, item: T) -> Any)? = null,
+    onPullToRefresh: (() -> Unit)? = null,
+    onNearEnd: (() -> Unit)? = null,
+    nearEndThreshold: Int = 4,
+    itemContent: @Composable (index: Int, item: T) -> Unit,
+) {
+    val currentOnNearEnd by rememberUpdatedState(onNearEnd)
+    val itemCount = items.size
+
+    LaunchedEffect(state, itemCount, nearEndThreshold, onNearEnd != null) {
+        if (onNearEnd == null || itemCount <= 0) return@LaunchedEffect
+        var firedForCurrentSize = false
+        snapshotFlow {
+            state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+        }
+            .distinctUntilChanged()
+            .collect { lastVisible ->
+                if (!firedForCurrentSize &&
+                    shouldTriggerNearEnd(
+                        lastVisibleItemIndex = lastVisible,
+                        itemCount = itemCount,
+                        nearEndThreshold = nearEndThreshold,
+                    )
+                ) {
+                    firedForCurrentSize = true
+                    currentOnNearEnd?.invoke()
+                }
+            }
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns.coerceAtLeast(1)),
+        state = state,
+        contentPadding = contentPadding,
+        horizontalArrangement = horizontalArrangement,
+        verticalArrangement = verticalArrangement,
+        modifier = modifier.eInkPullToRefresh(
+            enabled = onPullToRefresh != null,
+            onRefresh = onPullToRefresh,
+        ),
+    ) {
+        gridItemsIndexed(
+            items = items,
+            key = key,
+        ) { index, item ->
+            itemContent(index, item)
+        }
+    }
+}

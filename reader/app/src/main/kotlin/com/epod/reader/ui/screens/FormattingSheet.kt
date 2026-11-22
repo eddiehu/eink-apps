@@ -32,12 +32,15 @@ import com.epod.eink.ui.theme.NightModeSetting
 fun FormattingSheet(
     formatting: ReaderFormatting,
     nightModeSetting: NightModeSetting,
+    nonEInkMode: Boolean = false,
+    paginationEnabled: Boolean = true,
     onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
     onSetNightModeSetting: (NightModeSetting) -> Unit,
+    onSetPaginationEnabled: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -226,6 +229,19 @@ fun FormattingSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+
+            if (nonEInkMode) {
+                FormattingRow(label = "PAGINATION") {
+                    EInkSegmentedToggle(
+                        options = listOf("Off", "On"),
+                        selectedIndex = if (paginationEnabled) 1 else 0,
+                        onSelect = { idx -> onSetPaginationEnabled(idx == 1) },
+                        minHeight = 32.dp,
+                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 }
@@ -244,7 +260,7 @@ private fun FormattingRow(
         BasicText(
             text = label,
             style = EInkTypography.sectionLabel.copy(color = colors.ink),
-            modifier = Modifier.defaultMinSize(minWidth = 66.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 78.dp),
         )
         Row(modifier = Modifier.weight(1f)) {
             control()

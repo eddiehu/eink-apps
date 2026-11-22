@@ -122,6 +122,7 @@ data class ReaderUiState(
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val formatting: ReaderFormatting = ReaderFormatting(),
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+    val readerPaginationEnabled: Boolean = false,
     val readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     val storageStats: StorageStats = StorageStats(0, 0, 0L, 0L, 0L),
     val activeDoc: ReaderDocumentEntity? = null,
@@ -138,8 +139,16 @@ data class ReaderUiState(
     val tocPage: Int = 0,
     val tocTotalPages: Int = 1,
 ) {
+    val isEffectiveReaderPaginated: Boolean
+        get() = !nonEInkMode || readerPaginationEnabled
+
     val isPaginatedScreen: Boolean
-        get() = route is AppRoute.Home || route is AppRoute.Reader || route is AppRoute.Toc
+        get() = when (route) {
+            AppRoute.Home -> !nonEInkMode
+            is AppRoute.Reader -> isEffectiveReaderPaginated
+            is AppRoute.Toc -> true
+            else -> false
+        }
 
     val isImmersiveReader: Boolean
         get() = route is AppRoute.Reader
@@ -184,6 +193,11 @@ class ReaderViewModel(
                 activeDoc = null,
                 selectedTab = initialTab,
                 modes = preferences.footerMetricModesFlow.value,
+            ),
+            readerPaginationEnabled = resolveReaderPaginationEnabled(
+                activeDoc = null,
+                selectedTab = initialTab,
+                modes = preferences.readerPaginationEnabledFlow.value,
             ),
             readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
         ),
@@ -340,6 +354,11 @@ class ReaderViewModel(
                                 selectedTab = cur.selectedTab,
                                 modes = preferences.footerMetricModesFlow.value,
                             ),
+                            readerPaginationEnabled = resolveReaderPaginationEnabled(
+                                activeDoc = updatedActiveDoc,
+                                selectedTab = cur.selectedTab,
+                                modes = preferences.readerPaginationEnabledFlow.value,
+                            ),
                         ),
                         feedUnseenCount = feedUnseen.size,
                         feedSeenCount = feedSeen.size,
@@ -398,10 +417,11 @@ class ReaderViewModel(
             combine(
                 preferences.darkAppIconFlow,
                 preferences.footerMetricModesFlow,
+                preferences.readerPaginationEnabledFlow,
                 preferences.readingCharsPerMinuteFlow,
                 preferences.nonEInkModeFlow,
-            ) { darkIcon, footerModes, cpm, nonEInkMode ->
-                SecondaryPrefSnapshot(darkIcon, footerModes, cpm, nonEInkMode)
+            ) { darkIcon, footerModes, paginationModes, cpm, nonEInkMode ->
+                SecondaryPrefSnapshot(darkIcon, footerModes, paginationModes, cpm, nonEInkMode)
             }.collect { prefs ->
                 _uiState.update { cur ->
                     cur.copy(
@@ -410,6 +430,11 @@ class ReaderViewModel(
                             activeDoc = cur.activeDoc,
                             selectedTab = cur.selectedTab,
                             modes = prefs.footerMetricModes,
+                        ),
+                        readerPaginationEnabled = resolveReaderPaginationEnabled(
+                            activeDoc = cur.activeDoc,
+                            selectedTab = cur.selectedTab,
+                            modes = prefs.readerPaginationModes,
                         ),
                         readingCharsPerMinute = prefs.readingCharsPerMinute,
                         nonEInkMode = prefs.nonEInkMode,
@@ -430,6 +455,21 @@ class ReaderViewModel(
                     activeDoc = cur.activeDoc,
                     selectedTab = cur.selectedTab,
                     modes = preferences.footerMetricModesFlow.value,
+                ),
+            )
+        }
+    }
+
+    fun setReaderPaginationEnabled(enabled: Boolean) {
+        val state = _uiState.value
+        val itemType = state.activeDoc?.footerItemType() ?: state.selectedTab.toPreferenceKey()
+        preferences.setReaderPaginationEnabled(itemType, enabled)
+        _uiState.update { cur ->
+            cur.copy(
+                readerPaginationEnabled = resolveReaderPaginationEnabled(
+                    activeDoc = cur.activeDoc,
+                    selectedTab = cur.selectedTab,
+                    modes = preferences.readerPaginationEnabledFlow.value,
                 ),
             )
         }
@@ -507,6 +547,11 @@ class ReaderViewModel(
                     activeDoc = cur.activeDoc,
                     selectedTab = tab,
                     modes = preferences.footerMetricModesFlow.value,
+                ),
+                readerPaginationEnabled = resolveReaderPaginationEnabled(
+                    activeDoc = cur.activeDoc,
+                    selectedTab = tab,
+                    modes = preferences.readerPaginationEnabledFlow.value,
                 ),
             )
         }
@@ -826,6 +871,11 @@ class ReaderViewModel(
                     selectedTab = it.selectedTab,
                     modes = preferences.footerMetricModesFlow.value,
                 ),
+                readerPaginationEnabled = resolveReaderPaginationEnabled(
+                    activeDoc = initialActiveDoc,
+                    selectedTab = it.selectedTab,
+                    modes = preferences.readerPaginationEnabledFlow.value,
+                ),
                 isDownloadingDocument = !initialActiveDoc.isDownloaded,
                 isLoadingDocument = true,
                 documentLoadError = null,
@@ -1024,6 +1074,14 @@ class ReaderViewModel(
 
     fun goToReaderPage(pageIndex: Int) {
         goToReaderPageInternal(pageIndex, recordPaceSample = true)
+    }
+
+    fun onScrollReaderPageVisible(pageIndex: Int) {
+        val cur = _uiState.value
+        val total = cur.paginatedDocument?.pageCount ?: return
+        val clamped = pageIndex.coerceIn(0, (total - 1).coerceAtLeast(0))
+        if (clamped == cur.currentReaderPage) return
+        goToReaderPageInternal(clamped, recordPaceSample = clamped > cur.currentReaderPage)
     }
 
     private fun goToReaderPageInternal(
@@ -1271,6 +1329,11 @@ class ReaderViewModel(
                         selectedTab = cur.selectedTab,
                         modes = preferences.footerMetricModesFlow.value,
                     ),
+                    readerPaginationEnabled = resolveReaderPaginationEnabled(
+                        activeDoc = updatedDoc,
+                        selectedTab = cur.selectedTab,
+                        modes = preferences.readerPaginationEnabledFlow.value,
+                    ),
                     showOverlay = false,
                     confirmAction = ConfirmAction.NONE,
                     sessionSeenIds = _sessionSeenIds.value,
@@ -1329,6 +1392,11 @@ class ReaderViewModel(
                         activeDoc = null,
                         selectedTab = cur.selectedTab,
                         modes = preferences.footerMetricModesFlow.value,
+                    ),
+                    readerPaginationEnabled = resolveReaderPaginationEnabled(
+                        activeDoc = null,
+                        selectedTab = cur.selectedTab,
+                        modes = preferences.readerPaginationEnabledFlow.value,
                     ),
                     parsedDocument = null,
                     paginatedDocument = null,
@@ -1684,6 +1752,11 @@ class ReaderViewModel(
                         selectedTab = tab,
                         modes = preferences.footerMetricModesFlow.value,
                     ),
+                    readerPaginationEnabled = resolveReaderPaginationEnabled(
+                        activeDoc = null,
+                        selectedTab = tab,
+                        modes = preferences.readerPaginationEnabledFlow.value,
+                    ),
                     readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
                 )
             }
@@ -1855,6 +1928,15 @@ class ReaderViewModel(
             .normalized(isBook = itemType == HomeTabKey.BOOKS)
     }
 
+    private fun resolveReaderPaginationEnabled(
+        activeDoc: ReaderDocumentEntity?,
+        selectedTab: HomeTab,
+        modes: Map<HomeTabKey, Boolean>,
+    ): Boolean {
+        val itemType = activeDoc?.footerItemType() ?: selectedTab.toPreferenceKey()
+        return modes[itemType] ?: false
+    }
+
     private fun defaultConfirmActionFor(doc: ReaderDocumentEntity): ConfirmAction = when {
         doc.isBook -> ConfirmAction.FINISH_BOOK
         doc.isArchived -> ConfirmAction.MOVE_TO_LATER
@@ -1912,6 +1994,7 @@ class ReaderViewModel(
     private data class SecondaryPrefSnapshot(
         val darkAppIcon: Boolean,
         val footerMetricModes: Map<HomeTabKey, ReaderFooterMetricMode>,
+        val readerPaginationModes: Map<HomeTabKey, Boolean>,
         val readingCharsPerMinute: Float,
         val nonEInkMode: Boolean,
     )
