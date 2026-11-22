@@ -2,41 +2,35 @@ package com.epod.reader
 
 import android.app.Application
 import android.os.SystemClock
+import com.epod.eink.system.ColdStartTracker
 
 class ReaderApplication : Application() {
     lateinit var container: AppContainer
         private set
 
     override fun onCreate() {
-        if (processStartRealtimeMs <= 0L) {
-            processStartRealtimeMs = SystemClock.elapsedRealtime()
-        }
+        coldStartTracker.ensureProcessStartRecorded()
         super.onCreate()
         container = AppContainer(this).also { it.prewarmAsync() }
     }
 
     companion object {
-        @Volatile
-        var processStartRealtimeMs: Long = SystemClock.elapsedRealtime()
-            private set
+        private val coldStartTracker = ColdStartTracker()
 
-        @Volatile
-        var coldStartFullyDrawnMs: Long? = null
-            private set
+        val processStartRealtimeMs: Long
+            get() = coldStartTracker.processStartRealtimeMs
+
+        val coldStartFullyDrawnMs: Long?
+            get() = coldStartTracker.coldStartFullyDrawnMs
 
         fun recordColdStartFullyDrawn(
             activityStartRealtimeMs: Long,
             nowRealtimeMs: Long = SystemClock.elapsedRealtime(),
         ) {
-            if (coldStartFullyDrawnMs != null) return
-            val fromProcessStart = nowRealtimeMs - processStartRealtimeMs
-            val baselineMs = if (processStartRealtimeMs > 0L && fromProcessStart in 1L..60_000L) {
-                processStartRealtimeMs
-            } else {
-                activityStartRealtimeMs
-            }
-            val elapsed = (nowRealtimeMs - baselineMs).coerceAtLeast(1L)
-            coldStartFullyDrawnMs = elapsed
+            coldStartTracker.recordFullyDrawn(
+                activityStartRealtimeMs = activityStartRealtimeMs,
+                nowRealtimeMs = nowRealtimeMs,
+            )
         }
     }
 }

@@ -20,8 +20,8 @@ import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.EpisodeShowNotesEntity
-import com.epod.podcasts.data.NetworkMonitor
-import com.epod.podcasts.data.NetworkState
+import com.epod.eink.system.NetworkMonitor
+import com.epod.eink.system.NetworkState
 import com.epod.podcasts.data.OutboxActionType
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.PodcastLocalStore
@@ -281,6 +281,12 @@ internal class FakeMediaPlayerAdapter(
 
     override fun seekTo(positionMs: Long) {
         currentPositionMs = positionMs
+    }
+
+    fun simulateExternalSeek(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        currentPositionMs = clamped
+        listener?.onExternalPositionDiscontinuity(clamped)
     }
 
     override fun release() {

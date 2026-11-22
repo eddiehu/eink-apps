@@ -39,7 +39,18 @@ internal object MarkupTokenizer {
         while (i < len) {
             if (activeRawTextTag != null) {
                 val closePattern = "</$activeRawTextTag"
-                val closeIdx = input.indexOf(closePattern, startIndex = i, ignoreCase = true)
+                var searchFrom = i
+                var closeIdx = -1
+                while (true) {
+                    val candidate = input.indexOf(closePattern, startIndex = searchFrom, ignoreCase = true)
+                    if (candidate < 0) break
+                    val afterIdx = candidate + closePattern.length
+                    if (afterIdx == len || isRawTextCloseBoundary(input[afterIdx])) {
+                        closeIdx = candidate
+                        break
+                    }
+                    searchFrom = afterIdx
+                }
                 if (closeIdx < 0) {
                     val tail = input.substring(i)
                     val outTail = if (decodeEntities) HtmlEntities.decode(tail) else tail
@@ -216,4 +227,7 @@ internal object MarkupTokenizer {
     fun isTagNameChar(ch: Char, allowDot: Boolean): Boolean =
         ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
             ch == '-' || ch == '_' || ch == ':' || (allowDot && ch == '.')
+
+    fun isRawTextCloseBoundary(ch: Char): Boolean =
+        ch == '>' || ch == '/' || ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\u000C'
 }

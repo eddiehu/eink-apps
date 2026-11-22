@@ -1,0 +1,338 @@
+package com.epod.reader.ui
+
+import com.epod.reader.data.AppPreferences
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
+import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.SyncCoordinator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Coordinates active book/article reading sessions, EWMA pace tracking, screen-lock session split
+ * timers, and throttled SQLite reading-progress checkpoints.
+ */
+internal class ReaderSessionController(
+    private val scope: CoroutineScope,
+    private val appScope: CoroutineScope?,
+    private val preferences: AppPreferences,
+    private val syncCoordinator: SyncCoordinator,
+    private val sessionTracker: ReadingSessionTracker,
+    private val readingPaceTracker: ReadingPaceTracker,
+    private val progressPersistDebounceMs: Long = DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS,
+) {
+    @Volatile
+    var isScreenInteractive: Boolean = true
+        private set
+
+    @Volatile
+    var isAppInForeground: Boolean = true
+        private set
+
+    private var progressPersistJob: Job? = null
+    private var lockedSessionSplitJob: Job? = null
+
+    fun recoverStartupSessionIfLoggedIn(isLoggedIn: Boolean) {
+        if (!isLoggedIn) return
+        val recovered = sessionTracker.drainRestoredOrExpiredSession()
+        if (recovered != null) {
+            scope.launch {
+                syncCoordinator.recordCompletedSession(recovered)
+            }
+        }
+    }
+
+    fun isReaderPageActivelyVisible(state: ReaderUiState): Boolean =
+        isAppInForeground &&
+            isScreenInteractive &&
+            state.route is AppRoute.Reader &&
+            !state.showOverlay &&
+            !state.isLoadingDocument &&
+            !state.isDownloadingDocument &&
+            state.documentLoadError == null
+
+    fun onDocumentOpened(
+        doc: ReaderDocumentEntity,
+        previousDoc: ReaderDocumentEntity?,
+        wasInDocumentSession: Boolean,
+        previousAnchoredProgress: Float,
+    ) {
+        cancelLockedSessionSplitTimer()
+        cancelProgressPersistJob()
+        readingPaceTracker.clearSession()
+
+        if (previousDoc != null && previousDoc.id != doc.id && wasInDocumentSession) {
+            scope.launch {
+                syncCoordinator.recordReadingProgress(
+                    docId = previousDoc.id,
+                    progress = previousAnchoredProgress,
+                    enqueueSync = true,
+                )
+            }
+        }
+
+        val closedPrevSession = if (doc.kind == DocumentKinds.BOOK) {
+            sessionTracker.onBookOpened(
+                docId = doc.id,
+                readwiseBookId = doc.readwiseBookId,
+                initialProgress = doc.readingProgress,
+                pageCount = doc.pageCount.takeIf { it > 0 },
+                isScreenInteractive = isScreenInteractive,
+            )
+        } else {
+            sessionTracker.onArticleOpened()
+        }
+        if (closedPrevSession != null) {
+            scope.launch { syncCoordinator.recordCompletedSession(closedPrevSession) }
+        }
+    }
+
+    fun onPaginationDisplayed(
+        parsedDocId: String,
+        activeDoc: ReaderDocumentEntity?,
+        resolvedPage: Int,
+        spreadChars: Int,
+        state: ReaderUiState,
+    ) {
+        readingPaceTracker.onPageDisplayed(
+            docId = parsedDocId,
+            pageIndex = resolvedPage,
+            pageChars = spreadChars,
+            isActive = isReaderPageActivelyVisible(state),
+        )
+        if (activeDoc != null &&
+            activeDoc.id == parsedDocId &&
+            activeDoc.isBook &&
+            !activeDoc.readwiseBookId.isNullOrBlank()
+        ) {
+            sessionTracker.updateBookMetadata(activeDoc.readwiseBookId, activeDoc.pageCount.takeIf { it > 0 })
+        }
+    }
+
+    fun onPageChanged(
+        doc: ReaderDocumentEntity,
+        previousPage: Int,
+        clampedPage: Int,
+        newProgress: Float,
+        spreadChars: Int,
+        dualPane: Boolean,
+        currentCpm: Float,
+        recordPaceSample: Boolean,
+        isActivelyVisible: Boolean,
+    ) {
+        if (recordPaceSample) {
+            if (clampedPage != previousPage) {
+                readingPaceTracker.onPageChanged(
+                    docId = doc.id,
+                    newPageIndex = clampedPage,
+                    newPageChars = spreadChars,
+                    currentCpm = currentCpm,
+                    isActive = isActivelyVisible,
+                    expectedStep = if (dualPane) 2 else 1,
+                )?.let { updatedCpm ->
+                    preferences.setReadingCharsPerMinute(updatedCpm)
+                }
+            }
+        } else {
+            readingPaceTracker.onPageDisplayed(
+                docId = doc.id,
+                pageIndex = clampedPage,
+                pageChars = spreadChars,
+                isActive = isActivelyVisible,
+            )
+        }
+
+        if (doc.isBook) {
+            val splitSession = sessionTracker.onPageTurn(newProgress)
+            if (splitSession != null) {
+                scope.launch { syncCoordinator.recordCompletedSession(splitSession) }
+            }
+        }
+
+        progressPersistJob?.cancel()
+        val docId = doc.id
+        progressPersistJob = scope.launch {
+            delay(progressPersistDebounceMs)
+            syncCoordinator.recordReadingProgress(docId, newProgress, enqueueSync = false)
+        }
+    }
+
+    fun notifyReaderVisibilityChanged(state: ReaderUiState) {
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible(state))
+    }
+
+    fun ensureBookSessionActive(state: ReaderUiState) {
+        val doc = state.activeDoc ?: return
+        if (doc.isBook && sessionTracker.activeDocId != doc.id) {
+            val closedPrev = sessionTracker.onBookOpened(
+                docId = doc.id,
+                readwiseBookId = doc.readwiseBookId,
+                initialProgress = state.anchoredProgress,
+                pageCount = doc.pageCount.takeIf { it > 0 },
+                isScreenInteractive = isScreenInteractive,
+            )
+            if (closedPrev != null) {
+                scope.launch { syncCoordinator.recordCompletedSession(closedPrev) }
+            }
+        }
+    }
+
+    fun onScreenInteractiveChanged(interactive: Boolean, currentStateProvider: () -> ReaderUiState) {
+        isScreenInteractive = interactive
+        val state = currentStateProvider()
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible(state))
+        if (interactive) {
+            cancelLockedSessionSplitTimer()
+        }
+        val session = if (interactive && !isAppInForeground) {
+            sessionTracker.drainRestoredOrExpiredSession()
+        } else {
+            sessionTracker.onScreenInteractive(interactive)
+        }
+        if (session != null) {
+            scope.launch { syncCoordinator.recordCompletedSession(session) }
+        }
+        if (interactive) {
+            if (isAppInForeground) {
+                val curState = currentStateProvider()
+                if (curState.route.isDocumentSessionRoute()) {
+                    ensureBookSessionActive(curState)
+                }
+            }
+        } else if (sessionTracker.hasPausedSession) {
+            sessionTracker.updateCurrentProgress(currentStateProvider().anchoredProgress)
+            scheduleLockedSessionSplitTimer()
+        }
+    }
+
+    fun onForegroundStart(state: ReaderUiState) {
+        isAppInForeground = true
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible(state))
+        if (isScreenInteractive && state.route.isDocumentSessionRoute()) {
+            val splitSession = sessionTracker.onScreenInteractive(true)
+            if (splitSession != null) {
+                scope.launch { syncCoordinator.recordCompletedSession(splitSession) }
+            }
+            ensureBookSessionActive(state)
+        }
+    }
+
+    /**
+     * Handles backgrounding session/progress checkpointing.
+     * Returns `true` if a coroutine was launched that will call `syncCoordinator.flushOutbox()`.
+     */
+    fun onBackgroundStop(state: ReaderUiState): Boolean {
+        isAppInForeground = false
+        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible(state))
+        cancelProgressPersistJob()
+
+        val doc = state.activeDoc
+        val closedSession = if (isScreenInteractive) {
+            cancelLockedSessionSplitTimer()
+            sessionTracker.closeSession(state.anchoredProgress)
+        } else {
+            if (sessionTracker.hasPausedSession) {
+                sessionTracker.updateCurrentProgress(state.anchoredProgress)
+                scheduleLockedSessionSplitTimer()
+            }
+            null
+        }
+        if (state.route.isDocumentSessionRoute() && doc != null) {
+            val progress = state.anchoredProgress
+            scope.launch {
+                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = true)
+                if (closedSession != null) {
+                    syncCoordinator.recordCompletedSession(closedSession)
+                }
+                syncCoordinator.flushOutbox()
+            }
+            return true
+        } else if (closedSession != null) {
+            scope.launch {
+                syncCoordinator.recordCompletedSession(closedSession)
+                syncCoordinator.flushOutbox()
+            }
+            return true
+        }
+        return false
+    }
+
+    fun closeDocumentSessionAndFlush(doc: ReaderDocumentEntity?, progress: Float) {
+        val closedSession = sessionTracker.closeSession(progress)
+        scope.launch {
+            if (doc != null) {
+                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = true)
+            }
+            if (closedSession != null) {
+                syncCoordinator.recordCompletedSession(closedSession)
+            }
+            if (doc != null || closedSession != null) {
+                syncCoordinator.flushOutbox()
+            }
+        }
+    }
+
+    fun onFeedArticleMarkedUnseen() {
+        sessionTracker.onArticleOpened()
+    }
+
+    fun cancelTimersAndPace() {
+        cancelLockedSessionSplitTimer()
+        cancelProgressPersistJob()
+        readingPaceTracker.clearSession()
+    }
+
+    fun onCleared(state: ReaderUiState) {
+        val hadPendingProgress = progressPersistJob?.isActive == true
+        cancelTimersAndPace()
+        val activeDoc = state.activeDoc?.takeIf { state.route.isDocumentSessionRoute() }
+        val progress = state.anchoredProgress
+        val closed = sessionTracker.closeSession(progress)
+        if (closed != null || (activeDoc != null && hadPendingProgress)) {
+            appScope?.launch {
+                if (activeDoc != null) {
+                    syncCoordinator.recordReadingProgress(activeDoc.id, progress, enqueueSync = true)
+                }
+                if (closed != null) {
+                    syncCoordinator.recordCompletedSession(closed)
+                }
+            }
+        }
+    }
+
+    private fun cancelProgressPersistJob() {
+        progressPersistJob?.cancel()
+        progressPersistJob = null
+    }
+
+    private fun scheduleLockedSessionSplitTimer() {
+        lockedSessionSplitJob?.cancel()
+        if (!sessionTracker.hasPausedSession) {
+            lockedSessionSplitJob = null
+            return
+        }
+        lockedSessionSplitJob = scope.launch {
+            delay(ReadingSessionTracker.SESSION_SPLIT_GAP_MS + 1_000L)
+            val expired = sessionTracker.drainRestoredOrExpiredSession()
+            if (expired != null) {
+                syncCoordinator.recordCompletedSession(expired)
+                syncCoordinator.flushOutbox()
+            }
+        }
+    }
+
+    private fun cancelLockedSessionSplitTimer() {
+        lockedSessionSplitJob?.cancel()
+        lockedSessionSplitJob = null
+    }
+
+    companion object {
+        const val DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS = 15_000L
+    }
+}
+
+internal fun AppRoute.isDocumentSessionRoute(): Boolean =
+    this is AppRoute.Reader || this is AppRoute.Toc

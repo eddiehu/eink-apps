@@ -2,19 +2,20 @@ package com.epod.reader
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.room.withTransaction
+import com.epod.eink.system.AndroidNetworkMonitor
+import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.EncryptedPrefsAuthStore
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReadwiseMcpClient
 import com.epod.reader.api.ReadwiseReaderApiClient
 import com.epod.reader.api.TokenStorage
-import com.epod.eink.system.LauncherIconManager
-import com.epod.reader.data.AndroidNetworkMonitor
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.FeedSyncScheduler
 import com.epod.reader.data.MonochromeArtworkRepository
-import com.epod.reader.data.NetworkMonitor
 import com.epod.reader.data.OutboxDao
 import com.epod.reader.data.ReaderDatabase
 import com.epod.reader.data.ReaderDocumentDao
@@ -27,9 +28,13 @@ import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.PageLayoutEngine
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -37,6 +42,13 @@ import okhttp3.OkHttpClient
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val prewarmStarted = AtomicBoolean(false)
+    private val _isCoreReadyFlow = MutableStateFlow(false)
+    val isCoreReadyFlow: StateFlow<Boolean> = _isCoreReadyFlow.asStateFlow()
+
+    @Volatile
+    private var isMcpClientCreated: Boolean = false
 
     val authStore: TokenStorage by lazy { EncryptedPrefsAuthStore(appContext) }
     val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
@@ -72,7 +84,9 @@ class AppContainer(context: Context) {
         ReadwiseMcpClient(
             callFactory = lazyCallFactory,
             authStore = authStore,
-        )
+        ).also {
+            isMcpClientCreated = true
+        }
     }
     val booksMcpApi: BooksMcpApi
         get() = mcpClient
@@ -130,56 +144,71 @@ class AppContainer(context: Context) {
             networkMonitor = networkMonitor,
             sessionTracker = sessionTracker,
             onSignOutCallback = ::cancelBackgroundSync,
+            runInTransaction = { block -> database.withTransaction { block() } },
         )
     }
 
     fun cancelBackgroundSync() {
+        if (isMcpClientCreated) {
+            mcpClient.clearSession()
+        }
         FeedSyncScheduler.cancel(appContext)
+    }
+
+    internal fun markCoreReadyForTest() {
+        _isCoreReadyFlow.value = true
     }
 
     /**
      * Pre-warms Keystore/Tink, Room DB, disk cache directories, and OkHttp TLS on a background IO
-     * thread so Application.onCreate() returns immediately on low-end Cortex-A53 E-Ink devices.
+     * thread so Application.onCreate() and MainActivity Frame 1 never block on Main.
      */
     fun prewarmAsync() {
+        if (!prewarmStarted.compareAndSet(false, true)) return
         appScope.launch(Dispatchers.IO) {
-            val authWarm = launch { authStore }
-            val dbWarm = launch {
-                runCatching { database.openHelper.writableDatabase }
-                documentDao
-                outboxDao
-            }
-            val httpWarm = launch { okHttpClient }
-            appPreferences
-            LauncherIconManager.apply(appContext, appPreferences.darkAppIconFlow.value)
-            networkMonitor
-            authWarm.join()
-            launch {
-                authStore.tokenFlow.collect { token ->
-                    if (!token.isNullOrBlank()) {
-                        FeedSyncScheduler.ensureScheduled(appContext)
-                    } else {
-                        FeedSyncScheduler.cancel(appContext)
+            try {
+                val authWarm = launch { authStore }
+                val dbWarm = launch {
+                    runCatching { database.openHelper.writableDatabase }
+                    documentDao
+                    outboxDao
+                }
+                val httpWarm = launch { okHttpClient }
+                appPreferences
+                LauncherIconManager.apply(appContext, appPreferences.darkAppIconFlow.value)
+                networkMonitor
+                authWarm.join()
+                launch {
+                    authStore.tokenFlow.collect { token ->
+                        if (!token.isNullOrBlank()) {
+                            FeedSyncScheduler.ensureScheduled(appContext)
+                        } else {
+                            FeedSyncScheduler.cancel(appContext)
+                        }
                     }
                 }
+                dbWarm.join()
+                httpWarm.join()
+                readerApi
+                booksMcpApi
+                artworkRepository
+                contentDownloadManager
+                runCatching {
+                    File(appContext.filesDir, "covers").mkdirs()
+                    contentDownloadManager.articlesDir.mkdirs()
+                    contentDownloadManager.articleImagesRootDir.mkdirs()
+                    contentDownloadManager.booksDir.mkdirs()
+                    contentDownloadManager.epubAssetsCacheDir.mkdirs()
+                }
+                layoutMeasurer
+                pageLayoutEngine
+                sessionTracker
+                readingPaceTracker
+                syncCoordinator
+                runCatching { syncCoordinator.ensureSessionOwnerIntegrity() }
+            } finally {
+                _isCoreReadyFlow.value = true
             }
-            dbWarm.join()
-            httpWarm.join()
-            readerApi
-            booksMcpApi
-            artworkRepository
-            contentDownloadManager
-            runCatching {
-                File(appContext.filesDir, "covers").mkdirs()
-                contentDownloadManager.articlesDir.mkdirs()
-                contentDownloadManager.articleImagesRootDir.mkdirs()
-                contentDownloadManager.booksDir.mkdirs()
-                contentDownloadManager.epubAssetsCacheDir.mkdirs()
-            }
-            layoutMeasurer
-            pageLayoutEngine
-            sessionTracker
-            syncCoordinator
             // Pre-warm monochrome cover bitmaps for the first page of active books
             val topBookIds = runCatching {
                 documentDao.getTopActiveBookIds(4)

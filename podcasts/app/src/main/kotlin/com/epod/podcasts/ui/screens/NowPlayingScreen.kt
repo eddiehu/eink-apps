@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -314,114 +315,184 @@ private fun NowPlayingTopBar(
         fontFeatureSettings = "tnum",
     )
     val isDefaultMode = mode == NowPlayingTopBarMode.Default
+    val fontScale = LocalDensity.current.fontScale
 
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
             .eInkDirectionalSwipe(
                 verticalThreshold = 36.dp,
                 onSwipeDown = if (isDefaultMode) onOpenQueue else null,
                 onSwipeLeft = if (isDefaultMode && hasEpisode) onOpenDescription else null,
                 onSwipeRight = if (isDefaultMode && hasEpisode) onOpenChapters else null,
-            )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = when (mode) {
-            NowPlayingTopBarMode.Default -> Arrangement.SpaceBetween
-            NowPlayingTopBarMode.SpeedStrip -> Arrangement.spacedBy(6.dp)
-            NowPlayingTopBarMode.ConfirmMarkPlayed -> Arrangement.spacedBy(8.dp)
-        },
+            ),
     ) {
-        when (mode) {
-            NowPlayingTopBarMode.Default -> {
-                EInkCollapseTitle(
-                    title = "Now Playing",
-                    collapseContentDescription = "Collapse Now Playing to Up Next",
-                    onCollapse = onOpenQueue,
-                    modifier = Modifier.weight(1f),
-                )
-
+        val wrapSpeedStrip = shouldWrapSpeedStrip(
+            maxWidthDp = maxWidth.value,
+            fontScale = fontScale,
+        )
+        if (mode == NowPlayingTopBarMode.SpeedStrip && wrapSpeedStrip) {
+            val presets = AppPreferences.SPEED_PRESETS
+            val firstRow = presets.take(3)
+            val secondRow = presets.drop(3)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    EInkButton(
-                        text = EInkFormatters.formatPlaybackSpeed(playbackSpeed),
-                        onClick = onSpeedButtonClicked,
-                        enabled = hasEpisode,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        contentDescription = "Playback speed ${EInkFormatters.formatPlaybackSpeed(playbackSpeed)}",
-                        textStyle = compactLabelStyle,
-                    )
-                    EInkIconButton(
-                        contentDescription = "Mark episode played",
-                        onClick = onMarkPlayedClicked,
-                        enabled = hasEpisode,
-                        buttonSize = 32.dp,
-                        modifier = Modifier.size(32.dp),
-                    ) { fgColor ->
-                        CheckmarkGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(16.dp),
+                    firstRow.forEach { preset ->
+                        val isSelected = abs(preset - playbackSpeed) < 0.05f
+                        EInkButton(
+                            text = EInkFormatters.formatPlaybackSpeed(preset),
+                            onClick = { onSpeedSelected(preset) },
+                            filled = isSelected,
+                            minHeight = 32.dp,
+                            borderWidth = 2.dp,
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                            textStyle = compactLabelStyle,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    secondRow.forEach { preset ->
+                        val isSelected = abs(preset - playbackSpeed) < 0.05f
+                        EInkButton(
+                            text = EInkFormatters.formatPlaybackSpeed(preset),
+                            onClick = { onSpeedSelected(preset) },
+                            filled = isSelected,
+                            minHeight = 32.dp,
+                            borderWidth = 2.dp,
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                            textStyle = compactLabelStyle,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 46.dp)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = when (mode) {
+                    NowPlayingTopBarMode.Default -> Arrangement.SpaceBetween
+                    NowPlayingTopBarMode.SpeedStrip -> Arrangement.spacedBy(6.dp)
+                    NowPlayingTopBarMode.ConfirmMarkPlayed -> Arrangement.spacedBy(8.dp)
+                },
+            ) {
+                when (mode) {
+                    NowPlayingTopBarMode.Default -> {
+                        EInkCollapseTitle(
+                            title = "Now Playing",
+                            collapseContentDescription = "Collapse Now Playing to Up Next",
+                            onCollapse = onOpenQueue,
+                            modifier = Modifier.weight(1f),
+                        )
 
-            NowPlayingTopBarMode.SpeedStrip -> {
-                AppPreferences.SPEED_PRESETS.forEach { preset ->
-                    val isSelected = abs(preset - playbackSpeed) < 0.05f
-                    EInkButton(
-                        text = EInkFormatters.formatPlaybackSpeed(preset),
-                        onClick = { onSpeedSelected(preset) },
-                        filled = isSelected,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        textStyle = compactLabelStyle,
-                        modifier = Modifier.weight(1f),
-                    )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            EInkButton(
+                                text = EInkFormatters.formatPlaybackSpeed(playbackSpeed),
+                                onClick = onSpeedButtonClicked,
+                                enabled = hasEpisode,
+                                minHeight = 32.dp,
+                                borderWidth = 2.dp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                contentDescription = "Playback speed ${EInkFormatters.formatPlaybackSpeed(playbackSpeed)}",
+                                textStyle = compactLabelStyle,
+                            )
+                            EInkIconButton(
+                                contentDescription = "Mark episode played",
+                                onClick = onMarkPlayedClicked,
+                                enabled = hasEpisode,
+                                buttonSize = 32.dp,
+                                modifier = Modifier.size(32.dp),
+                            ) { fgColor ->
+                                CheckmarkGlyph(
+                                    color = fgColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    NowPlayingTopBarMode.SpeedStrip -> {
+                        AppPreferences.SPEED_PRESETS.forEach { preset ->
+                            val isSelected = abs(preset - playbackSpeed) < 0.05f
+                            EInkButton(
+                                text = EInkFormatters.formatPlaybackSpeed(preset),
+                                onClick = { onSpeedSelected(preset) },
+                                filled = isSelected,
+                                minHeight = 32.dp,
+                                borderWidth = 2.dp,
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                                textStyle = compactLabelStyle,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    NowPlayingTopBarMode.ConfirmMarkPlayed -> {
+                        BasicText(
+                            text = "Mark Played?",
+                            style = EInkTypography.headerTitle.copy(color = colors.ink),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 2.dp),
+                        )
+                        EInkButton(
+                            text = "Yes",
+                            onClick = onConfirmMarkPlayed,
+                            filled = true,
+                            minHeight = 32.dp,
+                            borderWidth = 2.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            textStyle = compactLabelStyle,
+                            modifier = Modifier.defaultMinSize(minWidth = 56.dp),
+                        )
+                        EInkButton(
+                            text = "No",
+                            onClick = onCancelMarkPlayed,
+                            filled = false,
+                            minHeight = 32.dp,
+                            borderWidth = 2.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            textStyle = compactLabelStyle,
+                            modifier = Modifier.defaultMinSize(minWidth = 56.dp),
+                        )
+                    }
                 }
-            }
-
-            NowPlayingTopBarMode.ConfirmMarkPlayed -> {
-                BasicText(
-                    text = "Mark Played?",
-                    style = EInkTypography.headerTitle.copy(color = colors.ink),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 2.dp),
-                )
-                EInkButton(
-                    text = "Yes",
-                    onClick = onConfirmMarkPlayed,
-                    filled = true,
-                    minHeight = 32.dp,
-                    borderWidth = 2.dp,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    textStyle = compactLabelStyle,
-                    modifier = Modifier.defaultMinSize(minWidth = 56.dp),
-                )
-                EInkButton(
-                    text = "No",
-                    onClick = onCancelMarkPlayed,
-                    filled = false,
-                    minHeight = 32.dp,
-                    borderWidth = 2.dp,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    textStyle = compactLabelStyle,
-                    modifier = Modifier.defaultMinSize(minWidth = 56.dp),
-                )
             }
         }
     }
     EInkDivider(thickness = 2.dp)
+}
+
+internal fun shouldWrapSpeedStrip(
+    maxWidthDp: Float,
+    fontScale: Float,
+): Boolean {
+    val safeWidth = maxWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    return safeWidth < 360f && safeScale >= 1.4f
 }
 
 @Composable
@@ -460,7 +531,7 @@ private fun ArtworkAndMetadataSection(
             ) {
                 BasicText(
                     text = statusOverride ?: podcastTitle.uppercase(),
-                    style = EInkTypography.podcastLabel.copy(
+                    style = EInkTypography.sectionLabel.copy(
                         color = colors.ink,
                         lineHeight = 15.sp,
                         textAlign = TextAlign.Center,

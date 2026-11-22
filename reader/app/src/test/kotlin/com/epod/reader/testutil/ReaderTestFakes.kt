@@ -20,8 +20,8 @@ import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
-import com.epod.reader.data.NetworkMonitor
-import com.epod.reader.data.NetworkState
+import com.epod.eink.system.NetworkMonitor
+import com.epod.eink.system.NetworkState
 import com.epod.reader.data.OutboxDao
 import com.epod.reader.data.OutboxMutationEntity
 import com.epod.reader.data.ReaderDocumentDao
@@ -120,6 +120,7 @@ class InMemoryAppPreferences(
     feedPaginationInitialized: Boolean = false,
     feedHistoryExhausted: Boolean = false,
     oldestLoadedFeedCutoffMs: Long = 0L,
+    sessionOwnerTokenHash: String? = null,
 ) : AppPreferences {
 
     private var _lastReaderSyncIso: String? = lastReaderSyncIso?.takeIf { it.isNotBlank() }
@@ -131,6 +132,7 @@ class InMemoryAppPreferences(
     private var _feedPaginationInitialized: Boolean = feedPaginationInitialized
     private var _feedHistoryExhausted: Boolean = feedHistoryExhausted
     private var _oldestLoadedFeedCutoffMs: Long = oldestLoadedFeedCutoffMs.coerceAtLeast(0L)
+    private var _sessionOwnerTokenHash: String? = sessionOwnerTokenHash?.trim()?.takeIf { it.isNotEmpty() }
 
     private val clampedSize = fontSizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
     private val clampedLineHeight = ReaderFormatting.normalizeLineHeight(lineHeightMultiplier)
@@ -269,6 +271,12 @@ class InMemoryAppPreferences(
             _oldestLoadedFeedCutoffMs = value.coerceAtLeast(0L)
         }
 
+    override var sessionOwnerTokenHash: String?
+        get() = _sessionOwnerTokenHash
+        set(value) {
+            _sessionOwnerTokenHash = value?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
     override fun setNightModeSetting(setting: NightModeSetting) {
         _nightModeSettingFlow.value = setting
     }
@@ -353,6 +361,8 @@ class InMemoryAppPreferences(
     }
 
     override fun resetSyncState() {
+        _postSessionsToFeedFlow.value = false
+        _sessionOwnerTokenHash = null
         _lastReaderSyncIso = null
         _lastFullSyncEpochMs = 0L
         hasCompletedFeedBackfill = false
@@ -427,6 +437,13 @@ open class InMemoryReaderDocumentDao(
         }
 
     override suspend fun getById(id: String): ReaderDocumentEntity? = state.value[id]
+
+    override suspend fun getByIdsBatch(ids: List<String>): List<ReaderDocumentEntity> {
+        require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
+        if (ids.isEmpty()) return emptyList()
+        val map = state.value
+        return ids.mapNotNull { map[it] }
+    }
 
     override suspend fun getAll(): List<ReaderDocumentEntity> = state.value.values.toList()
 
@@ -584,6 +601,20 @@ open class InMemoryReaderDocumentDao(
             next
         }
     }
+
+    override suspend fun resetUnpinnedDownloadStateBatch(ids: List<String>) {
+        require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
+        if (ids.isEmpty()) return
+        val idSet = ids.toHashSet()
+        state.update { current ->
+            val next = LinkedHashMap(current)
+            for (id in idSet) {
+                val cur = next[id] ?: continue
+                next[id] = cur.copy(isDownloaded = false, localContentPath = null)
+            }
+            next
+        }
+    }
 }
 
 class InMemoryOutboxDao : OutboxDao {
@@ -602,6 +633,18 @@ class InMemoryOutboxDao : OutboxDao {
         return assignedId
     }
 
+    override suspend fun insertAll(mutations: List<OutboxMutationEntity>) {
+        if (mutations.isEmpty()) return
+        state.update { current ->
+            val assigned = mutations.map { mutation ->
+                val assignedId = if (mutation.id > 0L) mutation.id else nextId.getAndIncrement()
+                mutation.copy(id = assignedId)
+            }
+            val replacedIds = assigned.mapTo(HashSet()) { it.id }
+            current.filterNot { it.id in replacedIds } + assigned
+        }
+    }
+
     override suspend fun deleteByIdsBatch(ids: List<Long>) {
         require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
         if (ids.isEmpty()) return
@@ -614,6 +657,18 @@ class InMemoryOutboxDao : OutboxDao {
         val typeSet = types.toHashSet()
         state.update { current ->
             current.filterNot { it.docId == docId && it.mutationType in typeSet }
+        }
+    }
+
+    override suspend fun deleteByDocsAndTypesBatch(docIds: List<String>, types: List<String>) {
+        require(docIds.size + types.size <= 999) {
+            "SQLite bind variable limit exceeded (${docIds.size + types.size} > 999)"
+        }
+        if (docIds.isEmpty() || types.isEmpty()) return
+        val docSet = docIds.toHashSet()
+        val typeSet = types.toHashSet()
+        state.update { current ->
+            current.filterNot { it.docId in docSet && it.mutationType in typeSet }
         }
     }
 

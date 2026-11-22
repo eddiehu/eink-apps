@@ -1,9 +1,9 @@
 package com.epod.podcasts.playback
 
+import com.epod.eink.system.NetworkState
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.data.MonochromeArtworkRepository
-import com.epod.podcasts.data.NetworkState
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
@@ -468,29 +468,30 @@ class AudioPlayerControllerTest {
     fun `cold start defers ExoPlayer prepare until play, and seekTo plus play-pause during async prepare preserve pending state`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
+            val pendingIo = ArrayDeque<Runnable>()
+            var gateEnabled = false
+            val gatedIo = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    if (gateEnabled) {
+                        pendingIo.addLast(block)
+                    } else {
+                        dispatcher.dispatch(context, block)
+                    }
+                }
+            }
             val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
             val localStore = InMemoryPodcastLocalStore()
             val ep = makeQueuedEpisode("ep-race", 0, durationSec = 1800L, playedUpToMs = 30_000L)
             localStore.replaceQueue(listOf(ep))
             val prefs = InMemoryAppPreferences()
             val api = FakePocketCastsApi(authStore)
-            val fileLookupGate = CompletableDeferred<File?>()
-            var gateEnabled = false
             val baseDownloads = FakeEpisodeDownloadController()
-            val gatedDownloads = object : com.epod.podcasts.data.EpisodeDownloadController by baseDownloads {
-                override fun getLocalAudioFileIfReady(episodeUuid: String): File? {
-                    if (gateEnabled) {
-                        kotlinx.coroutines.runBlocking { fileLookupGate.await() }
-                    }
-                    return baseDownloads.getLocalAudioFileIfReady(episodeUuid)
-                }
-            }
             val syncCoordinator = SyncCoordinator(
                 api = api,
                 authStore = authStore,
                 localStore = localStore,
                 appPreferences = prefs,
-                downloadController = gatedDownloads,
+                downloadController = baseDownloads,
                 networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
                 scope = backgroundScope,
                 ioDispatcher = dispatcher,
@@ -540,7 +541,7 @@ class AudioPlayerControllerTest {
                 syncCoordinator = syncCoordinator,
                 appScope = backgroundScope,
                 mainDispatcher = dispatcher,
-                ioDispatcher = dispatcher,
+                ioDispatcher = gatedIo,
                 playerFactory = { adapter },
                 serviceStarter = {},
                 isLoggedInProvider = { isLoggedIn },
@@ -550,32 +551,46 @@ class AudioPlayerControllerTest {
             assertEquals(0, adapter.prepareCallCount)
             assertEquals(30_000L, controller.playbackStateFlow.value.positionMs)
 
-            // 3. Async prepare race (#1): start switching to ep2 while finishPrepareEpisodeOnMain hasn't run yet
+            // 3. Async prepare race (#1): suspend IO file lookup via gatedIo while queueing seekTo/play/togglePlayPause
             val ep2 = makeQueuedEpisode("ep-race-2", 0, durationSec = 2400L, playedUpToMs = 10_000L)
             localStore.replaceQueue(listOf(ep2))
+            gateEnabled = true
             controller.onActiveEpisodeChanged(ep2, autoPlay = false)
-            // Before dispatcher drains finishPrepareEpisodeOnMain, issue seekTo + play + togglePlayPause (pause) + play!
+            runCurrent()
+            assertTrue(pendingIo.isNotEmpty())
+            // Before finishPrepareEpisodeOnMain finishes (suspended on gatedIo), issue seekTo + play + togglePlayPause
             controller.seekTo(540_000L)
             controller.play()
             runCurrent()
-            // togglePlayPause while pendingAutoPlay == true cancels autoPlay; second togglePlayPause re-enables it
+            // togglePlayPause while pendingAutoPlay == true cancels autoPlay
             controller.togglePlayPause()
+            runCurrent()
+            gateEnabled = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
             drainTasks()
             assertFalse(controller.playbackStateFlow.value.isPlaying)
             assertEquals(540_000L, controller.playbackStateFlow.value.positionMs)
             assertEquals(540_000L, adapter.currentPositionMs)
 
+            gateEnabled = true
             controller.onActiveEpisodeChanged(ep2, autoPlay = false)
+            runCurrent()
+            assertTrue(pendingIo.isNotEmpty())
             controller.seekTo(720_000L)
             controller.play()
+            runCurrent()
+            gateEnabled = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
             drainTasks()
             assertTrue(controller.playbackStateFlow.value.isPlaying)
             assertEquals(720_000L, controller.playbackStateFlow.value.positionMs)
             assertEquals(720_000L, adapter.currentPositionMs)
             assertTrue(adapter.prepareCallCount >= 1)
 
-            gateEnabled = false
-            fileLookupGate.complete(null)
             controller.pause()
             drainTasks()
         }
@@ -823,5 +838,63 @@ class AudioPlayerControllerTest {
             // 5. release() releases underlying MediaPlayerAdapter
             controller.release()
             assertTrue(adapter.released)
+        }
+
+    @Test
+    fun `external backward seek, paused onEpisodeDownloaded upgrade, and stream error local fallback preserve position`() =
+        runTest {
+            val ep = makeQueuedEpisode(
+                uuid = "ep-ext-seek",
+                pos = 0,
+                enclosureUrl = "https://cdn.example.com/ep-ext-seek.mp3",
+                durationSec = 600L,
+                playedUpToMs = 90_000L,
+            )
+            val h = createPlayerHarness(initialQueue = listOf(ep))
+            drainTasks()
+
+            assertEquals(90_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertFalse(h.controller.playbackStateFlow.value.isUsingLocalFile)
+
+            // 1. External notification / Bluetooth AVRCP backward seek from 90s -> 15s updates state & DB
+            h.adapter.simulateExternalSeek(15_000L)
+            drainTasks()
+            assertEquals(15_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertEquals(15_000L, h.localStore.getEpisode("ep-ext-seek")?.playedUpToMs)
+
+            // 2. Download completes while paused -> onEpisodeDownloaded upgrades immediately at 15s (not 90s!)
+            val localAudio = File(tempDir, "ep-ext-seek.audio").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+            h.downloads.localFilesByUuid["ep-ext-seek"] = localAudio
+            h.controller.onEpisodeDownloaded("ep-ext-seek")
+            drainTasks()
+
+            assertTrue(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertEquals(localAudio.toURI().toString(), h.adapter.currentItem?.uri)
+            assertEquals(15_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertEquals(15_000L, h.adapter.currentPositionMs)
+            assertFalse("Paused episode must stay paused on download upgrade", h.adapter.isPlaying)
+
+            // 3. Stream error automatically recovers to local .audio file when available
+            val epStreamErr = makeQueuedEpisode(
+                uuid = "ep-stream-err",
+                pos = 0,
+                enclosureUrl = "https://cdn.example.com/ep-stream-err.mp3",
+                durationSec = 600L,
+                playedUpToMs = 42_000L,
+            )
+            h.localStore.replaceQueue(listOf(epStreamErr))
+            h.controller.onActiveEpisodeChanged(epStreamErr, autoPlay = false)
+            drainTasks()
+            assertFalse(h.controller.playbackStateFlow.value.isUsingLocalFile)
+
+            val errLocalAudio = File(tempDir, "ep-stream-err.audio").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            h.downloads.localFilesByUuid["ep-stream-err"] = errLocalAudio
+            h.adapter.simulateError("Stream dropped")
+            drainTasks()
+
+            assertTrue(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertNull(h.controller.playbackStateFlow.value.errorMessage)
+            assertEquals(errLocalAudio.toURI().toString(), h.adapter.currentItem?.uri)
+            assertEquals(42_000L, h.controller.playbackStateFlow.value.positionMs)
         }
 }

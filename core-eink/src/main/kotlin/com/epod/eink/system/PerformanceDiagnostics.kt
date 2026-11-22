@@ -2,6 +2,7 @@ package com.epod.eink.system
 
 import android.os.Debug
 import android.os.Process
+import android.os.SystemClock
 
 data class PerformanceSnapshot(
     val coldStartMs: Long?,
@@ -9,6 +10,42 @@ data class PerformanceSnapshot(
     val javaHeapUsedMb: Float,
     val cpuTimeMs: Long,
 )
+
+/**
+ * Tracks process-start timestamp and one-shot Time-To-Full-Display (`reportFullyDrawn`)
+ * across E-Ink apps without background polling.
+ */
+class ColdStartTracker(
+    initialProcessStartRealtimeMs: Long = SystemClock.elapsedRealtime(),
+) {
+    @Volatile
+    var processStartRealtimeMs: Long = initialProcessStartRealtimeMs
+        private set
+
+    @Volatile
+    var coldStartFullyDrawnMs: Long? = null
+        private set
+
+    fun ensureProcessStartRecorded(nowRealtimeMs: Long = SystemClock.elapsedRealtime()) {
+        if (processStartRealtimeMs <= 0L) {
+            processStartRealtimeMs = nowRealtimeMs
+        }
+    }
+
+    fun recordFullyDrawn(
+        activityStartRealtimeMs: Long,
+        nowRealtimeMs: Long = SystemClock.elapsedRealtime(),
+    ) {
+        if (coldStartFullyDrawnMs != null) return
+        val fromProcessStart = nowRealtimeMs - processStartRealtimeMs
+        val baselineMs = if (processStartRealtimeMs > 0L && fromProcessStart in 1L..60_000L) {
+            processStartRealtimeMs
+        } else {
+            activityStartRealtimeMs
+        }
+        coldStartFullyDrawnMs = (nowRealtimeMs - baselineMs).coerceAtLeast(1L)
+    }
+}
 
 /**
  * Zero-polling, on-demand process performance sampler read only when opening Dev Settings

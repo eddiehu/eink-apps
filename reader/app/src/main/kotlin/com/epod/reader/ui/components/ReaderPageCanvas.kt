@@ -431,8 +431,14 @@ private fun AnimatedGifSliceOverlay(
                 val decoded = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
                     val targetW = slice.widthPx.coerceAtLeast(1)
                     val targetH = slice.heightPx.coerceAtLeast(1)
-                    if (info.size.width > targetW * 2 || info.size.height > targetH * 2) {
-                        decoder.setTargetSize(targetW, targetH)
+                    val scaled = computeAspectPreservingGifTargetSize(
+                        srcWidth = info.size.width,
+                        srcHeight = info.size.height,
+                        maxWidth = targetW,
+                        maxHeight = targetH,
+                    )
+                    if (scaled != null) {
+                        decoder.setTargetSize(scaled.first, scaled.second)
                     }
                 }
                 (decoded as? AnimatedImageDrawable)?.apply {
@@ -750,6 +756,25 @@ internal fun canResolveHttpViewIntent(context: Context): Boolean {
         addCategory(Intent.CATEGORY_BROWSABLE)
     }
     return queryViewActivities(context, probe).isNotEmpty()
+}
+
+internal fun computeAspectPreservingGifTargetSize(
+    srcWidth: Int,
+    srcHeight: Int,
+    maxWidth: Int,
+    maxHeight: Int,
+): Pair<Int, Int>? {
+    val safeMaxW = maxWidth.coerceAtLeast(1)
+    val safeMaxH = maxHeight.coerceAtLeast(1)
+    if (srcWidth <= 0 || srcHeight <= 0) return null
+    if (srcWidth <= safeMaxW && srcHeight <= safeMaxH) return null
+    val scale = minOf(
+        safeMaxW.toFloat() / srcWidth.toFloat(),
+        safeMaxH.toFloat() / srcHeight.toFloat(),
+    )
+    val scaledW = (srcWidth * scale).roundToInt().coerceAtLeast(1)
+    val scaledH = (srcHeight * scale).roundToInt().coerceAtLeast(1)
+    return scaledW to scaledH
 }
 
 internal fun tryOpenExternalUrl(context: Context, rawUrl: String): Boolean {

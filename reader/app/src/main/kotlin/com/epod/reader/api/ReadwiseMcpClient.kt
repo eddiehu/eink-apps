@@ -47,6 +47,8 @@ interface BooksMcpApi {
     ): ReadwiseBook?
 
     suspend fun createSession(session: BookSessionPayload)
+
+    fun clearSession() {}
 }
 
 class ReadwiseMcpClient(
@@ -66,6 +68,11 @@ class ReadwiseMcpClient(
 
     @Volatile
     private var initializedForToken: String? = null
+
+    override fun clearSession() {
+        sessionId = null
+        initializedForToken = null
+    }
 
     override suspend fun listBooks(
         shelf: String?,

@@ -263,8 +263,8 @@ data class PaginatedDocument(
 
 class PageLayoutEngine(
     private val measurer: ParagraphMeasurer,
-    private val maxCachedLayouts: Int = 8,
-    private val maxCachedChars: Int = 1_500_000,
+    private val maxCachedLayouts: Int = DEFAULT_MAX_CACHED_LAYOUTS,
+    private val maxCachedChars: Int = DEFAULT_MAX_CACHED_CHARS,
 ) {
     private data class CacheKey(
         val docId: String,
@@ -316,6 +316,21 @@ class PageLayoutEngine(
         )
         synchronized(lruCache) {
             lruCache[key]?.let { return it }
+            val incomingChars = doc.totalChars.coerceAtLeast(1).toLong()
+            if (maxCachedLayouts <= 0) {
+                lruCache.clear()
+                cachedCharsTotal = 0L
+            } else {
+                val iter = lruCache.entries.iterator()
+                while (iter.hasNext() &&
+                    (lruCache.size >= maxCachedLayouts || incomingChars + cachedCharsTotal > maxCachedChars.toLong())
+                ) {
+                    val eldest = iter.next()
+                    cachedCharsTotal -= eldest.value.totalChars.coerceAtLeast(1).toLong()
+                    iter.remove()
+                }
+                cachedCharsTotal = cachedCharsTotal.coerceAtLeast(0L)
+            }
         }
 
         val computed = computeLayout(
@@ -1356,6 +1371,9 @@ class PageLayoutEngine(
             }
             return h
         }
+
+        const val DEFAULT_MAX_CACHED_LAYOUTS = 2
+        const val DEFAULT_MAX_CACHED_CHARS = 600_000
     }
 }
 

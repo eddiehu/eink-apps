@@ -1,6 +1,7 @@
 package com.epod.eink.ui.components
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,5 +53,18 @@ class EInkSettingsScaffoldTest {
             "Startup: — · RAM: 0.0 MB PSS · CPU: 0.00s",
             formatPerformanceSummary(coldStartMs = -5L, totalPssMb = -1f, cpuTimeMs = -10L),
         )
+    }
+
+    @Test
+    fun `shouldStackAppearanceRow and computePagerBarReserveDp handle large fontScale on 320dp`() {
+        assertFalse(shouldStackAppearanceRow(maxWidthDp = 320f, fontScale = 1.0f))
+        assertFalse(shouldStackAppearanceRow(maxWidthDp = 320f, fontScale = 1.3f))
+        assertTrue(shouldStackAppearanceRow(maxWidthDp = 320f, fontScale = 1.35f))
+        assertTrue(shouldStackAppearanceRow(maxWidthDp = 320f, fontScale = 2.0f))
+        assertFalse(shouldStackAppearanceRow(maxWidthDp = 412f, fontScale = 2.0f))
+
+        assertEquals(EINK_PAGER_BAR_RESERVE_DP, computePagerBarReserveDp(1.0f), 0.001f)
+        assertEquals(EINK_PAGER_BAR_RESERVE_DP, computePagerBarReserveDp(Float.NaN), 0.001f)
+        assertEquals(60f, computePagerBarReserveDp(2.0f), 0.001f)
     }
 }

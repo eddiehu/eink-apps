@@ -1353,6 +1353,118 @@ class HtmlAndEpubParserTest {
         assertFalse(quotes[5].quoteGroupId == quotes[2].quoteGroupId)
     }
 
+    @Test
+    fun `rawText script and style require valid closing tag boundaries and do not leak on prefix matches`() {
+        val html = """
+            <html><body>
+            <script>
+              const tpl = "<script-template>bad</script-template>";
+              const other = "</scripture>";
+              window.__LEAK__ = "MUST_NOT_APPEAR";
+            </script>
+            <style>
+              .box::after { content: "</styles> </stylesheet>"; }
+              body { color: red; }
+            </style>
+            <p>Clean visible paragraph.</p>
+            </body></html>
+        """.trimIndent()
+
+        val doc = HtmlBlockParser.parseDocument(
+            docId = "raw_boundary",
+            title = "Raw Boundary",
+            author = null,
+            html = html,
+        )
+        assertEquals(1, doc.blocks.size)
+        val para = doc.blocks.single() as DocBlock.Paragraph
+        assertEquals("Clean visible paragraph.", para.text.plainText)
+        assertFalse(para.text.plainText.contains("MUST_NOT_APPEAR"))
+    }
+
+    @Test
+    fun `unclosed anchor tags and deep inline style stacks parse in bounded memory without quadratic span amplification`() {
+        val sb = StringBuilder(260_000)
+        sb.append("<html><body>")
+        for (i in 1..5_000) {
+            sb.append("<a href=\"https://example.com/u").append(i).append("\">")
+        }
+        repeat(64) { sb.append("<b><i>") }
+        for (i in 1..5_000) {
+            sb.append("<p>Block ").append(i).append("</p>")
+        }
+        sb.append("</body></html>")
+
+        val parsed = HtmlBlockParser.parseBlocks(sb.toString())
+        assertEquals(5_000, parsed.blocks.size)
+        for (block in parsed.blocks) {
+            val p = block as DocBlock.Paragraph
+            // HTML5 <a> adoption rule leaves at most 1 active carried-over link per paragraph
+            assertEquals(1, p.text.links.size)
+            assertEquals("https://example.com/u5000", p.text.links.single().url)
+            // Carried-over inline styles deduplicate to at most 1 per InlineStyle
+            assertTrue(p.text.spans.size <= InlineStyle.entries.size)
+        }
+    }
+
+    @Test
+    fun `EpubParser skips overlong entry names, finds OPF via ZipEntryIndex, and rejects archives over 25k entries`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("epub_bounds_test").toFile()
+        try {
+            val overlongName = "OEBPS/" + "x".repeat(1_100) + ".xhtml"
+            val validEpubFile = File(tempRoot, "overlong_entry.epub")
+            writeZip(
+                validEpubFile,
+                linkedMapOf(
+                    overlongName to "<html/>".toByteArray(),
+                    "OEBPS/content.opf" to """
+                        <?xml version="1.0" encoding="UTF-8"?>
+                        <package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+                          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                            <dc:title>Fallback OPF Lookup</dc:title>
+                          </metadata>
+                          <manifest>
+                            <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                          </manifest>
+                          <spine><itemref idref="c1"/></spine>
+                        </package>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/ch1.xhtml" to "<html><body><p>Hello from indexed OPF.</p></body></html>".toByteArray(),
+                ),
+            )
+            val okResult = EpubParser.parse(
+                docId = "opf_index_doc",
+                epubFile = validEpubFile,
+                assetCacheRootDir = File(tempRoot, "assets"),
+            )
+            assertEquals("Fallback OPF Lookup", okResult.document.title)
+            assertEquals(1, okResult.document.blocks.size)
+
+            // Archive with 25,001 entries must throw IllegalArgumentException
+            val bombZipFile = File(tempRoot, "too_many_entries.epub")
+            java.util.zip.ZipOutputStream(bombZipFile.outputStream().buffered()).use { zos ->
+                zos.setLevel(java.util.zip.Deflater.NO_COMPRESSION)
+                for (idx in 0..EpubParser.MAX_ZIP_ENTRIES) {
+                    zos.putNextEntry(java.util.zip.ZipEntry("e/$idx.txt"))
+                    zos.closeEntry()
+                }
+            }
+            var threwTooMany = false
+            try {
+                EpubParser.parse(
+                    docId = "bomb_doc",
+                    epubFile = bombZipFile,
+                    assetCacheRootDir = File(tempRoot, "assets_bomb"),
+                )
+            } catch (_: IllegalArgumentException) {
+                threwTooMany = true
+            }
+            assertTrue("Archive exceeding MAX_ZIP_ENTRIES must throw IllegalArgumentException", threwTooMany)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

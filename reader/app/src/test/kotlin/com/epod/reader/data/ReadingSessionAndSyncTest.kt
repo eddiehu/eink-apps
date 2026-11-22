@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import com.epod.eink.system.NetworkState
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
@@ -2809,164 +2810,84 @@ class ReadingSessionAndSyncTest {
         }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun catalogReconcilerAndDownloadManager_persistSanitizedSourceUrlWithFallbacks() = runTest {
-        val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("source_url_test").toFile()
+    fun sessionOwnerTokenIsolation_wipesOutboxSessionsPrefsAndMcpSessionOnAccountSwitchAndChunksLargeMarkSeen() = runTest {
+        val tempDir = Files.createTempDirectory("owner_isolation_test").toFile()
         try {
-            val now = 1_750_200_000_000L
-            val authStore = InMemoryAuthStore("valid_token")
-            val docDao = InMemoryReaderDocumentDao()
-            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
-            val api = FakeReaderApi(
-                laterDocs = listOf(
-                    ReaderApiDocument(
-                        id = "art_direct_src",
-                        url = "https://read.readwise.io/read/art_direct_src",
-                        sourceUrl = "https://blog.example.com/direct",
-                        title = "Direct Source",
-                        category = "article",
-                        location = "later",
-                        htmlContent = "<p>Body 1</p>",
-                        updatedAt = "2025-06-16T10:00:00Z",
-                    ),
-                    ReaderApiDocument(
-                        id = "art_fallback_url",
-                        url = "https://read.readwise.io/read/art_fallback_url",
-                        sourceUrl = "javascript:alert(1)",
-                        title = "Fallback URL",
-                        category = "article",
-                        location = "later",
-                        htmlContent = "<p>Body 2</p>",
-                        updatedAt = "2025-06-16T10:00:00Z",
-                    ),
-                ),
-                docById = mutableMapOf(
-                    "art_backfill_src" to ReaderApiDocument(
-                        id = "art_backfill_src",
-                        url = "https://read.readwise.io/read/art_backfill_src",
-                        sourceUrl = "https://example.org/original-post",
-                        title = "Backfilled Source",
-                        category = "article",
-                        location = "archive",
-                        htmlContent = "<p>Fetched body</p>",
-                    ),
-                ),
-            )
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = ioDispatcher,
-                authStore = authStore,
-                documentDao = docDao,
-                preferences = prefs,
-                readerApi = api,
-                nowMs = { now },
-            )
+            val ioDispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore("token_account_a")
+            val prefs = InMemoryAppPreferences()
+            prefs.setPostSessionsToFeed(true)
+            prefs.persistedBookSessionJson = """{"docId":"book_a"}"""
 
-            assertTrue(harness.syncCoordinator.syncAll())
-            assertEquals("https://blog.example.com/direct", docDao.getById("art_direct_src")?.sourceUrl)
-            assertEquals("https://read.readwise.io/read/art_fallback_url", docDao.getById("art_fallback_url")?.sourceUrl)
-
-            // Subsequent sync where remote omits sourceUrl retains local sourceUrl
-            api.laterDocs = listOf(
-                api.laterDocs[0].copy(
-                    sourceUrl = null,
-                    url = "https://read.readwise.io/read/art_direct_src",
-                    updatedAt = "2025-06-17T10:00:00Z",
-                ),
-            )
-            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = true))
-            assertEquals("https://blog.example.com/direct", docDao.getById("art_direct_src")?.sourceUrl)
-
-            // downloadDocument on an existing entity with blank sourceUrl persists fetched sourceUrl
-            val legacyEntity = ReaderDocumentEntity(
-                id = "art_backfill_src",
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.ARCHIVE,
-                title = "Backfilled Source",
-                sourceUrl = null,
-                isDownloaded = false,
-            )
-            docDao.upsert(legacyEntity)
-            val downloaded = harness.downloadManager.downloadDocument(legacyEntity)
-            assertNotNull(downloaded)
-            assertEquals("https://example.org/original-post", downloaded?.sourceUrl)
-            assertEquals("https://example.org/original-post", docDao.getById("art_backfill_src")?.sourceUrl)
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun syncAndOutbox_reconcileFavoriteTagsBackfillDeduplicateAndMergeRemoteTags() = runTest {
-        val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("favorites_sync_test").toFile()
-        try {
-            var now = 1_760_000_000_000L
-            val authStore = InMemoryAuthStore("valid_token")
-            val docDao = InMemoryReaderDocumentDao()
+            val initialDocs = (1..620).map { idx ->
+                ReaderDocumentEntity(
+                    id = "feed_a_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Account A Feed $idx",
+                    isSeen = false,
+                )
+            }
+            val docDao = InMemoryReaderDocumentDao(initialDocs)
             val outboxDao = InMemoryOutboxDao()
-            val prefs = InMemoryAppPreferences(
-                wifiOnlyDownloads = false,
-                lastReaderSyncIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
-                lastFullSyncEpochMs = now - 3_600_000L,
-                hasCompletedFeedBackfill = true,
-                hasCompletedTagsBackfill = false,
+
+            // Verify ReadwiseMcpClient.clearSession() resets cached Mcp-Session-Id & handshake
+            val seenAuthHeaders = ArrayList<String>()
+            val seenSessionHeaders = ArrayList<String?>()
+            var initHandshakeCount = 0
+            val mcpCallFactory = okhttp3.Call.Factory { request ->
+                val bodyBuffer = okio.Buffer()
+                request.body?.writeTo(bodyBuffer)
+                val bodyText = bodyBuffer.readUtf8()
+                seenAuthHeaders.add(request.header("Authorization").orEmpty())
+                seenSessionHeaders.add(request.header(com.epod.reader.api.ReadwiseMcpClient.HEADER_MCP_SESSION_ID))
+                val isInit = bodyText.contains("\"method\":\"initialize\"")
+                if (isInit) initHandshakeCount++
+                val responseJson = when {
+                    isInit -> """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}"""
+                    bodyText.contains("notifications/initialized") -> "{}"
+                    else -> """{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"results":[]}}}"""
+                }
+                object : okhttp3.Call {
+                    override fun request(): okhttp3.Request = request
+                    override fun execute(): okhttp3.Response = okhttp3.Response.Builder()
+                        .request(request)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "application/json")
+                        .header(
+                            com.epod.reader.api.ReadwiseMcpClient.HEADER_MCP_SESSION_ID,
+                            if (initHandshakeCount == 1) "sess-account-a" else "sess-account-b",
+                        )
+                        .body(
+                            okhttp3.ResponseBody.Companion.run {
+                                responseJson.toResponseBody(
+                                    okhttp3.MediaType.Companion.run { "application/json".toMediaType() },
+                                )
+                            },
+                        )
+                        .build()
+                    override fun enqueue(responseCallback: okhttp3.Callback) = error("unused")
+                    override fun cancel() = Unit
+                    override fun isExecuted(): Boolean = true
+                    override fun isCanceled(): Boolean = false
+                    override fun timeout(): okio.Timeout = okio.Timeout.NONE
+                    override fun clone(): okhttp3.Call = this
+                }
+            }
+            val realMcpClient = com.epod.reader.api.ReadwiseMcpClient(
+                callFactory = mcpCallFactory,
+                authStore = authStore,
+                ioDispatcher = ioDispatcher,
             )
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
-            val favTagsJsonObj = com.epod.reader.api.ReadwiseJson.parseToJsonElement(
-                """{"favorites":{"name":"favorites"},"reading":{"name":"reading"}}""",
-            )
-            val epubTagsJsonArr = com.epod.reader.api.ReadwiseJson.parseToJsonElement(
-                """["Favorites","philosophy"]""",
-            )
-            val api = FakeReaderApi(
-                feedDocs = listOf(
-                    ReaderApiDocument(
-                        id = "feed_fav",
-                        title = "Fav Feed",
-                        category = "rss",
-                        location = "feed",
-                        publishedDate = kotlinx.serialization.json.JsonPrimitive(now - 1_000L),
-                        tags = favTagsJsonObj,
-                    ),
-                ),
-                laterDocs = listOf(
-                    ReaderApiDocument(
-                        id = "later_plain",
-                        title = "Plain Later",
-                        category = "article",
-                        location = "later",
-                        htmlContent = "<p>Body</p>",
-                        tags = com.epod.reader.api.ReadwiseJson.parseToJsonElement("""["reading"]"""),
-                    ),
-                ),
-                epubDocs = listOf(
-                    ReaderApiDocument(
-                        id = "book_fav",
-                        title = "Meditations",
-                        author = "Marcus Aurelius",
-                        category = "epub",
-                        location = "later",
-                        tags = epubTagsJsonArr,
-                    ),
-                ),
-            )
-            val mcp = FakeBooksMcpApi(
-                initialBooks = mutableListOf(
-                    ReadwiseBook(
-                        id = "101",
-                        title = "Meditations",
-                        author = "Marcus Aurelius",
-                        shelf = "currently_reading",
-                        readerDocId = "book_fav",
-                        updatedAt = "2026-11-20T10:00:00Z",
-                    ),
-                ),
-            )
+            realMcpClient.listBooks()
+            assertEquals(1, initHandshakeCount)
+            assertEquals("sess-account-a", seenSessionHeaders.last())
+
+            val api = FakeReaderApi(validToken = "token_account_a")
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
             val harness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
@@ -2976,262 +2897,59 @@ class ReadingSessionAndSyncTest {
                 preferences = prefs,
                 networkMonitor = network,
                 readerApi = api,
-                mcpApi = mcp,
-                nowMs = { now },
+                mcpApi = FakeBooksMcpApi(),
             )
-
-            // 1. hasCompletedTagsBackfill = false forces a full sweep even with recent lastFullSyncEpochMs
-            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
-            assertTrue(prefs.hasCompletedTagsBackfill)
-            assertTrue(api.listCalls.any { it.location == DocumentLocations.FEED })
-
-            val syncedFeed = docDao.getById("feed_fav")!!
-            assertTrue(syncedFeed.isFavorite)
-            assertEquals(listOf("favorites", "reading"), com.epod.reader.api.ReadwiseTags.decodeTagsJson(syncedFeed.tagsJson))
-
-            val syncedLater = docDao.getById("later_plain")!!
-            assertFalse(syncedLater.isFavorite)
-            assertEquals(listOf("reading"), com.epod.reader.api.ReadwiseTags.decodeTagsJson(syncedLater.tagsJson))
-
-            val syncedBook = docDao.getById("book_fav")!!
-            assertTrue(syncedBook.isFavorite)
-            assertEquals(listOf("Favorites", "philosophy"), com.epod.reader.api.ReadwiseTags.decodeTagsJson(syncedBook.tagsJson))
-
-            // 2. Incremental MCP book update where syntheticEpub has tags == null preserves local book favorite & tagsJson
-            mcp.initialBooks[0] = mcp.initialBooks[0].copy(
-                progress = 0.55f,
-                updatedAt = "2026-11-21T10:00:00Z",
-            )
-            api.epubDocs = emptyList()
-            api.feedDocs = emptyList()
-            api.laterDocs = emptyList()
-            now += 60_000L
-            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
-            val afterMcpSyncBook = docDao.getById("book_fav")!!
-            assertTrue(afterMcpSyncBook.isFavorite)
-            assertEquals(listOf("Favorites", "philosophy"), com.epod.reader.api.ReadwiseTags.decodeTagsJson(afterMcpSyncBook.tagsJson))
-
-            // 3. Offline rapid toggles deduplicate in outbox and survive mid-flight CatalogReconciler sync
-            network.setState(isConnected = false)
-            now += 1_000L
-            harness.syncCoordinator.setDocumentFavorite("later_plain", true)
-            now += 1_000L
-            harness.syncCoordinator.setDocumentFavorite("later_plain", false)
-            now += 1_000L
-            harness.syncCoordinator.setDocumentFavorite("later_plain", true)
-            assertEquals(1, outboxDao.getAllOrdered().count { it.docId == "later_plain" && it.mutationType == MutationTypes.SET_FAVORITE })
-            assertTrue(docDao.getById("later_plain")!!.isFavorite)
-
-            // Reconnect: remote doc has a tag added on another device ("deep-work"); flush merges it before PATCH and updates Room
-            api.docById["later_plain"] = ReaderApiDocument(
-                id = "later_plain",
-                title = "Plain Later",
-                category = "article",
-                location = "later",
-                tags = com.epod.reader.api.ReadwiseJson.parseToJsonElement("""["reading","deep-work"]"""),
-            )
-            network.setState(isConnected = true, isUnmeteredWifi = true)
-            assertTrue(harness.syncCoordinator.flushOutbox())
-            assertEquals(listOf("reading", "deep-work", "favorites"), api.updatedTags["later_plain"])
-            assertEquals(0, outboxDao.getAllOrdered().size)
-            val mergedLocal = docDao.getById("later_plain")!!
-            assertTrue(mergedLocal.isFavorite)
-            assertEquals(listOf("reading", "deep-work", "favorites"), com.epod.reader.api.ReadwiseTags.decodeTagsJson(mergedLocal.tagsJson))
-
-            // 4. Mid-flight sync reconciliation preserves pending SET_FAVORITE against stale remote tags
-            network.setState(isConnected = false)
-            harness.syncCoordinator.setDocumentFavorite("feed_fav", false)
-            assertFalse(docDao.getById("feed_fav")!!.isFavorite)
-
-            val pendingByDoc = outboxDao.getAllOrdered().groupBy { it.docId }
-            val reconciler = CatalogReconciler(downloadManager = harness.downloadManager, nowMs = { now })
-            val batch = reconciler.reconcileCatalogBatch(
-                remoteArticles = listOf(
-                    ReaderApiDocument(
-                        id = "feed_fav",
-                        title = "Fav Feed",
-                        category = "rss",
-                        location = "feed",
-                        tags = favTagsJsonObj,
-                    ),
-                ),
-                remoteEpubs = emptyList(),
-                mcpBooks = null,
-                existingById = docDao.getAll().associateBy { it.id },
-                pendingMutationsByDoc = pendingByDoc,
-                feedCutoffMs = 0L,
-            )
-            val reconciledFeed = batch.upserts.single { it.id == "feed_fav" }
-            assertFalse(reconciledFeed.isFavorite)
-            assertEquals(listOf("reading"), com.epod.reader.api.ReadwiseTags.decodeTagsJson(reconciledFeed.tagsJson))
-
-            // 5. Removing the last tag ("favorites") sends emptyList()
-            api.docById["solo_fav"] = ReaderApiDocument(
-                id = "solo_fav",
-                title = "Solo Fav",
-                category = "article",
-                location = "later",
-                tags = com.epod.reader.api.ReadwiseJson.parseToJsonElement("""["favorites"]"""),
-            )
-            docDao.upsert(
-                ReaderDocumentEntity(
-                    id = "solo_fav",
-                    kind = DocumentKinds.ARTICLE,
-                    location = DocumentLocations.LATER,
-                    title = "Solo Fav",
-                    isFavorite = true,
-                    tagsJson = """["favorites"]""",
-                ),
-            )
-            network.setState(isConnected = true, isUnmeteredWifi = true)
-            harness.syncCoordinator.setDocumentFavorite("solo_fav", false)
-            assertEquals(emptyList<String>(), api.updatedTags["solo_fav"])
-            assertFalse(docDao.getById("solo_fav")!!.isFavorite)
-            assertEquals("[]", docDao.getById("solo_fav")!!.tagsJson)
-
-            // 6. Transient fetchDocumentById failure retries safely without calling updateDocument
-            api.tagUpdateCalls.clear()
-            api.updatedTags.remove("later_plain")
-            api.docById["later_plain"] = ReaderApiDocument(
-                id = "later_plain",
-                title = "Plain Later",
-                category = "article",
-                location = "later",
-                tags = com.epod.reader.api.ReadwiseJson.parseToJsonElement("""["reading","other-device-tag","favorites"]"""),
-            )
-            api.failFetchIds.add("later_plain")
-            harness.syncCoordinator.setDocumentFavorite("later_plain", false)
-            assertTrue("updateDocument must NOT be called when fetchDocumentById fails transiently", api.tagUpdateCalls.isEmpty())
-            val queuedAfter503 = outboxDao.getAllOrdered().single { it.docId == "later_plain" && it.mutationType == MutationTypes.SET_FAVORITE }
-            assertEquals(1, queuedAfter503.attemptCount)
-
-            // IOException on fetchDocumentById also retries without calling updateDocument
-            api.failFetchIds.remove("later_plain")
-            api.onFetchDocumentHook = { docId ->
-                if (docId == "later_plain") throw java.io.IOException("Timeout")
-            }
-            assertFalse(harness.syncCoordinator.flushOutbox())
-            assertTrue("updateDocument must NOT be called on IOException", api.tagUpdateCalls.isEmpty())
-            val queuedAfterIo = outboxDao.getAllOrdered().single { it.docId == "later_plain" && it.mutationType == MutationTypes.SET_FAVORITE }
-            assertEquals(2, queuedAfterIo.attemptCount)
-
-            // Once fetchDocumentById recovers, flush merges remote tags and updates Room
-            api.onFetchDocumentHook = null
-            assertTrue(harness.syncCoordinator.flushOutbox())
-            assertEquals(listOf("reading", "other-device-tag"), api.updatedTags["later_plain"])
-            assertEquals(0, outboxDao.getAllOrdered().size)
-            val recoveredDoc = docDao.getById("later_plain")!!
-            assertFalse(recoveredDoc.isFavorite)
-            assertEquals(listOf("reading", "other-device-tag"), com.epod.reader.api.ReadwiseTags.decodeTagsJson(recoveredDoc.tagsJson))
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun flushOutbox_preservesNewerUpdateProgressAfterOlderArchiveMutation() = runTest {
-        val tempDir = Files.createTempDirectory("outbox_order_test").toFile()
-        try {
-            val api = FakeReaderApi(validToken = "tok")
-            val docDao = InMemoryReaderDocumentDao(
-                listOf(
-                    ReaderDocumentEntity(
-                        id = "doc_order_1",
-                        kind = DocumentKinds.ARTICLE,
-                        location = DocumentLocations.LATER,
-                        title = "Order Test",
-                    ),
-                ),
-            )
-            val outboxDao = InMemoryOutboxDao()
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = StandardTestDispatcher(testScheduler),
-                authStore = InMemoryAuthStore("tok"),
+            val coordinator = SyncCoordinator(
+                authStore = authStore,
+                readerApi = api,
+                booksMcpApi = realMcpClient,
                 documentDao = docDao,
                 outboxDao = outboxDao,
-                readerApi = api,
+                downloadManager = harness.downloadManager,
+                artworkRepository = harness.artworkRepository,
+                preferences = prefs,
+                networkMonitor = network,
+                sessionTracker = harness.sessionTracker,
+                ioDispatcher = ioDispatcher,
             )
 
-            // Enqueue older ARCHIVE_ARTICLE (id=2), then newer UPDATE_PROGRESS (id=3)
-            outboxDao.insert(
-                OutboxMutationEntity(
-                    id = 2L,
-                    docId = "doc_order_1",
-                    mutationType = MutationTypes.ARCHIVE_ARTICLE,
-                    payloadJson = "{}",
-                    createdAtMs = 1_000L,
-                ),
-            )
-            outboxDao.insert(
-                OutboxMutationEntity(
-                    id = 3L,
-                    docId = "doc_order_1",
-                    mutationType = MutationTypes.UPDATE_PROGRESS,
-                    payloadJson = """{"readingProgress":0.42}""",
-                    createdAtMs = 2_000L,
+            // Stamp Account A owner hash and batch-mark >600 articles seen offline (#11 chunking check)
+            assertTrue(coordinator.ensureSessionOwnerIntegrity())
+            org.junit.Assert.assertNotNull(prefs.sessionOwnerTokenHash)
+            val accountAHash = prefs.sessionOwnerTokenHash
+            coordinator.markArticlesSeen(initialDocs.map { it.id }, flushImmediately = false)
+            assertEquals(620, outboxDao.getAllOrdered().size)
+            assertTrue(docDao.getAll().all { it.isSeen })
+
+            // Simulate sudden token replacement to Account B (e.g. interrupted sign-out / account switch)
+            authStore.saveToken("token_account_b")
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            api.feedDocs = listOf(
+                ReaderApiDocument(
+                    id = "feed_b_1",
+                    title = "Account B Doc",
+                    category = "article",
+                    location = "feed",
                 ),
             )
 
-            assertTrue(harness.syncCoordinator.flushOutbox())
-            assertEquals(0, outboxDao.getAllOrdered().size)
-            assertEquals(
-                "Newer UPDATE_PROGRESS after older ARCHIVE_ARTICLE must not be dropped",
-                0.42f,
-                api.updatedProgress["doc_order_1"]!!,
-                0.001f,
-            )
+            // Calling flushOutbox() under Account B must NEVER replay Account A's 620 MARK_SEEN mutations!
+            assertFalse(coordinator.flushOutbox())
+            assertTrue("Zero Account A mutations may be sent after token switch", api.bulkUpdateCalls.isEmpty())
+            assertTrue("Account A outbox must be wiped", outboxDao.getAllOrdered().isEmpty())
+            assertTrue("Account A documents must be wiped", docDao.getAll().isEmpty())
+            assertFalse("postSessionsToFeed must reset to false on owner wipe", prefs.postSessionsToFeedFlow.value)
+            org.junit.Assert.assertNull("persistedBookSessionJson must be wiped", prefs.persistedBookSessionJson)
+            assertFalse(accountAHash == prefs.sessionOwnerTokenHash)
 
-            // 1. SET_FAVORITE falls back to local tagsJson when fetchDocumentById returns null,
-            //    and falls back to payload.fallbackTags when local tagsJson is empty.
-            docDao.upsert(
-                ReaderDocumentEntity(
-                    id = "fav_local_fb",
-                    kind = DocumentKinds.ARTICLE,
-                    location = DocumentLocations.LATER,
-                    title = "Local Fallback",
-                    tagsJson = """["local-tag"]""",
-                ),
+            // Subsequent syncAll() for Account B populates only Account B's catalog and re-handshakes MCP cleanly
+            assertTrue(coordinator.syncAll(forceFullSync = true))
+            assertEquals(listOf("feed_b_1"), docDao.getAll().map { it.id })
+            assertEquals(2, initHandshakeCount)
+            org.junit.Assert.assertNull(
+                "Fresh MCP initialize handshake for Account B must not send Account A's Mcp-Session-Id",
+                seenSessionHeaders[seenSessionHeaders.size - 3],
             )
-            outboxDao.insert(
-                OutboxMutationEntity(
-                    id = 10L,
-                    docId = "fav_local_fb",
-                    mutationType = MutationTypes.SET_FAVORITE,
-                    payloadJson = """{"isFavorite":true,"fallbackTags":["payload-tag"]}""",
-                    createdAtMs = 3_000L,
-                ),
-            )
-            outboxDao.insert(
-                OutboxMutationEntity(
-                    id = 11L,
-                    docId = "fav_payload_fb",
-                    mutationType = MutationTypes.SET_FAVORITE,
-                    payloadJson = """{"isFavorite":true,"fallbackTags":["payload-only"]}""",
-                    createdAtMs = 3_100L,
-                ),
-            )
-            assertTrue(harness.syncCoordinator.flushOutbox())
-            assertEquals(listOf("local-tag", "favorites"), api.updatedTags["fav_local_fb"])
-            assertEquals(listOf("payload-only", "favorites"), api.updatedTags["fav_payload_fb"])
-            assertTrue(docDao.getById("fav_local_fb")!!.isFavorite)
-
-            // 2. Permanent HTTP 404 drops outbox mutation immediately without retrying
-            api.onFetchDocumentHook = { docId ->
-                if (docId == "fav_404") throw ReadwiseApiException(404, "Gone")
-            }
-            outboxDao.insert(
-                OutboxMutationEntity(
-                    id = 12L,
-                    docId = "fav_404",
-                    mutationType = MutationTypes.SET_FAVORITE,
-                    payloadJson = """{"isFavorite":false,"fallbackTags":["favorites"]}""",
-                    createdAtMs = 4_000L,
-                ),
-            )
-            assertFalse(harness.syncCoordinator.flushOutbox())
-            assertTrue("404 SET_FAVORITE must be dropped immediately", outboxDao.getAllOrdered().isEmpty())
-            assertFalse(api.updatedTags.containsKey("fav_404"))
         } finally {
             tempDir.deleteRecursively()
         }

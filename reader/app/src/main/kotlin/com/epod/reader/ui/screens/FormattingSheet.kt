@@ -75,7 +75,8 @@ fun FormattingSheet(
                 .padding(horizontal = horizontalCutoutInset),
             contentAlignment = Alignment.Center,
         ) {
-            val useTwoColumns = maxWidth >= 600.dp
+            val sheetMaxWidth = maxWidth
+            val useTwoColumns = sheetMaxWidth >= 600.dp
             val rowMinHeight = if (useTwoColumns) 32.dp else 30.dp
             val labelMinWidth = if (useTwoColumns) 76.dp else 78.dp
             val toggleHorizontalPadding = if (useTwoColumns) 4.dp else 8.dp
@@ -328,10 +329,13 @@ fun FormattingSheet(
                         .padding(horizontal = 12.dp, vertical = verticalPadding),
                     verticalArrangement = Arrangement.spacedBy(rowSpacing),
                 ) {
+                    val availableControlWidth = sheetMaxWidth - 24.dp - 8.dp - uniformLabelWidth
+                    val stackRows = shouldStackFormattingRow(availableControlWidth.value)
                     for ((label, control) in activeItems) {
                         FormattingRow(
                             label = label,
                             labelWidth = uniformLabelWidth,
+                            stackVertically = stackRows,
                             control = control,
                         )
                     }
@@ -365,8 +369,8 @@ private fun FormattingStepper(
             enabled = canDecrement,
             minHeight = minHeight,
             borderWidth = 2.dp,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 3.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 42.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 36.dp),
         )
         BasicText(
             text = valueText,
@@ -385,34 +389,55 @@ private fun FormattingStepper(
             enabled = canIncrement,
             minHeight = minHeight,
             borderWidth = 2.dp,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 3.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 42.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 36.dp),
         )
     }
 }
+
+internal fun shouldStackFormattingRow(availableControlWidthDp: Float): Boolean =
+    availableControlWidthDp < 185f
 
 @Composable
 private fun FormattingRow(
     label: String,
     labelWidth: Dp,
     modifier: Modifier = Modifier,
+    stackVertically: Boolean = false,
     control: @Composable () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        BasicText(
-            text = label,
-            style = EInkTypography.sectionLabel.copy(color = colors.ink),
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.width(labelWidth),
-        )
-        Row(modifier = Modifier.weight(1f)) {
-            control()
+    if (stackVertically) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            BasicText(
+                text = label,
+                style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                maxLines = 1,
+                softWrap = false,
+            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                control()
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BasicText(
+                text = label,
+                style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.width(labelWidth),
+            )
+            Row(modifier = Modifier.weight(1f)) {
+                control()
+            }
         }
     }
 }

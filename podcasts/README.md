@@ -33,7 +33,7 @@ podcasts/
 │       ├── api/               # PocketCastsApiClient, AuthStore, AuthInterceptorAndAuthenticator, PocketCastsModels
 │       ├── data/              # PodcastsDatabase, PodcastsEntities, PodcastLocalStore, SyncCoordinator,
 │       │                      # EpisodeDownloadManager, ChapterExtractor, BinaryMediaChapterParser,
-│       │                      # ShowNotesParser, MonochromeArtworkRepository, AppPreferences, NetworkMonitor
+│       │                      # ShowNotesParser, MonochromeArtworkRepository, AppPreferences
 │       ├── playback/          # PlaybackService, PlayerController (AudioPlayerController), BatteryOptimizationHelper
 │       └── ui/                # PodcastsViewModel,
 │                              # components/ (EInkFormatters),

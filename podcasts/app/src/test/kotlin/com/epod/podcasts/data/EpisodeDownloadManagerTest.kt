@@ -1,5 +1,6 @@
 package com.epod.podcasts.data
 
+import com.epod.eink.system.NetworkState
 import com.epod.podcasts.testutil.FakeNetworkMonitor
 import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
@@ -9,14 +10,13 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -37,7 +37,6 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -447,9 +446,10 @@ class EpisodeDownloadManagerTest {
         }
 
     @Test
-    fun `cancelling in-flight ep-1 via deleteEpisodeFiles continues downloading ep-2`() = runTest {
+    fun `cancelling in-flight ep-1 via deleteEpisodeFiles continues downloading ep-2`() = runBlocking {
         val ep1ChunkRead = CountDownLatch(1)
         val allowEp1Continue = CountDownLatch(1)
+        val bgStreamTimedOut = AtomicBoolean(false)
         val ep2Payload = "EP2-CLEAN-PAYLOAD".encodeToByteArray()
 
         val client = OkHttpClient.Builder()
@@ -466,7 +466,10 @@ class EpisodeDownloadManagerTest {
                                     minOf(len, 256)
                                 }
                                 1 -> {
-                                    assertTrue(allowEp1Continue.await(2, TimeUnit.SECONDS))
+                                    if (!allowEp1Continue.await(2, TimeUnit.SECONDS)) {
+                                        bgStreamTimedOut.set(true)
+                                        throw IOException("Timed out waiting for allowEp1Continue")
+                                    }
                                     minOf(len, 256)
                                 }
                                 else -> -1
@@ -505,14 +508,16 @@ class EpisodeDownloadManagerTest {
         val localStore = InMemoryPodcastLocalStore()
         val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
         val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val testJob = Job()
+        val testScope = CoroutineScope(testJob + Dispatchers.IO)
         val manager = EpisodeDownloadManager(
             episodesDir = tempDir,
             localStore = localStore,
             appPreferences = prefs,
             networkMonitor = network,
             httpClient = client,
-            scope = backgroundScope,
-            ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+            scope = testScope,
+            ioDispatcher = Dispatchers.IO,
         )
 
         val ep1 = QueuedEpisodeEntity(uuid = "ep-1", queuePosition = 0, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-1.mp3")
@@ -524,17 +529,14 @@ class EpisodeDownloadManagerTest {
         manager.deleteEpisodeFiles("ep-1")
         allowEp1Continue.countDown()
 
-        // Wait deterministically for ep-2 download to complete on IO dispatcher
-        val ep2Downloaded = CountDownLatch(1)
-        val queueWatcher = backgroundScope.launch(Dispatchers.IO) {
+        kotlinx.coroutines.withTimeout(2_000L) {
             localStore.observeQueue().first { queue ->
                 queue.firstOrNull { it.uuid == "ep-2" }?.downloadStatus == DownloadStatus.DOWNLOADED
             }
-            ep2Downloaded.countDown()
         }
-        assertTrue(ep2Downloaded.await(2, TimeUnit.SECONDS))
-        queueWatcher.cancel()
+        testJob.cancel()
 
+        assertFalse(bgStreamTimedOut.get())
         assertFalse(File(tempDir, "ep-1.audio").exists())
         assertFalse(File(tempDir, "ep-1.part").exists())
         assertEquals(DownloadStatus.DOWNLOADED, localStore.getEpisode("ep-2")?.downloadStatus)
@@ -638,9 +640,10 @@ class EpisodeDownloadManagerTest {
 
     @Test
     fun `rejects 0-byte 200 OK enclosure as FAILED and reconcileWithQueue cancels removed activeDownloadUuid`() =
-        runTest {
+        runBlocking {
             val ep1ChunkRead = CountDownLatch(1)
             val allowEp1Continue = CountDownLatch(1)
+            val bgStreamTimedOut = AtomicBoolean(false)
 
             val client = OkHttpClient.Builder()
                 .addInterceptor { chain ->
@@ -656,7 +659,10 @@ class EpisodeDownloadManagerTest {
                                         minOf(len, 128)
                                     }
                                     1 -> {
-                                        assertTrue(allowEp1Continue.await(2, TimeUnit.SECONDS))
+                                        if (!allowEp1Continue.await(2, TimeUnit.SECONDS)) {
+                                            bgStreamTimedOut.set(true)
+                                            throw IOException("Timed out waiting for allowEp1Continue")
+                                        }
                                         minOf(len, 128)
                                     }
                                     else -> -1
@@ -696,14 +702,16 @@ class EpisodeDownloadManagerTest {
             val localStore = InMemoryPodcastLocalStore()
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val testJob = Job()
+            val testScope = CoroutineScope(testJob + Dispatchers.IO)
             val manager = EpisodeDownloadManager(
                 episodesDir = tempDir,
                 localStore = localStore,
                 appPreferences = prefs,
                 networkMonitor = network,
                 httpClient = client,
-                scope = backgroundScope,
-                ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+                scope = testScope,
+                ioDispatcher = Dispatchers.IO,
             )
 
             val epRemoved = QueuedEpisodeEntity(
@@ -727,14 +735,14 @@ class EpisodeDownloadManagerTest {
             manager.reconcileWithQueue(listOf(epEmpty.copy(queuePosition = 0)))
             allowEp1Continue.countDown()
 
-            kotlinx.coroutines.withContext(Dispatchers.Default.limitedParallelism(1)) {
-                kotlinx.coroutines.withTimeout(2_000L) {
-                    localStore.observeQueue().first { queue ->
-                        queue.firstOrNull { it.uuid == "ep-empty" }?.downloadStatus == DownloadStatus.FAILED
-                    }
+            kotlinx.coroutines.withTimeout(2_000L) {
+                localStore.observeQueue().first { queue ->
+                    queue.firstOrNull { it.uuid == "ep-empty" }?.downloadStatus == DownloadStatus.FAILED
                 }
             }
+            testJob.cancel()
 
+            assertFalse(bgStreamTimedOut.get())
             assertFalse(File(tempDir, "ep-removed.audio").exists())
             assertFalse(File(tempDir, "ep-removed.part").exists())
             assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-empty")?.downloadStatus)
@@ -744,7 +752,7 @@ class EpisodeDownloadManagerTest {
 
     @Test
     fun `deleteAllDownloads, mid-stream network pause, upfront Content-Length cap, and stale DOWNLOADING recovery`() =
-        runTest {
+        runBlocking {
             val localStore = InMemoryPodcastLocalStore()
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
@@ -752,6 +760,7 @@ class EpisodeDownloadManagerTest {
             // 1. Mid-stream PAUSED_BY_NETWORK keeps .part file and resets DB status to PENDING
             val firstChunkSent = CountDownLatch(1)
             val resumeRead = CountDownLatch(1)
+            val bgStreamTimedOut = AtomicBoolean(false)
             val client = OkHttpClient.Builder()
                 .addInterceptor { chain ->
                     val path = chain.request().url.encodedPath
@@ -766,7 +775,10 @@ class EpisodeDownloadManagerTest {
                                         minOf(len, 128)
                                     }
                                     1 -> {
-                                        assertTrue(resumeRead.await(2, TimeUnit.SECONDS))
+                                        if (!resumeRead.await(2, TimeUnit.SECONDS)) {
+                                            bgStreamTimedOut.set(true)
+                                            throw IOException("Timed out waiting for resumeRead")
+                                        }
                                         minOf(len, 128)
                                     }
                                     else -> -1
@@ -805,13 +817,15 @@ class EpisodeDownloadManagerTest {
                 }
                 .build()
 
+            val testJob = Job()
+            val testScope = CoroutineScope(testJob + Dispatchers.IO)
             val manager = EpisodeDownloadManager(
                 episodesDir = tempDir,
                 localStore = localStore,
                 appPreferences = prefs,
                 networkMonitor = network,
                 httpClient = client,
-                scope = backgroundScope,
+                scope = testScope,
                 ioDispatcher = Dispatchers.IO,
                 maxEpisodeAudioBytes = 1024L,
             )
@@ -828,13 +842,12 @@ class EpisodeDownloadManagerTest {
             network.setState(isConnected = true, isUnmeteredWifi = false)
             resumeRead.countDown()
 
-            kotlinx.coroutines.withContext(Dispatchers.Default.limitedParallelism(1)) {
-                kotlinx.coroutines.withTimeout(2_000L) {
-                    localStore.observeQueue().first { queue ->
-                        queue.firstOrNull { it.uuid == "ep-pause" }?.downloadStatus == DownloadStatus.PENDING
-                    }
+            kotlinx.coroutines.withTimeout(2_000L) {
+                localStore.observeQueue().first { queue ->
+                    queue.firstOrNull { it.uuid == "ep-pause" }?.downloadStatus == DownloadStatus.PENDING
                 }
             }
+            assertFalse(bgStreamTimedOut.get())
             assertTrue(File(tempDir, "ep-pause.part").exists())
 
             // 2. Upfront Content-Length > maxEpisodeAudioBytes marks FAILED immediately
@@ -847,14 +860,13 @@ class EpisodeDownloadManagerTest {
             )
             localStore.replaceQueue(listOf(epHuge))
             manager.reconcileWithQueue(listOf(epHuge))
-            kotlinx.coroutines.withContext(Dispatchers.Default.limitedParallelism(1)) {
-                kotlinx.coroutines.withTimeout(2_000L) {
-                    localStore.observeQueue().first { queue ->
-                        queue.firstOrNull { it.uuid == "ep-huge" }?.downloadStatus == DownloadStatus.FAILED
-                    }
+            kotlinx.coroutines.withTimeout(2_000L) {
+                localStore.observeQueue().first { queue ->
+                    queue.firstOrNull { it.uuid == "ep-huge" }?.downloadStatus == DownloadStatus.FAILED
                 }
             }
             assertFalse(File(tempDir, "ep-huge.audio").exists())
+            testJob.cancel()
 
             // 3. Stale DOWNLOADING state recovers back to PENDING when no active download matches
             network.setState(isConnected = false, isUnmeteredWifi = false)

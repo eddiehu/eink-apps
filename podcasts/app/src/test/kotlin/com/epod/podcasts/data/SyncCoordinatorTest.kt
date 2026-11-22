@@ -1,5 +1,6 @@
 package com.epod.podcasts.data
 
+import com.epod.eink.system.NetworkState
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.PocketCastsApiException
@@ -19,7 +20,6 @@ import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.testutil.RecordingPlaybackBridge
 import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
-import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi

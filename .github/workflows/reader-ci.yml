@@ -12,6 +12,7 @@ on:
     paths:
       - 'reader/**'
       - 'core-eink/**'
+      - '.github/workflows/reader-ci.yml'
 
 jobs:
   verify:

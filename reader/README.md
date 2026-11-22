@@ -29,6 +29,7 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
 ```text
 reader/
 ├── app/src/main/
+│   ├── baseline-prof.txt      # ART Baseline Profile for cold-start & pagination hot paths
 │   ├── res/font/              # Bundled Noto Serif, Noto Sans, Hack (mono)
 │   └── kotlin/com/epod/reader/
 │       ├── ReaderApplication.kt, AppContainer.kt, MainActivity.kt
@@ -36,14 +37,17 @@ reader/
 │       ├── data/              # ReaderDatabase (+ sync_outbox), SyncCoordinator, CatalogReconciler,
 │       │                      # SyncOutboxProcessor, ContentDownloadManager, ReadingPaceTracker,
 │       │                      # ReadingSessionTracker, MonochromeArtworkRepository, AppPreferences,
-│       │                      # NetworkMonitor, FeedSyncJobService
+│       │                      # FeedSyncJobService
 │       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EmbedClassifier,
 │       │                      # GifFirstFrameExtractor, EpubParser, PageLayoutEngine,
 │       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels
-│       └── ui/                # ReaderViewModel, HomePaginationHelper,
+│       └── ui/                # ReaderViewModel, FeedSeenController, FavoriteMutationQueue,
+│                              # ReaderSessionController, HomePaginationHelper,
 │                              # components/ (ReaderIcons, EInkFormatters, ReaderPageCanvas),
-│                              # screens/ (LoginScreen, HomeScreen, ReaderScreen, TocScreen,
-│                              #           FormattingSheet, SettingsScreen)
+│                              # screens/ (LoginScreen, HomeScreen, HomeLayoutMetrics,
+│                              #           HomeArticleRows, HomeBooksGrid, ReaderScreen,
+│                              #           ReaderOverlayAndStatusBars, TocScreen, FormattingSheet,
+│                              #           SettingsScreen)
 └── scripts/                   # adb-common.sh, adb-deploy.sh, perf-check.sh, publish-release.sh
 ```
 Shared E-Ink UI (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `KompaktPreviewContainer`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`), security, storage, monochrome luminance, and system utilities are imported from `:core-eink` (`../core-eink`).

@@ -140,6 +140,19 @@ interface ReaderDocumentDao {
     @Query("SELECT * FROM reader_documents WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ReaderDocumentEntity?
 
+    @Query("SELECT * FROM reader_documents WHERE id IN (:ids)")
+    suspend fun getByIdsBatch(ids: List<String>): List<ReaderDocumentEntity>
+
+    @Transaction
+    suspend fun getByIds(ids: List<String>): List<ReaderDocumentEntity> {
+        if (ids.isEmpty()) return emptyList()
+        val results = ArrayList<ReaderDocumentEntity>(ids.size)
+        for (chunk in ids.distinct().chunked(SQLITE_BIND_CHUNK_SIZE)) {
+            results.addAll(getByIdsBatch(chunk))
+        }
+        return results
+    }
+
     @Query("SELECT * FROM reader_documents")
     suspend fun getAll(): List<ReaderDocumentEntity>
 
@@ -255,6 +268,22 @@ interface ReaderDocumentDao {
 
     @Query("UPDATE reader_documents SET isFavorite = :isFavorite, tagsJson = :tagsJson WHERE id = :id")
     suspend fun updateFavoriteState(id: String, isFavorite: Boolean, tagsJson: String)
+
+    @Query(
+        """
+        UPDATE reader_documents
+        SET isDownloaded = 0,
+            localContentPath = NULL
+        WHERE id IN (:ids)
+        """,
+    )
+    suspend fun resetUnpinnedDownloadStateBatch(ids: List<String>)
+
+    @Transaction
+    suspend fun resetUnpinnedDownloadStateByIds(ids: List<String>) {
+        if (ids.isEmpty()) return
+        ids.distinct().chunked(SQLITE_BIND_CHUNK_SIZE).forEach { resetUnpinnedDownloadStateBatch(it) }
+    }
 }
 
 @Dao
@@ -264,6 +293,9 @@ interface OutboxDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(mutation: OutboxMutationEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(mutations: List<OutboxMutationEntity>)
 
     @Query("DELETE FROM sync_outbox WHERE id IN (:ids)")
     suspend fun deleteByIdsBatch(ids: List<Long>)
@@ -276,6 +308,19 @@ interface OutboxDao {
 
     @Query("DELETE FROM sync_outbox WHERE docId = :docId AND mutationType IN (:types)")
     suspend fun deleteByDocAndTypes(docId: String, types: List<String>)
+
+    @Query("DELETE FROM sync_outbox WHERE docId IN (:docIds) AND mutationType IN (:types)")
+    suspend fun deleteByDocsAndTypesBatch(docIds: List<String>, types: List<String>)
+
+    @Transaction
+    suspend fun deleteByDocsAndTypes(docIds: List<String>, types: List<String>) {
+        if (docIds.isEmpty() || types.isEmpty()) return
+        val distinctTypes = types.distinct()
+        val docChunkSize = (SQLITE_BIND_CHUNK_SIZE - distinctTypes.size).coerceAtLeast(1)
+        docIds.distinct().chunked(docChunkSize).forEach { chunk ->
+            deleteByDocsAndTypesBatch(chunk, distinctTypes)
+        }
+    }
 
     @Query("UPDATE sync_outbox SET attemptCount = attemptCount + 1 WHERE id IN (:ids)")
     suspend fun incrementAttemptCountBatch(ids: List<Long>)

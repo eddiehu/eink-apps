@@ -24,6 +24,9 @@ object EpubParser {
     private const val MAX_XHTML_BYTES = 8 * 1024 * 1024
     private const val MAX_SPINE_ITEMS = 2_000
     private const val MAX_TOTAL_SPINE_XHTML_BYTES = 48L * 1024L * 1024L
+    internal const val MAX_ZIP_ENTRIES = 25_000
+    internal const val MAX_ZIP_ENTRY_NAME_CHARS = 1_024
+    internal const val MAX_TOC_ENTRIES = 4_096
     private const val MONOCHROME_PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
 
     fun parse(
@@ -43,7 +46,7 @@ object EpubParser {
             val entryIndex = ZipEntryIndex(zip)
 
             // 1. Locate OPF package file via META-INF/container.xml (or fallback scan)
-            val opfPath = findOpfPath(zip, entryIndex)
+            val opfPath = findOpfPath(entryIndex)
                 ?: throw IllegalArgumentException("No OPF package document found in EPUB: ${epubFile.name}")
             val opfXml = entryIndex.readUtf8Text(opfPath, MAX_XHTML_BYTES)
                 ?: throw IllegalArgumentException("Cannot read OPF package at $opfPath")
@@ -205,6 +208,7 @@ object EpubParser {
                     chapterAnchorMap["${chapterPath.lowercase()}#$anchorId"] = globalPos
                 }
                 for (h in parsedChapter.headingsToc) {
+                    if (fallbackHeadingToc.size >= MAX_TOC_ENTRIES) break
                     fallbackHeadingToc.add(
                         h.copy(blockIndex = baseBlockIdx + h.blockIndex),
                     )
@@ -253,7 +257,7 @@ object EpubParser {
         val canonicalRoot = docAssetDir.canonicalPath
         ZipFile(epubFile).use { zip ->
             val entryIndex = ZipEntryIndex(zip)
-            val opfPath = findOpfPath(zip, entryIndex) ?: return null
+            val opfPath = findOpfPath(entryIndex) ?: return null
             val opfXml = entryIndex.readUtf8Text(opfPath, MAX_XHTML_BYTES) ?: return null
             val opfData = parseOpfPackage(opfXml, parentZipDir(opfPath))
             val coverPath = resolveCoverZipPath(opfData, entryIndex) ?: return null
@@ -296,7 +300,7 @@ object EpubParser {
         }
     }.getOrNull()
 
-    private fun findOpfPath(zip: ZipFile, index: ZipEntryIndex): String? {
+    private fun findOpfPath(index: ZipEntryIndex): String? {
         val containerXml = index.readUtf8Text("META-INF/container.xml", 256 * 1024)
         if (containerXml != null) {
             val rootFileTag = XmlLite.parseElements(containerXml)
@@ -307,14 +311,7 @@ object EpubParser {
                 if (index.find(normalized) != null) return normalized
             }
         }
-        val entries = zip.entries()
-        while (entries.hasMoreElements()) {
-            val e = entries.nextElement()
-            if (!e.isDirectory && e.name.endsWith(".opf", ignoreCase = true)) {
-                return normalizeZipPath(e.name)
-            }
-        }
-        return null
+        return index.firstOpfPath
     }
 
     private fun parseOpfPackage(opfXml: String, opfDir: String): OpfPackageData {
@@ -531,7 +528,9 @@ object EpubParser {
 
         val out = ArrayList<TocEntry>()
         fun walkList(node: XmlNode, depth: Int) {
+            if (out.size >= MAX_TOC_ENTRIES) return
             for (child in node.children) {
+                if (out.size >= MAX_TOC_ENTRIES) return
                 when (child.localName) {
                     "ol", "ul" -> walkList(child, depth)
                     "li" -> {
@@ -588,6 +587,7 @@ object EpubParser {
 
         val out = ArrayList<TocEntry>()
         fun walkNavPoint(point: XmlNode, depth: Int) {
+            if (out.size >= MAX_TOC_ENTRIES) return
             val labelNode = point.children.firstOrNull { it.localName == "navlabel" }
             val labelText = (
                 labelNode?.findFirstDescendant { it.localName == "text" }?.textContent()
@@ -877,16 +877,30 @@ object EpubParser {
     )
 
     private class ZipEntryIndex(private val zip: ZipFile) {
-        private val exactMap = HashMap<String, ZipEntry>()
+        private val exactMap = LinkedHashMap<String, ZipEntry>()
         private val lowerMap = HashMap<String, ZipEntry>()
+        var firstOpfPath: String? = null
+            private set
 
         init {
             val entries = zip.entries()
+            var entryCount = 0
             while (entries.hasMoreElements()) {
+                entryCount++
+                if (entryCount > MAX_ZIP_ENTRIES) {
+                    throw IllegalArgumentException(
+                        "EPUB archive exceeds maximum entry count ($MAX_ZIP_ENTRIES)",
+                    )
+                }
                 val entry = entries.nextElement()
+                if (entry.name.length > MAX_ZIP_ENTRY_NAME_CHARS) continue
                 val norm = normalizeZipPath(entry.name)
+                if (norm.isEmpty()) continue
                 exactMap[norm] = entry
                 lowerMap.putIfAbsent(norm.lowercase(), entry)
+                if (firstOpfPath == null && !entry.isDirectory && norm.endsWith(".opf", ignoreCase = true)) {
+                    firstOpfPath = norm
+                }
             }
         }
 

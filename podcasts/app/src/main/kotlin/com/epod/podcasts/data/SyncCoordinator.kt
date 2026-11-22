@@ -1,5 +1,6 @@
 package com.epod.podcasts.data
 
+import com.epod.eink.system.NetworkMonitor
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EpisodePlayingStatus

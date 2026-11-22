@@ -1,0 +1,263 @@
+package com.epod.eink.artwork
+
+import android.graphics.Bitmap
+import com.epod.eink.storage.BoundedMemoryCache
+import com.epod.eink.storage.SafeKey
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Shared E-Ink & Non-E-Ink artwork RAM + disk cache coordinator owning:
+ * - `4 MB` `BoundedMemoryCache<String, Bitmap>` (`RGB_565` decoded bitmaps)
+ * - `Mutex`-serialized disk/network population with lock-free read fast paths
+ * - `artworkGeneration` invalidation on [clearCache] so in-flight fetches never resurrect wiped entries
+ * - Strict `CancellationException` propagation
+ * - Bounded disk reads ([MAX_IMAGE_DOWNLOAD_BYTES])
+ * - Offline `!colorMode` sibling fallback without poisoning the active mode's cache
+ * - Safe stem-based orphan pruning ([pruneOrphanedFiles])
+ */
+class MonochromeArtworkCache(
+    val cacheDir: File,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val colorModeProvider: () -> Boolean = { false },
+    private val bitmapDecoder: (ByteArray) -> Bitmap?,
+    maxMemoryBitmapBytes: Int = DEFAULT_MEMORY_BITMAP_CACHE_BYTES,
+    private val maxDiskFileBytes: Int = MAX_IMAGE_DOWNLOAD_BYTES,
+) {
+    val fetchMutex = Mutex()
+    private val artworkGeneration = AtomicLong(0L)
+    val memoryBitmapCache = BoundedMemoryCache<String, Bitmap>(maxBytes = maxMemoryBitmapBytes) { bmp ->
+        runCatching { bmp.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
+    }
+
+    val isColorMode: Boolean
+        get() = colorModeProvider()
+
+    fun currentGeneration(): Long = artworkGeneration.get()
+
+    fun isGenerationCurrent(expected: Long): Boolean = artworkGeneration.get() == expected
+
+    fun suffixFor(colorMode: Boolean = isColorMode): String =
+        if (colorMode) COLOR_PNG_SUFFIX else PNG_SUFFIX
+
+    fun memoryKey(cacheKey: String, colorMode: Boolean = isColorMode): String =
+        if (colorMode) "color:$cacheKey" else "mono:$cacheKey"
+
+    fun cachedFileFor(cacheKey: String, colorMode: Boolean = isColorMode): File =
+        SafeKey.resolveChildFile(cacheDir, cacheKey, suffixFor(colorMode))
+
+    fun isValidDiskFile(file: File, maxBytes: Long = maxDiskFileBytes.toLong()): Boolean =
+        file.exists() && file.isFile && file.length() in 1L..maxBytes
+
+    fun readBoundedFileBytes(file: File, maxBytes: Int = maxDiskFileBytes): ByteArray? {
+        if (!file.exists() || !file.isFile) return null
+        val len = file.length()
+        if (len <= 0L || len > maxBytes.toLong()) return null
+        return runCatching { file.readBytes() }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() && it.size <= maxBytes }
+    }
+
+    fun peekCachedBitmapOrNull(cacheKey: String): Bitmap? {
+        if (cacheKey.isBlank()) return null
+        return memoryBitmapCache.get(memoryKey(cacheKey))
+    }
+
+    fun warmDiskCachedBitmapIfPresent(
+        cacheKey: String,
+        onDiskBytesLoaded: ((memKey: String, bytes: ByteArray) -> Unit)? = null,
+    ): Bitmap? {
+        if (cacheKey.isBlank()) return null
+        val expectedGen = artworkGeneration.get()
+        val colorMode = isColorMode
+        val memKey = memoryKey(cacheKey, colorMode)
+        memoryBitmapCache.get(memKey)?.let { return it }
+        val cachedFile = cachedFileFor(cacheKey, colorMode)
+        val diskBytes = readBoundedFileBytes(cachedFile) ?: return null
+        if (!isGenerationCurrent(expectedGen)) return null
+        onDiskBytesLoaded?.invoke(memKey, diskBytes)
+        val decoded = bitmapDecoder(diskBytes) ?: return null
+        if (isGenerationCurrent(expectedGen)) {
+            memoryBitmapCache.put(memKey, decoded)
+        }
+        return decoded
+    }
+
+    suspend fun getOrFetchFile(
+        cacheKey: String,
+        colorMode: Boolean = isColorMode,
+        fetchAndTranscodeLocked: suspend (colorMode: Boolean, expectedGeneration: Long) -> ByteArray?,
+    ): File? {
+        val expectedGen = artworkGeneration.get()
+        return withContext(ioDispatcher) {
+            if (cacheKey.isBlank() || !isGenerationCurrent(expectedGen)) return@withContext null
+            val cachedFile = cachedFileFor(cacheKey, colorMode)
+            if (isValidDiskFile(cachedFile)) {
+                return@withContext cachedFile
+            }
+
+            fetchMutex.withLock {
+                currentCoroutineContext().ensureActive()
+                if (!isGenerationCurrent(expectedGen)) return@withLock null
+                if (isValidDiskFile(cachedFile)) {
+                    return@withLock cachedFile
+                }
+
+                val transcoded = fetchAndTranscodeLocked(colorMode, expectedGen)
+                if (transcoded != null && transcoded.isNotEmpty() && transcoded.size <= maxDiskFileBytes) {
+                    currentCoroutineContext().ensureActive()
+                    if (!isGenerationCurrent(expectedGen)) return@withLock null
+                    SafeKey.writeBytesAtomically(cachedFile, transcoded)
+                    return@withLock cachedFile
+                }
+
+                val siblingFallback = cachedFileFor(cacheKey, !colorMode)
+                if (isValidDiskFile(siblingFallback)) {
+                    return@withLock siblingFallback
+                }
+                null
+            }
+        }
+    }
+
+    suspend fun getOrFetchBytesWithModeMatch(
+        cacheKey: String,
+        colorMode: Boolean = isColorMode,
+        peekMemoryBytes: ((memKey: String) -> ByteArray?)? = null,
+        onExactBytesLoaded: ((memKey: String, bytes: ByteArray) -> Unit)? = null,
+        fetchAndTranscodeLocked: suspend (colorMode: Boolean, expectedGeneration: Long) -> ByteArray?,
+    ): Pair<ByteArray, Boolean>? {
+        val expectedGen = artworkGeneration.get()
+        return withContext(ioDispatcher) {
+            if (cacheKey.isBlank() || !isGenerationCurrent(expectedGen)) return@withContext null
+            val key = memoryKey(cacheKey, colorMode)
+            peekMemoryBytes?.invoke(key)?.let { return@withContext it to true }
+
+            val cachedFile = cachedFileFor(cacheKey, colorMode)
+            val fastDiskBytes = readBoundedFileBytes(cachedFile)
+            if (fastDiskBytes != null) {
+                if (isGenerationCurrent(expectedGen)) {
+                    onExactBytesLoaded?.invoke(key, fastDiskBytes)
+                }
+                return@withContext fastDiskBytes to true
+            }
+
+            fetchMutex.withLock {
+                currentCoroutineContext().ensureActive()
+                if (!isGenerationCurrent(expectedGen)) return@withLock null
+                peekMemoryBytes?.invoke(key)?.let { return@withLock it to true }
+
+                val lockedDiskBytes = readBoundedFileBytes(cachedFile)
+                if (lockedDiskBytes != null) {
+                    onExactBytesLoaded?.invoke(key, lockedDiskBytes)
+                    return@withLock lockedDiskBytes to true
+                }
+
+                val transcoded = fetchAndTranscodeLocked(colorMode, expectedGen)
+                if (transcoded != null && transcoded.isNotEmpty() && transcoded.size <= maxDiskFileBytes) {
+                    currentCoroutineContext().ensureActive()
+                    if (!isGenerationCurrent(expectedGen)) return@withLock null
+                    SafeKey.writeBytesAtomically(cachedFile, transcoded)
+                    onExactBytesLoaded?.invoke(key, transcoded)
+                    return@withLock transcoded to true
+                }
+
+                // Offline fallback: serve sibling artwork without poisoning the active mode's cache
+                val fallbackSibling = cachedFileFor(cacheKey, !colorMode)
+                val siblingBytes = readBoundedFileBytes(fallbackSibling)
+                if (siblingBytes != null) {
+                    return@withLock siblingBytes to false
+                }
+                null
+            }
+        }
+    }
+
+    fun decodeAndCacheBitmap(
+        memKey: String,
+        expectedGeneration: Long,
+        isExactModeMatch: Boolean,
+        bytes: ByteArray,
+    ): Bitmap? {
+        if (!isGenerationCurrent(expectedGeneration)) return null
+        val decoded = bitmapDecoder(bytes) ?: return null
+        if (isExactModeMatch && isGenerationCurrent(expectedGeneration)) {
+            memoryBitmapCache.put(memKey, decoded)
+        }
+        return decoded
+    }
+
+    suspend fun removeEntry(
+        cacheKey: String,
+        onRemovedLocked: ((monoMemKey: String, colorMemKey: String) -> Unit)? = null,
+    ) = withContext(ioDispatcher) {
+        if (cacheKey.isBlank()) return@withContext
+        fetchMutex.withLock {
+            val monoMemKey = memoryKey(cacheKey, false)
+            val colorMemKey = memoryKey(cacheKey, true)
+            memoryBitmapCache.retainIf { key -> key != monoMemKey && key != colorMemKey }
+            onRemovedLocked?.invoke(monoMemKey, colorMemKey)
+            runCatching { cachedFileFor(cacheKey, false).delete() }
+            runCatching { cachedFileFor(cacheKey, true).delete() }
+        }
+    }
+
+    suspend fun pruneOrphanedFiles(
+        retainMemoryKeyPredicate: (String) -> Boolean = { false },
+        retainStemPredicate: (String) -> Boolean,
+        onPrunedLocked: (() -> Unit)? = null,
+    ) = withContext(ioDispatcher) {
+        fetchMutex.withLock {
+            memoryBitmapCache.retainIf(retainMemoryKeyPredicate)
+            onPrunedLocked?.invoke()
+            val files = cacheDir.listFiles() ?: return@withLock
+            for (file in files) {
+                val stem = stripTranscodedPngSuffix(file.name)
+                if (stem == null || !retainStemPredicate(stem)) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    suspend fun clearCache(onClearedLocked: (() -> Unit)? = null) {
+        artworkGeneration.incrementAndGet()
+        withContext(ioDispatcher) {
+            fetchMutex.withLock {
+                memoryBitmapCache.clear()
+                onClearedLocked?.invoke()
+                cacheDir.listFiles()?.forEach { it.delete() }
+            }
+        }
+    }
+
+    fun totalDiskBytes(): Long =
+        cacheDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+
+    companion object {
+        const val DEFAULT_MEMORY_BITMAP_CACHE_BYTES = 4 * 1024 * 1024
+        const val MAX_IMAGE_DOWNLOAD_BYTES = 16 * 1024 * 1024
+        const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
+        const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
+
+        fun isTranscodedPngName(name: String): Boolean =
+            name.endsWith(PNG_SUFFIX) || name.endsWith(COLOR_PNG_SUFFIX)
+
+        fun stripTranscodedPngSuffix(name: String): String? = when {
+            name.endsWith(COLOR_PNG_SUFFIX) -> name.removeSuffix(COLOR_PNG_SUFFIX)
+            name.endsWith(PNG_SUFFIX) -> name.removeSuffix(PNG_SUFFIX)
+            else -> null
+        }
+
+        inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+            runCatching(block).onFailure { if (it is CancellationException) throw it }
+    }
+}

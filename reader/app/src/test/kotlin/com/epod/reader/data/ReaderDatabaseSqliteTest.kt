@@ -1,0 +1,257 @@
+package com.epod.reader.data
+
+import androidx.room.Room
+import com.epod.reader.testutil.JdbcSupportSQLiteOpenHelperFactory
+import com.epod.reader.testutil.JdbcTestContext
+import java.io.File
+import java.nio.file.Files
+import java.sql.DriverManager
+import java.util.concurrent.Executors
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class ReaderDatabaseSqliteTest {
+
+    private lateinit var tempDir: File
+
+    @Before
+    fun setUp() {
+        tempDir = Files.createTempDirectory("reader_sqlite_test").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        tempDir.deleteRecursively()
+    }
+
+    private fun openReaderDatabase(dbFile: File): Pair<ReaderDatabase, java.util.concurrent.ExecutorService> {
+        val executor = Executors.newSingleThreadExecutor()
+        val db = Room.databaseBuilder(
+            JdbcTestContext(),
+            ReaderDatabase::class.java,
+            dbFile.absolutePath,
+        )
+            .openHelperFactory(JdbcSupportSQLiteOpenHelperFactory(dbFile))
+            .setQueryExecutor(executor)
+            .setTransactionExecutor(executor)
+            .allowMainThreadQueries()
+            .addMigrations(
+                ReaderDatabase.MIGRATION_1_2,
+                ReaderDatabase.MIGRATION_2_3,
+                ReaderDatabase.MIGRATION_3_4,
+                ReaderDatabase.MIGRATION_4_5,
+                ReaderDatabase.MIGRATION_5_6,
+            )
+            .build()
+        return db to executor
+    }
+
+    @Test
+    fun migrations_v1ThroughV6_preserveExistingDocumentsAndOutboxRows() = runBlocking {
+        val dbFile = File(tempDir, "migrate_v1_v6.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_documents (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        location TEXT NOT NULL,
+                        readwiseBookId TEXT,
+                        shelf TEXT,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        sourceName TEXT NOT NULL,
+                        wordCount INTEGER NOT NULL,
+                        readingMinutes INTEGER NOT NULL,
+                        pageCount INTEGER NOT NULL,
+                        coverUrl TEXT,
+                        localCoverPath TEXT,
+                        localContentPath TEXT,
+                        isDownloaded INTEGER NOT NULL,
+                        readingProgress REAL NOT NULL,
+                        lastReadAtMs INTEGER NOT NULL,
+                        remoteUpdatedAtMs INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        sortTimestampMs INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS index_reader_documents_kind_location_sortTimestampMs ON reader_documents(kind, location, sortTimestampMs)")
+                st.execute("CREATE INDEX IF NOT EXISTS index_reader_documents_readwiseBookId ON reader_documents(readwiseBookId)")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        docId TEXT NOT NULL,
+                        mutationType TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        attemptCount INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS index_sync_outbox_docId ON sync_outbox(docId)")
+                st.execute("CREATE INDEX IF NOT EXISTS index_sync_outbox_createdAtMs ON sync_outbox(createdAtMs)")
+                st.execute(
+                    """
+                    INSERT INTO reader_documents (
+                        id, kind, location, readwiseBookId, shelf, title, author, sourceName,
+                        wordCount, readingMinutes, pageCount, coverUrl, localCoverPath, localContentPath,
+                        isDownloaded, readingProgress, lastReadAtMs, remoteUpdatedAtMs, addedAtMs, sortTimestampMs
+                    ) VALUES (
+                        'doc_v1', 'BOOK', 'later', '42', 'currently_reading', 'V1 Book', 'Author', 'EPUB',
+                        1200, 6, 40, NULL, '/covers/v1.png', '/epubs/v1.epub',
+                        1, 0.35, 1000, 2000, 500, 1000
+                    )
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO sync_outbox (docId, mutationType, payloadJson, createdAtMs, attemptCount)
+                    VALUES ('doc_v1', 'UPDATE_PROGRESS', '{"readingProgress":0.35}', 1000, 1)
+                    """.trimIndent(),
+                )
+                st.execute("PRAGMA user_version = 1")
+            }
+        }
+
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val migrated = db.documentDao().getById("doc_v1")!!
+            assertEquals("V1 Book", migrated.title)
+            assertEquals("/covers/v1.png", migrated.localCoverPath)
+            assertEquals(0, migrated.charCount)
+            assertEquals("", migrated.summary)
+            assertFalse(migrated.isSeen)
+            assertEquals(0L, migrated.feedPublishedAtMs)
+            assertNull(migrated.sourceUrl)
+            assertFalse(migrated.isFavorite)
+            assertEquals("[]", migrated.tagsJson)
+
+            val outbox = db.outboxDao().getAllOrdered()
+            assertEquals(1, outbox.size)
+            assertEquals("doc_v1", outbox[0].docId)
+            assertEquals(1, outbox[0].attemptCount)
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun documentDaoAndOutboxDao_queriesMutationsAndChunkingWorkAgainstSqlite() = runBlocking {
+        val dbFile = File(tempDir, "reader_dao.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            val outboxDao = db.outboxDao()
+
+            val activeLaterBook = ReaderDocumentEntity(
+                id = "b_active_1",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Active Book",
+                localCoverPath = "/covers/active.png",
+                addedAtMs = 5_000L,
+                sortTimestampMs = 5_000L,
+            )
+            val finishedBook = ReaderDocumentEntity(
+                id = "b_finished",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "finished",
+                title = "Finished Book",
+                sortTimestampMs = 9_000L,
+            )
+            val archivedBook = ReaderDocumentEntity(
+                id = "b_archived",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "currently_reading",
+                title = "Archived Book",
+                sortTimestampMs = 9_500L,
+            )
+            docDao.upsertAll(listOf(activeLaterBook, finishedBook, archivedBook))
+
+            val activeBooks = docDao.observeActiveBooks().first()
+            assertEquals(listOf("b_active_1"), activeBooks.map { it.id })
+
+            // updateDownloadState: clearCover = false preserves existing localCoverPath when null is passed
+            docDao.updateDownloadState(
+                id = "b_active_1",
+                isDownloaded = true,
+                localContentPath = "/books/active.epub",
+                localCoverPath = null,
+                clearCover = false,
+                charCount = 42_000,
+            )
+            val afterDl = docDao.getById("b_active_1")!!
+            assertTrue(afterDl.isDownloaded)
+            assertEquals("/covers/active.png", afterDl.localCoverPath)
+            assertEquals(42_000, afterDl.charCount)
+
+            // clearCover = true wipes localCoverPath
+            docDao.updateDownloadState(
+                id = "b_active_1",
+                isDownloaded = true,
+                localContentPath = "/books/active.epub",
+                localCoverPath = null,
+                clearCover = true,
+                charCount = 0,
+            )
+            val afterClear = docDao.getById("b_active_1")!!
+            assertNull(afterClear.localCoverPath)
+            assertEquals(42_000, afterClear.charCount)
+
+            // updateLocalProgress computes MAX(lastReadAtMs, addedAtMs)
+            docDao.updateLocalProgress("b_active_1", readingProgress = 0.5f, lastReadAtMs = 2_000L)
+            assertEquals(5_000L, docDao.getById("b_active_1")!!.sortTimestampMs)
+            docDao.updateLocalProgress("b_active_1", readingProgress = 0.75f, lastReadAtMs = 12_000L)
+            assertEquals(12_000L, docDao.getById("b_active_1")!!.sortTimestampMs)
+
+            // Chunked getByIds (> 500 bind params) and OutboxDao insertAll + deleteByDocsAndTypes (> 500 docs)
+            val bulkDocs = (1..620).map { i ->
+                ReaderDocumentEntity(
+                    id = "bulk_$i",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Article $i",
+                )
+            }
+            docDao.upsertAll(bulkDocs)
+            val fetchedBulk = docDao.getByIds(bulkDocs.map { it.id })
+            assertEquals(620, fetchedBulk.size)
+
+            val mutations = bulkDocs.mapIndexed { idx, d ->
+                OutboxMutationEntity(
+                    docId = d.id,
+                    mutationType = if (idx % 2 == 0) MutationTypes.MARK_SEEN else MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = "{}",
+                    createdAtMs = 1_000L + idx,
+                )
+            }
+            outboxDao.insertAll(mutations)
+            assertEquals(620, outboxDao.getAllOrdered().size)
+
+            outboxDao.deleteByDocsAndTypes(
+                docIds = bulkDocs.map { it.id },
+                types = listOf(MutationTypes.MARK_SEEN),
+            )
+            val remaining = outboxDao.getAllOrdered()
+            assertEquals(310, remaining.size)
+            assertTrue(remaining.all { it.mutationType == MutationTypes.UPDATE_PROGRESS })
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+}

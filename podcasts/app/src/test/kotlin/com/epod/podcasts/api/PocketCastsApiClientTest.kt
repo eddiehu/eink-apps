@@ -4,10 +4,12 @@ import com.epod.podcasts.testutil.InMemoryAuthStore
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -409,11 +411,12 @@ class PocketCastsApiClientTest {
     }
 
     @Test
-    fun `concurrent 401 requests synchronized by CountDownLatch deduplicate to a single refresh`() = runTest {
+    fun `concurrent 401 requests synchronized by CountDownLatch deduplicate to a single refresh`() = runBlocking {
         val authStore = InMemoryAuthStore(
             AuthSession("expired-tok", "refresh-tok", "u@epod.dev", "u-1"),
         )
         val initial401Latch = CountDownLatch(3)
+        val latchTimedOut = AtomicBoolean(false)
         val refreshCount = AtomicInteger(0)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -429,7 +432,9 @@ class PocketCastsApiClientTest {
                             MockResponse().setResponseCode(200).setBody("""{"episodes":[]}""")
                         } else {
                             initial401Latch.countDown()
-                            initial401Latch.await(2, TimeUnit.SECONDS)
+                            if (!initial401Latch.await(2, TimeUnit.SECONDS)) {
+                                latchTimedOut.set(true)
+                            }
                             MockResponse().setResponseCode(401)
                         }
                     }
@@ -452,6 +457,7 @@ class PocketCastsApiClientTest {
         }
         jobs.awaitAll()
 
+        assertFalse(latchTimedOut.get())
         assertEquals(1, refreshCount.get())
         assertEquals("new-tok", authStore.currentSession?.accessToken)
     }

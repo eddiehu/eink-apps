@@ -81,61 +81,17 @@ object EInkFormatters {
                 "${formatShortDuration(episode.remainingSec)} left"
             else -> formatShortDuration(episode.durationSec)
         }
-        val dlIcon = when (episode.downloadStatus) {
-            DownloadStatus.DOWNLOADED -> "✓"
-            DownloadStatus.DOWNLOADING -> "↓ ${episode.downloadProgressPct.coerceIn(0, 99)}%"
-            DownloadStatus.PENDING -> "○"
-            DownloadStatus.FAILED -> "!"
+        return when (episode.downloadStatus) {
+            DownloadStatus.DOWNLOADED -> timeText
+            DownloadStatus.DOWNLOADING -> "$timeText · ${episode.downloadProgressPct.coerceIn(0, 99)}%"
+            DownloadStatus.PENDING -> timeText
+            DownloadStatus.FAILED -> "$timeText · !"
         }
-        return "$timeText · $dlIcon"
     }
 
     fun formatStorageSummary(episodeCount: Int, totalMegabytes: Float): String {
         val noun = if (episodeCount == 1) "episode" else "episodes"
         return String.format(Locale.US, "%d %s downloaded · %.1f MB", episodeCount, noun, totalMegabytes)
-    }
-
-    /**
-     * Greedily packs variable-height items in order into pages without exceeding [availableHeightPx].
-     * Always places at least 1 item per page even on tiny viewports, and returns `listOf(emptyList())`
-     * only when [items] is empty.
-     */
-    fun <T> paginateItemsByHeight(
-        items: List<T>,
-        availableHeightPx: Int,
-        stopAfterPages: Int = Int.MAX_VALUE,
-        measureItemHeightPx: (T) -> Int,
-    ): List<List<T>> {
-        if (items.isEmpty()) return listOf(emptyList())
-        val maxPx = availableHeightPx.coerceAtLeast(1)
-        val maxPages = stopAfterPages.coerceAtLeast(1)
-        val hasPageLimit = stopAfterPages < Int.MAX_VALUE
-        val pages = mutableListOf<List<T>>()
-        var currentPage = mutableListOf<T>()
-        var usedPx = 0
-
-        for (item in items) {
-            val itemHeightPx = measureItemHeightPx(item).coerceAtLeast(1)
-            if (currentPage.isNotEmpty() && usedPx + itemHeightPx > maxPx) {
-                pages.add(currentPage)
-                if (hasPageLimit && pages.size >= maxPages) {
-                    return pages
-                }
-                currentPage = mutableListOf(item)
-                usedPx = itemHeightPx
-                if (hasPageLimit && pages.size + 1 >= maxPages) {
-                    pages.add(currentPage)
-                    return pages
-                }
-            } else {
-                currentPage.add(item)
-                usedPx += itemHeightPx
-            }
-        }
-        if (currentPage.isNotEmpty() && (!hasPageLimit || pages.size < maxPages)) {
-            pages.add(currentPage)
-        }
-        return pages
     }
 
     /**

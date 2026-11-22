@@ -3,12 +3,38 @@ package com.epod.reader.ui
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 
-internal enum class HomeSlice {
+enum class HomeSlice {
     FEED_UNSEEN,
     FEED_SEEN,
     LATER,
     ARCHIVE,
     BOOKS,
+}
+
+data class HomeScrollPosition(
+    val firstVisibleItemIndex: Int = 0,
+    val firstVisibleItemScrollOffset: Int = 0,
+) {
+    fun clampForItemCount(itemCount: Int): HomeScrollPosition {
+        if (itemCount <= 0) return ZERO
+        val safeIndex = firstVisibleItemIndex.coerceAtLeast(0)
+        val safeOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+        return if (safeIndex >= itemCount) {
+            HomeScrollPosition(
+                firstVisibleItemIndex = itemCount - 1,
+                firstVisibleItemScrollOffset = 0,
+            )
+        } else {
+            HomeScrollPosition(
+                firstVisibleItemIndex = safeIndex,
+                firstVisibleItemScrollOffset = safeOffset,
+            )
+        }
+    }
+
+    companion object {
+        val ZERO = HomeScrollPosition(0, 0)
+    }
 }
 
 internal object HomePaginationHelper {

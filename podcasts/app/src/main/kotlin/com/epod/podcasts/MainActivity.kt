@@ -51,27 +51,46 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, true)
 
         val container = (application as PodcastsApplication).container
+        container.prewarmAsync()
         val viewModelFactory = PodcastsViewModel.Factory.fromContainer(container)
+        val applySystemBars: (Boolean, Int) -> Unit = { nightMode, backgroundArgb ->
+            @Suppress("DEPRECATION")
+            run {
+                window.statusBarColor = backgroundArgb
+                window.navigationBarColor = backgroundArgb
+            }
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !nightMode
+            controller.isAppearanceLightNavigationBars = !nightMode
+        }
 
         setContent {
-            val viewModel: PodcastsViewModel = viewModel(factory = viewModelFactory)
-            PodcastsAppShell(
-                viewModel = viewModel,
-                onFirstFrameDrawn = {
-                    PodcastsApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
-                    runCatching { reportFullyDrawn() }
-                },
-                onApplySystemBars = { nightMode, backgroundArgb ->
-                    @Suppress("DEPRECATION")
-                    run {
-                        window.statusBarColor = backgroundArgb
-                        window.navigationBarColor = backgroundArgb
+            val isCoreReady by container.isCoreReadyFlow.collectAsStateWithLifecycle()
+            if (!isCoreReady) {
+                val bootstrapNightMode by container.appPreferences.nightModeSettingFlow.collectAsStateWithLifecycle()
+                EInkTheme(nightModeSetting = bootstrapNightMode) {
+                    val colors = EInkTheme.colors
+                    val bgArgb = colors.background.toArgb()
+                    LaunchedEffect(colors.isNightMode, bgArgb) {
+                        applySystemBars(colors.isNightMode, bgArgb)
                     }
-                    val controller = WindowInsetsControllerCompat(window, window.decorView)
-                    controller.isAppearanceLightStatusBars = !nightMode
-                    controller.isAppearanceLightNavigationBars = !nightMode
-                },
-            )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.background),
+                    )
+                }
+            } else {
+                val viewModel: PodcastsViewModel = viewModel(factory = viewModelFactory)
+                PodcastsAppShell(
+                    viewModel = viewModel,
+                    onFirstFrameDrawn = {
+                        PodcastsApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
+                        runCatching { reportFullyDrawn() }
+                    },
+                    onApplySystemBars = applySystemBars,
+                )
+            }
         }
     }
 }

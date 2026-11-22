@@ -201,3 +201,55 @@ fun VerticalChevronGlyph(
         )
     }
 }
+
+@Composable
+fun DownloadArrowGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(12.dp) else modifier) {
+        val stroke = 1.8.dp.toPx()
+        val cx = size.width / 2f
+        val topY = size.height * 0.14f
+        val tipY = size.height * 0.82f
+        val headArm = size.width * 0.28f
+
+        drawLine(
+            color = color,
+            start = Offset(cx, topY),
+            end = Offset(cx, tipY),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(cx - headArm, tipY - headArm),
+            end = Offset(cx, tipY),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(cx + headArm, tipY - headArm),
+            end = Offset(cx, tipY),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun PendingCircleGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(11.dp) else modifier) {
+        val stroke = 1.6.dp.toPx()
+        drawCircle(
+            color = color,
+            radius = (size.minDimension - stroke) * 0.36f,
+            center = Offset(size.width / 2f, size.height / 2f),
+            style = Stroke(width = stroke),
+        )
+    }
+}

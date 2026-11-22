@@ -16,6 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -31,9 +33,9 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.reader.ui.components.EInkFormatters
 
 @Composable
 fun TocScreen(
@@ -73,7 +75,10 @@ fun TocScreen(
             rightContent = {
                 BasicText(
                     text = "Contents (${toc.size})",
-                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                    style = EInkTypography.headerTitle.copy(
+                        color = colors.ink,
+                        fontFeatureSettings = "tnum",
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -117,9 +122,13 @@ fun TocScreen(
                     )
                 }
             } else {
+                val heightCache = remember(toc, density.density, density.fontScale) {
+                    HashMap<Int, IntArray>()
+                }
                 EInkPagedContainer(
                     currentPage = tocPage,
                     onPageChange = onTocPageChange,
+                    contentKey = toc,
                     showPagerBar = false,
                     onTotalPagesChanged = onTocTotalPagesChange,
                     paginate = { availableWidth, availableHeight ->
@@ -130,29 +139,30 @@ fun TocScreen(
                         val minRowHeightPx = with(density) { 46.dp.roundToPx() }
                         val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
                         val minTextWidthPx = with(density) { 80.dp.roundToPx() }
-
-                        val itemHeightsPx = remember(toc, widthPx, fontScale) {
-                            toc.map { entry ->
-                                val indentPx = with(density) { (entry.depth.coerceIn(0, 3) * 12).dp.roundToPx() }
-                                val textWidthPx = (widthPx - basePadPx - indentPx).coerceAtLeast(minTextWidthPx)
-                                val titleHeight = textMeasurer.measure(
-                                    text = AnnotatedString(entry.title.ifBlank { "Chapter" }),
-                                    style = EInkTypography.rowTitle,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    constraints = Constraints(maxWidth = textWidthPx),
-                                ).size.height
-                                maxOf(minRowHeightPx, verticalPadPx + titleHeight) + dividerPx
-                            }
+                        val cachedHeights = synchronized(heightCache) {
+                            heightCache.getOrPut(widthPx) { IntArray(toc.size) { -1 } }
                         }
 
-                        remember(toc, itemHeightsPx, heightPx) {
-                            EInkFormatters.paginateItemsByHeight(
-                                items = toc.withIndex().toList(),
-                                availableHeightPx = heightPx,
-                            ) { indexed ->
-                                itemHeightsPx[indexed.index]
-                            }
+                        paginateItemsByHeight(
+                            items = toc.withIndex().toList(),
+                            availableHeightPx = heightPx,
+                        ) { indexed ->
+                            val idx = indexed.index
+                            val existing = cachedHeights[idx]
+                            if (existing > 0) return@paginateItemsByHeight existing
+                            val entry = indexed.value
+                            val indentPx = with(density) { (entry.depth.coerceIn(0, 3) * 12).dp.roundToPx() }
+                            val textWidthPx = (widthPx - basePadPx - indentPx).coerceAtLeast(minTextWidthPx)
+                            val titleHeight = textMeasurer.measure(
+                                text = AnnotatedString(entry.title.ifBlank { "Chapter" }),
+                                style = EInkTypography.rowTitle,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = Constraints(maxWidth = textWidthPx),
+                            ).size.height
+                            val rowH = maxOf(minRowHeightPx, verticalPadPx + titleHeight) + dividerPx
+                            cachedHeights[idx] = rowH
+                            rowH
                         }
                     },
                     modifier = Modifier
@@ -169,6 +179,7 @@ fun TocScreen(
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 46.dp)
                                     .background(if (isActive) colors.ink else colors.background)
+                                    .semantics { selected = isActive }
                                     .eInkClickable(onClick = { onSelectEntry(entry) })
                                     .padding(
                                         start = 14.dp + indentDp,

@@ -62,6 +62,7 @@ interface PlayerController {
     suspend fun readCurrentPositionMs(): Long
     suspend fun playEpisode(episodeUuid: String)
     suspend fun markCurrentPlayed(autoPlayNext: Boolean = true)
+    fun onEpisodeDownloaded(episodeUuid: String) {}
 }
 
 internal data class PlayerMediaRequest(
@@ -97,6 +98,7 @@ internal interface MediaPlayerAdapter {
         fun onIsPlayingChanged(isPlaying: Boolean)
         fun onPlaybackStateChanged(playbackState: Int)
         fun onPlayerError(message: String)
+        fun onExternalPositionDiscontinuity(newPositionMs: Long) {}
     }
 }
 
@@ -105,6 +107,7 @@ internal class ExoPlayerAdapter(
 ) : MediaPlayerAdapter {
 
     private var listener: MediaPlayerAdapter.Listener? = null
+    private var internalSeekDepth: Int = 0
 
     private val exoListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -113,6 +116,16 @@ internal class ExoPlayerAdapter(
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             listener?.onPlaybackStateChanged(playbackState)
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && internalSeekDepth == 0) {
+                listener?.onExternalPositionDiscontinuity(newPosition.positionMs.coerceAtLeast(0L))
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -154,7 +167,12 @@ internal class ExoPlayerAdapter(
     }
 
     override fun setMediaItem(item: PlayerMediaRequest, startPositionMs: Long) {
-        exoPlayer.setMediaItem(buildMediaItem(item), startPositionMs)
+        internalSeekDepth++
+        try {
+            exoPlayer.setMediaItem(buildMediaItem(item), startPositionMs)
+        } finally {
+            internalSeekDepth--
+        }
     }
 
     override fun updateMediaMetadata(item: PlayerMediaRequest) {
@@ -188,7 +206,12 @@ internal class ExoPlayerAdapter(
     }
 
     override fun seekTo(positionMs: Long) {
-        exoPlayer.seekTo(positionMs)
+        internalSeekDepth++
+        try {
+            exoPlayer.seekTo(positionMs)
+        } finally {
+            internalSeekDepth--
+        }
     }
 
     override fun release() {
@@ -310,6 +333,24 @@ class AudioPlayerController internal constructor(
             }
         }
 
+        override fun onExternalPositionDiscontinuity(newPositionMs: Long) {
+            val player = mediaPlayer ?: return
+            val clamped = newPositionMs.coerceAtLeast(0L)
+            syncSnapshotFromPlayer(player, overridePositionMs = clamped)
+            if (!suppressPausePersistence) {
+                val snapshotUuid = loadedEpisodeUuid
+                val durMs = effectiveDurationMs(player)
+                appScope.launch(mainDispatcher) {
+                    persistProgressForUuid(
+                        uuid = snapshotUuid,
+                        posMs = clamped,
+                        durMs = durMs,
+                        flushRemote = true,
+                    )
+                }
+            }
+        }
+
         override fun onPlayerError(message: String) {
             stopCheckpointLoop()
             _playbackStateFlow.update {
@@ -318,6 +359,13 @@ class AudioPlayerController internal constructor(
                     isBuffering = false,
                     errorMessage = message,
                 )
+            }
+            val player = mediaPlayer
+            val uuid = loadedEpisodeUuid
+            if (player != null && uuid != null && !_playbackStateFlow.value.isUsingLocalFile) {
+                appScope.launch(mainDispatcher) {
+                    maybeUpgradeToLocalFile(player, targetPositionMs = null)
+                }
             }
         }
     }
@@ -637,6 +685,18 @@ class AudioPlayerController internal constructor(
         syncCoordinator.markPlayedAndAdvance(currentUuid, autoPlayNext = autoPlayNext)
     }
 
+    override fun onEpisodeDownloaded(episodeUuid: String) {
+        if (episodeUuid.isBlank()) return
+        appScope.launch(mainDispatcher) {
+            if (!isLoggedInProvider()) return@launch
+            if (loadedEpisodeUuid != episodeUuid || _playbackStateFlow.value.isUsingLocalFile) return@launch
+            if (prepareJob?.isActive == true) return@launch
+            val player = mediaPlayer ?: return@launch
+            if (player.mediaItemCount == 0 || isPlayerActiveOrBuffering(player)) return@launch
+            maybeUpgradeToLocalFile(player, targetPositionMs = null)
+        }
+    }
+
     // =========================================================================
     // PlaybackSyncBridge Implementation
     // =========================================================================
@@ -919,7 +979,15 @@ class AudioPlayerController internal constructor(
         }
 
         val currentState = _playbackStateFlow.value
-        val resumePos = (targetPositionMs ?: maxOf(player.currentPositionMs, currentState.positionMs)).coerceAtLeast(0L)
+        val fallbackPos = if (
+            player.mediaItemCount > 0 &&
+            (player.playbackState != Player.STATE_IDLE || player.currentPositionMs > 0L)
+        ) {
+            player.currentPositionMs
+        } else {
+            currentState.positionMs
+        }
+        val resumePos = (targetPositionMs ?: fallbackPos).coerceAtLeast(0L)
         val shouldPlay = isPlayerActiveOrBuffering(player)
         val cachedArtwork = sanitizeMediaMetadataArtworkBytes(
             artworkRepository.getCachedPngBytesOrNull(currentState.podcastUuid),

@@ -5,6 +5,7 @@ import com.epod.podcasts.testutil.FakePocketCastsApi
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -166,6 +167,60 @@ class MonochromeArtworkRepositoryTest {
         assertNull(repo.peekCachedBitmapOrNull("pod-fb"))
         assertNull(repo.getCachedPngBytesOrNull("pod-fb"))
         assertFalse(repo.cachedFileFor("pod-fb").exists())
+    }
+
+    @Test
+    fun `rethrows CancellationException, invalidates in-flight fetches on clearCache, and bounds disk reads`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        // 1. CancellationException from network fetch must propagate rather than being swallowed
+        val cancelApi = FakePocketCastsApi().apply {
+            onFetchRawBytes = { throw kotlinx.coroutines.CancellationException("cancelled") }
+        }
+        val cancelRepo = MonochromeArtworkRepository(
+            artworkDir = tempDir,
+            api = cancelApi,
+            ioDispatcher = dispatcher,
+            imageTranscoder = { it },
+            bitmapDecoder = { allocateTestBitmap() },
+        )
+        var caughtCancellation = false
+        try {
+            cancelRepo.getArtworkPngBytes("pod-cancel")
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue("CancellationException must be rethrown", caughtCancellation)
+
+        // 2. clearCache() increments artworkGeneration so an in-flight fetch cannot repopulate disk/RAM
+        val fetchGate = kotlinx.coroutines.CompletableDeferred<ByteArray>()
+        val gatedApi = FakePocketCastsApi().apply {
+            onFetchRawBytes = { fetchGate.await() }
+        }
+        val gatedRepo = MonochromeArtworkRepository(
+            artworkDir = tempDir,
+            api = gatedApi,
+            ioDispatcher = dispatcher,
+            imageTranscoder = { it },
+            bitmapDecoder = { allocateTestBitmap() },
+        )
+        val inflight = async { gatedRepo.getArtworkBitmap("pod-race") }
+        testScheduler.runCurrent()
+        val clearJob = async { gatedRepo.clearCache() }
+        testScheduler.runCurrent()
+        fetchGate.complete(byteArrayOf(1, 2, 3, 4))
+        assertNull(inflight.await())
+        clearJob.await()
+        assertNull(gatedRepo.peekCachedBitmapOrNull("pod-race"))
+        assertFalse(gatedRepo.cachedFileFor("pod-race").exists())
+
+        // 3. Oversized corrupt file on disk (> MAX_IMAGE_DOWNLOAD_BYTES) is ignored during warmup
+        val hugeFile = gatedRepo.cachedFileFor("pod-huge")
+        hugeFile.parentFile?.mkdirs()
+        java.io.RandomAccessFile(hugeFile, "rw").use { raf ->
+            raf.setLength(MonochromeArtworkRepository.MAX_IMAGE_DOWNLOAD_BYTES.toLong() + 1L)
+        }
+        assertNull(gatedRepo.warmDiskCachedBitmapIfPresent("pod-huge"))
     }
 
     private fun allocateTestBitmap(): Bitmap {

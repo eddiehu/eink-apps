@@ -1,0 +1,70 @@
+package com.epod.podcasts.data
+
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.theme.NightModeSetting
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppPreferencesTest {
+
+    @Test
+    fun `migrates legacy night_mode boolean, clamps playbackSpeed, and normalizes blank owner uuid`() {
+        val raw = EphemeralMemorySharedPreferences()
+        raw.edit()
+            .putBoolean(NightModeSetting.LEGACY_PREF_KEY, true)
+            .putFloat("playback_speed", 9.5f)
+            .putString("session_owner_user_uuid", "   ")
+            .apply()
+
+        val iconChanges = mutableListOf<Boolean>()
+        val prefs = SharedPrefsAppPreferences(raw) { dark -> iconChanges.add(dark) }
+
+        assertEquals(NightModeSetting.ON, prefs.nightModeSettingFlow.value)
+        assertEquals(3.0f, prefs.playbackSpeedFlow.value, 0.0001f)
+        assertNull(prefs.getSessionOwnerUserUuid())
+
+        // Writing new nightModeSetting removes legacy boolean key
+        prefs.setNightModeSetting(NightModeSetting.AUTO)
+        assertFalse(raw.contains(NightModeSetting.LEGACY_PREF_KEY))
+        assertEquals(NightModeSetting.AUTO, SharedPrefsAppPreferences(raw).nightModeSettingFlow.value)
+
+        // Speed clamps both low and high bounds
+        prefs.setPlaybackSpeed(0.1f)
+        assertEquals(0.5f, prefs.playbackSpeedFlow.value, 0.0001f)
+        prefs.setPlaybackSpeed(4.2f)
+        assertEquals(3.0f, prefs.playbackSpeedFlow.value, 0.0001f)
+
+        // Blank sessionOwnerUserUuid clears key, non-blank persists
+        prefs.setSessionOwnerUserUuid("user-42")
+        assertEquals("user-42", prefs.getSessionOwnerUserUuid())
+        prefs.setSessionOwnerUserUuid("   ")
+        assertNull(prefs.getSessionOwnerUserUuid())
+        assertFalse(raw.contains("session_owner_user_uuid"))
+
+        // Dark icon callback + other flags + resetSyncState
+        prefs.setDarkAppIcon(true)
+        assertEquals(listOf(true), iconChanges)
+        assertTrue(prefs.darkAppIconFlow.value)
+
+        prefs.setNonEInkMode(true)
+        prefs.setWifiOnlyDownloads(false)
+        prefs.setKompaktPreviewMode(KompaktPreviewMode.FIT_SCREEN)
+        prefs.upNextServerModified = 987654L
+        prefs.setLastSyncEpochMs(123456L)
+
+        val reloaded = SharedPrefsAppPreferences(raw)
+        assertTrue(reloaded.nonEInkModeFlow.value)
+        assertFalse(reloaded.wifiOnlyDownloadsFlow.value)
+        assertEquals(KompaktPreviewMode.FIT_SCREEN, reloaded.kompaktPreviewModeFlow.value)
+        assertEquals(987654L, reloaded.upNextServerModified)
+        assertEquals(123456L, reloaded.lastSyncEpochMsFlow.value)
+
+        reloaded.resetSyncState()
+        assertEquals(0L, reloaded.upNextServerModified)
+        assertNull(reloaded.lastSyncEpochMsFlow.value)
+    }
+}

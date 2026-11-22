@@ -1,5 +1,6 @@
-package com.epod.reader.data
+package com.epod.eink.system
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -26,6 +27,7 @@ interface NetworkMonitor {
     }
 }
 
+@SuppressLint("MissingPermission")
 class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
     private val connectivityManager =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

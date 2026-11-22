@@ -18,6 +18,9 @@ data class HtmlParseResult(
 
 object HtmlBlockParser {
 
+    internal const val MAX_OPEN_INLINE_STACK_DEPTH = 32
+    internal const val MAX_SPANS_PER_BLOCK = 4_096
+
     fun parseDocument(
         docId: String,
         title: String,
@@ -92,6 +95,27 @@ object HtmlBlockParser {
             }
         }
 
+        fun carryOverInlineAndLinkStacks() {
+            if (openInlineStack.isNotEmpty()) {
+                var seenMask = 0
+                var writeIdx = 0
+                for (readIdx in openInlineStack.indices) {
+                    val style = openInlineStack[readIdx].style
+                    val bit = 1 shl style.ordinal
+                    if ((seenMask and bit) == 0) {
+                        seenMask = seenMask or bit
+                        openInlineStack[writeIdx++] = OpenInlineSpan(style = style, start = 0)
+                    }
+                }
+                while (openInlineStack.size > writeIdx) {
+                    openInlineStack.removeAt(openInlineStack.lastIndex)
+                }
+            }
+            for (i in openLinkStack.indices) {
+                openLinkStack[i] = openLinkStack[i].copy(start = 0)
+            }
+        }
+
         fun buildNormalizedRichText(): RichText? {
             if (activeText.isEmpty()) {
                 openInlineStack.clear()
@@ -106,7 +130,7 @@ object HtmlBlockParser {
             val allSpans = ArrayList<InlineStyleSpan>(closedSpans.size + openInlineStack.size)
             allSpans.addAll(closedSpans)
             for (open in openInlineStack) {
-                if (rawLen > open.start) {
+                if (rawLen > open.start && allSpans.size < MAX_SPANS_PER_BLOCK) {
                     allSpans.add(InlineStyleSpan(open.start, rawLen, open.style))
                 }
             }
@@ -114,7 +138,7 @@ object HtmlBlockParser {
             allLinks.addAll(closedLinks)
             for (open in openLinkStack) {
                 val url = open.url
-                if (url != null && rawLen > open.start) {
+                if (url != null && rawLen > open.start && allLinks.size < MAX_SPANS_PER_BLOCK) {
                     allLinks.add(InlineLinkSpan(open.start, rawLen, url))
                 }
             }
@@ -132,12 +156,7 @@ object HtmlBlockParser {
                 activeText.setLength(0)
                 closedSpans.clear()
                 closedLinks.clear()
-                for (i in openInlineStack.indices) {
-                    openInlineStack[i] = openInlineStack[i].copy(start = 0)
-                }
-                for (i in openLinkStack.indices) {
-                    openLinkStack[i] = openLinkStack[i].copy(start = 0)
-                }
+                carryOverInlineAndLinkStacks()
                 return null
             }
 
@@ -186,12 +205,7 @@ object HtmlBlockParser {
             activeText.setLength(0)
             closedSpans.clear()
             closedLinks.clear()
-            for (i in openInlineStack.indices) {
-                openInlineStack[i] = openInlineStack[i].copy(start = 0)
-            }
-            for (i in openLinkStack.indices) {
-                openLinkStack[i] = openLinkStack[i].copy(start = 0)
-            }
+            carryOverInlineAndLinkStacks()
 
             if (finalLen == 0) return null
             return RichText(
@@ -319,6 +333,7 @@ object HtmlBlockParser {
         }
 
         fun pushInlineStyle(style: InlineStyle) {
+            if (openInlineStack.size >= MAX_OPEN_INLINE_STACK_DEPTH) return
             val pos = activeText.length
             openInlineStack.add(OpenInlineSpan(style = style, start = pos))
         }
@@ -328,7 +343,7 @@ object HtmlBlockParser {
             if (idx >= 0) {
                 val opened = openInlineStack.removeAt(idx)
                 val endPos = activeText.length
-                if (endPos > opened.start) {
+                if (endPos > opened.start && closedSpans.size < MAX_SPANS_PER_BLOCK) {
                     closedSpans.add(InlineStyleSpan(opened.start, endPos, opened.style))
                 }
             }
@@ -694,6 +709,17 @@ object HtmlBlockParser {
                             }
                             "a" -> {
                                 if (preDepth == 0 && !token.isSelfClosing) {
+                                    // HTML5 <a> adoption rule: auto-close any open <a> before pushing a new <a>
+                                    while (openLinkStack.isNotEmpty()) {
+                                        val prevOpen = openLinkStack.removeAt(openLinkStack.lastIndex)
+                                        val endPos = activeText.length
+                                        if (prevOpen.url != null &&
+                                            endPos > prevOpen.start &&
+                                            closedLinks.size < MAX_SPANS_PER_BLOCK
+                                        ) {
+                                            closedLinks.add(InlineLinkSpan(prevOpen.start, endPos, prevOpen.url))
+                                        }
+                                    }
                                     val decodedHref = token.attrs["href"]?.let(HtmlEntities::decode)
                                     val resolvedUrl = resolveExternalHttpUrl(decodedHref, baseUrl)
                                     openLinkStack.add(OpenLinkSpan(url = resolvedUrl, start = activeText.length))
@@ -780,7 +806,10 @@ object HtmlBlockParser {
                                 if (preDepth == 0 && openLinkStack.isNotEmpty()) {
                                     val opened = openLinkStack.removeAt(openLinkStack.lastIndex)
                                     val endPos = activeText.length
-                                    if (opened.url != null && endPos > opened.start) {
+                                    if (opened.url != null &&
+                                        endPos > opened.start &&
+                                        closedLinks.size < MAX_SPANS_PER_BLOCK
+                                    ) {
                                         closedLinks.add(InlineLinkSpan(opened.start, endPos, opened.url))
                                     }
                                 }

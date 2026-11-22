@@ -140,8 +140,11 @@ class RoomPodcastLocalStore(
     override suspend fun addOutboxEntry(entry: SyncOutboxEntity): Long = outboxDao.insert(entry)
 
     override suspend fun deleteOutboxEntries(ids: List<Long>) {
-        if (ids.isNotEmpty()) {
-            outboxDao.deleteByIds(ids)
+        if (ids.isEmpty()) return
+        database.withTransaction {
+            for (chunk in ids.chunked(SQLITE_MAX_BIND_PARAMS)) {
+                outboxDao.deleteByIds(chunk)
+            }
         }
     }
 
