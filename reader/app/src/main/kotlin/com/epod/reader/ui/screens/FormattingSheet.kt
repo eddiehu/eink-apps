@@ -12,15 +12,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -139,8 +143,8 @@ fun FormattingSheet(
             val hMarginControl: @Composable () -> Unit = {
                 FormattingStepper(
                     valueText = "${formatting.horizontalMarginDp}dp",
-                    decrementDescription = "Decrease horizontal margin",
-                    incrementDescription = "Increase horizontal margin",
+                    decrementDescription = "Decrease width",
+                    incrementDescription = "Increase width",
                     canDecrement = formatting.horizontalMarginDp > ReaderFormatting.MIN_HORIZONTAL_MARGIN_DP,
                     canIncrement = formatting.horizontalMarginDp < ReaderFormatting.MAX_HORIZONTAL_MARGIN_DP,
                     onDecrement = {
@@ -160,8 +164,8 @@ fun FormattingSheet(
             val vMarginControl: @Composable () -> Unit = {
                 FormattingStepper(
                     valueText = "${formatting.verticalMarginDp}dp",
-                    decrementDescription = "Decrease vertical margin",
-                    incrementDescription = "Increase vertical margin",
+                    decrementDescription = "Decrease height",
+                    incrementDescription = "Increase height",
                     canDecrement = formatting.verticalMarginDp > ReaderFormatting.MIN_VERTICAL_MARGIN_DP,
                     canIncrement = formatting.verticalMarginDp < ReaderFormatting.MAX_VERTICAL_MARGIN_DP,
                     onDecrement = {
@@ -238,19 +242,51 @@ fun FormattingSheet(
                 )
             }
 
-            if (useTwoColumns) {
+            val activeItems = if (useTwoColumns) {
                 // Reorder into balanced 2-column pairs so related controls sit side-by-side.
-                val pairedItems = buildList<Pair<String, @Composable () -> Unit>> {
+                buildList<Pair<String, @Composable () -> Unit>> {
                     add("FONT" to fontControl)
                     add("SIZE" to sizeControl)
                     add("SPACING" to spacingControl)
                     add("ALIGN" to alignControl)
-                    add("H-MARGIN" to hMarginControl)
-                    add("V-MARGIN" to vMarginControl)
+                    add("WIDTH" to hMarginControl)
+                    add("HEIGHT" to vMarginControl)
                     add("THEME" to themeControl)
                     if (nonEInkMode) add("PAGINATION" to paginationControl)
                     if (showLayoutToggle) add("LAYOUT" to layoutControl)
                 }
+            } else {
+                buildList<Pair<String, @Composable () -> Unit>> {
+                    add("FONT" to fontControl)
+                    add("SIZE" to sizeControl)
+                    add("SPACING" to spacingControl)
+                    add("WIDTH" to hMarginControl)
+                    add("HEIGHT" to vMarginControl)
+                    add("ALIGN" to alignControl)
+                    add("THEME" to themeControl)
+                    if (nonEInkMode) add("PAGINATION" to paginationControl)
+                    if (showLayoutToggle) add("LAYOUT" to layoutControl)
+                }
+            }
+
+            val density = LocalDensity.current
+            val textMeasurer = rememberTextMeasurer()
+            val labelStyle = EInkTypography.sectionLabel
+            val visibleLabels = activeItems.map { it.first }
+            val measuredMaxLabelWidth = remember(visibleLabels, density.density, density.fontScale) {
+                val maxPx = visibleLabels.maxOfOrNull { label ->
+                    textMeasurer.measure(
+                        text = label,
+                        style = labelStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    ).size.width
+                } ?: 0
+                with(density) { maxPx.toDp() } + 2.dp
+            }
+            val uniformLabelWidth = maxOf(measuredMaxLabelWidth, labelMinWidth)
+
+            if (useTwoColumns) {
                 Column(
                     modifier = Modifier
                         .widthIn(max = 680.dp)
@@ -258,7 +294,7 @@ fun FormattingSheet(
                         .padding(horizontal = 12.dp, vertical = verticalPadding),
                     verticalArrangement = Arrangement.spacedBy(rowSpacing),
                 ) {
-                    for (pair in pairedItems.chunked(2)) {
+                    for (pair in activeItems.chunked(2)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -267,7 +303,7 @@ fun FormattingSheet(
                             val (leftLabel, leftControl) = pair[0]
                             FormattingRow(
                                 label = leftLabel,
-                                labelMinWidth = labelMinWidth,
+                                labelWidth = uniformLabelWidth,
                                 modifier = Modifier.weight(1f),
                                 control = leftControl,
                             )
@@ -275,7 +311,7 @@ fun FormattingSheet(
                                 val (rightLabel, rightControl) = pair[1]
                                 FormattingRow(
                                     label = rightLabel,
-                                    labelMinWidth = labelMinWidth,
+                                    labelWidth = uniformLabelWidth,
                                     modifier = Modifier.weight(1f),
                                     control = rightControl,
                                 )
@@ -286,31 +322,16 @@ fun FormattingSheet(
                     }
                 }
             } else {
-                val items = buildList<Pair<String, @Composable () -> Unit>> {
-                    add("FONT" to fontControl)
-                    add("SIZE" to sizeControl)
-                    add("SPACING" to spacingControl)
-                    add("H-MARGIN" to hMarginControl)
-                    add("V-MARGIN" to vMarginControl)
-                    add("ALIGN" to alignControl)
-                    add("THEME" to themeControl)
-                    if (nonEInkMode) {
-                        add("PAGINATION" to paginationControl)
-                    }
-                    if (showLayoutToggle) {
-                        add("LAYOUT" to layoutControl)
-                    }
-                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = verticalPadding),
                     verticalArrangement = Arrangement.spacedBy(rowSpacing),
                 ) {
-                    for ((label, control) in items) {
+                    for ((label, control) in activeItems) {
                         FormattingRow(
                             label = label,
-                            labelMinWidth = labelMinWidth,
+                            labelWidth = uniformLabelWidth,
                             control = control,
                         )
                     }
@@ -373,7 +394,7 @@ private fun FormattingStepper(
 @Composable
 private fun FormattingRow(
     label: String,
-    labelMinWidth: Dp,
+    labelWidth: Dp,
     modifier: Modifier = Modifier,
     control: @Composable () -> Unit,
 ) {
@@ -387,7 +408,8 @@ private fun FormattingRow(
             text = label,
             style = EInkTypography.sectionLabel.copy(color = colors.ink),
             maxLines = 1,
-            modifier = Modifier.defaultMinSize(minWidth = labelMinWidth),
+            softWrap = false,
+            modifier = Modifier.width(labelWidth),
         )
         Row(modifier = Modifier.weight(1f)) {
             control()

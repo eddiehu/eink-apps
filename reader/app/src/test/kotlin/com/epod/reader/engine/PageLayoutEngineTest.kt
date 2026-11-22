@@ -7,6 +7,7 @@ import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.RecordingParagraphMeasurer
 import com.epod.reader.ui.components.EInkFormatters
 import java.time.Instant
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -380,45 +381,48 @@ class PageLayoutEngineTest {
         )
         val articleEntity = bookEntity.copy(kind = DocumentKinds.ARTICLE)
 
-        assertTrue(
+        assertEquals(
+            "1/2 in book",
             EInkFormatters.formatReaderFooterRightLabel(
                 doc = bookEntity,
                 paginated = paginated,
                 pageIndex = 0,
                 mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-            ).startsWith("page 1 / 2 in book · "),
+            ),
         )
-        assertTrue(
-            EInkFormatters.formatReaderFooterRightLabel(
-                doc = bookEntity,
-                paginated = paginated,
-                pageIndex = 0,
-                mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
-            ).contains(" left in book · "),
+        val bookTimeLeft = EInkFormatters.formatReaderFooterRightLabel(
+            doc = bookEntity,
+            paginated = paginated,
+            pageIndex = 0,
+            mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
         )
-        assertTrue(
+        assertTrue(bookTimeLeft.endsWith(" in book"))
+        assertFalse(bookTimeLeft.contains("%"))
+        assertEquals(
+            "1/1 in chapter",
             EInkFormatters.formatReaderFooterRightLabel(
                 doc = bookEntity,
                 paginated = paginated,
                 pageIndex = 0,
                 mode = ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER,
-            ).startsWith("page 1 / 1 in chapter · "),
+            ),
         )
-        assertTrue(
-            EInkFormatters.formatReaderFooterRightLabel(
-                doc = bookEntity,
-                paginated = paginated,
-                pageIndex = 0,
-                mode = ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
-            ).contains(" left in chapter · "),
+        val chapterTimeLeft = EInkFormatters.formatReaderFooterRightLabel(
+            doc = bookEntity,
+            paginated = paginated,
+            pageIndex = 0,
+            mode = ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
         )
-        assertTrue(
+        assertTrue(chapterTimeLeft.endsWith(" in chapter"))
+        assertFalse(chapterTimeLeft.contains("%"))
+        assertEquals(
+            "page 2 / 2 · 100%",
             EInkFormatters.formatReaderFooterRightLabel(
                 doc = articleEntity,
                 paginated = paginated,
                 pageIndex = 1,
                 mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-            ).startsWith("page 2 / 2 · "),
+            ),
         )
 
         // Verify 4-way book footer mode rotation
@@ -486,34 +490,37 @@ class PageLayoutEngineTest {
         )
         val articleEntity = bookEntity.copy(kind = DocumentKinds.ARTICLE)
 
-        // Total 4800 chars: at 400 CPM -> 12m left in book; at 2400 CPM -> 2m left in book
-        assertTrue(
+        // Total 4800 chars: at 400 CPM -> 12m in book; at 2400 CPM -> 2m in book
+        assertEquals(
+            "12m in book",
             EInkFormatters.formatReaderFooterRightLabel(
                 doc = bookEntity,
                 paginated = paginated,
                 pageIndex = 0,
                 mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
                 charsPerMinute = 400f,
-            ).startsWith("12m left in book · "),
+            ),
         )
-        assertTrue(
+        assertEquals(
+            "2m in book",
             EInkFormatters.formatReaderFooterRightLabel(
                 doc = bookEntity,
                 paginated = paginated,
                 pageIndex = 0,
                 mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
                 charsPerMinute = 2_400f,
-            ).startsWith("2m left in book · "),
+            ),
         )
-        // Chapter 1 has 3200 chars: at 800 CPM -> 4m left in chapter
-        assertTrue(
+        // Chapter 1 has 3200 chars: at 800 CPM -> 4m in chapter
+        assertEquals(
+            "4m in chapter",
             EInkFormatters.formatReaderFooterRightLabel(
                 doc = bookEntity,
                 paginated = paginated,
                 pageIndex = 0,
                 mode = ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
                 charsPerMinute = 800f,
-            ).startsWith("4m left in chapter · "),
+            ),
         )
         // Non-book with TIME_LEFT_IN_CHAPTER maps cleanly to TIME_LEFT_IN_BOOK ("... left · ...")
         assertTrue(
@@ -525,6 +532,21 @@ class PageLayoutEngineTest {
                 charsPerMinute = 2_400f,
             ).startsWith("2m left · "),
         )
+    }
+
+    @Test
+    fun formatStatusClockAndBattery_formats12HourTimeWithoutSecondsAndOptionalBatteryPercent() {
+        val utc = ZoneId.of("UTC")
+        val morningMs = Instant.parse("2026-11-22T09:05:42Z").toEpochMilli()
+        val noonMs = Instant.parse("2026-11-22T12:00:00Z").toEpochMilli()
+        val afternoonMs = Instant.parse("2026-11-22T13:05:09Z").toEpochMilli()
+        val midnightMs = Instant.parse("2026-11-22T00:07:00Z").toEpochMilli()
+
+        assertEquals("9:05", EInkFormatters.formatStatusClockAndBattery(morningMs, batteryPercent = null, zoneId = utc))
+        assertEquals("12:00 · 50%", EInkFormatters.formatStatusClockAndBattery(noonMs, batteryPercent = 50, zoneId = utc))
+        assertEquals("1:05 · 84%", EInkFormatters.formatStatusClockAndBattery(afternoonMs, batteryPercent = 84, zoneId = utc))
+        assertEquals("12:07 · 0%", EInkFormatters.formatStatusClockAndBattery(midnightMs, batteryPercent = -5, zoneId = utc))
+        assertEquals("9:05 · 100%", EInkFormatters.formatStatusClockAndBattery(morningMs, batteryPercent = 140, zoneId = utc))
     }
 
     @Test

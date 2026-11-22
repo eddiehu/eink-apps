@@ -1,6 +1,11 @@
 package com.epod.reader.ui.screens
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.os.BatteryManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -45,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -168,6 +175,50 @@ fun ReaderScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val shouldPlayAnimation = nonEInkMode && isLifecycleResumed && isScreenInteractive
+    var statusNowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var statusBatteryPercent by remember { mutableStateOf<Int?>(null) }
+    // 0 Hz when paused or screen-off: register system clock/battery receiver only while RESUMED & interactive
+    DisposableEffect(context, isLifecycleResumed, isScreenInteractive) {
+        if (!isLifecycleResumed || !isScreenInteractive) {
+            return@DisposableEffect onDispose { }
+        }
+        statusNowEpochMs = System.currentTimeMillis()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_TIME_TICK,
+                    Intent.ACTION_TIME_CHANGED,
+                    Intent.ACTION_TIMEZONE_CHANGED,
+                    -> statusNowEpochMs = System.currentTimeMillis()
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        extractBatteryPercent(intent)?.let { statusBatteryPercent = it }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        }
+        val stickyBattery = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }.getOrNull()
+        extractBatteryPercent(stickyBattery)?.let { statusBatteryPercent = it }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+    val statusClockBatteryLabel = EInkFormatters.formatStatusClockAndBattery(
+        nowEpochMs = statusNowEpochMs,
+        batteryPercent = statusBatteryPercent,
+    )
     val isPaginated = !nonEInkMode || paginationEnabled
     val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
     val effectiveCutoutInsets = if (isKompaktPreview) DisplayCutoutInsets.ZERO else cutoutInsets
@@ -597,6 +648,7 @@ fun ReaderScreen(
             currentPage = statusStripPage,
             footerMetricMode = footerMetricMode,
             readingCharsPerMinute = readingCharsPerMinute,
+            statusClockBatteryLabel = statusClockBatteryLabel,
             horizontalCutoutInset = symHorizontalCutoutDp,
             onCycleMode = onCycleFooterMetricMode,
         )
@@ -1220,6 +1272,7 @@ private fun ReaderBottomStatusStrip(
     currentPage: Int,
     footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
     readingCharsPerMinute: Float,
+    statusClockBatteryLabel: String,
     horizontalCutoutInset: Dp = 0.dp,
     onCycleMode: () -> Unit,
 ) {
@@ -1227,9 +1280,8 @@ private fun ReaderBottomStatusStrip(
     val totalPages = paginatedDocument?.pageCount?.coerceAtLeast(1) ?: 1
     val safeIndex = currentPage.coerceIn(0, totalPages - 1)
     val pageData = paginatedDocument?.pages?.getOrNull(safeIndex)
-    val leftLabel = pageData?.activeChapterTitle
-        ?: doc?.sourceName?.ifBlank { doc.author }?.ifBlank { doc.title }
-        ?: ""
+    val isBook = doc?.isBook == true
+    val chapterTitle = if (isBook) pageData?.activeChapterTitle.orEmpty() else ""
     val rightLabel = if (paginatedDocument != null) {
         EInkFormatters.formatReaderFooterRightLabel(
             doc = doc,
@@ -1253,21 +1305,10 @@ private fun ReaderBottomStatusStrip(
             )
             .padding(horizontal = 12.dp + horizontalCutoutInset),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         BasicText(
-            text = leftLabel,
-            style = EInkTypography.caption.copy(
-                color = colors.ink,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        BasicText(
-            text = rightLabel,
+            text = statusClockBatteryLabel,
             style = EInkTypography.caption.copy(
                 color = colors.ink,
                 fontSize = 11.sp,
@@ -1276,7 +1317,46 @@ private fun ReaderBottomStatusStrip(
             ),
             maxLines = 1,
         )
+        if (isBook) {
+            BasicText(
+                text = chapterTitle,
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+        BasicText(
+            text = rightLabel,
+            style = EInkTypography.caption.copy(
+                color = colors.ink,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                textAlign = TextAlign.End,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+        )
     }
+}
+
+internal fun extractBatteryPercent(intent: Intent?): Int? {
+    if (intent == null) return null
+    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+    return extractBatteryPercent(level = level, scale = scale)
+}
+
+internal fun extractBatteryPercent(level: Int, scale: Int): Int? {
+    if (level < 0 || scale <= 0) return null
+    return (level * 100f / scale).roundToInt().coerceIn(0, 100)
 }
 
 private fun confirmPromptLabel(

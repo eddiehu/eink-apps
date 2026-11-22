@@ -6,6 +6,7 @@ import com.epod.reader.data.StorageStats
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -19,6 +20,23 @@ object EInkFormatters {
 
     private val FEED_DATE_SAME_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MMM d", Locale.US)
     private val FEED_DATE_FULL_FORMATTER = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+    private val STATUS_CLOCK_FORMATTER = DateTimeFormatter.ofPattern("h:mm", Locale.US)
+
+    fun formatStatusClockAndBattery(
+        nowEpochMs: Long,
+        batteryPercent: Int?,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val safeNowMs = nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val timeText = STATUS_CLOCK_FORMATTER.format(
+            Instant.ofEpochMilli(safeNowMs).atZone(zoneId),
+        )
+        return if (batteryPercent != null) {
+            "$timeText · ${batteryPercent.coerceIn(0, 100)}%"
+        } else {
+            timeText
+        }
+    }
 
     fun formatProgressPercent(progress: Float): Int =
         (progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f)
@@ -137,27 +155,27 @@ object EInkFormatters {
             ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK -> {
                 val cur = safeIdx + 1
                 val total = paginated.pageCount.coerceAtLeast(1)
-                if (isBook) "page $cur / $total in book" else "page $cur / $total"
+                if (isBook) "$cur/$total in book" else "page $cur / $total"
             }
 
             ReaderFooterMetricMode.TIME_LEFT_IN_BOOK -> {
                 val remChars = paginated.remainingCharsInBook(safeIdx)
                 val dur = formatRemainingDuration(remChars, effectiveCpm)
-                if (isBook) "$dur left in book" else "$dur left"
+                if (isBook) "$dur in book" else "$dur left"
             }
 
             ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER -> {
                 val (chCur, chTotal) = paginated.chapterPagePosition(safeIdx)
-                "page $chCur / $chTotal in chapter"
+                "$chCur/$chTotal in chapter"
             }
 
             ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER -> {
                 val remChars = paginated.remainingCharsInChapter(safeIdx)
                 val dur = formatRemainingDuration(remChars, effectiveCpm)
-                "$dur left in chapter"
+                "$dur in chapter"
             }
         }
-        return "$metricText · $pct%"
+        return if (isBook) metricText else "$metricText · $pct%"
     }
 
     private fun formatRemainingDuration(

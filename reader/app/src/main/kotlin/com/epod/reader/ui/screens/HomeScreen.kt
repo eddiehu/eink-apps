@@ -428,6 +428,7 @@ fun HomeScreen(
                                                     isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
                                                     isDownloading = doc.id in activeDownloads,
                                                     readingCharsPerMinute = readingCharsPerMinute,
+                                                    titleMaxLines = 2,
                                                     snippetMaxLines = 2,
                                                     verticalPadding = 10.dp,
                                                     rowGap = 3.dp,
@@ -960,6 +961,7 @@ internal fun computeSavedArticleRowLayout(
 
 internal data class FeedRowLayoutSpec(
     val slotHeightDp: Float,
+    val titleMaxLines: Int,
     val snippetMaxLines: Int,
     val verticalPaddingDp: Float,
     val rowGapDp: Float,
@@ -970,10 +972,10 @@ internal fun computeFeedItemsPerPage(
     fontScale: Float = 1f,
 ): Int {
     val safeScale = fontScale.coerceAtLeast(0.85f)
-    // 1 line title (20sp) + 1 line meta (17sp) + 2 lines snippet (34sp) = 71sp
-    val twoLineSnippetTextDp = 71f * safeScale
-    // 2 * 3dp inter-line gaps + 2 * 14dp minimum top/bottom breathing room = 34dp
-    val minDynamicSlotDp = twoLineSnippetTextDp + 34f
+    // 2 lines title (2 * 20sp = 40sp) + 1 line meta (17sp) + 2 lines snippet (34sp) = 91sp
+    val twoLineTitleTwoLineSnippetDp = 91f * safeScale
+    // 2 * 3dp inter-line gaps + 2 * 9dp minimum top/bottom breathing room = 24dp
+    val minDynamicSlotDp = twoLineTitleTwoLineSnippetDp + 24f
     val fit = ((availableHeightDp + 1f) / (minDynamicSlotDp + 1f)).toInt()
     return fit.coerceAtLeast(ReaderViewModel.FEED_ITEMS_PER_PAGE)
 }
@@ -987,37 +989,58 @@ internal fun computeFeedRowLayout(
     val safeScale = fontScale.coerceAtLeast(0.85f)
     val dividerTotalDp = (safeRows - 1).toFloat()
     val slotHeightDp = ((availableHeightDp - dividerTotalDp) / safeRows.toFloat()).coerceAtLeast(0f)
-    // 1 line title (20sp) + 1 line meta (17sp) + 2 lines snippet (34sp) = 71sp
-    val twoLineSnippetTextDp = 71f * safeScale
+    // 2 lines title (40sp) + 1 line meta (17sp) + 2 lines snippet (34sp) = 91sp
+    val twoLineTitleTwoLineSnippetDp = 91f * safeScale
+    // 2 lines title (40sp) + 1 line meta (17sp) + 1 line snippet (17sp) = 74sp
+    val twoLineTitleOneLineSnippetDp = 74f * safeScale
     // 1 line title (20sp) + 1 line meta (17sp) + 1 line snippet (17sp) = 54sp
-    val oneLineSnippetTextDp = 54f * safeScale
+    val oneLineTitleOneLineSnippetDp = 54f * safeScale
     return when {
-        slotHeightDp >= twoLineSnippetTextDp + 34f -> FeedRowLayoutSpec(
+        slotHeightDp >= twoLineTitleTwoLineSnippetDp + 24f -> FeedRowLayoutSpec(
             slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
             snippetMaxLines = 2,
-            verticalPaddingDp = 12f,
+            verticalPaddingDp = 9f,
             rowGapDp = 3f,
         )
-        slotHeightDp >= twoLineSnippetTextDp + 18f -> FeedRowLayoutSpec(
+        slotHeightDp >= twoLineTitleTwoLineSnippetDp + 14f -> FeedRowLayoutSpec(
             slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
             snippetMaxLines = 2,
-            verticalPaddingDp = 6f,
-            rowGapDp = 3f,
+            verticalPaddingDp = 5f,
+            rowGapDp = 2f,
         )
-        slotHeightDp >= twoLineSnippetTextDp + 8f -> FeedRowLayoutSpec(
+        slotHeightDp >= twoLineTitleTwoLineSnippetDp + 8f -> FeedRowLayoutSpec(
             slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
             snippetMaxLines = 2,
             verticalPaddingDp = 2f,
             rowGapDp = 2f,
         )
-        slotHeightDp >= oneLineSnippetTextDp + 8f -> FeedRowLayoutSpec(
+        slotHeightDp >= twoLineTitleOneLineSnippetDp + 12f -> FeedRowLayoutSpec(
             slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            snippetMaxLines = 1,
+            verticalPaddingDp = 4f,
+            rowGapDp = 2f,
+        )
+        slotHeightDp >= twoLineTitleOneLineSnippetDp + 6f -> FeedRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            snippetMaxLines = 1,
+            verticalPaddingDp = 1f,
+            rowGapDp = 2f,
+        )
+        slotHeightDp >= oneLineTitleOneLineSnippetDp + 8f -> FeedRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 1,
             snippetMaxLines = 1,
             verticalPaddingDp = 2f,
             rowGapDp = 2f,
         )
         else -> FeedRowLayoutSpec(
             slotHeightDp = slotHeightDp,
+            titleMaxLines = 1,
             snippetMaxLines = 1,
             verticalPaddingDp = 1f,
             rowGapDp = 1f,
@@ -1118,6 +1141,7 @@ private fun FeedRowPage(
             fontScale = density.fontScale,
             rowsPerPage = adaptiveRowsPerPage,
         )
+        val titleMaxLines = rowLayout.titleMaxLines
         val snippetMaxLines = rowLayout.snippetMaxLines
         val verticalPadding = rowLayout.verticalPaddingDp.dp
         val rowGap = rowLayout.rowGapDp.dp
@@ -1136,6 +1160,7 @@ private fun FeedRowPage(
                         isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
                         isDownloading = doc.id in activeDownloads,
                         readingCharsPerMinute = readingCharsPerMinute,
+                        titleMaxLines = titleMaxLines,
                         snippetMaxLines = snippetMaxLines,
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
@@ -1156,6 +1181,7 @@ private fun FeedRowPage(
                     isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
                     isDownloading = doc.id in activeDownloads,
                     readingCharsPerMinute = readingCharsPerMinute,
+                    titleMaxLines = titleMaxLines,
                     snippetMaxLines = snippetMaxLines,
                     verticalPadding = verticalPadding,
                     rowGap = rowGap,
@@ -1173,6 +1199,7 @@ private fun FeedArticleRow(
     isSeenDisplay: Boolean,
     isDownloading: Boolean,
     readingCharsPerMinute: Float,
+    titleMaxLines: Int,
     snippetMaxLines: Int,
     verticalPadding: Dp,
     rowGap: Dp,
@@ -1192,7 +1219,7 @@ private fun FeedArticleRow(
                 color = colors.ink,
                 fontWeight = if (isSeenDisplay) FontWeight.Normal else FontWeight.Bold,
             ),
-            maxLines = 1,
+            maxLines = titleMaxLines.coerceIn(1, 2),
             overflow = TextOverflow.Ellipsis,
         )
         Row(

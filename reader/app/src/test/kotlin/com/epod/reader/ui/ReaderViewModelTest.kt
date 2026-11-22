@@ -32,6 +32,7 @@ import com.epod.reader.ui.screens.computeFeedItemsPerPage
 import com.epod.reader.ui.screens.computeFeedRowLayout
 import com.epod.reader.ui.screens.computeSavedArticleRowLayout
 import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
+import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.DeterministicTestMeasurer
@@ -1483,13 +1484,20 @@ class ReaderViewModelTest {
     }
 
     @Test
-    fun feedRowLayout_fitsFourRowsWithTwoLineSnippetsOnKompaktViewports() {
+    fun feedRowLayout_fitsTwoLineTitlesAcrossKompaktViewportsWithoutOverflow() {
         for (availableHeightDp in KOMPAKT_TEST_VIEWPORTS) {
             val spec = computeFeedRowLayout(availableHeightDp = availableHeightDp)
-            assertEquals("Expected 2-line snippet for height $availableHeightDp", 2, spec.snippetMaxLines)
+            assertEquals("Expected 2-line title for height $availableHeightDp", 2, spec.titleMaxLines)
+            val expectedSnippetMaxLines = if (availableHeightDp >= 413f) 2 else 1
+            assertEquals(
+                "Expected $expectedSnippetMaxLines-line snippet for height $availableHeightDp",
+                expectedSnippetMaxLines,
+                spec.snippetMaxLines,
+            )
+            val textHeightDp = if (spec.snippetMaxLines == 2) 91f else 74f
             assertTrue(
                 "Expected no overflow for height $availableHeightDp (spec=$spec)",
-                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + 71f <= spec.slotHeightDp + 0.01f,
+                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
             )
         }
 
@@ -1497,6 +1505,7 @@ class ReaderViewModelTest {
             availableHeightDp = 413.33f,
             fontScale = 1.35f,
         )
+        assertEquals(1, largeScaleSpec.titleMaxLines)
         assertEquals(1, largeScaleSpec.snippetMaxLines)
         assertTrue(
             largeScaleSpec.verticalPaddingDp * 2f + largeScaleSpec.rowGapDp * 2f + 54f * 1.35f <=
@@ -1514,38 +1523,41 @@ class ReaderViewModelTest {
             )
         }
 
-        assertEquals(5, computeFeedItemsPerPage(availableHeightDp = 530f))
-        assertEquals(6, computeFeedItemsPerPage(availableHeightDp = 650f))
-        assertEquals(7, computeFeedItemsPerPage(availableHeightDp = 750f))
+        assertEquals(4, computeFeedItemsPerPage(availableHeightDp = 530f))
+        assertEquals(5, computeFeedItemsPerPage(availableHeightDp = 650f))
+        assertEquals(6, computeFeedItemsPerPage(availableHeightDp = 750f))
 
         // Larger font scales fit fewer rows on the same viewport
-        assertEquals(6, computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1f))
-        assertEquals(5, computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1.3f))
+        assertEquals(5, computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1f))
+        assertEquals(4, computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1.3f))
         assertEquals(4, computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f))
 
         for (heightDp in KOMPAKT_TEST_VIEWPORTS + listOf(530f, 750f)) {
             val rows = computeFeedItemsPerPage(availableHeightDp = heightDp)
             val spec = computeFeedRowLayout(availableHeightDp = heightDp, rowsPerPage = rows)
-            assertEquals(2, spec.snippetMaxLines)
+            assertEquals(2, spec.titleMaxLines)
+            val textHeightDp = if (spec.snippetMaxLines == 2) 91f else 74f
             assertTrue(
                 "Expected no overflow for height $heightDp, rows=$rows (spec=$spec)",
-                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + 71f <= spec.slotHeightDp + 0.01f,
+                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
             )
             if (rows > ReaderViewModel.FEED_ITEMS_PER_PAGE) {
+                assertEquals(2, spec.snippetMaxLines)
                 assertTrue(
-                    "Expected >= 12dp vertical padding for dynamic rows=$rows at height=$heightDp",
-                    spec.verticalPaddingDp >= 12f,
+                    "Expected >= 9dp vertical padding for dynamic rows=$rows at height=$heightDp",
+                    spec.verticalPaddingDp >= 9f,
                 )
             }
         }
 
         // Sync banner reducing inner height on a tall screen tightens padding without overflow
         val outerRows = computeFeedItemsPerPage(availableHeightDp = 650f)
-        assertEquals(6, outerRows)
+        assertEquals(5, outerRows)
         val bannerSpec = computeFeedRowLayout(availableHeightDp = 611f, rowsPerPage = outerRows)
+        assertEquals(2, bannerSpec.titleMaxLines)
         assertEquals(2, bannerSpec.snippetMaxLines)
         assertTrue(
-            bannerSpec.verticalPaddingDp * 2f + bannerSpec.rowGapDp * 2f + 71f <=
+            bannerSpec.verticalPaddingDp * 2f + bannerSpec.rowGapDp * 2f + 91f <=
                 bannerSpec.slotHeightDp + 0.01f,
         )
 
@@ -1557,9 +1569,10 @@ class ReaderViewModelTest {
             fontScale = 1.5f,
             rowsPerPage = largeScaleOuterRows,
         )
+        assertEquals(2, largeScaleBannerSpec.titleMaxLines)
         assertEquals(2, largeScaleBannerSpec.snippetMaxLines)
         assertTrue(
-            largeScaleBannerSpec.verticalPaddingDp * 2f + largeScaleBannerSpec.rowGapDp * 2f + 71f * 1.5f <=
+            largeScaleBannerSpec.verticalPaddingDp * 2f + largeScaleBannerSpec.rowGapDp * 2f + 91f * 1.5f <=
                 largeScaleBannerSpec.slotHeightDp + 0.01f,
         )
         val kompaktLargeScaleBannerRows = computeFeedItemsPerPage(availableHeightDp = 413.33f, fontScale = 1.5f)
@@ -1569,11 +1582,24 @@ class ReaderViewModelTest {
             fontScale = 1.5f,
             rowsPerPage = kompaktLargeScaleBannerRows,
         )
+        assertEquals(1, kompaktLargeScaleBannerSpec.titleMaxLines)
         assertEquals(1, kompaktLargeScaleBannerSpec.snippetMaxLines)
         assertTrue(
             kompaktLargeScaleBannerSpec.verticalPaddingDp * 2f + kompaktLargeScaleBannerSpec.rowGapDp * 2f + 54f * 1.5f <=
                 kompaktLargeScaleBannerSpec.slotHeightDp + 0.01f,
         )
+    }
+
+    @Test
+    fun extractBatteryPercent_computesClampedPercentAndRejectsInvalidOrNullInputs() {
+        assertNull(extractBatteryPercent(null))
+        assertNull(extractBatteryPercent(level = -1, scale = 100))
+        assertNull(extractBatteryPercent(level = 50, scale = 0))
+        assertNull(extractBatteryPercent(level = 50, scale = -10))
+        assertEquals(0, extractBatteryPercent(level = 0, scale = 100))
+        assertEquals(75, extractBatteryPercent(level = 75, scale = 100))
+        assertEquals(67, extractBatteryPercent(level = 2, scale = 3))
+        assertEquals(100, extractBatteryPercent(level = 120, scale = 100))
     }
 
     @Test
