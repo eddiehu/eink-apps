@@ -392,6 +392,89 @@ class ReaderViewModelTest {
     }
 
     @Test
+    fun confirmPendingAction_withoutPriorRequestExecutesDefaultActionDirectly() = runTest(testDispatcher) {
+        val laterHtmlFile = File(tempDir, "direct_later.html").apply {
+            writeText("<html><body><p>Direct archive body.</p></body></html>")
+        }
+        val archivedHtmlFile = File(tempDir, "direct_archived.html").apply {
+            writeText("<html><body><p>Direct move to later body.</p></body></html>")
+        }
+        val epubFile = File(tempDir, "direct_book.epub")
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Direct Book",
+            chapters = listOf("Chapter 1" to "<html><body><p>Finished chapter text.</p></body></html>"),
+            includeNav = false,
+        )
+
+        val laterArticle = ReaderDocumentEntity(
+            id = "art_direct_later",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Direct Later Article",
+            localContentPath = laterHtmlFile.absolutePath,
+            isDownloaded = true,
+        )
+        val archivedArticle = ReaderDocumentEntity(
+            id = "art_direct_arch",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Direct Archived Article",
+            localContentPath = archivedHtmlFile.absolutePath,
+            isDownloaded = true,
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_direct_fin",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "rw_direct_fin",
+            title = "Direct Finish Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+        )
+
+        val api = FakeReaderApi(validToken = "tok")
+        val mcp = FakeBooksMcpApi()
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            mcpApi = mcp,
+            initialDocs = listOf(laterArticle, archivedArticle, book),
+        )
+        advanceUntilIdle()
+
+        // 1. Later article archives directly without requestConfirmAction()
+        harness.viewModel.openDocument(laterArticle)
+        advanceUntilIdle()
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals(DocumentLocations.ARCHIVE, harness.documentDao.getById("art_direct_later")?.location)
+        assertEquals("archive", api.updatedLocations["art_direct_later"])
+
+        // 2. Archived article moves to Later directly without requestConfirmAction()
+        harness.viewModel.openDocument(archivedArticle)
+        advanceUntilIdle()
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals(DocumentLocations.LATER, harness.documentDao.getById("art_direct_arch")?.location)
+        assertEquals("later", api.updatedLocations["art_direct_arch"])
+
+        // 3. Book finishes directly without requestConfirmAction()
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals("finished", harness.documentDao.getById("book_direct_fin")?.shelf)
+        assertEquals("finished", mcp.updatedShelvesByBookId["rw_direct_fin"])
+    }
+
+    @Test
     fun openDocument_reportsErrorWhenOfflineAndSucceedsOnRetry() = runTest(testDispatcher) {
         val api = FakeReaderApi(
             validToken = "tok",

@@ -547,10 +547,7 @@ fun ReaderScreen(
                         if (currentPageData.isFinalPage && doc != null) {
                             FinalPageInlineActionBar(
                                 doc = doc,
-                                confirmAction = confirmAction,
-                                onRequestConfirm = { onRequestConfirmAction(null) },
-                                onConfirm = onConfirmPendingAction,
-                                onCancel = onCancelConfirmAction,
+                                onCompleteAction = onConfirmPendingAction,
                                 onSaveFeedToLater = onSaveFeedToLater,
                                 onMarkFeedUnseen = onMarkFeedUnseen,
                                 modifier = Modifier
@@ -705,10 +702,7 @@ private fun ReaderErrorBox(
 @Composable
 private fun FinalPageInlineActionBar(
     doc: ReaderDocumentEntity,
-    confirmAction: ConfirmAction,
-    onRequestConfirm: () -> Unit,
-    onConfirm: () -> Unit,
-    onCancel: () -> Unit,
+    onCompleteAction: () -> Unit,
     onSaveFeedToLater: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     modifier: Modifier = Modifier,
@@ -719,7 +713,6 @@ private fun FinalPageInlineActionBar(
         doc.isArchived -> "Move to Later"
         else -> "Archive Article"
     }
-    val promptLabel = confirmPromptLabel(doc, confirmAction)
 
     val feedButtonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
 
@@ -752,25 +745,13 @@ private fun FinalPageInlineActionBar(
                     modifier = Modifier.weight(1f),
                 )
             }
-        } else if (confirmAction == ConfirmAction.NONE) {
+        } else {
             EInkButton(
                 text = buttonLabel,
-                onClick = onRequestConfirm,
+                onClick = onCompleteAction,
                 filled = false,
                 minHeight = 40.dp,
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-            )
-        } else {
-            ConfirmActionPromptRow(
-                promptText = promptLabel,
-                promptStyle = EInkTypography.button.copy(color = colors.ink),
-                buttonMinHeight = 38.dp,
-                buttonMinWidth = 60.dp,
-                buttonContentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                fillPromptWeight = false,
-                onConfirm = onConfirm,
-                onCancel = onCancel,
             )
         }
     }
