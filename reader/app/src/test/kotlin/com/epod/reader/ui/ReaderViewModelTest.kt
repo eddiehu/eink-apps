@@ -3842,6 +3842,168 @@ class ReaderViewModelTest {
         assertTrue(api.bulkUpdateCalls.isEmpty())
     }
 
+    @Test
+    fun markAllFeedUnseenSeen_whenAllItemsAlreadySessionSeen_clearsUiWithoutFlickerAndFlushesOnce() = runTest(testDispatcher) {
+        val feedDocs = (1..3).map { idx ->
+            ReaderDocumentEntity(
+                id = "f_ss_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Session Seen $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok")
+        val prefs = InMemoryAppPreferences(nonEInkMode = true)
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = feedDocs,
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        // Mark all items via scroll first -> remainingIds in markAllFeedUnseenSeen() will be empty
+        harness.viewModel.markFeedArticlesSeenOnScroll(listOf("f_ss_1", "f_ss_2", "f_ss_3"))
+        advanceTimeBy(200L)
+        assertEquals(setOf("f_ss_1", "f_ss_2", "f_ss_3"), harness.viewModel.uiState.value.sessionSeenIds)
+        assertEquals(3, harness.viewModel.uiState.value.feedUnseenArticles.size)
+        assertTrue(api.bulkUpdateCalls.isEmpty())
+
+        val observedUnseenSizes = ArrayList<Int>()
+        val collectJob = backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            harness.viewModel.uiState.collect { state ->
+                observedUnseenSizes.add(state.feedUnseenArticles.size)
+            }
+        }
+        api.failBulkUpdateException = com.epod.reader.api.ReadwiseApiException(503, "Temp offline")
+        harness.viewModel.markAllFeedUnseenSeen()
+        advanceUntilIdle()
+        collectJob.cancel()
+
+        val postClearIdx = observedUnseenSizes.indexOf(0)
+        assertTrue("feedUnseenArticles must clear immediately to 0", postClearIdx >= 0)
+        assertTrue(
+            "Zero non-empty feedUnseenArticles frames allowed after optimistic clear: $observedUnseenSizes",
+            observedUnseenSizes.subList(postClearIdx, observedUnseenSizes.size).all { it == 0 },
+        )
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        val markSeenOutbox = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.MARK_SEEN }
+        assertEquals(3, markSeenOutbox.size)
+        assertTrue(
+            "Outbox must be flushed ONCE (attemptCount == 1)",
+            markSeenOutbox.all { it.attemptCount == 1 },
+        )
+    }
+
+    @Test
+    fun markAllFeedUnseenSeen_thenRevertedToUnseenBySyncOrUnmark_reappearsInFeedUnseen() = runTest(testDispatcher) {
+        val feedDocs = (1..2).map { idx ->
+            ReaderDocumentEntity(
+                id = "f_rev_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Revert $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val prefs = InMemoryAppPreferences(nonEInkMode = true)
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = feedDocs,
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.markAllFeedUnseenSeen()
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
+        assertTrue(harness.documentDao.getById("f_rev_1")!!.isSeen)
+        assertTrue(harness.documentDao.getById("f_rev_2")!!.isSeen)
+
+        // Simulate a remote sync or unmark reverting f_rev_1 back to isSeen = false
+        harness.documentDao.updateSeenStateBatch(listOf("f_rev_1"), isSeen = false)
+        advanceUntilIdle()
+        assertEquals(
+            listOf("f_rev_1"),
+            harness.viewModel.uiState.value.feedUnseenArticles.map { it.id },
+        )
+    }
+
+    @Test
+    fun markAllFeedUnseenSeen_whenMarkArticlesSeenThrowsNonCancellation_doesNotCrashAndRestoresList() = runTest(testDispatcher) {
+        val feedDocs = (1..3).map { idx ->
+            ReaderDocumentEntity(
+                id = "f_err_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Error $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        var shouldFailSeenWrite = true
+        val failingDao = object : InMemoryReaderDocumentDao(feedDocs) {
+            override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean) {
+                if (shouldFailSeenWrite && isSeen) {
+                    throw IllegalStateException("Simulated DB failure")
+                }
+                super.updateSeenStateBatch(ids, isSeen)
+            }
+        }
+        val authStore = InMemoryAuthStore("tok")
+        val prefs = InMemoryAppPreferences(nonEInkMode = true)
+        val readerApi = FakeReaderApi(validToken = "tok")
+        val syncHarness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = testDispatcher,
+            authStore = authStore,
+            documentDao = failingDao,
+            outboxDao = InMemoryOutboxDao(),
+            preferences = prefs,
+            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+            readerApi = readerApi,
+            mcpApi = FakeBooksMcpApi(),
+            nowMs = { DEFAULT_TEST_NOW_MS },
+        )
+        val vm = ReaderViewModel(
+            authStore = authStore,
+            readerApi = readerApi,
+            preferences = prefs,
+            documentDao = failingDao,
+            syncCoordinator = syncHarness.syncCoordinator,
+            downloadManager = syncHarness.downloadManager,
+            artworkRepository = syncHarness.artworkRepository,
+            sessionTracker = syncHarness.sessionTracker,
+            pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
+            ioDispatcher = testDispatcher,
+            defaultDispatcher = testDispatcher,
+            nowMs = { DEFAULT_TEST_NOW_MS },
+        )
+        advanceUntilIdle()
+
+        assertEquals(3, vm.uiState.value.feedUnseenArticles.size)
+
+        vm.markAllFeedUnseenSeen()
+        advanceUntilIdle()
+
+        // Must not crash and must restore feedUnseenArticles
+        assertEquals(
+            listOf("f_err_1", "f_err_2", "f_err_3"),
+            vm.uiState.value.feedUnseenArticles.map { it.id },
+        )
+
+        // Once DB recovers, retrying markAllFeedUnseenSeen succeeds cleanly
+        shouldFailSeenWrite = false
+        vm.markAllFeedUnseenSeen()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.feedUnseenArticles.isEmpty())
+        assertEquals(1, readerApi.bulkUpdateCalls.size)
+        assertEquals(listOf("f_err_1", "f_err_2", "f_err_3"), readerApi.bulkUpdateCalls[0].map { it.id })
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray =
         ReaderTestFixtures.minimalEpubBytes(
             title = "Offline Book",

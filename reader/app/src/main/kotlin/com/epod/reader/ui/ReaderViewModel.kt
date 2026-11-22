@@ -216,8 +216,6 @@ class ReaderViewModel(
     @Volatile
     private var suppressedFeedUnseenIds: Set<String> = emptySet()
     @Volatile
-    private var suppressFeedUnseenWriteInFlight: Boolean = false
-    @Volatile
     private var pendingFavoriteOverride: FavoriteOverride? = null
     private val favoriteWriteLock = Any()
     private val pendingFavoriteWrites = LinkedHashMap<String, Pair<Boolean, Long>>()
@@ -229,6 +227,7 @@ class ReaderViewModel(
     private var progressPersistJob: Job? = null
     private var lockedSessionSplitJob: Job? = null
     private var feedSeenFlushJob: Job? = null
+    private var pendingFeedSeenWriteJob: Job? = null
     private var archiveLoadMoreJob: Deferred<Int>? = null
     private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
@@ -355,8 +354,7 @@ class ReaderViewModel(
                         snap.feedPartition.feedUnseen
                     }
                     if (suppressedIds.isNotEmpty() &&
-                        !suppressFeedUnseenWriteInFlight &&
-                        snap.feedPartition.feedUnseen.none { it.id in suppressedIds }
+                        snap.feedPartition.feedDocs.none { it.id in suppressedIds && !it.isSeen }
                     ) {
                         suppressedFeedUnseenIds = emptySet()
                     }
@@ -600,9 +598,7 @@ class ReaderViewModel(
         )
         if (pageIds.isNotEmpty()) {
             _sessionSeenIds.update { it + pageIds }
-            viewModelScope.launch {
-                syncCoordinator.markArticlesSeen(pageIds, flushImmediately = false)
-            }
+            launchFeedSeenWrite(pageIds)
             scheduleFeedSeenFlush()
         }
         _uiState.update {
@@ -646,9 +642,7 @@ class ReaderViewModel(
         if (toMark.isEmpty()) return
         _sessionSeenIds.update { it + toMark }
         _uiState.update { it.copy(sessionSeenIds = _sessionSeenIds.value) }
-        viewModelScope.launch {
-            syncCoordinator.markArticlesSeen(toMark, flushImmediately = false)
-        }
+        launchFeedSeenWrite(toMark)
         scheduleFeedSeenFlush()
     }
 
@@ -662,12 +656,33 @@ class ReaderViewModel(
         clearFeedUnseenAndMarkIds(remainingIds)
     }
 
+    private fun launchFeedSeenWrite(docIds: List<String>) {
+        val previousJob = pendingFeedSeenWriteJob
+        val nextJob = viewModelScope.launch {
+            previousJob?.join()
+            syncCoordinator.markArticlesSeen(docIds, flushImmediately = false)
+        }
+        pendingFeedSeenWriteJob = nextJob
+        nextJob.invokeOnCompletion {
+            if (pendingFeedSeenWriteJob === nextJob) {
+                pendingFeedSeenWriteJob = null
+            }
+        }
+    }
+
     private fun clearFeedUnseenAndMarkIds(idsToMark: List<String>) {
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
-        val clearedIds = _uiState.value.feedUnseenArticles.mapTo(HashSet()) { it.id }
-        suppressedFeedUnseenIds = clearedIds
-        suppressFeedUnseenWriteInFlight = true
+        val prevState = _uiState.value
+        val prevFeedUnseen = prevState.feedUnseenArticles
+        val prevFeedUnseenPage = prevState.feedUnseenPage
+        val prevSessionSeen = _sessionSeenIds.value
+        val clearedIds = prevFeedUnseen.mapTo(HashSet()) { it.id }
+        suppressedFeedUnseenIds = if (idsToMark.isEmpty() && prevSessionSeen.isEmpty()) {
+            emptySet()
+        } else {
+            clearedIds
+        }
         _sessionSeenIds.value = emptySet()
         _uiState.update {
             it.copy(
@@ -676,18 +691,40 @@ class ReaderViewModel(
                 sessionSeenIds = emptySet(),
             )
         }
-        viewModelScope.launch {
+        val previousWriteJob = pendingFeedSeenWriteJob
+        val clearJob = viewModelScope.launch {
             try {
+                previousWriteJob?.join()
                 if (idsToMark.isNotEmpty()) {
                     syncCoordinator.markArticlesSeen(idsToMark, flushImmediately = false)
                 }
-            } catch (t: Throwable) {
+                syncCoordinator.flushOutbox()
+                if (idsToMark.isEmpty()) {
+                    suppressedFeedUnseenIds = emptySet()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
                 suppressedFeedUnseenIds = emptySet()
-                throw t
-            } finally {
-                suppressFeedUnseenWriteInFlight = false
+                _sessionSeenIds.update { it + prevSessionSeen }
+                _uiState.update { cur ->
+                    if (cur.feedUnseenArticles.isEmpty()) {
+                        cur.copy(
+                            feedUnseenArticles = prevFeedUnseen,
+                            feedUnseenPage = prevFeedUnseenPage,
+                            sessionSeenIds = _sessionSeenIds.value,
+                        )
+                    } else {
+                        cur.copy(sessionSeenIds = _sessionSeenIds.value)
+                    }
+                }
             }
-            syncCoordinator.flushOutbox()
+        }
+        pendingFeedSeenWriteJob = clearJob
+        clearJob.invokeOnCompletion {
+            if (pendingFeedSeenWriteJob === clearJob) {
+                pendingFeedSeenWriteJob = null
+            }
         }
     }
 
@@ -838,6 +875,7 @@ class ReaderViewModel(
 
     fun syncNow(forceFull: Boolean = false) {
         if (!authStore.isLoggedIn) return
+        suppressedFeedUnseenIds = emptySet()
         clearFeedSessionSeenAndFlush(flushOutbox = false)
         lastForegroundSyncAttemptMs = nowMs()
         viewModelScope.launch {
@@ -1691,8 +1729,10 @@ class ReaderViewModel(
                 syncCoordinator.recordCompletedSession(closedSession)
                 syncCoordinator.flushOutbox()
             }
-        } else if (hadPendingFeedSeenFlush) {
+        } else if (hadPendingFeedSeenFlush || pendingFeedSeenWriteJob?.isActive == true) {
+            val pendingWrite = pendingFeedSeenWriteJob
             viewModelScope.launch {
+                pendingWrite?.join()
                 syncCoordinator.flushOutbox()
             }
         }
@@ -1789,12 +1829,13 @@ class ReaderViewModel(
         anchoredCharOffset = null
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
+        pendingFeedSeenWriteJob?.cancel()
+        pendingFeedSeenWriteJob = null
         archiveLoadMoreJob?.cancel()
         archiveLoadMoreJob = null
         feedLoadMoreJob?.cancel()
         feedLoadMoreJob = null
         suppressedFeedUnseenIds = emptySet()
-        suppressFeedUnseenWriteInFlight = false
         _sessionSeenIds.value = emptySet()
         synchronized(favoriteWriteLock) {
             favoritePersistJob?.cancel()
@@ -2043,8 +2084,10 @@ class ReaderViewModel(
             _sessionSeenIds.value = emptySet()
             _uiState.update { it.copy(feedUnseenPage = 0, sessionSeenIds = emptySet()) }
         }
-        if (flushOutbox && (hadSessionSeen || hadPendingDebounce)) {
+        if (flushOutbox && (hadSessionSeen || hadPendingDebounce || pendingFeedSeenWriteJob?.isActive == true)) {
+            val pendingWrite = pendingFeedSeenWriteJob
             viewModelScope.launch {
+                pendingWrite?.join()
                 syncCoordinator.flushOutbox()
             }
         }
@@ -2054,6 +2097,7 @@ class ReaderViewModel(
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = viewModelScope.launch {
             delay(FEED_SEEN_FLUSH_DEBOUNCE_MS)
+            pendingFeedSeenWriteJob?.join()
             syncCoordinator.flushOutbox()
         }
     }

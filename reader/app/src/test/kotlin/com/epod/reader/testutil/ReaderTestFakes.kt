@@ -382,7 +382,7 @@ class InMemoryAppPreferences(
     }
 }
 
-class InMemoryReaderDocumentDao(
+open class InMemoryReaderDocumentDao(
     initial: List<ReaderDocumentEntity> = emptyList(),
 ) : ReaderDocumentDao {
     private val state = MutableStateFlow(initial.associateBy { it.id })
@@ -557,7 +557,7 @@ class InMemoryReaderDocumentDao(
         }
     }
 
-    override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean) {
+    open override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean) {
         require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
         if (ids.isEmpty()) return
         val idSet = ids.toHashSet()
