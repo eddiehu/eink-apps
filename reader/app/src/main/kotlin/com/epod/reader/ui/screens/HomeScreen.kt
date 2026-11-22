@@ -74,6 +74,7 @@ import com.epod.reader.ui.components.BookCoverFallback
 import com.epod.reader.ui.components.CloudDownloadGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EyeGlyph
+import com.epod.reader.ui.components.HeartGlyph
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -885,6 +886,14 @@ private fun FeedArticleRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            if (doc.isFavorite) {
+                HeartGlyph(
+                    filled = true,
+                    color = colors.ink,
+                    modifier = Modifier.size(11.dp),
+                    contentDescription = "Favorite",
+                )
+            }
             if (isSeenDisplay) {
                 EyeGlyph(
                     color = colors.ink,
@@ -974,15 +983,29 @@ private fun SavedArticleRow(
             maxLines = titleMaxLines.coerceIn(1, 2),
             overflow = TextOverflow.Ellipsis,
         )
-        BasicText(
-            text = EInkFormatters.formatArticleMeta(doc, isDownloading, readingCharsPerMinute),
-            style = EInkTypography.caption.copy(
-                color = colors.ink,
-                fontFeatureSettings = "tnum",
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (doc.isFavorite) {
+                HeartGlyph(
+                    filled = true,
+                    color = colors.ink,
+                    modifier = Modifier.size(11.dp),
+                    contentDescription = "Favorite",
+                )
+            }
+            BasicText(
+                text = EInkFormatters.formatArticleMeta(doc, isDownloading, readingCharsPerMinute),
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -1127,6 +1150,14 @@ private fun BookGridCell(
                             .background(colors.ink),
                     )
                 }
+            }
+            if (book.isFavorite) {
+                HeartGlyph(
+                    filled = true,
+                    color = colors.ink,
+                    modifier = Modifier.size(10.dp),
+                    contentDescription = "Favorite",
+                )
             }
             if (!book.isDownloaded && !isDownloading && progress <= 0f) {
                 CloudDownloadGlyph(

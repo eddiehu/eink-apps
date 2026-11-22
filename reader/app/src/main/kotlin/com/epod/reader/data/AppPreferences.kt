@@ -51,6 +51,7 @@ interface AppPreferences {
     var lastReaderSyncIso: String?
     var lastFullSyncEpochMs: Long
     var hasCompletedFeedBackfill: Boolean
+    var hasCompletedTagsBackfill: Boolean
     var persistedBookSessionJson: String?
     var archiveNextPageCursor: String?
     var archivePaginationInitialized: Boolean
@@ -241,6 +242,12 @@ class SharedPrefsAppPreferences internal constructor(
         get() = prefs.getBoolean(KEY_FEED_BACKFILL_V3, false)
         set(value) {
             prefs.edit().putBoolean(KEY_FEED_BACKFILL_V3, value).apply()
+        }
+
+    override var hasCompletedTagsBackfill: Boolean
+        get() = prefs.getBoolean(KEY_TAGS_BACKFILL_V6, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_TAGS_BACKFILL_V6, value).apply()
         }
 
     override var persistedBookSessionJson: String?
@@ -442,6 +449,7 @@ class SharedPrefsAppPreferences internal constructor(
             .remove(KEY_LAST_READER_SYNC_ISO)
             .remove(KEY_LAST_FULL_SYNC_MS)
             .remove(KEY_FEED_BACKFILL_V3)
+            .remove(KEY_TAGS_BACKFILL_V6)
             .remove(KEY_LAST_SYNC_MS)
             .remove(KEY_PERSISTED_BOOK_SESSION_JSON)
             .remove(KEY_ARCHIVE_NEXT_PAGE_CURSOR)
@@ -512,6 +520,7 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"
         private const val KEY_LAST_FULL_SYNC_MS = "last_full_sync_epoch_ms"
         private const val KEY_FEED_BACKFILL_V3 = "feed_backfill_v3_done"
+        private const val KEY_TAGS_BACKFILL_V6 = "tags_backfill_v6_done"
         private const val KEY_READING_CHARS_PER_MINUTE = "reading_chars_per_minute"
         private const val KEY_PERSISTED_BOOK_SESSION_JSON = "persisted_active_book_session_json"
         private const val KEY_ARCHIVE_NEXT_PAGE_CURSOR = "archive_next_page_cursor"

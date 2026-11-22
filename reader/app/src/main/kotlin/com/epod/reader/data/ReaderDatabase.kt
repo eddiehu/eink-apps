@@ -37,6 +37,7 @@ object MutationTypes {
     const val MARK_UNSEEN = "MARK_UNSEEN"
     const val FINISH_BOOK = "FINISH_BOOK"
     const val CREATE_BOOK_SESSION = "CREATE_BOOK_SESSION"
+    const val SET_FAVORITE = "SET_FAVORITE"
 }
 
 @Entity(
@@ -73,6 +74,8 @@ data class ReaderDocumentEntity(
     val feedPublishedAtMs: Long = 0L,
     val sortTimestampMs: Long = 0L,
     val sourceUrl: String? = null,
+    val isFavorite: Boolean = false,
+    val tagsJson: String = "[]",
 ) {
     val isBook: Boolean
         get() = kind == DocumentKinds.BOOK
@@ -252,6 +255,9 @@ interface ReaderDocumentDao {
         if (ids.isEmpty()) return
         ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { updateSeenStateBatch(it, isSeen) }
     }
+
+    @Query("UPDATE reader_documents SET isFavorite = :isFavorite, tagsJson = :tagsJson WHERE id = :id")
+    suspend fun updateFavoriteState(id: String, isFavorite: Boolean, tagsJson: String)
 }
 
 @Dao
@@ -298,7 +304,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -340,13 +346,20 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN isFavorite INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN tagsJson TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 ReaderDatabase::class.java,
                 "epod_reader.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .fallbackToDestructiveMigration()
                 .build()
         }

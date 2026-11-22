@@ -3,6 +3,8 @@ package com.epod.reader.data
 import com.epod.reader.api.PlainTextSanitizer
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseBook
+import com.epod.reader.api.ReadwiseJson
+import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.api.ReadwiseTimestamps
 import java.net.URI
 
@@ -296,6 +298,7 @@ internal class CatalogReconciler(
         val sanitizedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.sourceUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(local?.sourceUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(remote.url)
+        val (resolvedFavorite, resolvedTagsJson) = resolveTagsAndFavorite(remote, local, pending)
 
         return ReaderDocumentEntity(
             id = remote.id,
@@ -323,6 +326,8 @@ internal class CatalogReconciler(
             feedPublishedAtMs = feedPublishedMs,
             sortTimestampMs = sortTs,
             sourceUrl = sanitizedSourceUrl,
+            isFavorite = resolvedFavorite,
+            tagsJson = resolvedTagsJson,
         )
     }
 
@@ -407,6 +412,7 @@ internal class CatalogReconciler(
         val sanitizedAuthor = PlainTextSanitizer.sanitizeAuthor(remote.author)
             .ifEmpty { PlainTextSanitizer.sanitizeAuthor(matchedBook?.author) }
             .ifEmpty { PlainTextSanitizer.sanitizeAuthor(local?.author) }
+        val (resolvedFavorite, resolvedTagsJson) = resolveTagsAndFavorite(remote, local, pending)
 
         return ReaderDocumentEntity(
             id = remote.id,
@@ -430,7 +436,36 @@ internal class CatalogReconciler(
             remoteUpdatedAtMs = maxOf(remoteUpdatedMs, local?.remoteUpdatedAtMs ?: 0L),
             addedAtMs = addedMs,
             sortTimestampMs = sortTs,
+            isFavorite = resolvedFavorite,
+            tagsJson = resolvedTagsJson,
         )
+    }
+
+    private fun resolveTagsAndFavorite(
+        remote: ReaderApiDocument,
+        local: ReaderDocumentEntity?,
+        pending: List<OutboxMutationEntity>,
+    ): Pair<Boolean, String> {
+        val baseTags = if (remote.tags != null) {
+            remote.parsedTagNames()
+        } else {
+            ReadwiseTags.decodeTagsJson(local?.tagsJson)
+        }
+        val pendingFav = pending.lastOrNull { it.mutationType == MutationTypes.SET_FAVORITE }
+        val finalTags = if (pendingFav != null) {
+            val payload = runCatching {
+                ReadwiseJson.decodeFromString(SetFavoriteMutationPayload.serializer(), pendingFav.payloadJson)
+            }.getOrNull()
+            ReadwiseTags.withFavoriteTag(baseTags, payload?.isFavorite ?: (local?.isFavorite ?: false))
+        } else {
+            baseTags
+        }
+        val isFavorite = if (remote.tags == null && pendingFav == null) {
+            local?.isFavorite ?: ReadwiseTags.hasFavoriteTag(finalTags)
+        } else {
+            ReadwiseTags.hasFavoriteTag(finalTags)
+        }
+        return isFavorite to ReadwiseTags.encodeTagsJson(finalTags)
     }
 
     private fun remoteUpdatedAtBeatsLocal(remoteMs: Long, local: ReaderDocumentEntity): Boolean {

@@ -105,6 +105,7 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.HeartGlyph
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -147,6 +148,7 @@ fun ReaderScreen(
     onCancelConfirmAction: () -> Unit,
     onSaveFeedToLater: () -> Unit = {},
     onMarkFeedUnseen: () -> Unit = {},
+    onToggleFavorite: () -> Unit = {},
     onRetryLoad: () -> Unit,
     onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
@@ -559,6 +561,7 @@ fun ReaderScreen(
                                 onCompleteAction = onConfirmPendingAction,
                                 onSaveFeedToLater = onSaveFeedToLater,
                                 onMarkFeedUnseen = onMarkFeedUnseen,
+                                onToggleFavorite = onToggleFavorite,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
@@ -602,6 +605,7 @@ fun ReaderScreen(
                         onCancel = onCancelConfirmAction,
                         onSaveFeedToLater = onSaveFeedToLater,
                         onMarkFeedUnseen = onMarkFeedUnseen,
+                        onToggleFavorite = onToggleFavorite,
                     )
 
                     if (showFormattingSheet) {
@@ -714,6 +718,7 @@ private fun FinalPageInlineActionBar(
     onCompleteAction: () -> Unit,
     onSaveFeedToLater: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
+    onToggleFavorite: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -753,15 +758,44 @@ private fun FinalPageInlineActionBar(
                     textStyle = feedButtonTextStyle,
                     modifier = Modifier.weight(1f),
                 )
+                EInkIconButton(
+                    contentDescription = if (doc.isFavorite) "Remove from favorites" else "Add to favorites",
+                    onClick = onToggleFavorite,
+                    buttonSize = 40.dp,
+                    modifier = Modifier.size(40.dp),
+                ) { fgColor ->
+                    HeartGlyph(
+                        filled = doc.isFavorite,
+                        color = fgColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         } else {
-            EInkButton(
-                text = buttonLabel,
-                onClick = onCompleteAction,
-                filled = false,
-                minHeight = 40.dp,
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                EInkIconButton(
+                    contentDescription = if (doc.isFavorite) "Remove from favorites" else "Add to favorites",
+                    onClick = onToggleFavorite,
+                    buttonSize = 40.dp,
+                    modifier = Modifier.size(40.dp),
+                ) { fgColor ->
+                    HeartGlyph(
+                        filled = doc.isFavorite,
+                        color = fgColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                EInkButton(
+                    text = buttonLabel,
+                    onClick = onCompleteAction,
+                    filled = false,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                )
+            }
         }
     }
 }
@@ -780,6 +814,7 @@ private fun ReaderTopOverlayBar(
     onCancel: () -> Unit,
     onSaveFeedToLater: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
+    onToggleFavorite: () -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val compactLabelStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
@@ -804,7 +839,7 @@ private fun ReaderTopOverlayBar(
         )
         EInkDivider(thickness = 2.dp)
     } else {
-        val compactHorizPad = if (isFeedDoc) 8.dp else 10.dp
+        val compactHorizPad = if (isFeedDoc) 6.dp else 10.dp
         EInkTopBar(
             leftContent = {
                 EInkBackButton(
@@ -834,6 +869,19 @@ private fun ReaderTopOverlayBar(
                     contentPadding = PaddingValues(horizontal = compactHorizPad, vertical = 4.dp),
                     textStyle = compactLabelStyle,
                 )
+                EInkIconButton(
+                    contentDescription = if (doc?.isFavorite == true) "Remove from favorites" else "Add to favorites",
+                    onClick = onToggleFavorite,
+                    enabled = doc != null,
+                    buttonSize = 32.dp,
+                    modifier = Modifier.size(32.dp),
+                ) { fgColor ->
+                    HeartGlyph(
+                        filled = doc?.isFavorite == true,
+                        color = fgColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
                 if (isFeedDoc) {
                     EInkButton(
                         text = "Later",
@@ -841,7 +889,7 @@ private fun ReaderTopOverlayBar(
                         onClick = onSaveFeedToLater,
                         minHeight = 32.dp,
                         borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                         textStyle = compactLabelStyle,
                     )
                     EInkButton(
@@ -850,7 +898,7 @@ private fun ReaderTopOverlayBar(
                         onClick = onMarkFeedUnseen,
                         minHeight = 32.dp,
                         borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                         textStyle = compactLabelStyle,
                     )
                 } else {
