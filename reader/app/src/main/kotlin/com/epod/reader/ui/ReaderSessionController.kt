@@ -119,21 +119,23 @@ internal class ReaderSessionController(
         newProgress: Float,
         spreadChars: Int,
         dualPane: Boolean,
-        currentCpm: Float,
         recordPaceSample: Boolean,
         isActivelyVisible: Boolean,
-    ) {
+    ): Boolean {
+        var paceUpdated = false
         if (recordPaceSample) {
             if (clampedPage != previousPage) {
+                val itemType = doc.footerItemType()
                 readingPaceTracker.onPageChanged(
                     docId = doc.id,
                     newPageIndex = clampedPage,
                     newPageChars = spreadChars,
-                    currentCpm = currentCpm,
+                    currentCpm = preferences.readingCharsPerMinute(itemType),
                     isActive = isActivelyVisible,
                     expectedStep = if (dualPane) 2 else 1,
                 )?.let { updatedCpm ->
-                    preferences.setReadingCharsPerMinute(updatedCpm)
+                    preferences.setReadingCharsPerMinute(itemType, updatedCpm)
+                    paceUpdated = true
                 }
             }
         } else {
@@ -158,6 +160,7 @@ internal class ReaderSessionController(
             delay(progressPersistDebounceMs)
             syncCoordinator.recordReadingProgress(docId, newProgress, enqueueSync = false)
         }
+        return paceUpdated
     }
 
     fun notifyReaderVisibilityChanged(state: ReaderUiState) {

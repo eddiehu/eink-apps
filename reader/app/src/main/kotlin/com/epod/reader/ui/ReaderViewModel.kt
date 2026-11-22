@@ -124,6 +124,8 @@ data class ReaderUiState(
     val formatting: ReaderFormatting = ReaderFormatting(),
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     val readerPaginationEnabled: Boolean = false,
+    val readingCharsPerMinuteByTab: Map<HomeTabKey, Float> =
+        HomeTabKey.entries.associateWith { ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE },
     val readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     val storageStats: StorageStats = StorageStats(0, 0, 0L, 0L, 0L),
     val activeDoc: ReaderDocumentEntity? = null,
@@ -159,6 +161,9 @@ data class ReaderUiState(
 
     val isStatusBarVisible: Boolean
         get() = route !is AppRoute.Reader || showOverlay
+
+    fun readingCharsPerMinuteFor(itemType: HomeTabKey): Float =
+        readingCharsPerMinuteByTab[itemType] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
 }
 
 class ReaderViewModel(
@@ -225,7 +230,12 @@ class ReaderViewModel(
                 selectedTab = initialTab,
                 modes = preferences.readerPaginationEnabledFlow.value,
             ),
-            readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
+            readingCharsPerMinuteByTab = preferences.readingCharsPerMinuteByTabFlow.value,
+            readingCharsPerMinute = resolveReadingCharsPerMinute(
+                activeDoc = null,
+                selectedTab = initialTab,
+                rates = preferences.readingCharsPerMinuteByTabFlow.value,
+            ),
         ),
     )
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
@@ -511,19 +521,19 @@ class ReaderViewModel(
                 preferences.darkAppIconFlow,
                 preferences.footerMetricModesFlow,
                 preferences.readerPaginationEnabledFlow,
-                preferences.readingCharsPerMinuteFlow,
+                preferences.readingCharsPerMinuteByTabFlow,
                 preferences.nonEInkModeFlow,
-            ) { darkIcon, footerModes, paginationModes, cpm, nonEInkMode ->
-                SecondaryPrefSnapshot(darkIcon, footerModes, paginationModes, cpm, nonEInkMode)
+            ) { darkIcon, footerModes, paginationModes, cpmByTab, nonEInkMode ->
+                SecondaryPrefSnapshot(darkIcon, footerModes, paginationModes, cpmByTab, nonEInkMode)
             }.collect { prefs ->
                 _uiState.update { cur ->
                     cur.copy(
                         darkAppIcon = prefs.darkAppIcon,
-                        readingCharsPerMinute = prefs.readingCharsPerMinute,
                         nonEInkMode = prefs.nonEInkMode,
                     ).withResolvedReaderModes(
                         footerModes = prefs.footerMetricModes,
                         paginationModes = prefs.readerPaginationModes,
+                        readingRates = prefs.readingCharsPerMinuteByTab,
                     )
                 }
             }
@@ -1001,7 +1011,7 @@ class ReaderViewModel(
 
                 val parsed = downloadManager.loadParsedDocument(
                     doc = readyDoc,
-                    readingCharsPerMinute = _uiState.value.readingCharsPerMinute,
+                    readingCharsPerMinute = preferences.readingCharsPerMinute(readyDoc.footerItemType()),
                 )
                 val latestEntity = withContext(ioDispatcher) { documentDao.getById(doc.id) ?: readyDoc }
                 _uiState.update { cur ->
@@ -1031,7 +1041,7 @@ class ReaderViewModel(
                         val refreshedParsed = try {
                             downloadManager.loadParsedDocument(
                                 doc = refreshedEntity,
-                                readingCharsPerMinute = _uiState.value.readingCharsPerMinute,
+                                readingCharsPerMinute = preferences.readingCharsPerMinute(refreshedEntity.footerItemType()),
                             )
                         } catch (e: CancellationException) {
                             throw e
@@ -1209,17 +1219,19 @@ class ReaderViewModel(
             )
         }
 
-        sessionController.onPageChanged(
+        val paceUpdated = sessionController.onPageChanged(
             doc = doc,
             previousPage = previousPage,
             clampedPage = clamped,
             newProgress = newProgress,
             spreadChars = spreadCharCount(paginated, clamped, dualPane),
             dualPane = dualPane,
-            currentCpm = state.readingCharsPerMinute,
             recordPaceSample = recordPaceSample,
             isActivelyVisible = sessionController.isReaderPageActivelyVisible(_uiState.value),
         )
+        if (paceUpdated) {
+            _uiState.update { it.withResolvedReaderModes() }
+        }
     }
 
     fun nextReaderPage() {
@@ -1641,7 +1653,7 @@ class ReaderViewModel(
             val refreshed = runCatching {
                 downloadManager.loadParsedDocument(
                     doc = doc,
-                    readingCharsPerMinute = _uiState.value.readingCharsPerMinute,
+                    readingCharsPerMinute = preferences.readingCharsPerMinute(doc.footerItemType()),
                 )
             }
                 .onFailure { if (it is CancellationException) throw it }
@@ -1708,7 +1720,7 @@ class ReaderViewModel(
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
                     formatting = preferences.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT),
-                    readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
+                    readingCharsPerMinuteByTab = preferences.readingCharsPerMinuteByTabFlow.value,
                 ).withResolvedReaderModes()
             }
         }
@@ -1717,6 +1729,7 @@ class ReaderViewModel(
     private fun ReaderUiState.withResolvedReaderModes(
         footerModes: Map<HomeTabKey, ReaderFooterMetricMode> = preferences.footerMetricModesFlow.value,
         paginationModes: Map<HomeTabKey, Boolean> = preferences.readerPaginationEnabledFlow.value,
+        readingRates: Map<HomeTabKey, Float> = preferences.readingCharsPerMinuteByTabFlow.value,
     ): ReaderUiState = copy(
         footerMetricMode = resolveFooterMetricMode(
             activeDoc = activeDoc,
@@ -1727,6 +1740,12 @@ class ReaderViewModel(
             activeDoc = activeDoc,
             selectedTab = selectedTab,
             modes = paginationModes,
+        ),
+        readingCharsPerMinuteByTab = readingRates,
+        readingCharsPerMinute = resolveReadingCharsPerMinute(
+            activeDoc = activeDoc,
+            selectedTab = selectedTab,
+            rates = readingRates,
         ),
     )
 
@@ -1816,6 +1835,15 @@ class ReaderViewModel(
         return modes[itemType] ?: false
     }
 
+    private fun resolveReadingCharsPerMinute(
+        activeDoc: ReaderDocumentEntity?,
+        selectedTab: HomeTab,
+        rates: Map<HomeTabKey, Float>,
+    ): Float {
+        val itemType = activeDoc?.footerItemType() ?: selectedTab.toPreferenceKey()
+        return rates[itemType] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+    }
+
     private fun defaultConfirmActionFor(doc: ReaderDocumentEntity): ConfirmAction = when {
         doc.isBook -> ConfirmAction.FINISH_BOOK
         doc.isArchived -> ConfirmAction.MOVE_TO_LATER
@@ -1890,7 +1918,7 @@ class ReaderViewModel(
         val darkAppIcon: Boolean,
         val footerMetricModes: Map<HomeTabKey, ReaderFooterMetricMode>,
         val readerPaginationModes: Map<HomeTabKey, Boolean>,
-        val readingCharsPerMinute: Float,
+        val readingCharsPerMinuteByTab: Map<HomeTabKey, Float>,
         val nonEInkMode: Boolean,
     )
 

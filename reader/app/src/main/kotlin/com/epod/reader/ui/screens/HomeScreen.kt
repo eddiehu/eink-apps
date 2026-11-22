@@ -59,6 +59,7 @@ import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.SyncProgress
@@ -99,7 +100,8 @@ fun HomeScreen(
     nonEInkMode: Boolean = false,
     isScreenInteractive: Boolean = true,
     activeDownloads: Set<String>,
-    readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+    readingCharsPerMinuteByTab: Map<HomeTabKey, Float> =
+        HomeTabKey.entries.associateWith { ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE },
     isSyncing: Boolean,
     isLoadingMoreFeed: Boolean = false,
     isLoadingMoreArchive: Boolean = false,
@@ -131,6 +133,10 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val feedCharsPerMinute =
+        readingCharsPerMinuteByTab[HomeTabKey.FEED] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+    val laterCharsPerMinute =
+        readingCharsPerMinuteByTab[HomeTabKey.LATER] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
     var showRefreshingToast by remember { mutableStateOf(false) }
 
@@ -447,7 +453,7 @@ fun HomeScreen(
                                                         doc = doc,
                                                         isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
                                                         isDownloading = doc.id in activeDownloads,
-                                                        readingCharsPerMinute = readingCharsPerMinute,
+                                                        readingCharsPerMinute = feedCharsPerMinute,
                                                         titleMaxLines = 2,
                                                         snippetMaxLines = 2,
                                                         verticalPadding = 10.dp,
@@ -485,7 +491,7 @@ fun HomeScreen(
                                                     rowsPerPage = effectiveFeedItemsPerPage,
                                                     sessionSeenIds = sessionSeenIds,
                                                     activeDownloads = activeDownloads,
-                                                    readingCharsPerMinute = readingCharsPerMinute,
+                                                    readingCharsPerMinute = feedCharsPerMinute,
                                                     onOpenDocument = onOpenDocument,
                                                 )
                                             }
@@ -555,7 +561,7 @@ fun HomeScreen(
                                                     SavedArticleRow(
                                                         doc = doc,
                                                         isDownloading = doc.id in activeDownloads,
-                                                        readingCharsPerMinute = readingCharsPerMinute,
+                                                        readingCharsPerMinute = laterCharsPerMinute,
                                                         titleMaxLines = 2,
                                                         verticalPadding = 10.dp,
                                                         rowGap = 3.dp,
@@ -590,7 +596,7 @@ fun HomeScreen(
                                                 SavedArticlesSixRowPage(
                                                     items = pageItems,
                                                     activeDownloads = activeDownloads,
-                                                    readingCharsPerMinute = readingCharsPerMinute,
+                                                    readingCharsPerMinute = laterCharsPerMinute,
                                                     onOpenDocument = onOpenDocument,
                                                 )
                                             }

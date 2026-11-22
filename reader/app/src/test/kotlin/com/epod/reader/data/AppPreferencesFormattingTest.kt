@@ -180,4 +180,84 @@ class AppPreferencesFormattingTest {
         assertFalse(prefs.formattingFor(DisplayConfigBucket.EXPANDED_PORTRAIT).dualPane)
         assertTrue(prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).dualPane)
     }
+
+    @Test
+    fun readingCharsPerMinute_defaultsPerTabAndPersistsIndependently() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        for (tab in HomeTabKey.entries) {
+            assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(tab), 0.001f)
+            assertEquals(
+                ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+                prefs.readingCharsPerMinuteByTabFlow.value[tab] ?: -1f,
+                0.001f,
+            )
+        }
+
+        prefs.setReadingCharsPerMinute(HomeTabKey.FEED, 2_250f)
+        assertEquals(2_250f, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.001f)
+        assertFalse(rawPrefs.contains("reading_chars_per_minute"))
+
+        prefs.setReadingCharsPerMinute(HomeTabKey.LATER, 980f)
+        prefs.setReadingCharsPerMinute(HomeTabKey.BOOKS, 1_540f)
+
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(2_250f, reloaded.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
+        assertEquals(980f, reloaded.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
+        assertEquals(1_540f, reloaded.readingCharsPerMinute(HomeTabKey.BOOKS), 0.001f)
+    }
+
+    @Test
+    fun readingCharsPerMinute_fallsBackToLegacyKeyAndAllowsPerTabOverrides() {
+        val rawPrefs = EphemeralMemorySharedPreferences().apply {
+            edit().putFloat("reading_chars_per_minute", 1_650f).apply()
+        }
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertEquals(1_650f, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
+        assertEquals(1_650f, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
+        assertEquals(1_650f, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.001f)
+
+        // Updating only FEED preserves legacy fallback for LATER and BOOKS across reload
+        prefs.setReadingCharsPerMinute(HomeTabKey.FEED, 2_400f)
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(2_400f, reloaded.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
+        assertEquals(1_650f, reloaded.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
+        assertEquals(1_650f, reloaded.readingCharsPerMinute(HomeTabKey.BOOKS), 0.001f)
+        assertEquals(1_650f, rawPrefs.getFloat("reading_chars_per_minute", -1f), 0.001f)
+    }
+
+    @Test
+    fun readingCharsPerMinute_sanitizesNonFiniteAndClampsOutOfRangeValues() {
+        val nonFiniteLegacy = EphemeralMemorySharedPreferences().apply {
+            edit()
+                .putFloat("reading_chars_per_minute", Float.NaN)
+                .putFloat("reading_chars_per_minute_feed", Float.POSITIVE_INFINITY)
+                .putFloat("reading_chars_per_minute_later", 50f)
+                .putFloat("reading_chars_per_minute_books", 99_999f)
+                .apply()
+        }
+        val prefs = SharedPrefsAppPreferences(nonFiniteLegacy)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
+        assertEquals(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
+        assertEquals(ReadingPaceTracker.MAX_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.001f)
+
+        val outOfRangeLegacy = SharedPrefsAppPreferences(
+            EphemeralMemorySharedPreferences().apply {
+                edit().putFloat("reading_chars_per_minute", 10_000f).apply()
+            },
+        )
+        assertEquals(ReadingPaceTracker.MAX_CHARS_PER_MINUTE, outOfRangeLegacy.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
+        assertEquals(ReadingPaceTracker.MAX_CHARS_PER_MINUTE, outOfRangeLegacy.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
+
+        prefs.setReadingCharsPerMinute(HomeTabKey.FEED, Float.NEGATIVE_INFINITY)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
+        prefs.setReadingCharsPerMinute(HomeTabKey.FEED, 100f)
+        assertEquals(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
+        prefs.setReadingCharsPerMinute(HomeTabKey.BOOKS, 10_000f)
+        assertEquals(ReadingPaceTracker.MAX_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.001f)
+    }
 }
