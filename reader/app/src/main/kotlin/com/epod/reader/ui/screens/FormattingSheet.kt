@@ -50,6 +50,7 @@ fun FormattingSheet(
                 detectTapGestures { /* Consume taps inside formatting sheet */ }
             },
     ) {
+        EInkDivider(thickness = 2.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -226,7 +227,6 @@ fun FormattingSheet(
                 )
             }
         }
-        EInkDivider(thickness = 2.dp)
     }
 }
 

@@ -91,12 +91,11 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.computePageQuoteBarRuns
+import com.epod.eink.ui.components.BackArrowGlyph
 import com.epod.eink.ui.components.CheckmarkGlyph
-import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
-import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
@@ -104,8 +103,11 @@ import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.ui.ConfirmAction
+import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.HeartGlyph
+import com.epod.reader.ui.components.TocListGlyph
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -190,17 +192,22 @@ fun ReaderScreen(
         currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0)),
     )
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        BoxWithConstraints(
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .background(colors.background),
         ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(colors.background),
+            ) {
             val viewportWidthPx = constraints.maxWidth
             val viewportHeightPx = constraints.maxHeight
             val footerReservePx = with(density) { 56.dp.roundToPx() }
@@ -572,56 +579,6 @@ fun ReaderScreen(
                     }
                 }
             }
-
-            if (showOverlay) {
-                val effectiveOverlayTopInset =
-                    if (LocalKompaktViewportSpec.current?.isActive == true) 0.dp else overlayTopInset
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .background(colors.background)
-                        .pointerInput(Unit) {
-                            detectTapGestures { /* Consume overlay taps */ }
-                        },
-                ) {
-                    if (effectiveOverlayTopInset > 0.dp) {
-                        Spacer(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(effectiveOverlayTopInset),
-                        )
-                    }
-                    ReaderTopOverlayBar(
-                        doc = doc,
-                        hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
-                        showFormattingSheet = showFormattingSheet,
-                        confirmAction = confirmAction,
-                        onBack = onBack,
-                        onOpenToc = onOpenToc,
-                        onToggleFormatting = onToggleFormattingSheet,
-                        onRequestConfirm = { onRequestConfirmAction(null) },
-                        onConfirm = onConfirmPendingAction,
-                        onCancel = onCancelConfirmAction,
-                        onSaveFeedToLater = onSaveFeedToLater,
-                        onMarkFeedUnseen = onMarkFeedUnseen,
-                        onToggleFavorite = onToggleFavorite,
-                    )
-
-                    if (showFormattingSheet) {
-                        FormattingSheet(
-                            formatting = formatting,
-                            nightModeSetting = nightModeSetting,
-                            onSetFontFamily = onSetFontFamily,
-                            onSetFontSizeSp = onSetFontSizeSp,
-                            onSetLineHeightMultiplier = onSetLineHeightMultiplier,
-                            onSetMarginPreset = onSetMarginPreset,
-                            onSetJustified = onSetJustified,
-                            onSetNightModeSetting = onSetNightModeSetting,
-                        )
-                    }
-                }
-            }
         }
 
         EInkDivider(thickness = 1.dp)
@@ -633,6 +590,71 @@ fun ReaderScreen(
             readingCharsPerMinute = readingCharsPerMinute,
             onCycleMode = onCycleFooterMetricMode,
         )
+    }
+
+        if (showOverlay) {
+            val effectiveOverlayTopInset =
+                if (LocalKompaktViewportSpec.current?.isActive == true) 0.dp else overlayTopInset
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(colors.background)
+                    .pointerInput(Unit) {
+                        detectTapGestures { /* Consume overlay taps */ }
+                    },
+            ) {
+                if (effectiveOverlayTopInset > 0.dp) {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(effectiveOverlayTopInset),
+                    )
+                }
+                ReaderTopOverlayBar(
+                    title = doc?.title.orEmpty(),
+                    onBack = onBack,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(colors.background)
+                    .pointerInput(Unit) {
+                        detectTapGestures { /* Consume overlay taps */ }
+                    },
+            ) {
+                if (showFormattingSheet) {
+                    FormattingSheet(
+                        formatting = formatting,
+                        nightModeSetting = nightModeSetting,
+                        onSetFontFamily = onSetFontFamily,
+                        onSetFontSizeSp = onSetFontSizeSp,
+                        onSetLineHeightMultiplier = onSetLineHeightMultiplier,
+                        onSetMarginPreset = onSetMarginPreset,
+                        onSetJustified = onSetJustified,
+                        onSetNightModeSetting = onSetNightModeSetting,
+                    )
+                }
+                EInkDivider(thickness = 2.dp)
+                ReaderBottomOverlayBar(
+                    doc = doc,
+                    hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
+                    showFormattingSheet = showFormattingSheet,
+                    confirmAction = confirmAction,
+                    onOpenToc = onOpenToc,
+                    onToggleFormatting = onToggleFormattingSheet,
+                    onRequestConfirm = { onRequestConfirmAction(null) },
+                    onConfirm = onConfirmPendingAction,
+                    onCancel = onCancelConfirmAction,
+                    onSaveFeedToLater = onSaveFeedToLater,
+                    onMarkFeedUnseen = onMarkFeedUnseen,
+                    onToggleFavorite = onToggleFavorite,
+                )
+            }
+        }
     }
 }
 
@@ -802,11 +824,50 @@ private fun FinalPageInlineActionBar(
 
 @Composable
 private fun ReaderTopOverlayBar(
+    title: String,
+    onBack: () -> Unit,
+) {
+    val colors = EInkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 46.dp)
+            .background(colors.background)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .eInkClickable(
+                    contentDescription = "Back",
+                    onClick = onBack,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            BackArrowGlyph(
+                color = colors.ink,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        BasicText(
+            text = title,
+            style = EInkTypography.headerTitle.copy(color = colors.ink),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+    EInkDivider(thickness = 2.dp)
+}
+
+@Composable
+private fun ReaderBottomOverlayBar(
     doc: ReaderDocumentEntity?,
     hasToc: Boolean,
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
-    onBack: () -> Unit,
     onOpenToc: () -> Unit,
     onToggleFormatting: () -> Unit,
     onRequestConfirm: () -> Unit,
@@ -817,110 +878,114 @@ private fun ReaderTopOverlayBar(
     onToggleFavorite: () -> Unit = {},
 ) {
     val colors = EInkTheme.colors
-    val compactLabelStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
     val isFeedDoc = doc?.isFeed == true
 
     if (!isFeedDoc && confirmAction != ConfirmAction.NONE && doc != null) {
         ConfirmActionPromptRow(
             promptText = confirmPromptLabel(doc, confirmAction),
             promptStyle = EInkTypography.headerTitle.copy(color = colors.ink),
-            buttonMinHeight = 32.dp,
+            buttonMinHeight = 36.dp,
             buttonMinWidth = 56.dp,
             buttonContentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            buttonTextStyle = compactLabelStyle,
+            buttonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
             fillPromptWeight = true,
             promptModifier = Modifier.padding(start = 2.dp),
             rowModifier = Modifier
-                .defaultMinSize(minHeight = 46.dp)
+                .defaultMinSize(minHeight = 52.dp)
                 .background(colors.background)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             onConfirm = onConfirm,
             onCancel = onCancel,
         )
-        EInkDivider(thickness = 2.dp)
     } else {
-        val compactHorizPad = if (isFeedDoc) 6.dp else 10.dp
-        EInkTopBar(
-            leftContent = {
-                EInkBackButton(
-                    label = "Back",
-                    onClick = onBack,
-                    textStyle = EInkTypography.headerTitle,
-                )
-            },
-            rightContent = {
-                if (hasToc) {
-                    EInkButton(
-                        text = "TOC",
-                        onClick = onOpenToc,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = compactHorizPad, vertical = 4.dp),
-                        textStyle = compactLabelStyle,
-                    )
-                }
-                EInkButton(
-                    text = "Aa",
-                    contentDescription = "Formatting options",
-                    onClick = onToggleFormatting,
-                    filled = showFormattingSheet,
-                    minHeight = 32.dp,
-                    borderWidth = 2.dp,
-                    contentPadding = PaddingValues(horizontal = compactHorizPad, vertical = 4.dp),
-                    textStyle = compactLabelStyle,
-                )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp)
+                .background(colors.background)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+        ) {
+            if (hasToc) {
                 EInkIconButton(
-                    contentDescription = if (doc?.isFavorite == true) "Remove from favorites" else "Add to favorites",
-                    onClick = onToggleFavorite,
-                    enabled = doc != null,
-                    buttonSize = 32.dp,
-                    modifier = Modifier.size(32.dp),
+                    contentDescription = "Table of contents",
+                    onClick = onOpenToc,
+                    buttonSize = 40.dp,
+                    modifier = Modifier.size(40.dp),
                 ) { fgColor ->
-                    HeartGlyph(
-                        filled = doc?.isFavorite == true,
+                    TocListGlyph(
                         color = fgColor,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                if (isFeedDoc) {
-                    EInkButton(
-                        text = "Later",
-                        contentDescription = "Save to Later",
-                        onClick = onSaveFeedToLater,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        textStyle = compactLabelStyle,
+            }
+            EInkButton(
+                text = "Aa",
+                contentDescription = "Formatting options",
+                onClick = onToggleFormatting,
+                filled = showFormattingSheet,
+                minHeight = 40.dp,
+                borderWidth = 2.dp,
+                contentPadding = PaddingValues(0.dp),
+                textStyle = EInkTypography.button.copy(fontWeight = FontWeight.Bold),
+                modifier = Modifier.size(40.dp),
+            )
+            EInkIconButton(
+                contentDescription = if (doc?.isFavorite == true) "Remove from favorites" else "Add to favorites",
+                onClick = onToggleFavorite,
+                enabled = doc != null,
+                buttonSize = 40.dp,
+                modifier = Modifier.size(40.dp),
+            ) { fgColor ->
+                HeartGlyph(
+                    filled = doc?.isFavorite == true,
+                    color = fgColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (isFeedDoc) {
+                EInkIconButton(
+                    contentDescription = "Save to Later",
+                    onClick = onSaveFeedToLater,
+                    buttonSize = 40.dp,
+                    modifier = Modifier.size(40.dp),
+                ) { fgColor ->
+                    ClockGlyph(
+                        color = fgColor,
+                        modifier = Modifier.size(18.dp),
                     )
-                    EInkButton(
-                        text = "Unseen",
-                        contentDescription = "Mark Unseen",
-                        onClick = onMarkFeedUnseen,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        textStyle = compactLabelStyle,
-                    )
-                } else {
-                    EInkIconButton(
-                        contentDescription = when {
-                            doc?.isBook == true -> "Mark book finished"
-                            doc?.isArchived == true -> "Move article to Later"
-                            else -> "Archive article"
-                        },
-                        onClick = onRequestConfirm,
-                        enabled = doc != null,
-                        buttonSize = 32.dp,
-                        modifier = Modifier.size(32.dp),
-                    ) { fgColor ->
-                        CheckmarkGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
                 }
-            },
-        )
+                EInkIconButton(
+                    contentDescription = "Mark Unseen",
+                    onClick = onMarkFeedUnseen,
+                    buttonSize = 40.dp,
+                    modifier = Modifier.size(40.dp),
+                ) { fgColor ->
+                    EyeOffGlyph(
+                        color = fgColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            } else {
+                EInkIconButton(
+                    contentDescription = when {
+                        doc?.isBook == true -> "Mark book finished"
+                        doc?.isArchived == true -> "Move article to Later"
+                        else -> "Archive article"
+                    },
+                    onClick = onRequestConfirm,
+                    enabled = doc != null,
+                    buttonSize = 40.dp,
+                    modifier = Modifier.size(40.dp),
+                ) { fgColor ->
+                    CheckmarkGlyph(
+                        color = fgColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

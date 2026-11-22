@@ -175,6 +175,102 @@ fun HeartGlyph(
 }
 
 @Composable
+fun TocListGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.4.dp.toPx())
+        val bulletRadius = (stroke * 0.65f).coerceAtLeast(1.1.dp.toPx())
+        val bulletX = size.width * 0.18f
+        val lineStartX = size.width * 0.36f
+        val lineEndX = size.width * 0.88f
+        val rowFractions = floatArrayOf(0.24f, 0.50f, 0.76f)
+        for (fraction in rowFractions) {
+            val y = size.height * fraction
+            drawCircle(
+                color = color,
+                radius = bulletRadius,
+                center = Offset(bulletX, y),
+            )
+            drawLine(
+                color = color,
+                start = Offset(lineStartX, y),
+                end = Offset(lineEndX, y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+fun ClockGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.4.dp.toPx())
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val radius = (size.minDimension - stroke) * 0.44f
+        drawCircle(
+            color = color,
+            radius = radius,
+            center = Offset(cx, cy),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        val handsPath = Path().apply {
+            moveTo(cx, cy - radius * 0.52f)
+            lineTo(cx, cy)
+            lineTo(cx + radius * 0.44f, cy + radius * 0.22f)
+        }
+        drawPath(
+            path = handsPath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+fun EyeOffGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.105f).coerceAtLeast(1.3.dp.toPx())
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val leftX = size.width * 0.08f
+        val rightX = size.width * 0.92f
+        val eyePath = Path().apply {
+            moveTo(leftX, cy)
+            quadraticTo(cx, -size.height * 0.14f, rightX, cy)
+            quadraticTo(cx, size.height * 1.14f, leftX, cy)
+            close()
+        }
+        drawPath(
+            path = eyePath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(
+            color = color,
+            radius = size.minDimension * 0.13f,
+            center = Offset(cx, cy),
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.16f, size.height * 0.16f),
+            end = Offset(size.width * 0.84f, size.height * 0.84f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
 fun BookCoverFallback(
     title: String,
     author: String,
