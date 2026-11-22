@@ -90,6 +90,7 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.computePageQuoteBarRuns
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
@@ -413,6 +414,13 @@ fun ReaderScreen(
                                 .fillMaxSize()
                                 .semantics { contentDescription = pageAccessibilitySummary },
                         ) {
+                            for (run in computePageQuoteBarRuns(currentPageData.items)) {
+                                drawRect(
+                                    color = colors.ink,
+                                    topLeft = Offset(run.xPx.toFloat(), run.topPx.toFloat()),
+                                    size = Size(run.widthPx.toFloat(), (run.bottomPx - run.topPx).toFloat()),
+                                )
+                            }
                             val nativeCanvas = drawContext.canvas.nativeCanvas
                             for (slice in currentPageData.items) {
                                 when (slice) {

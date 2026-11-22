@@ -58,6 +58,8 @@ object HtmlBlockParser {
         var activeBlockKind: ActiveBlockKind = ActiveBlockKind.PARAGRAPH
         var activeHeadingLevel = 1
         var blockquoteDepth = 0
+        var nextQuoteGroupId = 0
+        var currentQuoteGroupId = 0
         var preDepth = 0
         val preBuffer = StringBuilder()
         var ignoredTagStack = ArrayList<String>()
@@ -253,7 +255,7 @@ object HtmlBlockParser {
                     )
                 }
                 blockquoteDepth > 0 -> {
-                    blocks.add(DocBlock.Blockquote(rich))
+                    blocks.add(DocBlock.Blockquote(rich, quoteGroupId = currentQuoteGroupId))
                 }
                 else -> {
                     blocks.add(DocBlock.Paragraph(rich))
@@ -513,7 +515,13 @@ object HtmlBlockParser {
                             }
                             "blockquote" -> {
                                 flushActiveBlock()
-                                blockquoteDepth++
+                                if (!token.isSelfClosing) {
+                                    if (blockquoteDepth == 0) {
+                                        nextQuoteGroupId++
+                                        currentQuoteGroupId = nextQuoteGroupId
+                                    }
+                                    blockquoteDepth++
+                                }
                             }
                             "ul" -> {
                                 flushActiveBlock()
@@ -746,6 +754,9 @@ object HtmlBlockParser {
                             "blockquote" -> {
                                 flushActiveBlock()
                                 blockquoteDepth = (blockquoteDepth - 1).coerceAtLeast(0)
+                                if (blockquoteDepth == 0) {
+                                    currentQuoteGroupId = 0
+                                }
                             }
                             "ul", "ol" -> {
                                 flushActiveBlock()

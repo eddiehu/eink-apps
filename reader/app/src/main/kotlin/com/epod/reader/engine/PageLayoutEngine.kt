@@ -61,6 +61,7 @@ sealed interface PageSlice {
         val isCodeBlock: Boolean = false,
         val quoteBarX: Int = 0,
         val quoteBarWidthPx: Int = 0,
+        val quoteGroupId: Int = 0,
         val listPrefix: String? = null,
         val listPrefixX: Int = 0,
         val links: List<InlineLinkSpan> = emptyList(),
@@ -598,6 +599,8 @@ class PageLayoutEngine(
                 -> {
                     val spec = buildTextBlockSpec(
                         block = block,
+                        prevBlock = doc.blocks.getOrNull(blockIndex - 1),
+                        nextBlock = doc.blocks.getOrNull(blockIndex + 1),
                         formatting = formatting,
                         bodyTextSizePx = bodyTextSizePx,
                         density = density,
@@ -677,6 +680,7 @@ class PageLayoutEngine(
                                 isCodeBlock = spec.style.isCodeBlock,
                                 quoteBarX = spec.quoteBarX,
                                 quoteBarWidthPx = spec.quoteBarWidthPx,
+                                quoteGroupId = spec.quoteGroupId,
                                 listPrefix = if (firstLine == 0) spec.listPrefix else null,
                                 listPrefixX = spec.listPrefixX,
                                 links = sliceLinks,
@@ -1036,6 +1040,8 @@ class PageLayoutEngine(
 
     private fun buildTextBlockSpec(
         block: DocBlock,
+        prevBlock: DocBlock?,
+        nextBlock: DocBlock?,
         formatting: ReaderFormatting,
         bodyTextSizePx: Float,
         density: Float,
@@ -1128,6 +1134,12 @@ class PageLayoutEngine(
             is DocBlock.Blockquote -> {
                 val indentPx = (16f * density).roundToInt().coerceAtLeast(8)
                 val barWidthPx = (2f * density).roundToInt().coerceAtLeast(2)
+                val sameAsPrev = block.quoteGroupId > 0 &&
+                    prevBlock is DocBlock.Blockquote &&
+                    prevBlock.quoteGroupId == block.quoteGroupId
+                val sameAsNext = block.quoteGroupId > 0 &&
+                    nextBlock is DocBlock.Blockquote &&
+                    nextBlock.quoteGroupId == block.quoteGroupId
                 TextBlockSpec(
                     richText = block.text,
                     style = BlockTextStyle(
@@ -1139,10 +1151,11 @@ class PageLayoutEngine(
                     ),
                     textLeftPx = contentLeftPx + indentPx,
                     textWidthPx = (contentWidthPx - indentPx).coerceAtLeast(48),
-                    topGapPx = (paragraphGapPx / 2),
-                    bottomGapPx = paragraphGapPx,
+                    topGapPx = if (sameAsPrev) 0 else (paragraphGapPx / 2),
+                    bottomGapPx = if (sameAsNext) (paragraphGapPx * 0.7f).roundToInt().coerceAtLeast(4) else paragraphGapPx,
                     quoteBarX = contentLeftPx + (4f * density).roundToInt(),
                     quoteBarWidthPx = barWidthPx,
+                    quoteGroupId = block.quoteGroupId,
                 )
             }
 
@@ -1199,6 +1212,7 @@ class PageLayoutEngine(
         val isHeading: Boolean = false,
         val quoteBarX: Int = 0,
         val quoteBarWidthPx: Int = 0,
+        val quoteGroupId: Int = 0,
         val listPrefix: String? = null,
         val listPrefixX: Int = 0,
     )
@@ -1259,4 +1273,72 @@ class PageLayoutEngine(
             return h
         }
     }
+}
+
+/** Vertical span for a continuous blockquote left-border bar rendered on a single page. */
+data class QuoteBarRun(
+    val xPx: Int,
+    val widthPx: Int,
+    val topPx: Int,
+    val bottomPx: Int,
+)
+
+/**
+ * Coalesces consecutive [PageSlice.TextSlice] items that belong to the same non-zero
+ * [PageSlice.TextSlice.quoteGroupId] and share identical bar geometry into single continuous
+ * [QuoteBarRun] spans per page.
+ */
+fun computePageQuoteBarRuns(items: List<PageSlice>): List<QuoteBarRun> {
+    if (items.isEmpty()) return emptyList()
+    val runs = ArrayList<QuoteBarRun>()
+    var activeGroupId = 0
+    var activeX = 0
+    var activeWidth = 0
+    var activeTop = 0
+    var activeBottom = 0
+
+    fun flushActive() {
+        if (activeWidth > 0) {
+            runs.add(
+                QuoteBarRun(
+                    xPx = activeX,
+                    widthPx = activeWidth,
+                    topPx = activeTop,
+                    bottomPx = activeBottom,
+                ),
+            )
+            activeGroupId = 0
+            activeX = 0
+            activeWidth = 0
+            activeTop = 0
+            activeBottom = 0
+        }
+    }
+
+    for (slice in items) {
+        if (slice is PageSlice.TextSlice && slice.quoteBarWidthPx > 0) {
+            val sliceTop = slice.yPx
+            val sliceBottom = slice.yPx + slice.heightPx
+            val canMerge = activeWidth > 0 &&
+                slice.quoteGroupId > 0 &&
+                activeGroupId == slice.quoteGroupId &&
+                activeX == slice.quoteBarX &&
+                activeWidth == slice.quoteBarWidthPx
+            if (canMerge) {
+                activeTop = minOf(activeTop, sliceTop)
+                activeBottom = maxOf(activeBottom, sliceBottom)
+            } else {
+                flushActive()
+                activeGroupId = slice.quoteGroupId
+                activeX = slice.quoteBarX
+                activeWidth = slice.quoteBarWidthPx
+                activeTop = sliceTop
+                activeBottom = sliceBottom
+            }
+        } else {
+            flushActive()
+        }
+    }
+    flushActive()
+    return runs
 }

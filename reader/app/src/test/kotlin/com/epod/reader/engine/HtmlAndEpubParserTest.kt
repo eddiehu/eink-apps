@@ -1363,6 +1363,44 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun htmlBlockParser_assignsQuoteGroupIdsForMultiParagraphNestedAndSeparateBlockquotes() {
+        val html = """
+            <blockquote>
+              <p>First quote paragraph one.</p>
+              <p>First quote paragraph two.</p>
+            </blockquote>
+            <p>Intervening paragraph.</p>
+            <blockquote>
+              <p>Second quote outer start.</p>
+              <blockquote><p>Second quote nested inner.</p></blockquote>
+              <p>Second quote outer end.</p>
+            </blockquote>
+            <blockquote><p>Third quote immediately after second.</p></blockquote>
+        """.trimIndent()
+
+        val blocks = HtmlBlockParser.parseBlocks(html).blocks
+        val quotes = blocks.filterIsInstance<DocBlock.Blockquote>()
+        assertEquals(6, quotes.size)
+
+        // Multi-paragraph first blockquote shares one non-zero quoteGroupId
+        assertTrue(quotes[0].quoteGroupId > 0)
+        assertEquals(quotes[0].quoteGroupId, quotes[1].quoteGroupId)
+
+        // Intervening paragraph sits between group 1 and group 2
+        assertTrue(blocks[2] is DocBlock.Paragraph)
+
+        // Nested blockquote inside second blockquote keeps a single consistent quoteGroupId
+        assertTrue(quotes[2].quoteGroupId > 0)
+        assertFalse(quotes[2].quoteGroupId == quotes[0].quoteGroupId)
+        assertEquals(quotes[2].quoteGroupId, quotes[3].quoteGroupId)
+        assertEquals(quotes[2].quoteGroupId, quotes[4].quoteGroupId)
+
+        // Adjacent third blockquote gets a distinct non-zero quoteGroupId
+        assertTrue(quotes[5].quoteGroupId > 0)
+        assertFalse(quotes[5].quoteGroupId == quotes[2].quoteGroupId)
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)
