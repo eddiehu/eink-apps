@@ -285,11 +285,12 @@ class AndroidStaticLayoutMeasurer(
             canvas: Canvas,
             slice: PageSlice.TextSlice,
             textColorArgb: Int,
+            drawQuoteBar: Boolean = false,
         ) {
             val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return
             staticLayout.paint.color = textColorArgb
 
-            if (slice.quoteBarWidthPx > 0) {
+            if (drawQuoteBar && slice.quoteBarWidthPx > 0) {
                 val barPaint = staticLayout.paint
                 canvas.drawRect(
                     slice.quoteBarX.toFloat(),

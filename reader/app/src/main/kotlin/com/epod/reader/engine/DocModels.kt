@@ -102,6 +102,7 @@ sealed interface DocBlock {
 
     data class Blockquote(
         val text: RichText,
+        val quoteGroupId: Int = 0,
     ) : DocBlock
 
     data class ListItem(

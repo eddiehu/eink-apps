@@ -1504,6 +1504,120 @@ class PageLayoutEngineTest {
         )
     }
 
+    @Test
+    fun paginate_collapsesIntraQuoteSpacingAndCoalescesSameGroupQuoteBarRuns() {
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.4f,
+            marginPreset = MarginPreset.SMALL,
+            justified = false,
+        )
+        val paragraphGapPx = (18f * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(4)
+
+        // 1. Multi-paragraph blockquote (same quoteGroupId = 1) vs adjacent separate blockquotes (groups 2 and 3)
+        val multiParaQuote = listOf(
+            DocBlock.Blockquote(RichText.plain("First quote paragraph."), quoteGroupId = 1),
+            DocBlock.Blockquote(RichText.plain("Second quote paragraph."), quoteGroupId = 1),
+        )
+        val multiPaginated = engine.paginate(
+            doc = ParsedDocument.create("q_multi", "Multi Quote", null, multiParaQuote),
+            viewportWidthPx = 400,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            finalPageFooterReservePx = 0,
+        )
+        assertEquals(1, multiPaginated.pageCount)
+        val multiSlices = multiPaginated.pages[0].items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(2, multiSlices.size)
+        assertEquals(1, multiSlices[0].quoteGroupId)
+        assertEquals(1, multiSlices[1].quoteGroupId)
+
+        val intraGapPx = multiSlices[1].yPx - (multiSlices[0].yPx + multiSlices[0].heightPx)
+        assertTrue(
+            "Expected collapsed intra-quote gap ($intraGapPx) < paragraphGapPx ($paragraphGapPx)",
+            intraGapPx < paragraphGapPx,
+        )
+        assertEquals((paragraphGapPx * 0.7f).roundToInt().coerceAtLeast(4), intraGapPx)
+
+        val multiRuns = computePageQuoteBarRuns(multiPaginated.pages[0].items)
+        assertEquals(1, multiRuns.size)
+        assertEquals(multiSlices[0].quoteBarX, multiRuns[0].xPx)
+        assertEquals(multiSlices[0].quoteBarWidthPx, multiRuns[0].widthPx)
+        assertEquals(multiSlices[0].yPx, multiRuns[0].topPx)
+        assertEquals(multiSlices[1].yPx + multiSlices[1].heightPx, multiRuns[0].bottomPx)
+
+        // 2. Two adjacent separate blockquotes (distinct quoteGroupIds) do NOT merge and keep full spacing
+        val separateQuotes = listOf(
+            DocBlock.Blockquote(RichText.plain("Separate quote one."), quoteGroupId = 2),
+            DocBlock.Blockquote(RichText.plain("Separate quote two."), quoteGroupId = 3),
+        )
+        val sepPaginated = engine.paginate(
+            doc = ParsedDocument.create("q_sep", "Separate Quotes", null, separateQuotes),
+            viewportWidthPx = 400,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            finalPageFooterReservePx = 0,
+        )
+        assertEquals(1, sepPaginated.pageCount)
+        val sepSlices = sepPaginated.pages[0].items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(2, sepSlices.size)
+        val sepGapPx = sepSlices[1].yPx - (sepSlices[0].yPx + sepSlices[0].heightPx)
+        assertEquals(paragraphGapPx + (paragraphGapPx / 2), sepGapPx)
+
+        val sepRuns = computePageQuoteBarRuns(sepPaginated.pages[0].items)
+        assertEquals(2, sepRuns.size)
+        assertEquals(sepSlices[0].yPx, sepRuns[0].topPx)
+        assertEquals(sepSlices[0].yPx + sepSlices[0].heightPx, sepRuns[0].bottomPx)
+        assertEquals(sepSlices[1].yPx, sepRuns[1].topPx)
+        assertEquals(sepSlices[1].yPx + sepSlices[1].heightPx, sepRuns[1].bottomPx)
+
+        // 3. Multi-paragraph blockquote split across 2 pages gets 1 continuous QuoteBarRun per page
+        val longQuoteBlocks = (1..6).map { idx ->
+            DocBlock.Blockquote(
+                RichText.plain(
+                    "Quoted paragraph $idx with enough words alpha beta gamma delta epsilon zeta eta theta to wrap onto multiple lines.",
+                ),
+                quoteGroupId = 7,
+            )
+        }
+        val splitPaginated = engine.paginate(
+            doc = ParsedDocument.create("q_split", "Split Quote", null, longQuoteBlocks),
+            viewportWidthPx = 320,
+            viewportHeightPx = 400,
+            formatting = fmt,
+            finalPageFooterReservePx = 0,
+        )
+        assertTrue("Expected quote to span at least 2 pages", splitPaginated.pageCount >= 2)
+        for (page in splitPaginated.pages) {
+            val pageSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
+            assertTrue(pageSlices.isNotEmpty())
+            val runs = computePageQuoteBarRuns(page.items)
+            assertEquals("Page ${page.pageIndex} should have 1 continuous QuoteBarRun", 1, runs.size)
+            assertEquals(pageSlices.first().yPx, runs[0].topPx)
+            assertEquals(pageSlices.last().yPx + pageSlices.last().heightPx, runs[0].bottomPx)
+        }
+
+        // 4. Default quoteGroupId = 0 blockquotes render their own bars without erroneously merging
+        val zeroGroupQuotes = listOf(
+            DocBlock.Blockquote(RichText.plain("Synthetic quote A.")),
+            DocBlock.Blockquote(RichText.plain("Synthetic quote B.")),
+        )
+        val zeroPaginated = engine.paginate(
+            doc = ParsedDocument.create("q_zero", "Zero Group", null, zeroGroupQuotes),
+            viewportWidthPx = 400,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            finalPageFooterReservePx = 0,
+        )
+        val zeroSlices = zeroPaginated.pages[0].items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(2, zeroSlices.size)
+        assertEquals(0, zeroSlices[0].quoteGroupId)
+        assertEquals(0, zeroSlices[1].quoteGroupId)
+        val zeroRuns = computePageQuoteBarRuns(zeroPaginated.pages[0].items)
+        assertEquals(2, zeroRuns.size)
+    }
+
     private fun assertNullOrEquals(expected: String?, actual: String?) {
         assertEquals(expected, actual)
     }
