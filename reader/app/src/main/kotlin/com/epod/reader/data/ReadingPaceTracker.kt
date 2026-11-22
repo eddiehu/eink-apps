@@ -39,6 +39,7 @@ class ReadingPaceTracker(
         newPageChars: Int,
         currentCpm: Float,
         isActive: Boolean,
+        expectedStep: Int = 1,
     ): Float? {
         val now = nowMs()
         val prev = currentPage
@@ -53,7 +54,7 @@ class ReadingPaceTracker(
 
             if (!prev.invalidated &&
                 prev.docId == docId &&
-                newPageIndex == prev.pageIndex + 1 &&
+                newPageIndex == prev.pageIndex + expectedStep.coerceAtLeast(1) &&
                 prev.pageChars >= MIN_PAGE_CHARS &&
                 totalDwellMs in MIN_DWELL_MS..MAX_DWELL_MS
             ) {

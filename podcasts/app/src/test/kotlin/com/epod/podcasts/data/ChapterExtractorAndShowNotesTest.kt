@@ -938,4 +938,68 @@ class ChapterExtractorAndShowNotesTest {
             out.write(payload)
         }.toByteArray()
     }
+
+    @Test
+    fun `paginateShowNotesBlocksWithMeasurer measures each block once and preserves slices and timestamps`() {
+        val longLines = (1..12).map { i -> "Line %02d text 0%d:00 content".format(i, i % 9) }
+        val longText = longLines.joinToString("\n")
+        val timestamps = longLines.mapIndexed { idx, line ->
+            val lineStart = longText.indexOf(line)
+            val tsLabel = "0${(idx + 1) % 9}:00"
+            val tsStart = lineStart + line.indexOf(tsLabel)
+            TimestampSpan(
+                startIndex = tsStart,
+                endIndex = tsStart + tsLabel.length,
+                label = tsLabel,
+                positionMs = (idx + 1) * 60_000L,
+            )
+        }
+        val blocks = listOf(
+            ShowNotesBlock(text = "Episode Overview", isHeading = true),
+            ShowNotesBlock(text = longText, isHeading = false, isBullet = false, timestamps = timestamps),
+        )
+
+        var measureCalls = 0
+        val lineHeightPx = 20
+        val measurer = com.epod.podcasts.ui.screens.ShowNotesBlockMeasurer { block ->
+            measureCalls++
+            val lines = block.text.split("\n")
+            val starts = IntArray(lines.size)
+            val ends = IntArray(lines.size)
+            var cursor = 0
+            for (i in lines.indices) {
+                starts[i] = cursor
+                ends[i] = cursor + lines[i].length
+                cursor = ends[i] + 1
+            }
+            object : com.epod.podcasts.ui.screens.ShowNotesLineLayout {
+                override val heightPx: Int = lines.size * lineHeightPx
+                override val lineCount: Int = lines.size
+                override fun getLineTop(lineIndex: Int): Float = (lineIndex * lineHeightPx).toFloat()
+                override fun getLineBottom(lineIndex: Int): Float = ((lineIndex + 1) * lineHeightPx).toFloat()
+                override fun getLineStart(lineIndex: Int): Int = starts[lineIndex]
+                override fun getLineEnd(lineIndex: Int, visibleEnd: Boolean): Int = ends[lineIndex]
+            }
+        }
+
+        // Page height fits 4 lines (80px) -> 12-line block splits across multiple pages
+        val pages = com.epod.podcasts.ui.screens.paginateShowNotesBlocksWithMeasurer(
+            blocks = blocks,
+            measurer = measurer,
+            maxHeightPx = 80,
+            blockSpacingPx = 10,
+        )
+
+        assertEquals("Each block must be measured exactly once (O(L))", blocks.size, measureCalls)
+        assertTrue("Expected multi-page pagination, got ${pages.size} pages", pages.size >= 4)
+        val emittedText = pages.flatten().drop(1).joinToString("\n") { it.text }
+        assertEquals(longText, emittedText)
+        val emittedTimestamps = pages.flatten().flatMap { it.timestamps }
+        assertEquals(timestamps.size, emittedTimestamps.size)
+        for (pageBlock in pages.flatten()) {
+            for (ts in pageBlock.timestamps) {
+                assertEquals(ts.label, pageBlock.text.substring(ts.startIndex, ts.endIndex))
+            }
+        }
+    }
 }

@@ -8,6 +8,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.buffer
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
@@ -1217,6 +1219,112 @@ class ReadwiseApiAndMcpTest {
         // All-null updateDocument returns without network call
         client.updateDocument(docId = "doc_array_tags")
         assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun mcpClient_rejectsOversized2xxResponseBodyAndCapsErrorBody() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("rw_tok")
+        var callIndex = 0
+        val fakeFactory = okhttp3.Call.Factory { request ->
+            object : okhttp3.Call {
+                override fun request(): okhttp3.Request = request
+                override fun execute(): okhttp3.Response {
+                    val idx = callIndex++
+                    return when (idx) {
+                        0 -> {
+                            // Init handshake succeeds
+                            val body = """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}"""
+                            okhttp3.Response.Builder()
+                                .request(request)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .header("Content-Type", "application/json")
+                                .header("Mcp-Session-Id", "sess-cap-1")
+                                .body(body.toResponseBody(null))
+                                .build()
+                        }
+                        1 -> {
+                            // notifications/initialized
+                            okhttp3.Response.Builder()
+                                .request(request)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(202)
+                                .message("Accepted")
+                                .body("".toResponseBody(null))
+                                .build()
+                        }
+                        2 -> {
+                            // Oversized 2xx response (streaming > 16 MB without Content-Length)
+                            val overflowBytes = ReadwiseMcpClient.MAX_MCP_RESPONSE_BYTES + 1024L
+                            val streamingSource = object : okio.Source {
+                                var remaining = overflowBytes
+                                override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                                    if (remaining <= 0L) return -1L
+                                    val chunk = minOf(remaining, byteCount, 8192L).toInt()
+                                    sink.write(ByteArray(chunk) { 'a'.code.toByte() })
+                                    remaining -= chunk
+                                    return chunk.toLong()
+                                }
+                                override fun timeout(): okio.Timeout = okio.Timeout.NONE
+                                override fun close() = Unit
+                            }
+                            okhttp3.Response.Builder()
+                                .request(request)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .header("Content-Type", "application/json")
+                                .body(
+                                    object : okhttp3.ResponseBody() {
+                                        override fun contentType() = null
+                                        override fun contentLength() = -1L
+                                        override fun source() = streamingSource.buffer()
+                                    },
+                                )
+                                .build()
+                        }
+                        else -> {
+                            // Oversized 500 error body is truncated safely to <= 8 KB
+                            val largeError = "E".repeat(ReadwiseMcpClient.MAX_ERROR_BODY_BYTES * 2)
+                            okhttp3.Response.Builder()
+                                .request(request)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(500)
+                                .message("Internal Server Error")
+                                .body(largeError.toResponseBody(null))
+                                .build()
+                        }
+                    }
+                }
+                override fun enqueue(responseCallback: okhttp3.Callback) = throw UnsupportedOperationException()
+                override fun cancel() = Unit
+                override fun isExecuted(): Boolean = false
+                override fun isCanceled(): Boolean = false
+                override fun timeout(): okio.Timeout = okio.Timeout.NONE
+                override fun clone(): okhttp3.Call = this
+            }
+        }
+
+        val mcpClient = ReadwiseMcpClient(
+            callFactory = fakeFactory,
+            authStore = auth,
+            endpointUrl = "https://mcp.readwise.io/mcp",
+            ioDispatcher = ioDispatcher,
+        )
+
+        val oversizedResult = runCatching { mcpClient.listBooks() }
+        assertTrue(
+            "Expected IOException on oversized 2xx MCP response, got ${oversizedResult.exceptionOrNull()}",
+            oversizedResult.exceptionOrNull() is java.io.IOException,
+        )
+
+        val errorResult = runCatching { mcpClient.listBooks() }
+        val apiErr = errorResult.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull("Expected ReadwiseApiException on 500 error", apiErr)
+        assertEquals(500, apiErr!!.statusCode)
+        assertTrue(apiErr.message!!.length <= 250)
     }
 
     companion object {

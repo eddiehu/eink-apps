@@ -578,4 +578,155 @@ class AudioPlayerControllerTest {
             controller.pause()
             drainTasks()
         }
+
+    @Test
+    fun `concurrent pause, episode switch, and logout during local upgrade suspension do not start or overwrite progress`() =
+        runTest {
+            val mainDispatcher = StandardTestDispatcher(testScheduler)
+            val pendingIo = ArrayDeque<Runnable>()
+            val manualIo = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    pendingIo.addLast(block)
+                }
+            }
+            fun drainAll() {
+                repeat(12) {
+                    runCurrent()
+                    while (pendingIo.isNotEmpty()) {
+                        pendingIo.removeFirst().run()
+                    }
+                    runCurrent()
+                }
+            }
+
+            val epA = makeQueuedEpisode("ep-up-a", 0, durationSec = 1800L, playedUpToMs = 10_000L)
+            val epB = makeQueuedEpisode("ep-up-b", 1, durationSec = 1800L, playedUpToMs = 250_000L)
+            val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(epA, epB)) }
+            val prefs = InMemoryAppPreferences()
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+                scope = backgroundScope,
+                ioDispatcher = mainDispatcher,
+            )
+            val adapter = FakeMediaPlayerAdapter()
+            var isLoggedIn = true
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = MonochromeArtworkRepository(
+                    artworkDir = File(tempDir, "art-up"),
+                    api = api,
+                    ioDispatcher = mainDispatcher,
+                    imageTranscoder = { it },
+                ),
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = mainDispatcher,
+                ioDispatcher = manualIo,
+                playerFactory = { adapter },
+                serviceStarter = {},
+                isLoggedInProvider = { isLoggedIn },
+            )
+            drainAll()
+            assertEquals(epA.uuid, controller.playbackStateFlow.value.episodeUuid)
+
+            // 1. Concurrent pause() during play()'s maybeUpgradeToLocalFile() suspension must NOT start playback
+            controller.play()
+            runCurrent()
+            assertTrue("Expected maybeUpgradeToLocalFile IO lookup to be suspended", pendingIo.isNotEmpty())
+            controller.pause()
+            runCurrent()
+            drainAll()
+            assertFalse("Paused during upgrade suspension must not start playing", adapter.isPlaying)
+            assertFalse(controller.playbackStateFlow.value.isPlaying)
+
+            // 2. Concurrent episode switch during seekTo()'s maybeUpgradeToLocalFile() suspension must NOT overwrite epB's progress
+            controller.seekTo(999_000L)
+            runCurrent()
+            assertTrue("Expected seekTo maybeUpgradeToLocalFile IO lookup to be suspended", pendingIo.isNotEmpty())
+            controller.onActiveEpisodeChanged(epB, autoPlay = false)
+            drainAll()
+            assertEquals(epB.uuid, controller.playbackStateFlow.value.episodeUuid)
+            assertEquals(250_000L, controller.playbackStateFlow.value.positionMs)
+            assertEquals(250_000L, localStore.getEpisode(epB.uuid)?.playedUpToMs)
+
+            // 3. Concurrent logout during play() suspension must NOT start playback
+            controller.onActiveEpisodeChanged(epA, autoPlay = false)
+            drainAll()
+            controller.play()
+            runCurrent()
+            assertTrue(pendingIo.isNotEmpty())
+            isLoggedIn = false
+            drainAll()
+            assertFalse("Logged out during upgrade suspension must not start playing", adapter.isPlaying)
+        }
+
+    @Test
+    fun `oversized artworkBytes is omitted from MediaMetadata request`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val ep = makeQueuedEpisode("ep-art-cap", 0, podcastUuid = "pod-art-cap")
+        val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep)) }
+        val prefs = InMemoryAppPreferences()
+        val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+        val api = FakePocketCastsApi(authStore)
+        val downloads = FakeEpisodeDownloadController()
+        val syncCoordinator = SyncCoordinator(
+            api = api,
+            authStore = authStore,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        val artDir = File(tempDir, "art-cap")
+        val artRepo = MonochromeArtworkRepository(
+            artworkDir = artDir,
+            api = api,
+            ioDispatcher = dispatcher,
+            imageTranscoder = { it },
+        )
+        // Seed oversized (> 256 KB) cached artwork bytes on disk
+        val oversizedFile = artRepo.cachedFileFor("pod-art-cap", colorMode = false)
+        oversizedFile.parentFile?.mkdirs()
+        oversizedFile.writeBytes(ByteArray(AudioPlayerController.MAX_MEDIA_METADATA_ARTWORK_BYTES + 1024) { 0x42 })
+
+        val adapter = FakeMediaPlayerAdapter()
+        AudioPlayerController(
+            appContext = null,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            artworkRepository = artRepo,
+            syncCoordinator = syncCoordinator,
+            appScope = backgroundScope,
+            mainDispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            playerFactory = { adapter },
+            serviceStarter = {},
+            isLoggedInProvider = { true },
+        )
+        repeat(8) {
+            runCurrent()
+        }
+
+        assertNotNull(adapter.currentItem)
+        assertNull(
+            "Oversized artwork (>256KB) must be omitted from PlayerMediaRequest/MediaMetadata",
+            adapter.currentItem?.artworkBytes,
+        )
+        assertNull(AudioPlayerController.sanitizeMediaMetadataArtworkBytes(ByteArray(AudioPlayerController.MAX_MEDIA_METADATA_ARTWORK_BYTES + 1)))
+        assertNotNull(AudioPlayerController.sanitizeMediaMetadataArtworkBytes(ByteArray(AudioPlayerController.MAX_MEDIA_METADATA_ARTWORK_BYTES)))
+    }
 }

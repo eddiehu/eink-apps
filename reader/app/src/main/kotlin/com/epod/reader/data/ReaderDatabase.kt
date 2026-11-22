@@ -138,9 +138,6 @@ interface ReaderDocumentDao {
     fun observeActiveBooks(): Flow<List<ReaderDocumentEntity>>
 
     @Query("SELECT * FROM reader_documents WHERE id = :id LIMIT 1")
-    fun observeById(id: String): Flow<ReaderDocumentEntity?>
-
-    @Query("SELECT * FROM reader_documents WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ReaderDocumentEntity?
 
     @Query("SELECT * FROM reader_documents")
@@ -262,9 +259,6 @@ interface ReaderDocumentDao {
 
 @Dao
 interface OutboxDao {
-    @Query("SELECT COUNT(*) FROM sync_outbox")
-    fun observePendingCount(): Flow<Int>
-
     @Query("SELECT * FROM sync_outbox ORDER BY createdAtMs ASC, id ASC")
     suspend fun getAllOrdered(): List<OutboxMutationEntity>
 
@@ -282,9 +276,6 @@ interface OutboxDao {
 
     @Query("DELETE FROM sync_outbox WHERE docId = :docId AND mutationType IN (:types)")
     suspend fun deleteByDocAndTypes(docId: String, types: List<String>)
-
-    @Query("UPDATE sync_outbox SET attemptCount = attemptCount + 1 WHERE id = :id")
-    suspend fun incrementAttemptCount(id: Long)
 
     @Query("UPDATE sync_outbox SET attemptCount = attemptCount + 1 WHERE id IN (:ids)")
     suspend fun incrementAttemptCountBatch(ids: List<Long>)

@@ -285,21 +285,9 @@ class AndroidStaticLayoutMeasurer(
             canvas: Canvas,
             slice: PageSlice.TextSlice,
             textColorArgb: Int,
-            drawQuoteBar: Boolean = false,
         ) {
             val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return
             staticLayout.paint.color = textColorArgb
-
-            if (drawQuoteBar && slice.quoteBarWidthPx > 0) {
-                val barPaint = staticLayout.paint
-                canvas.drawRect(
-                    slice.quoteBarX.toFloat(),
-                    slice.yPx.toFloat(),
-                    (slice.quoteBarX + slice.quoteBarWidthPx).toFloat(),
-                    (slice.yPx + slice.heightPx).toFloat(),
-                    barPaint,
-                )
-            }
 
             if (!slice.listPrefix.isNullOrEmpty()) {
                 val baselineOffset = staticLayout.getLineBaseline(slice.firstLine) -

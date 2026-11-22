@@ -424,16 +424,21 @@ class PodcastsViewModelTest {
     }
 
     @Test
-    fun `nowPlayingEpisode strips transient downloadProgressPct while queue keeps live download progress`() =
+    fun `nowPlayingEpisode and queue head strip transient downloadProgressPct while tail items keep live progress`() =
         runTest(testDispatcher) {
             val downloadingHead = sampleEpisode("ep-1", 0).copy(
                 downloadStatus = DownloadStatus.DOWNLOADING,
                 downloadProgressPct = 50,
             )
-            val (vm, _, _) = createHarness(this, initialQueue = listOf(downloadingHead))
+            val downloadingSecond = sampleEpisode("ep-2", 1).copy(
+                downloadStatus = DownloadStatus.DOWNLOADING,
+                downloadProgressPct = 75,
+            )
+            val (vm, _, _) = createHarness(this, initialQueue = listOf(downloadingHead, downloadingSecond))
             advanceUntilIdle()
 
-            assertEquals(50, vm.uiState.value.queue.single().downloadProgressPct)
+            assertEquals(0, vm.uiState.value.queue[0].downloadProgressPct)
+            assertEquals(75, vm.uiState.value.queue[1].downloadProgressPct)
             assertEquals(0, vm.uiState.value.nowPlayingEpisode?.downloadProgressPct)
         }
 
@@ -929,6 +934,109 @@ class PodcastsViewModelTest {
         assertEquals(listOf(false, true, false), loadModes)
         assertTrue(vm.artworkBitmapFlow.value === monoBmp)
     }
+
+    @Test
+    fun `artwork load retries when fallbackArtUrl arrives after initial null result`() = runTest(testDispatcher) {
+        val epWithoutArt = sampleEpisode("ep-art-retry", 0, podcastUuid = "pod-art-retry").copy(artworkUrl = null)
+        val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(epWithoutArt)) }
+        val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+        val prefs = InMemoryAppPreferences()
+        val api = FakePocketCastsApi(authStore)
+        val downloads = FakeEpisodeDownloadController(StorageStats(0, 0L))
+        val syncCoordinator = SyncCoordinator(
+            api = api,
+            authStore = authStore,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            networkMonitor = FakeNetworkMonitor(),
+            scope = backgroundScope,
+            ioDispatcher = testDispatcher,
+        )
+        val recoveredBmp = allocateTestBitmap()
+        val requestedUrls = mutableListOf<String?>()
+        val vm = PodcastsViewModel(
+            authStore = authStore,
+            appPreferences = prefs,
+            syncCoordinator = syncCoordinator,
+            downloadController = downloads,
+            chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+            playerController = FakePlayerController(syncCoordinator, prefs),
+            cachedArtworkLookup = { null },
+            artworkLoader = { _, fallbackUrl ->
+                requestedUrls.add(fallbackUrl)
+                if (fallbackUrl != null) recoveredBmp else null
+            },
+            ioDispatcher = testDispatcher,
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf<String?>(null), requestedUrls)
+        assertNull(vm.artworkBitmapFlow.value)
+
+        // Fallback URL arrives via queue sync: artworkLoader must retry and succeed
+        localStore.replaceQueue(listOf(epWithoutArt.copy(artworkUrl = "https://cdn.example.com/art.jpg")))
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        assertEquals(listOf(null, "https://cdn.example.com/art.jpg"), requestedUrls)
+        assertTrue(vm.artworkBitmapFlow.value === recoveredBmp)
+    }
+
+    @Test
+    fun `forced 401 authStore clear resets route so subsequent signIn never flashes Settings`() =
+        runTest(testDispatcher) {
+            val ep = sampleEpisode("ep-401", 0, podcastUuid = "pod-401")
+            val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep)) }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController(StorageStats(0, 0L))
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = downloads,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = FakePlayerController(syncCoordinator, prefs),
+                ioDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+
+            // Navigate to Settings while logged in
+            vm.openSettings()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.route is AppRoute.Settings)
+
+            // Simulate forced 401 sign-out (authStore.clear() directly, bypassing vm.signOut())
+            authStore.clear()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Login, vm.uiState.value.route)
+
+            // Record every route emitted during re-signIn
+            val observedRoutes = mutableListOf<AppRoute>()
+            val collectJob = backgroundScope.launch {
+                vm.uiState.collect { observedRoutes.add(it.route) }
+            }
+            vm.signIn("reader@example.com", "secret")
+            advanceUntilIdle()
+            collectJob.cancel()
+
+            assertTrue(
+                "Re-signIn after forced 401 must never flash Settings, observed=$observedRoutes",
+                observedRoutes.none { it is AppRoute.Settings },
+            )
+        }
 
     private fun allocateTestBitmap(): Bitmap {
         val unsafeClass = Class.forName("sun.misc.Unsafe")

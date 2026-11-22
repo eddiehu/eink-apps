@@ -88,12 +88,6 @@ class SyncCoordinator(
     private val _lastSyncErrorFlow = MutableStateFlow<String?>(null)
     val lastSyncErrorFlow: StateFlow<String?> = _lastSyncErrorFlow.asStateFlow()
 
-    private val _isLoadingMoreArchiveFlow = MutableStateFlow(false)
-    val isLoadingMoreArchiveFlow: StateFlow<Boolean> = _isLoadingMoreArchiveFlow.asStateFlow()
-
-    private val _isLoadingMoreFeedFlow = MutableStateFlow(false)
-    val isLoadingMoreFeedFlow: StateFlow<Boolean> = _isLoadingMoreFeedFlow.asStateFlow()
-
     val canLoadMoreArchiveFlow: StateFlow<Boolean>
         get() = preferences.canLoadMoreArchiveFlow
 
@@ -594,7 +588,6 @@ class SyncCoordinator(
                     return@withLock 0
                 }
 
-                _isLoadingMoreArchiveFlow.value = true
                 try {
                     val batch = if (!wasInitialized) {
                         rewalkStaleCursorBatch(
@@ -691,8 +684,6 @@ class SyncCoordinator(
                         _lastSyncErrorFlow.value = err.message ?: "Failed to load Archive history"
                     }
                     0
-                } finally {
-                    _isLoadingMoreArchiveFlow.value = false
                 }
             }
         }
@@ -755,7 +746,6 @@ class SyncCoordinator(
                     return@withLock 0
                 }
 
-                _isLoadingMoreFeedFlow.value = true
                 try {
                     val (collectedDocs, resolvedNextCursor) = if (!snapshot.wasInitialized) {
                         val catchupPageCap = maxOf(
@@ -887,8 +877,6 @@ class SyncCoordinator(
                         _lastSyncErrorFlow.value = err.message ?: "Failed to load Feed history"
                     }
                     0
-                } finally {
-                    _isLoadingMoreFeedFlow.value = false
                 }
             }
         }
@@ -1410,8 +1398,6 @@ class SyncCoordinator(
 
     suspend fun signOutAndClearLocalData() {
         authSessionEpoch.incrementAndGet()
-        _isLoadingMoreArchiveFlow.value = false
-        _isLoadingMoreFeedFlow.value = false
         withContext(ioDispatcher) {
             sessionTracker.clearAndDiscard()
             authStore.clear()
@@ -1427,8 +1413,6 @@ class SyncCoordinator(
                         }
                         downloadManager.clearAllLocalFiles()
                         _syncProgressFlow.value = SyncProgress()
-                        _isLoadingMoreArchiveFlow.value = false
-                        _isLoadingMoreFeedFlow.value = false
                         _lastSyncErrorFlow.value = null
                     }
                 }

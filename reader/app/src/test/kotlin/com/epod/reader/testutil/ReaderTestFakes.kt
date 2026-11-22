@@ -421,9 +421,6 @@ class InMemoryReaderDocumentDao(
                 )
         }
 
-    override fun observeById(id: String): Flow<ReaderDocumentEntity?> =
-        state.map { it[id] }
-
     override suspend fun getById(id: String): ReaderDocumentEntity? = state.value[id]
 
     override suspend fun getAll(): List<ReaderDocumentEntity> = state.value.values.toList()
@@ -588,8 +585,6 @@ class InMemoryOutboxDao : OutboxDao {
     private val nextId = AtomicLong(1L)
     private val state = MutableStateFlow<List<OutboxMutationEntity>>(emptyList())
 
-    override fun observePendingCount(): Flow<Int> = state.map { it.size }
-
     override suspend fun getAllOrdered(): List<OutboxMutationEntity> =
         state.value.sortedWith(compareBy<OutboxMutationEntity> { it.createdAtMs }.thenBy { it.id })
 
@@ -614,14 +609,6 @@ class InMemoryOutboxDao : OutboxDao {
         val typeSet = types.toHashSet()
         state.update { current ->
             current.filterNot { it.docId == docId && it.mutationType in typeSet }
-        }
-    }
-
-    override suspend fun incrementAttemptCount(id: Long) {
-        state.update { current ->
-            current.map { item ->
-                if (item.id == id) item.copy(attemptCount = item.attemptCount + 1) else item
-            }
         }
     }
 

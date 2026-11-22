@@ -133,10 +133,6 @@ class AppContainer(context: Context) {
         )
     }
 
-    fun ensureBackgroundSyncScheduled() {
-        FeedSyncScheduler.ensureScheduled(appContext)
-    }
-
     fun cancelBackgroundSync() {
         FeedSyncScheduler.cancel(appContext)
     }

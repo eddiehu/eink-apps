@@ -69,9 +69,6 @@ class MonochromeArtworkRepository(
         return memoryBitmapCache.get(fileMemoryKey(filePath))
     }
 
-    fun getCachedBitmapOrNull(cacheKey: String): Bitmap? =
-        peekCachedBitmapOrNull(cacheKey)
-
     fun warmDiskCachedBitmapIfPresent(cacheKey: String): Bitmap? {
         if (cacheKey.isBlank()) return null
         val colorMode = isColorMode
@@ -248,19 +245,6 @@ class MonochromeArtworkRepository(
         SafeKey.writeBytesAtomically(destFile, transcoded)
         return destFile
     }
-
-    fun transcodeBytesToMonochromeFile(
-        rawBytes: ByteArray,
-        destFile: File,
-        maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
-        maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
-    ): File? = transcodeBytesToCachedFile(
-        rawBytes = rawBytes,
-        destFile = destFile,
-        maxWidthPx = maxWidthPx,
-        maxHeightPx = maxHeightPx,
-        colorMode = false,
-    )
 
     fun transcodeLocalImageInPlaceOrSibling(
         sourceFile: File,

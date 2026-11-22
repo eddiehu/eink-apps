@@ -81,9 +81,12 @@ import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EyeGlyph
 import com.epod.reader.ui.components.HeartGlyph
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 
 private const val SYNC_PROGRESS_POLL_INTERVAL_MS = 5_000L
+private val EMPTY_SYNC_PROGRESS_FLOW: StateFlow<SyncProgress> = MutableStateFlow(SyncProgress())
 
 @Composable
 fun HomeScreen(
@@ -103,10 +106,11 @@ fun HomeScreen(
     booksPage: Int,
     sessionSeenIds: Set<String> = emptySet(),
     nonEInkMode: Boolean = false,
+    isScreenInteractive: Boolean = true,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     isSyncing: Boolean,
-    syncProgress: SyncProgress = SyncProgress(),
+    syncProgressFlow: StateFlow<SyncProgress> = EMPTY_SYNC_PROGRESS_FLOW,
     syncError: String?,
     onSelectTab: (HomeTab) -> Unit,
     onSelectFeedFilter: (FeedFilter) -> Unit = {},
@@ -132,22 +136,21 @@ fun HomeScreen(
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
     var showRefreshingToast by remember { mutableStateOf(false) }
 
-    // Sync/download progress cadence: 5s in E-Ink mode, 1s in non-E-Ink mode (0 Hz when idle or off-RESUMED)
+    // Sync/download progress cadence: 5s in E-Ink mode, 1s in non-E-Ink mode (0 Hz when idle, screen-off, or off-RESUMED)
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestSyncProgress by rememberUpdatedState(syncProgress)
-    var displayedSyncProgress by remember { mutableStateOf(syncProgress) }
-    LaunchedEffect(syncProgress.active, nonEInkMode, lifecycleOwner) {
-        displayedSyncProgress = latestSyncProgress
-        if (!syncProgress.active) return@LaunchedEffect
+    var displayedSyncProgress by remember(syncProgressFlow) { mutableStateOf(syncProgressFlow.value) }
+    LaunchedEffect(isSyncing, isScreenInteractive, nonEInkMode, lifecycleOwner, syncProgressFlow) {
+        displayedSyncProgress = syncProgressFlow.value
+        if (!isSyncing || !isScreenInteractive) return@LaunchedEffect
         val pollIntervalMs = eInkPollIntervalMs(
             nonEInkMode = nonEInkMode,
             eInkIntervalMs = SYNC_PROGRESS_POLL_INTERVAL_MS,
         )
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            displayedSyncProgress = latestSyncProgress
-            while (isActive && latestSyncProgress.active) {
+            displayedSyncProgress = syncProgressFlow.value
+            while (isActive && syncProgressFlow.value.active) {
                 delay(pollIntervalMs)
-                displayedSyncProgress = latestSyncProgress
+                displayedSyncProgress = syncProgressFlow.value
             }
         }
     }

@@ -3425,6 +3425,170 @@ class ReaderViewModelTest {
         )
     }
 
+    @Test
+    fun dualPaneSpreadTurn_updatesReadingCharsPerMinute() = runTest {
+        val htmlFile = File(tempDir, "dual_pace.html").apply {
+            val paras = (1..40).joinToString("") { idx ->
+                "<p>Paragraph $idx with enough readable prose to span multiple dual pane spreads cleanly across pages.</p>"
+            }
+            writeText("<html><body>$paras</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "dual_pace_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Dual Pace",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        var now = DEFAULT_TEST_NOW_MS
+        val prefs = InMemoryAppPreferences()
+        val initialCpm = prefs.readingCharsPerMinuteFlow.value
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(doc),
+            nowMs = { now },
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        advanceUntilIdle()
+
+        val stateBefore = harness.viewModel.uiState.value
+        assertTrue(stateBefore.isEffectiveDualPane)
+        assertTrue((stateBefore.paginatedDocument?.pageCount ?: 0) >= 4)
+
+        // Dwell 35 seconds on spread 0..1 then flip to spread 2..3
+        now += 35_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        assertTrue(
+            "Expected dual-pane spread turn to update readingCharsPerMinute (was $initialCpm)",
+            prefs.readingCharsPerMinuteFlow.value != initialCpm,
+        )
+    }
+
+    @Test
+    fun screenWakeWhileInBackground_doesNotResumeBookSessionUntilForegroundReturn() = runTest {
+        val epubFile = File(tempDir, "bg_wake_book.epub").apply {
+            writeBytes(buildMinimalEpubBytes())
+        }
+        val book = ReaderDocumentEntity(
+            id = "bg_wake_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "BG Wake Book",
+            readwiseBookId = "rw_book_bg_1",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+            readingProgress = 0.2f,
+        )
+        var now = DEFAULT_TEST_NOW_MS
+        val tracker = ReadingSessionTracker(nowMs = { now })
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(book),
+            nowMs = { now },
+            sessionTracker = tracker,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+
+        // Active reading for 2 minutes
+        now += 120_000L
+        // Screen off + activity stopped (background)
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+        assertTrue(tracker.hasPausedSession)
+
+        // Lock-screen notification wakes screen while app is STILL in background (3 minutes later)
+        now += 180_000L
+        harness.viewModel.onScreenInteractiveChanged(true)
+        assertTrue(
+            "Screen wake while backgrounded must NOT resume the paused book session",
+            tracker.hasPausedSession,
+        )
+
+        // User returns to foreground 1 minute later: session resumes without crediting the 4m screen-off/lock time
+        now += 60_000L
+        harness.viewModel.onForegroundStart()
+        assertFalse(tracker.hasPausedSession)
+
+        // Read another 60s and close session
+        now += 60_000L
+        val completed = tracker.closeSession(0.3f)
+        assertNotNull(completed)
+        assertEquals(180, completed!!.durationSeconds)
+    }
+
+    @Test
+    fun paginateReaderViewport_deduplicatesIdenticalRequests() = runTest {
+        val htmlFile = File(tempDir, "dedup_pag.html").apply {
+            writeText("<html><body><p>Hello deduplication world across a simple paragraph.</p></body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "dedup_pag_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Dedup Pag",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val recordingMeasurer = com.epod.reader.testutil.RecordingParagraphMeasurer()
+        val authStore = InMemoryAuthStore("tok")
+        val prefs = InMemoryAppPreferences()
+        val readerApi = FakeReaderApi(validToken = "tok")
+        val syncHarness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = testDispatcher,
+            authStore = authStore,
+            documentDao = InMemoryReaderDocumentDao(listOf(doc)),
+            outboxDao = InMemoryOutboxDao(),
+            preferences = prefs,
+            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+            readerApi = readerApi,
+            mcpApi = FakeBooksMcpApi(),
+            nowMs = { DEFAULT_TEST_NOW_MS },
+        )
+        val vm = ReaderViewModel(
+            authStore = authStore,
+            readerApi = readerApi,
+            preferences = prefs,
+            documentDao = syncHarness.documentDao,
+            syncCoordinator = syncHarness.syncCoordinator,
+            downloadManager = syncHarness.downloadManager,
+            artworkRepository = syncHarness.artworkRepository,
+            sessionTracker = syncHarness.sessionTracker,
+            pageLayoutEngine = PageLayoutEngine(measurer = recordingMeasurer),
+            ioDispatcher = testDispatcher,
+            defaultDispatcher = testDispatcher,
+            nowMs = { DEFAULT_TEST_NOW_MS },
+        )
+        advanceUntilIdle()
+
+        vm.openDocument(doc)
+        advanceUntilIdle()
+
+        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        // Call again immediately with identical parameters while in-flight
+        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        val afterFirst = recordingMeasurer.callCount
+        assertTrue(afterFirst > 0)
+
+        // Calling again after completion with identical parameters must be a no-op
+        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertEquals(afterFirst, recordingMeasurer.callCount)
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray =
         ReaderTestFixtures.minimalEpubBytes(
             title = "Offline Book",

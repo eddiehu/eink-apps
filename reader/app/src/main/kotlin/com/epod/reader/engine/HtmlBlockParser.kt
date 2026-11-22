@@ -676,18 +676,6 @@ object HtmlBlockParser {
                                     mediaElementDepth++
                                 }
                             }
-                            "source" -> {
-                                val pending = pendingMedia
-                                if (pending != null && !pending.emitted) {
-                                    val sourceEmbed = decodeEmbedAttr(token.attrs["src"])?.let {
-                                        EmbedClassifier.classify(rawSrc = it, titleAttr = pending.title, tag = pending.tag)
-                                    }
-                                    if (sourceEmbed != null) {
-                                        addEmbedBlock(sourceEmbed)
-                                        pending.emitted = true
-                                    }
-                                }
-                            }
                             "table" -> {
                                 flushActiveBlock()
                                 inTable = true
@@ -745,11 +733,6 @@ object HtmlBlockParser {
                             "figcaption" -> {
                                 flushActiveBlock()
                                 figcaptionDepth = (figcaptionDepth - 1).coerceAtLeast(0)
-                            }
-                            "video", "audio" -> {
-                                if (pendingMedia?.tag == tag) {
-                                    pendingMedia = null
-                                }
                             }
                             "blockquote" -> {
                                 flushActiveBlock()

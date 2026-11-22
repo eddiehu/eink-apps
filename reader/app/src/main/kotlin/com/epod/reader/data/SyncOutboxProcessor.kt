@@ -99,14 +99,17 @@ internal class SyncOutboxProcessor(
             val latestProgressIdByDoc = HashMap<String, Long>()
             val latestSeenIdByDoc = HashMap<String, Long>()
             val latestFavoriteIdByDoc = HashMap<String, Long>()
-            val docsWithTerminalStatusChange = HashSet<String>()
+            val latestTerminalStatusIdByDoc = HashMap<String, Long>()
             for (item in rawQueue) {
                 when (item.mutationType) {
                     MutationTypes.UPDATE_PROGRESS -> latestProgressIdByDoc[item.docId] = item.id
                     MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> latestSeenIdByDoc[item.docId] = item.id
                     MutationTypes.SET_FAVORITE -> latestFavoriteIdByDoc[item.docId] = item.id
                     MutationTypes.ARCHIVE_ARTICLE, MutationTypes.FINISH_BOOK -> {
-                        docsWithTerminalStatusChange.add(item.docId)
+                        val prevId = latestTerminalStatusIdByDoc[item.docId]
+                        if (prevId == null || item.id > prevId) {
+                            latestTerminalStatusIdByDoc[item.docId] = item.id
+                        }
                     }
                 }
             }
@@ -117,7 +120,8 @@ internal class SyncOutboxProcessor(
                 when (item.mutationType) {
                     MutationTypes.UPDATE_PROGRESS -> {
                         val supersededByNewerProgress = latestProgressIdByDoc[item.docId] != item.id
-                        val supersededByArchiveOrFinish = item.docId in docsWithTerminalStatusChange
+                        val supersededByArchiveOrFinish =
+                            (latestTerminalStatusIdByDoc[item.docId] ?: Long.MIN_VALUE) > item.id
                         if (supersededByNewerProgress || supersededByArchiveOrFinish) {
                             supersededIds.add(item.id)
                             continue

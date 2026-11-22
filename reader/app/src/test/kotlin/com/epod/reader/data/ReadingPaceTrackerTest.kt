@@ -159,4 +159,37 @@ class ReadingPaceTrackerTest {
         tracker.clearSession()
         assertNull(tracker.onPageChanged("doc_p", 4, 900, 1_160f, isActive = true))
     }
+
+    @Test
+    fun dualPaneSpreadTurn_updatesPaceWhenExpectedStepIsTwo() {
+        var now = 100_000L
+        val tracker = ReadingPaceTracker(nowMs = { now })
+
+        tracker.onPageDisplayed(docId = "dual_doc", pageIndex = 0, pageChars = 1_600, isActive = true)
+        now += 60_000L // 1,600 cpm sample
+
+        // Turning from spread 0 -> spread 2 with expectedStep = 2 records sample
+        val updated = tracker.onPageChanged(
+            docId = "dual_doc",
+            newPageIndex = 2,
+            newPageChars = 1_600,
+            currentCpm = 1_200f,
+            isActive = true,
+            expectedStep = 2,
+        )
+        assertNotNull(updated)
+        assertEquals(1_280f, updated!!, 1f)
+
+        // Jumping +1 when expectedStep = 2 is ignored
+        now += 60_000L
+        val skipped = tracker.onPageChanged(
+            docId = "dual_doc",
+            newPageIndex = 3,
+            newPageChars = 1_600,
+            currentCpm = updated,
+            isActive = true,
+            expectedStep = 2,
+        )
+        assertNull(skipped)
+    }
 }

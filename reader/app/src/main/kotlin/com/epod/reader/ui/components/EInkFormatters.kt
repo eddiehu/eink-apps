@@ -17,7 +17,6 @@ import kotlin.math.roundToInt
  */
 object EInkFormatters {
 
-    const val PAGER_BAR_RESERVE_DP = 47f
     private val FEED_DATE_SAME_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MMM d", Locale.US)
     private val FEED_DATE_FULL_FORMATTER = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
 
@@ -173,17 +172,6 @@ object EInkFormatters {
         val hours = totalMinutes / 60
         val mins = totalMinutes % 60
         return if (mins == 0) "${hours}h" else "${hours}h ${mins}m"
-    }
-
-    fun formatCompactStorageSummary(stats: StorageStats): String {
-        val totalMb = stats.totalBytes / (1024f * 1024f)
-        return String.format(
-            Locale.US,
-            "%.1f MB (%d articles · %d books)",
-            totalMb,
-            stats.cachedArticleCount,
-            stats.cachedBookCount,
-        )
     }
 
     fun formatStorageSummary(stats: StorageStats): String {

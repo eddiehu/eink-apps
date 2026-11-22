@@ -17,6 +17,7 @@ object MonochromeLuminanceConverter {
 
     const val MONOCHROME_PNG_SUFFIX = ".v2.png"
     const val COLOR_PNG_SUFFIX = ".color.png"
+    internal const val COLOR_ARTWORK_JPEG_QUALITY = 88
 
     private val sCurveLut: IntArray = IntArray(256) { v ->
         val x = v / 255.0
@@ -102,29 +103,35 @@ object MonochromeLuminanceConverter {
         encodedImage: ByteArray,
         maxWidthPx: Int,
         maxHeightPx: Int,
-    ): ByteArray? = transcodeToPng(
+    ): ByteArray? = transcodeToEncodedImage(
         encodedImage = encodedImage,
         maxWidthPx = maxWidthPx,
         maxHeightPx = maxHeightPx,
         convertRow = ::convertPixelsInPlace,
+        compressFormat = Bitmap.CompressFormat.PNG,
+        compressQuality = 100,
     )
 
     fun transcodeToColorPng(
         encodedImage: ByteArray,
         maxWidthPx: Int,
         maxHeightPx: Int,
-    ): ByteArray? = transcodeToPng(
+    ): ByteArray? = transcodeToEncodedImage(
         encodedImage = encodedImage,
         maxWidthPx = maxWidthPx,
         maxHeightPx = maxHeightPx,
         convertRow = ::convertPixelsToOpaqueColorInPlace,
+        compressFormat = Bitmap.CompressFormat.JPEG,
+        compressQuality = COLOR_ARTWORK_JPEG_QUALITY,
     )
 
-    private fun transcodeToPng(
+    private fun transcodeToEncodedImage(
         encodedImage: ByteArray,
         maxWidthPx: Int,
         maxHeightPx: Int,
         convertRow: (IntArray) -> Unit,
+        compressFormat: Bitmap.CompressFormat,
+        compressQuality: Int,
     ): ByteArray? {
         if (encodedImage.isEmpty()) return null
         if (!isAndroidBitmapRuntimeAvailable) {
@@ -192,7 +199,7 @@ object MonochromeLuminanceConverter {
             }
             working.setHasAlpha(false)
             val out = ByteArrayOutputStream()
-            working.compress(Bitmap.CompressFormat.PNG, 100, out)
+            working.compress(compressFormat, compressQuality, out)
             out.toByteArray()
         } finally {
             working.recycle()

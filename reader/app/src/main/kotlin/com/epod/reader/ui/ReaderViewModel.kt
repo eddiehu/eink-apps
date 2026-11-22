@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,9 +111,6 @@ data class ReaderUiState(
     val activeBooks: List<ReaderDocumentEntity> = emptyList(),
     val activeDownloads: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
-    val isLoadingMoreArchive: Boolean = false,
-    val isLoadingMoreFeed: Boolean = false,
-    val syncProgress: SyncProgress = SyncProgress(),
     val syncError: String? = null,
     val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     val darkAppIcon: Boolean = false,
@@ -209,6 +207,7 @@ class ReaderViewModel(
         ),
     )
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+    val syncProgressFlow: StateFlow<SyncProgress> = syncCoordinator.syncProgressFlow
 
     @Volatile
     private var isScreenInteractive: Boolean = true
@@ -232,6 +231,7 @@ class ReaderViewModel(
     private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
     private var lastViewportSpec: ViewportSpec? = null
+    private var lastPaginationRequestKey: PaginationRequestKey? = null
     private var anchoredCharOffset: Int? = null
 
     private data class ViewportSpec(
@@ -242,6 +242,30 @@ class ReaderViewModel(
         val footerReservePx: Int,
         val cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
     )
+
+    private class PaginationRequestKey(
+        val parsedDocument: ParsedDocument,
+        val viewportSpec: ViewportSpec,
+        val formatting: ReaderFormatting,
+        val effectiveDualPane: Boolean,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is PaginationRequestKey) return false
+            return parsedDocument === other.parsedDocument &&
+                viewportSpec == other.viewportSpec &&
+                formatting == other.formatting &&
+                effectiveDualPane == other.effectiveDualPane
+        }
+
+        override fun hashCode(): Int {
+            var result = System.identityHashCode(parsedDocument)
+            result = 31 * result + viewportSpec.hashCode()
+            result = 31 * result + formatting.hashCode()
+            result = 31 * result + effectiveDualPane.hashCode()
+            return result
+        }
+    }
 
     init {
         observeAuthState()
@@ -301,8 +325,9 @@ class ReaderViewModel(
             val statusFlow = combine(
                 downloadManager.activeDownloadsFlow,
                 syncCoordinator.isSyncingFlow,
-            ) { downloads, syncing ->
-                downloads to syncing
+                syncCoordinator.syncProgressFlow.map { it.active }.distinctUntilChanged(),
+            ) { downloads, syncing, progressActive ->
+                downloads to (syncing || progressActive)
             }
             combine(
                 feedPartitionFlow,
@@ -378,23 +403,8 @@ class ReaderViewModel(
             }
         }
         viewModelScope.launch {
-            syncCoordinator.syncProgressFlow.collect { progress ->
-                _uiState.update { it.copy(syncProgress = progress) }
-            }
-        }
-        viewModelScope.launch {
             syncCoordinator.lastSyncErrorFlow.collect { err ->
                 _uiState.update { it.copy(syncError = err) }
-            }
-        }
-        viewModelScope.launch {
-            syncCoordinator.isLoadingMoreArchiveFlow.collect { loading ->
-                _uiState.update { it.copy(isLoadingMoreArchive = loading) }
-            }
-        }
-        viewModelScope.launch {
-            syncCoordinator.isLoadingMoreFeedFlow.collect { loading ->
-                _uiState.update { it.copy(isLoadingMoreFeed = loading) }
             }
         }
     }
@@ -840,6 +850,7 @@ class ReaderViewModel(
         progressPersistJob?.cancel()
         progressPersistJob = null
         lastViewportSpec = null
+        lastPaginationRequestKey = null
         anchoredCharOffset = null
         readingPaceTracker.clearSession()
 
@@ -1037,7 +1048,7 @@ class ReaderViewModel(
             heightDp = viewportHeightPx / safeDensity,
         )
         val bucketFormatting = preferences.formattingFor(bucket)
-        lastViewportSpec = ViewportSpec(
+        val viewportSpec = ViewportSpec(
             widthPx = viewportWidthPx,
             heightPx = viewportHeightPx,
             density = density,
@@ -1045,6 +1056,7 @@ class ReaderViewModel(
             footerReservePx = footerReservePx,
             cutoutInsets = cutoutInsets,
         )
+        lastViewportSpec = viewportSpec
         _uiState.update { cur ->
             if (cur.activeConfigBucket == bucket && cur.formatting == bucketFormatting) {
                 cur
@@ -1060,6 +1072,18 @@ class ReaderViewModel(
 
         val formatting = state.formatting
         val effectiveDualPane = state.isEffectiveDualPane
+        val requestKey = PaginationRequestKey(
+            parsedDocument = parsed,
+            viewportSpec = viewportSpec,
+            formatting = formatting,
+            effectiveDualPane = effectiveDualPane,
+        )
+        if (lastPaginationRequestKey == requestKey &&
+            (paginateJob?.isActive == true || state.paginatedDocument != null)
+        ) {
+            return
+        }
+        lastPaginationRequestKey = requestKey
         val targetCharOffset = anchoredCharOffset
         val targetProgress = state.anchoredProgress
 
@@ -1163,6 +1187,7 @@ class ReaderViewModel(
                     newPageChars = spreadChars,
                     currentCpm = state.readingCharsPerMinute,
                     isActive = isReaderPageActivelyVisible(),
+                    expectedStep = if (dualPane) 2 else 1,
                 )?.let { updatedCpm ->
                     preferences.setReadingCharsPerMinute(updatedCpm)
                 }
@@ -1477,6 +1502,7 @@ class ReaderViewModel(
         progressPersistJob?.cancel()
         progressPersistJob = null
         lastViewportSpec = null
+        lastPaginationRequestKey = null
         anchoredCharOffset = null
         readingPaceTracker.clearSession()
         pageLayoutEngine.clearCache()
@@ -1623,7 +1649,11 @@ class ReaderViewModel(
         if (interactive) {
             cancelLockedSessionSplitTimer()
         }
-        val session = sessionTracker.onScreenInteractive(interactive)
+        val session = if (interactive && !isAppInForeground) {
+            sessionTracker.drainRestoredOrExpiredSession()
+        } else {
+            sessionTracker.onScreenInteractive(interactive)
+        }
         if (session != null) {
             viewModelScope.launch { syncCoordinator.recordCompletedSession(session) }
         }
@@ -1644,7 +1674,11 @@ class ReaderViewModel(
         isAppInForeground = true
         readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
         val state = _uiState.value
-        if (state.route.isDocumentSessionRoute()) {
+        if (isScreenInteractive && state.route.isDocumentSessionRoute()) {
+            val splitSession = sessionTracker.onScreenInteractive(true)
+            if (splitSession != null) {
+                viewModelScope.launch { syncCoordinator.recordCompletedSession(splitSession) }
+            }
             ensureBookSessionActive(state)
         }
         syncIfCooldownElapsed(flushOutboxWhenSkipped = true)
@@ -1800,6 +1834,7 @@ class ReaderViewModel(
         progressPersistJob?.cancel()
         progressPersistJob = null
         lastViewportSpec = null
+        lastPaginationRequestKey = null
         anchoredCharOffset = null
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
@@ -2124,7 +2159,6 @@ class ReaderViewModel(
     companion object {
         const val FEED_ITEMS_PER_PAGE = HomePaginationHelper.FEED_ITEMS_PER_PAGE
         const val SAVED_ARTICLES_PER_PAGE = HomePaginationHelper.SAVED_ARTICLES_PER_PAGE
-        const val ARTICLES_PER_PAGE = SAVED_ARTICLES_PER_PAGE
         const val BOOKS_PER_PAGE = HomePaginationHelper.BOOKS_PER_PAGE
         private const val PROGRESS_PERSIST_DEBOUNCE_MS = 400L
         private const val FEED_SEEN_FLUSH_DEBOUNCE_MS = 1_500L

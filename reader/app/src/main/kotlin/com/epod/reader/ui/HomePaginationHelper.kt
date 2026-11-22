@@ -14,7 +14,6 @@ internal enum class HomeSlice {
 internal object HomePaginationHelper {
     const val FEED_ITEMS_PER_PAGE = 4
     const val SAVED_ARTICLES_PER_PAGE = 6
-    const val ARTICLES_PER_PAGE = SAVED_ARTICLES_PER_PAGE
     const val BOOKS_PER_PAGE = 4
 
     fun homePageCount(itemCount: Int, pageSize: Int): Int =

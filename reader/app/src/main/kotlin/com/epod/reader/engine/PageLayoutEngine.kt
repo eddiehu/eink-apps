@@ -178,12 +178,6 @@ data class PaginatedDocument(
     fun pageIndexForCharOffset(charOffset: Int): Int =
         pageIndexForCharOffset(pages, totalChars, charOffset)
 
-    fun pagesLeftInBook(pageIndex: Int): Int {
-        if (pages.isEmpty()) return 0
-        val idx = pageIndex.coerceIn(0, pages.lastIndex)
-        return (pages.lastIndex - idx).coerceAtLeast(0)
-    }
-
     fun nextChapterStartPage(pageIndex: Int): Int {
         if (pages.isEmpty()) return 0
         val idx = pageIndex.coerceIn(0, pages.lastIndex)
@@ -202,13 +196,6 @@ data class PaginatedDocument(
         val start = currentChapterStartPage(idx)
         val endExclusive = nextChapterStartPage(idx).coerceIn(start + 1, pages.size)
         return ((idx - start) + 1) to (endExclusive - start)
-    }
-
-    fun pagesLeftInChapter(pageIndex: Int): Int {
-        if (pages.isEmpty()) return 0
-        val idx = pageIndex.coerceIn(0, pages.lastIndex)
-        val nextStart = nextChapterStartPage(idx)
-        return (nextStart - 1 - idx).coerceAtLeast(0)
     }
 
     fun remainingCharsInBook(pageIndex: Int): Int {
@@ -570,6 +557,7 @@ class PageLayoutEngine(
                             intrinsicH = block.intrinsicHeight.takeIf { it > 0 } ?: glyphPx,
                             maxWidthPx = minOf(contentWidthPx, glyphPx * 4),
                             maxHeightPx = glyphPx,
+                            minDimensionPx = 16,
                         )
                     } else {
                         val maxImgHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
@@ -1109,19 +1097,24 @@ class PageLayoutEngine(
         intrinsicH: Int,
         maxWidthPx: Int,
         maxHeightPx: Int,
+        minDimensionPx: Int = 24,
     ): Pair<Int, Int> {
-        val baseW = if (intrinsicW > 0) intrinsicW else maxWidthPx
-        val baseH = if (intrinsicH > 0) intrinsicH else (maxWidthPx * 3) / 4
-        val scaleW = maxWidthPx.toFloat() / baseW.toFloat()
-        val scaleH = maxHeightPx.toFloat() / baseH.toFloat()
+        val safeMaxW = maxWidthPx.coerceAtLeast(1)
+        val safeMaxH = maxHeightPx.coerceAtLeast(1)
+        val minW = minOf(minDimensionPx, safeMaxW).coerceAtLeast(1)
+        val minH = minOf(minDimensionPx, safeMaxH).coerceAtLeast(1)
+        val baseW = if (intrinsicW > 0) intrinsicW else safeMaxW
+        val baseH = if (intrinsicH > 0) intrinsicH else (safeMaxW * 3) / 4
+        val scaleW = safeMaxW.toFloat() / baseW.toFloat()
+        val scaleH = safeMaxH.toFloat() / baseH.toFloat()
         val isTinyIcon = intrinsicW in 1..63 && intrinsicH in 1..63
         val scale = if (isTinyIcon) {
             minOf(scaleW, scaleH, 2.0f)
         } else {
             minOf(scaleW, scaleH)
         }
-        val w = (baseW * scale).roundToInt().coerceIn(24, maxWidthPx)
-        val h = (baseH * scale).roundToInt().coerceIn(24, maxHeightPx)
+        val w = (baseW * scale).roundToInt().coerceIn(minW, safeMaxW)
+        val h = (baseH * scale).roundToInt().coerceIn(minH, safeMaxH)
         return w to h
     }
 

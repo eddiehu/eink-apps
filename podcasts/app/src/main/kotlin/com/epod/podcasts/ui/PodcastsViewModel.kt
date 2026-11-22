@@ -140,9 +140,16 @@ class PodcastsViewModel(
         .map { it.second }
         .stateIn(viewModelScope, SharingStarted.Eagerly, initialArtworkBitmap)
 
+    private data class ArtworkLoadKey(
+        val podcastUuid: String,
+        val fallbackArtUrl: String?,
+        val nonEInkMode: Boolean,
+    )
+
     private var loadedArtworkPodcastUuid: String? =
         if (initialArtworkBitmap != null) initialPodcastUuid else null
     private var loadedArtworkColorMode: Boolean = appPreferences.nonEInkModeFlow.value
+    private var inFlightArtworkKey: ArtworkLoadKey? = null
 
     private data class CoreSnapshot(
         val session: AuthSession?,
@@ -290,6 +297,22 @@ class PodcastsViewModel(
                     nonEInkMode = nonEInkMode,
                 )
             }.distinctUntilChanged().collect { (activeUuid, podcastUuid, fallbackArtUrl, isLoggedIn, nonEInkMode) ->
+                if (!isLoggedIn) {
+                    lastObservedEpisodeUuid = null
+                    hasUserNavigated = false
+                    _route.value = AppRoute.Login
+                    _topBarMode.value = NowPlayingTopBarMode.Default
+                    notesLoadJob?.cancel()
+                    notesLoadJob = null
+                    chaptersObserverJob?.cancel()
+                    chaptersObserverJob = null
+                    _notesState.value = NotesChaptersUiState()
+                    artworkLoadJob?.cancel()
+                    inFlightArtworkKey = null
+                    loadedArtworkPodcastUuid = null
+                    _artworkBitmap.value = "" to null
+                    return@collect
+                }
                 if (activeUuid != lastObservedEpisodeUuid) {
                     lastObservedEpisodeUuid = activeUuid
                     _topBarMode.value = NowPlayingTopBarMode.Default
@@ -301,9 +324,7 @@ class PodcastsViewModel(
                             is AppRoute.Description -> _route.value = AppRoute.Description(nextEpisode.uuid)
                             else -> Unit
                         }
-                        if (isLoggedIn) {
-                            loadNotesAndChapters(nextEpisode)
-                        }
+                        loadNotesAndChapters(nextEpisode)
                     } else {
                         notesLoadJob?.cancel()
                         notesLoadJob = null
@@ -314,29 +335,48 @@ class PodcastsViewModel(
                             _route.value = AppRoute.Queue
                         }
                     }
-                } else if (isLoggedIn && activeUuid != null && _notesState.value.episodeUuid != activeUuid) {
+                } else if (activeUuid != null && _notesState.value.episodeUuid != activeUuid) {
                     resolveEpisodeForUuid(activeUuid)?.let(::loadNotesAndChapters)
                 }
-                if (podcastUuid.isNotBlank() &&
-                    (podcastUuid != loadedArtworkPodcastUuid || nonEInkMode != loadedArtworkColorMode)
-                ) {
-                    artworkLoadJob?.cancel()
-                    loadedArtworkPodcastUuid = podcastUuid
-                    loadedArtworkColorMode = nonEInkMode
-                    val cachedBmp = cachedArtworkLookup(podcastUuid)
-                    if (cachedBmp != null) {
-                        _artworkBitmap.value = podcastUuid to cachedBmp
-                    } else {
-                        _artworkBitmap.value = podcastUuid to null
-                        artworkLoadJob = viewModelScope.launch {
-                            val bmp = runCatching { artworkLoader(podcastUuid, fallbackArtUrl) }.getOrNull()
-                            if (loadedArtworkPodcastUuid == podcastUuid && loadedArtworkColorMode == nonEInkMode) {
-                                _artworkBitmap.value = podcastUuid to bmp
+                if (podcastUuid.isNotBlank()) {
+                    val alreadyLoaded = podcastUuid == loadedArtworkPodcastUuid && nonEInkMode == loadedArtworkColorMode
+                    if (!alreadyLoaded) {
+                        val requestKey = ArtworkLoadKey(
+                            podcastUuid = podcastUuid,
+                            fallbackArtUrl = fallbackArtUrl,
+                            nonEInkMode = nonEInkMode,
+                        )
+                        if (requestKey != inFlightArtworkKey || artworkLoadJob?.isActive != true) {
+                            artworkLoadJob?.cancel()
+                            inFlightArtworkKey = requestKey
+                            val cachedBmp = cachedArtworkLookup(podcastUuid)
+                            if (cachedBmp != null) {
+                                inFlightArtworkKey = null
+                                loadedArtworkPodcastUuid = podcastUuid
+                                loadedArtworkColorMode = nonEInkMode
+                                _artworkBitmap.value = podcastUuid to cachedBmp
+                            } else {
+                                loadedArtworkPodcastUuid = null
+                                _artworkBitmap.value = podcastUuid to null
+                                artworkLoadJob = viewModelScope.launch {
+                                    val bmp = runCatching { artworkLoader(podcastUuid, fallbackArtUrl) }.getOrNull()
+                                    if (inFlightArtworkKey == requestKey) {
+                                        inFlightArtworkKey = null
+                                        if (bmp != null) {
+                                            loadedArtworkPodcastUuid = podcastUuid
+                                            loadedArtworkColorMode = nonEInkMode
+                                        } else {
+                                            loadedArtworkPodcastUuid = null
+                                        }
+                                        _artworkBitmap.value = podcastUuid to bmp
+                                    }
+                                }
                             }
                         }
                     }
-                } else if (podcastUuid.isBlank()) {
+                } else {
                     artworkLoadJob?.cancel()
+                    inFlightArtworkKey = null
                     loadedArtworkPodcastUuid = null
                     _artworkBitmap.value = "" to null
                 }
@@ -773,11 +813,8 @@ class PodcastsViewModel(
     private fun normalizeQueueForUi(queue: List<QueuedEpisodeEntity>): List<QueuedEpisodeEntity> {
         if (queue.isEmpty()) return queue
         val head = queue[0]
-        return if (head.playedUpToMs != 0L || head.localModifiedAtMs != 0L) {
-            val normalizedHead = head.copy(
-                playedUpToMs = 0L,
-                localModifiedAtMs = 0L,
-            )
+        val normalizedHead = normalizeNowPlayingForUi(head)!!
+        return if (normalizedHead != head) {
             if (queue.size == 1) listOf(normalizedHead) else listOf(normalizedHead) + queue.drop(1)
         } else {
             queue

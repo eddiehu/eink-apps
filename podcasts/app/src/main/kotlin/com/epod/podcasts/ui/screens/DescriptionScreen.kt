@@ -451,44 +451,85 @@ internal fun paginateShowNotesBlocksWithMeasurer(
     var usedHeight = firstPageHeaderHeightPx.coerceAtLeast(0)
 
     for (blockIdx in blocks.indices) {
-        var remainingBlock: ShowNotesBlock? = blocks[blockIdx]
-        var isFirstSlice = true
+        val block = blocks[blockIdx]
+        val measured = measurer.measure(block)
+        val totalLines = measured.lineCount
 
-        while (remainingBlock != null) {
-            val activeBlock = remainingBlock
-            val measured = measurer.measure(activeBlock)
+        if (totalLines <= 0) {
+            val spacingBefore = if (currentPage.isNotEmpty() || hasHeaderOnCurrentPage) blockSpacingPx else 0
+            val availableForBlock = maxHeightPx - usedHeight - spacingBefore
+            val pageIsCompletelyEmpty = currentPage.isEmpty() && !hasHeaderOnCurrentPage
+            if (measured.heightPx <= availableForBlock || pageIsCompletelyEmpty) {
+                currentPage.add(block)
+                usedHeight += spacingBefore + measured.heightPx
+            } else {
+                pages.add(currentPage)
+                if (hasPageLimit) {
+                    if (pages.size >= maxPages) return pages
+                    if (pages.size + 1 >= maxPages) {
+                        pages.add(listOf(block))
+                        return pages
+                    }
+                }
+                currentPage = mutableListOf(block)
+                hasHeaderOnCurrentPage = false
+                usedHeight = measured.heightPx
+            }
+            continue
+        }
+
+        var startLine = 0
+        while (startLine < totalLines) {
+            val isFirstSlice = startLine == 0
+            val sliceCharStart = if (isFirstSlice) 0 else measured.getLineStart(startLine)
+            val remainingLines = totalLines - startLine
+            val baseTop = measured.getLineTop(startLine)
+            val remainingHeightPx = if (isFirstSlice) {
+                measured.heightPx
+            } else {
+                kotlin.math.ceil((measured.getLineBottom(totalLines - 1) - baseTop).toDouble())
+                    .toInt()
+                    .coerceAtLeast(0)
+            }
             val spacingBefore = if (currentPage.isNotEmpty() || hasHeaderOnCurrentPage) blockSpacingPx else 0
             val availableForBlock = maxHeightPx - usedHeight - spacingBefore
             val pageIsCompletelyEmpty = currentPage.isEmpty() && !hasHeaderOnCurrentPage
 
-            if (measured.heightPx <= availableForBlock || (pageIsCompletelyEmpty && measured.lineCount <= 1)) {
-                currentPage.add(activeBlock)
-                usedHeight += spacingBefore + measured.heightPx
-                remainingBlock = null
+            if (remainingHeightPx <= availableForBlock || (pageIsCompletelyEmpty && remainingLines <= 1)) {
+                val activeSlice = if (isFirstSlice) {
+                    block
+                } else {
+                    sliceBlockRangeWithTimestamps(
+                        block = block,
+                        charStart = sliceCharStart,
+                        charEnd = block.text.length,
+                        isFirstLineOfBlock = false,
+                    )
+                }
+                if (activeSlice != null) {
+                    currentPage.add(activeSlice)
+                    usedHeight += spacingBefore + remainingHeightPx
+                }
+                startLine = totalLines
             } else {
-                val baseTop = if (measured.lineCount > 0) measured.getLineTop(0) else 0f
-                var fitEndIdx = -1
-                while (fitEndIdx + 1 < measured.lineCount &&
+                var fitEndIdx = startLine - 1
+                while (fitEndIdx + 1 < totalLines &&
                     (measured.getLineBottom(fitEndIdx + 1) - baseTop) <= availableForBlock
                 ) {
                     fitEndIdx++
                 }
+                val fitLineCount = fitEndIdx - startLine + 1
                 val minLinesToSplit = if (currentPage.isEmpty()) 1 else 2
 
-                if (fitEndIdx + 1 >= minLinesToSplit && fitEndIdx + 1 < measured.lineCount) {
-                    val splitCharEnd = measured.getLineEnd(fitEndIdx, visibleEnd = true).coerceAtLeast(0)
-                    val nextCharStart = measured.getLineStart(fitEndIdx + 1)
+                if (fitLineCount >= minLinesToSplit && fitEndIdx + 1 < totalLines) {
+                    val splitCharEnd = measured.getLineEnd(fitEndIdx, visibleEnd = true).coerceAtLeast(sliceCharStart)
+                    val nextLineStart = fitEndIdx + 1
+                    val nextCharStart = measured.getLineStart(nextLineStart)
                     val headSlice = sliceBlockRangeWithTimestamps(
-                        block = activeBlock,
-                        charStart = 0,
+                        block = block,
+                        charStart = sliceCharStart,
                         charEnd = splitCharEnd,
                         isFirstLineOfBlock = isFirstSlice,
-                    )
-                    val tailSlice = sliceBlockRangeWithTimestamps(
-                        block = activeBlock,
-                        charStart = nextCharStart,
-                        charEnd = activeBlock.text.length,
-                        isFirstLineOfBlock = false,
                     )
                     if (headSlice != null) {
                         currentPage.add(headSlice)
@@ -498,22 +539,39 @@ internal fun paginateShowNotesBlocksWithMeasurer(
                     }
                     if (hasPageLimit) {
                         if (pages.size >= maxPages) return pages
-                        if (tailSlice != null && pages.size + 1 >= maxPages) {
-                            pages.add(listOf(tailSlice))
+                        val tailPreview = sliceBlockRangeWithTimestamps(
+                            block = block,
+                            charStart = nextCharStart,
+                            charEnd = block.text.length,
+                            isFirstLineOfBlock = false,
+                        )
+                        if (tailPreview != null && pages.size + 1 >= maxPages) {
+                            pages.add(listOf(tailPreview))
                             return pages
                         }
                     }
                     currentPage = mutableListOf()
                     hasHeaderOnCurrentPage = false
                     usedHeight = 0
-                    remainingBlock = tailSlice
-                    isFirstSlice = false
+                    startLine = nextLineStart
                 } else if (!pageIsCompletelyEmpty) {
                     pages.add(currentPage)
                     if (hasPageLimit) {
                         if (pages.size >= maxPages) return pages
                         if (pages.size + 1 >= maxPages) {
-                            pages.add(listOf(activeBlock))
+                            val activeSlice = if (isFirstSlice) {
+                                block
+                            } else {
+                                sliceBlockRangeWithTimestamps(
+                                    block = block,
+                                    charStart = sliceCharStart,
+                                    charEnd = block.text.length,
+                                    isFirstLineOfBlock = false,
+                                )
+                            }
+                            if (activeSlice != null) {
+                                pages.add(listOf(activeSlice))
+                            }
                             return pages
                         }
                     }
@@ -522,37 +580,36 @@ internal fun paginateShowNotesBlocksWithMeasurer(
                     usedHeight = 0
                 } else {
                     // Fresh empty page where even 1 line exceeds maxHeightPx: take 1 line to guarantee forward progress
-                    val firstLineEnd = measured.getLineEnd(0, visibleEnd = true).coerceAtLeast(0)
-                    val nextCharStart = if (measured.lineCount > 1) measured.getLineStart(1) else activeBlock.text.length
+                    val firstLineEnd = measured.getLineEnd(startLine, visibleEnd = true).coerceAtLeast(sliceCharStart)
+                    val nextLineStart = startLine + 1
                     val headSlice = sliceBlockRangeWithTimestamps(
-                        block = activeBlock,
-                        charStart = 0,
+                        block = block,
+                        charStart = sliceCharStart,
                         charEnd = firstLineEnd,
                         isFirstLineOfBlock = isFirstSlice,
                     )
-                    val tailSlice = if (nextCharStart < activeBlock.text.length) {
-                        sliceBlockRangeWithTimestamps(
-                            block = activeBlock,
-                            charStart = nextCharStart,
-                            charEnd = activeBlock.text.length,
-                            isFirstLineOfBlock = false,
-                        )
-                    } else {
-                        null
-                    }
                     if (headSlice != null) {
                         pages.add(listOf(headSlice))
                     }
                     if (hasPageLimit) {
                         if (pages.size >= maxPages) return pages
-                        val nextOverflowItem = tailSlice ?: blocks.getOrNull(blockIdx + 1)
+                        val tailPreview = if (nextLineStart < totalLines) {
+                            sliceBlockRangeWithTimestamps(
+                                block = block,
+                                charStart = measured.getLineStart(nextLineStart),
+                                charEnd = block.text.length,
+                                isFirstLineOfBlock = false,
+                            )
+                        } else {
+                            null
+                        }
+                        val nextOverflowItem = tailPreview ?: blocks.getOrNull(blockIdx + 1)
                         if (nextOverflowItem != null && pages.size + 1 >= maxPages) {
                             pages.add(listOf(nextOverflowItem))
                             return pages
                         }
                     }
-                    remainingBlock = tailSlice
-                    isFirstSlice = false
+                    startLine = nextLineStart
                 }
             }
         }

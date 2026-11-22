@@ -1,25 +1,6 @@
 package com.epod.reader.ui.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.drawable.AnimatedImageDrawable
-import android.net.Uri
-import android.os.Build
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.text.TextUtils
-import android.view.View
-import android.widget.ImageView
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,60 +27,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.DisplayCutoutInsets
-import com.epod.reader.engine.EmbedCardMetrics
-import com.epod.reader.engine.EmbedKind
 import com.epod.reader.engine.PageLayoutMetrics
-import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.computePageQuoteBarRuns
 import com.epod.eink.ui.components.BackArrowGlyph
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkButton
@@ -117,11 +73,14 @@ import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.HeartGlyph
+import com.epod.reader.ui.components.ReaderDrawPaints
+import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.TocListGlyph
+import com.epod.reader.ui.components.canResolveHttpViewIntent
+import com.epod.reader.ui.components.rememberReaderDrawPaints
+import com.epod.reader.ui.components.tryHandlePageLinkOrEmbedTap
 import java.io.File
-import java.util.Locale
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
@@ -846,343 +805,6 @@ internal fun computeVisibleReaderPageIndex(
         ?.coerceIn(0, maxPageIdx)
 }
 
-private data class ReaderDrawPaints(
-    val inkArgb: Int,
-    val badgeTextPaint: Paint,
-    val fallbackTextPaint: TextPaint,
-    val embedMetrics: EmbedCardMetrics,
-    val embedProviderPaint: TextPaint,
-    val embedTitlePaint: TextPaint,
-    val embedUrlPaint: TextPaint,
-)
-
-@Composable
-private fun rememberReaderDrawPaints(
-    inkArgb: Int,
-    formatting: ReaderFormatting,
-): ReaderDrawPaints {
-    val density = LocalDensity.current
-    val badgeTextPaint = remember(inkArgb, density.density) {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = with(density) { 10.sp.toPx() }
-        }
-    }
-    val fallbackTextPaint = remember(inkArgb, density.density) {
-        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            textSize = with(density) { 12.sp.toPx() }
-        }
-    }
-    val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
-        .coerceAtLeast(10f)
-    val embedMetrics = remember(bodyTextSizePx, density.density) {
-        EmbedCardMetrics.from(bodyTextSizePx, density.density)
-    }
-    val embedProviderPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
-        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = embedMetrics.smallTextSizePx
-        }
-    }
-    val embedTitlePaint = remember(inkArgb, embedMetrics.titleTextSizePx) {
-        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = embedMetrics.titleTextSizePx
-        }
-    }
-    val embedUrlPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
-        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
-            textSize = embedMetrics.smallTextSizePx
-        }
-    }
-    return remember(
-        inkArgb,
-        badgeTextPaint,
-        fallbackTextPaint,
-        embedMetrics,
-        embedProviderPaint,
-        embedTitlePaint,
-        embedUrlPaint,
-    ) {
-        ReaderDrawPaints(
-            inkArgb = inkArgb,
-            badgeTextPaint = badgeTextPaint,
-            fallbackTextPaint = fallbackTextPaint,
-            embedMetrics = embedMetrics,
-            embedProviderPaint = embedProviderPaint,
-            embedTitlePaint = embedTitlePaint,
-            embedUrlPaint = embedUrlPaint,
-        )
-    }
-}
-
-private fun tryHandlePageLinkOrEmbedTap(
-    context: Context,
-    page: RenderedPage,
-    tapX: Float,
-    tapY: Float,
-    showOverlay: Boolean,
-    canOpenExternalUrls: Boolean,
-): Boolean {
-    if (showOverlay || !canOpenExternalUrls) return false
-    val embedHit = page.items
-        .filterIsInstance<PageSlice.EmbedSlice>()
-        .firstOrNull { slice ->
-            tapX >= slice.xPx &&
-                tapX <= slice.xPx + slice.widthPx &&
-                tapY >= slice.yPx &&
-                tapY <= slice.yPx + slice.heightPx
-        }
-    if (embedHit != null && tryOpenExternalUrl(context, embedHit.url)) {
-        return true
-    }
-    val textLinkUrl = page.items
-        .filterIsInstance<PageSlice.TextSlice>()
-        .firstNotNullOfOrNull { slice ->
-            AndroidStaticLayoutMeasurer.findLinkUrlAt(slice, tapX, tapY)
-        }
-    return textLinkUrl != null && tryOpenExternalUrl(context, textLinkUrl)
-}
-
-@Composable
-private fun ReaderPageView(
-    page: RenderedPage,
-    trimTopPx: Int,
-    nonEInkMode: Boolean,
-    shouldPlayAnimation: Boolean,
-    canOpenExternalUrls: Boolean,
-    paints: ReaderDrawPaints,
-    peekInlineImageBitmap: (String) -> Bitmap?,
-    loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    loadAnimatedMediaFile: suspend (String, String?) -> File?,
-    modifier: Modifier = Modifier,
-) {
-    val colors = EInkTheme.colors
-    val pageImagePaths = remember(page) {
-        page.items
-            .mapNotNull { slice ->
-                when (slice) {
-                    is PageSlice.ImageSlice -> slice.localPath
-                    is PageSlice.EmbedSlice -> slice.thumbnailLocalPath
-                    else -> null
-                }
-            }
-            .distinct()
-    }
-
-    val warmBitmaps = remember(pageImagePaths, nonEInkMode) {
-        buildMap {
-            for (path in pageImagePaths) {
-                peekInlineImageBitmap(path)?.let { bmp ->
-                    put(path, bmp.asImageBitmap())
-                }
-            }
-        }
-    }
-
-    val decodedImages by produceState<Map<String, ImageBitmap>>(
-        initialValue = warmBitmaps,
-        key1 = pageImagePaths,
-        key2 = nonEInkMode,
-    ) {
-        if (pageImagePaths.isEmpty()) {
-            value = emptyMap()
-        } else {
-            val missingPaths = pageImagePaths.filterNot { it in warmBitmaps }
-            if (missingPaths.isEmpty()) {
-                value = warmBitmaps
-            } else {
-                val loadedMissing = withContext(Dispatchers.IO) {
-                    buildMap {
-                        for (path in missingPaths) {
-                            loadInlineImageBitmap(path)?.let { bmp ->
-                                put(path, bmp.asImageBitmap())
-                            }
-                        }
-                    }
-                }
-                value = warmBitmaps + loadedMissing
-            }
-        }
-    }
-
-    val pageAccessibilitySummary = remember(page) {
-        page.items
-            .mapNotNull { slice ->
-                when (slice) {
-                    is PageSlice.TextSlice -> slice.plainTextSlice.trim().takeIf { it.isNotEmpty() }
-                    is PageSlice.ImageSlice -> slice.alt?.trim()?.takeIf { it.isNotEmpty() }
-                    is PageSlice.RuleSlice -> null
-                    is PageSlice.EmbedSlice -> listOfNotNull(
-                        slice.providerLabel,
-                        slice.title?.trim()?.takeIf { it.isNotEmpty() },
-                        slice.displayUrl,
-                    ).joinToString(": ")
-                }
-            }
-            .joinToString("\n")
-            .ifBlank { "Empty page" }
-    }
-
-    Box(modifier = modifier) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .semantics { contentDescription = pageAccessibilitySummary },
-        ) {
-            translate(left = 0f, top = -trimTopPx.toFloat()) {
-                for (run in computePageQuoteBarRuns(page.items)) {
-                    drawRect(
-                        color = colors.ink,
-                        topLeft = Offset(run.xPx.toFloat(), run.topPx.toFloat()),
-                        size = Size(run.widthPx.toFloat(), (run.bottomPx - run.topPx).toFloat()),
-                    )
-                }
-                val nativeCanvas = drawContext.canvas.nativeCanvas
-                for (slice in page.items) {
-                    when (slice) {
-                        is PageSlice.TextSlice -> {
-                            AndroidStaticLayoutMeasurer.drawTextSlice(
-                                canvas = nativeCanvas,
-                                slice = slice,
-                                textColorArgb = paints.inkArgb,
-                            )
-                        }
-
-                        is PageSlice.RuleSlice -> {
-                            val midY = slice.yPx + slice.heightPx * 0.5f
-                            drawLine(
-                                color = colors.ink,
-                                start = Offset(slice.xPx.toFloat(), midY),
-                                end = Offset((slice.xPx + slice.widthPx).toFloat(), midY),
-                                strokeWidth = slice.heightPx.toFloat().coerceAtLeast(1f),
-                            )
-                        }
-
-                        is PageSlice.ImageSlice -> {
-                            val img = slice.localPath?.let { decodedImages[it] }
-                            if (img != null) {
-                                drawImage(
-                                    image = img,
-                                    dstOffset = IntOffset(slice.xPx, slice.yPx),
-                                    dstSize = IntSize(slice.widthPx, slice.heightPx),
-                                )
-                                if (slice.isAnimated && !nonEInkMode && slice.widthPx >= 64 && slice.heightPx >= 40) {
-                                    val insetPx = 6.dp.toPx()
-                                    val borderPx = 1.dp.toPx()
-                                    val hPadPx = 5.dp.toPx()
-                                    val vPadPx = 3.dp.toPx()
-                                    val textWidth = paints.badgeTextPaint.measureText("GIF")
-                                    val fm = paints.badgeTextPaint.fontMetrics
-                                    val textHeight = fm.descent - fm.ascent
-                                    val badgeW = (textWidth + hPadPx * 2f)
-                                        .coerceAtMost((slice.widthPx - insetPx * 2f).coerceAtLeast(1f))
-                                    val badgeH = (textHeight + vPadPx * 2f)
-                                        .coerceAtMost((slice.heightPx - insetPx * 2f).coerceAtLeast(1f))
-                                    val left = slice.xPx + slice.widthPx - insetPx - badgeW
-                                    val top = slice.yPx + slice.heightPx - insetPx - badgeH
-                                    drawRect(
-                                        color = colors.background,
-                                        topLeft = Offset(left, top),
-                                        size = Size(badgeW, badgeH),
-                                    )
-                                    drawRect(
-                                        color = colors.ink,
-                                        topLeft = Offset(left, top),
-                                        size = Size(badgeW, badgeH),
-                                        style = Stroke(width = borderPx),
-                                    )
-                                    val textX = left + (badgeW - textWidth) * 0.5f
-                                    val textY = top + (badgeH - textHeight) * 0.5f - fm.ascent
-                                    nativeCanvas.drawText("GIF", textX, textY, paints.badgeTextPaint)
-                                }
-                            } else {
-                                val strokePx = 1.dp.toPx()
-                                val halfStroke = strokePx * 0.5f
-                                val rectW = (slice.widthPx.toFloat() - strokePx).coerceAtLeast(1f)
-                                val rectH = (slice.heightPx.toFloat() - strokePx).coerceAtLeast(1f)
-                                drawRect(
-                                    color = colors.ink,
-                                    topLeft = Offset(slice.xPx + halfStroke, slice.yPx + halfStroke),
-                                    size = Size(rectW, rectH),
-                                    style = Stroke(width = strokePx),
-                                )
-                                val label = slice.alt?.trim()?.takeIf { it.isNotEmpty() }
-                                    ?: if (slice.isAnimated) "GIF unavailable offline" else "Image unavailable offline"
-                                val padPx = 8.dp.toPx().toInt()
-                                val availW = (slice.widthPx - padPx * 2).coerceAtLeast(0)
-                                val availH = (slice.heightPx - padPx * 2).coerceAtLeast(0)
-                                if (availW >= 16 && availH >= 14) {
-                                    val lineHeight = (
-                                        paints.fallbackTextPaint.fontMetrics.descent -
-                                            paints.fallbackTextPaint.fontMetrics.ascent
-                                        ).coerceAtLeast(1f)
-                                    val maxLines = (availH / lineHeight).toInt().coerceIn(1, 4)
-                                    val layout = StaticLayout.Builder
-                                        .obtain(label, 0, label.length, paints.fallbackTextPaint, availW)
-                                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                                        .setMaxLines(maxLines)
-                                        .setEllipsize(TextUtils.TruncateAt.END)
-                                        .build()
-                                    val textTop = slice.yPx + ((slice.heightPx - layout.height) * 0.5f)
-                                        .coerceAtLeast(padPx.toFloat())
-                                    nativeCanvas.save()
-                                    nativeCanvas.clipRect(
-                                        slice.xPx + padPx,
-                                        slice.yPx + padPx,
-                                        slice.xPx + slice.widthPx - padPx,
-                                        slice.yPx + slice.heightPx - padPx,
-                                    )
-                                    nativeCanvas.translate((slice.xPx + padPx).toFloat(), textTop)
-                                    layout.draw(nativeCanvas)
-                                    nativeCanvas.restore()
-                                }
-                            }
-                        }
-
-                        is PageSlice.EmbedSlice -> {
-                            drawEmbedSlice(
-                                slice = slice,
-                                thumbnail = slice.thumbnailLocalPath?.let { decodedImages[it] },
-                                metrics = paints.embedMetrics,
-                                canOpenExternalUrls = canOpenExternalUrls,
-                                backgroundColor = colors.background,
-                                inkColor = colors.ink,
-                                providerPaint = paints.embedProviderPaint,
-                                titlePaint = paints.embedTitlePaint,
-                                urlPaint = paints.embedUrlPaint,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (nonEInkMode) {
-            val animatedSlices = page.items
-                .filterIsInstance<PageSlice.ImageSlice>()
-                .filter { it.isAnimated }
-            for (slice in animatedSlices) {
-                key(slice.blockIndex, slice.src) {
-                    AnimatedGifSliceOverlay(
-                        slice = slice,
-                        yOffsetPx = -trimTopPx,
-                        shouldPlay = shouldPlayAnimation,
-                        loadAnimatedMediaFile = loadAnimatedMediaFile,
-                    )
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun ReaderStatusBox(
     title: String,
@@ -1408,22 +1030,45 @@ private fun ReaderBottomOverlayBar(
     val isFeedDoc = doc?.isFeed == true
 
     if (!isFeedDoc && confirmAction != ConfirmAction.NONE && doc != null) {
-        ConfirmActionPromptRow(
-            promptText = confirmPromptLabel(doc, confirmAction),
-            promptStyle = EInkTypography.headerTitle.copy(color = colors.ink),
-            buttonMinHeight = 36.dp,
-            buttonMinWidth = 56.dp,
-            buttonContentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            buttonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-            fillPromptWeight = true,
-            promptModifier = Modifier.padding(start = 2.dp),
-            rowModifier = Modifier
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
                 .defaultMinSize(minHeight = 52.dp)
                 .background(colors.background)
                 .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 7.dp),
-            onConfirm = onConfirm,
-            onCancel = onCancel,
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val buttonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+            BasicText(
+                text = confirmPromptLabel(doc, confirmAction),
+                style = EInkTypography.headerTitle.copy(color = colors.ink),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .weight(1f),
+            )
+            EInkButton(
+                text = "Yes",
+                onClick = onConfirm,
+                filled = true,
+                minHeight = 36.dp,
+                contentPadding = buttonPadding,
+                textStyle = buttonTextStyle,
+                modifier = Modifier.defaultMinSize(minWidth = 56.dp),
+            )
+            EInkButton(
+                text = "No",
+                onClick = onCancel,
+                filled = false,
+                minHeight = 36.dp,
+                contentPadding = buttonPadding,
+                textStyle = buttonTextStyle,
+                modifier = Modifier.defaultMinSize(minWidth = 56.dp),
+            )
+        }
     } else {
         Row(
             modifier = Modifier
@@ -1578,430 +1223,6 @@ private fun ReaderBottomStatusStrip(
                 fontFeatureSettings = "tnum",
             ),
             maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun AnimatedGifSliceOverlay(
-    slice: PageSlice.ImageSlice,
-    yOffsetPx: Int = 0,
-    shouldPlay: Boolean,
-    loadAnimatedMediaFile: suspend (String, String?) -> File?,
-) {
-    val density = LocalDensity.current
-    val drawable by produceState<AnimatedImageDrawable?>(
-        initialValue = null,
-        slice.src,
-        slice.localPath,
-        slice.widthPx,
-        slice.heightPx,
-    ) {
-        value = withContext(Dispatchers.IO) {
-            val file = loadAnimatedMediaFile(slice.src, slice.localPath) ?: return@withContext null
-            runCatching {
-                val source = ImageDecoder.createSource(file)
-                val decoded = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-                    val targetW = slice.widthPx.coerceAtLeast(1)
-                    val targetH = slice.heightPx.coerceAtLeast(1)
-                    if (info.size.width > targetW * 2 || info.size.height > targetH * 2) {
-                        decoder.setTargetSize(targetW, targetH)
-                    }
-                }
-                (decoded as? AnimatedImageDrawable)?.apply {
-                    repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                }
-            }.getOrNull()
-        }
-    }
-
-    DisposableEffect(drawable) {
-        onDispose {
-            drawable?.stop()
-        }
-    }
-
-    DisposableEffect(drawable, shouldPlay) {
-        val current = drawable
-        if (current != null) {
-            if (shouldPlay) {
-                current.start()
-            } else {
-                current.stop()
-            }
-        }
-        onDispose {
-            current?.stop()
-        }
-    }
-
-    val activeDrawable = drawable
-    if (activeDrawable != null) {
-        AndroidView(
-            factory = { ctx ->
-                ImageView(ctx).apply {
-                    isClickable = false
-                    isLongClickable = false
-                    isFocusable = false
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    scaleType = ImageView.ScaleType.FIT_XY
-                    setImageDrawable(activeDrawable)
-                }
-            },
-            update = { view ->
-                if (view.drawable !== activeDrawable) {
-                    view.setImageDrawable(activeDrawable)
-                }
-                if (shouldPlay) {
-                    activeDrawable.start()
-                } else {
-                    activeDrawable.stop()
-                }
-            },
-            modifier = Modifier
-                .offset { IntOffset(slice.xPx, slice.yPx + yOffsetPx) }
-                .size(
-                    width = with(density) { slice.widthPx.toDp() },
-                    height = with(density) { slice.heightPx.toDp() },
-                ),
-        )
-    }
-}
-
-private fun DrawScope.drawEmbedSlice(
-    slice: PageSlice.EmbedSlice,
-    thumbnail: ImageBitmap?,
-    metrics: EmbedCardMetrics,
-    canOpenExternalUrls: Boolean,
-    backgroundColor: Color,
-    inkColor: Color,
-    providerPaint: TextPaint,
-    titlePaint: TextPaint,
-    urlPaint: TextPaint,
-) {
-    val cardLeft = slice.xPx.toFloat()
-    val cardTop = slice.yPx.toFloat()
-    val cardWidth = slice.widthPx.toFloat().coerceAtLeast(1f)
-    val cardHeight = slice.heightPx.toFloat().coerceAtLeast(1f)
-    val nativeCanvas = drawContext.canvas.nativeCanvas
-
-    drawRect(
-        color = backgroundColor,
-        topLeft = Offset(cardLeft, cardTop),
-        size = Size(cardWidth, cardHeight),
-    )
-
-    if (slice.thumbnailHeightPx > 0) {
-        val dstW = slice.widthPx.coerceAtLeast(1)
-        val dstH = slice.thumbnailHeightPx.coerceAtLeast(1)
-        if (thumbnail != null && thumbnail.width > 0 && thumbnail.height > 0) {
-            val srcW = thumbnail.width
-            val srcH = thumbnail.height
-            val dstAspect = dstW.toFloat() / dstH.toFloat()
-            val srcAspect = srcW.toFloat() / srcH.toFloat()
-            val cropW: Int
-            val cropH: Int
-            val cropX: Int
-            val cropY: Int
-            if (srcAspect > dstAspect) {
-                cropH = srcH
-                cropW = (srcH * dstAspect).roundToInt().coerceIn(1, srcW)
-                cropX = ((srcW - cropW) / 2).coerceAtLeast(0)
-                cropY = 0
-            } else {
-                cropW = srcW
-                cropH = (srcW / dstAspect).roundToInt().coerceIn(1, srcH)
-                cropX = 0
-                cropY = ((srcH - cropH) / 2).coerceAtLeast(0)
-            }
-            drawImage(
-                image = thumbnail,
-                srcOffset = IntOffset(cropX, cropY),
-                srcSize = IntSize(cropW, cropH),
-                dstOffset = IntOffset(slice.xPx, slice.yPx),
-                dstSize = IntSize(dstW, dstH),
-            )
-        }
-
-        val cx = cardLeft + cardWidth * 0.5f
-        val cy = cardTop + dstH * 0.5f
-        val radiusPx = 20.dp.toPx().coerceAtMost(minOf(dstW, dstH) * 0.38f)
-        if (radiusPx >= 6f) {
-            drawCircle(
-                color = backgroundColor,
-                radius = radiusPx,
-                center = Offset(cx, cy),
-            )
-            drawCircle(
-                color = inkColor,
-                radius = radiusPx,
-                center = Offset(cx, cy),
-                style = Stroke(width = 2.dp.toPx()),
-            )
-            val triR = radiusPx * 0.44f
-            val shiftX = radiusPx * 0.08f
-            val playPath = Path().apply {
-                moveTo(cx - triR * 0.65f + shiftX, cy - triR * 0.85f)
-                lineTo(cx + triR + shiftX, cy)
-                lineTo(cx - triR * 0.65f + shiftX, cy + triR * 0.85f)
-                close()
-            }
-            drawPath(path = playPath, color = inkColor)
-        }
-
-        val dividerY = (slice.yPx + slice.thumbnailHeightPx).toFloat()
-        drawLine(
-            color = inkColor,
-            start = Offset(cardLeft, dividerY),
-            end = Offset(cardLeft + cardWidth, dividerY),
-            strokeWidth = 1.dp.toPx(),
-        )
-    }
-
-    val textBandTop = slice.yPx + slice.thumbnailHeightPx
-    val textBandBottom = slice.yPx + slice.heightPx
-    if (textBandBottom > textBandTop) {
-        val pad = slice.paddingPx.coerceAtLeast(1)
-        val innerW = (slice.widthPx - pad * 2).coerceAtLeast(24)
-        val innerLeft = slice.xPx + pad
-        var rowY = textBandTop + pad
-
-        nativeCanvas.save()
-        nativeCanvas.clipRect(slice.xPx, textBandTop, slice.xPx + slice.widthPx, textBandBottom)
-
-        // Row 1: Provider header + optional kind glyph + external-link arrow
-        val row1MidY = rowY + metrics.smallLinePx * 0.5f
-        var iconAdvance = 0f
-        when (slice.kind) {
-            EmbedKind.YOUTUBE,
-            EmbedKind.VIMEO,
-            EmbedKind.VIDEO,
-            -> {
-                val iconH = metrics.smallTextSizePx * 0.72f
-                val iconW = iconH * 0.85f
-                val halfH = iconH * 0.5f
-                val leftX = innerLeft.toFloat()
-                val iconPath = Path().apply {
-                    moveTo(leftX, row1MidY - halfH)
-                    lineTo(leftX + iconW, row1MidY)
-                    lineTo(leftX, row1MidY + halfH)
-                    close()
-                }
-                drawPath(path = iconPath, color = inkColor)
-                iconAdvance = iconW + 4.dp.toPx()
-            }
-
-            EmbedKind.SPOTIFY,
-            EmbedKind.AUDIO,
-            -> {
-                val barW = 1.5.dp.toPx()
-                val barGap = 1.5.dp.toPx()
-                val maxBarH = metrics.smallTextSizePx * 0.78f
-                val heights = floatArrayOf(0.45f, 0.88f, 0.62f)
-                var bx = innerLeft.toFloat()
-                for (ratio in heights) {
-                    val bh = (maxBarH * ratio).coerceAtLeast(2f)
-                    drawRect(
-                        color = inkColor,
-                        topLeft = Offset(bx, row1MidY - bh * 0.5f),
-                        size = Size(barW, bh),
-                    )
-                    bx += barW + barGap
-                }
-                iconAdvance = heights.size * barW + (heights.size - 1) * barGap + 4.dp.toPx()
-            }
-
-            EmbedKind.TWITTER,
-            EmbedKind.GENERIC,
-            -> Unit
-        }
-
-        val arrowReserve = if (canOpenExternalUrls) 14.dp.toPx() else 0f
-        if (canOpenExternalUrls) {
-            val arrowSize = 10.dp.toPx()
-            val strokePx = 1.5.dp.toPx()
-            val arrowRight = (slice.xPx + slice.widthPx - pad).toFloat()
-            val arrowLeft = arrowRight - arrowSize
-            val arrowTop = row1MidY - arrowSize * 0.5f
-            val arrowBottom = arrowTop + arrowSize
-            drawLine(
-                color = inkColor,
-                start = Offset(arrowLeft + 1.dp.toPx(), arrowBottom - 1.dp.toPx()),
-                end = Offset(arrowRight, arrowTop),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Square,
-            )
-            drawLine(
-                color = inkColor,
-                start = Offset(arrowRight - arrowSize * 0.58f, arrowTop),
-                end = Offset(arrowRight, arrowTop),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Square,
-            )
-            drawLine(
-                color = inkColor,
-                start = Offset(arrowRight, arrowTop),
-                end = Offset(arrowRight, arrowTop + arrowSize * 0.58f),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Square,
-            )
-        }
-
-        val providerAvailW = (innerW.toFloat() - iconAdvance - arrowReserve).coerceAtLeast(12f)
-        val providerLabel = TextUtils.ellipsize(
-            slice.providerLabel.uppercase(Locale.US),
-            providerPaint,
-            providerAvailW,
-            TextUtils.TruncateAt.END,
-        )
-        val pFm = providerPaint.fontMetrics
-        val pBaseline = rowY + (metrics.smallLinePx - (pFm.descent - pFm.ascent)) * 0.5f - pFm.ascent
-        nativeCanvas.drawText(
-            providerLabel,
-            0,
-            providerLabel.length,
-            innerLeft + iconAdvance,
-            pBaseline,
-            providerPaint,
-        )
-        rowY += metrics.smallLinePx
-
-        // Row 2: Optional title
-        val titleText = slice.title?.trim()
-        if (!titleText.isNullOrEmpty() && slice.titleMaxLines > 0) {
-            val titleLayout = StaticLayout.Builder
-                .obtain(titleText, 0, titleText.length, titlePaint, innerW)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setMaxLines(slice.titleMaxLines)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .setIncludePad(false)
-                .build()
-            nativeCanvas.save()
-            nativeCanvas.translate(innerLeft.toFloat(), rowY.toFloat())
-            titleLayout.draw(nativeCanvas)
-            nativeCanvas.restore()
-            rowY += slice.titleMaxLines * metrics.titleLinePx
-        }
-
-        // Row 3: Display URL
-        val urlLabel = TextUtils.ellipsize(
-            slice.displayUrl,
-            urlPaint,
-            innerW.toFloat(),
-            TextUtils.TruncateAt.END,
-        )
-        val uFm = urlPaint.fontMetrics
-        val uBaseline = rowY + (metrics.smallLinePx - (uFm.descent - uFm.ascent)) * 0.5f - uFm.ascent
-        nativeCanvas.drawText(
-            urlLabel,
-            0,
-            urlLabel.length,
-            innerLeft.toFloat(),
-            uBaseline,
-            urlPaint,
-        )
-
-        nativeCanvas.restore()
-    }
-
-    val borderPx = 1.5.dp.toPx()
-    val halfBorder = borderPx * 0.5f
-    drawRect(
-        color = inkColor,
-        topLeft = Offset(cardLeft + halfBorder, cardTop + halfBorder),
-        size = Size(
-            (cardWidth - borderPx).coerceAtLeast(1f),
-            (cardHeight - borderPx).coerceAtLeast(1f),
-        ),
-        style = Stroke(width = borderPx),
-    )
-}
-
-private fun canResolveHttpViewIntent(context: Context): Boolean {
-    val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
-        addCategory(Intent.CATEGORY_BROWSABLE)
-    }
-    return queryViewActivities(context, probe).isNotEmpty()
-}
-
-private fun tryOpenExternalUrl(context: Context, rawUrl: String): Boolean {
-    val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
-    val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
-    if (scheme != "http" && scheme != "https") return false
-    if (uri.host.isNullOrBlank()) return false
-    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-        addCategory(Intent.CATEGORY_BROWSABLE)
-        if (!hasActivityContext(context)) {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-    }
-    if (queryViewActivities(context, intent).isEmpty()) return false
-    return runCatching {
-        context.startActivity(intent)
-        true
-    }.getOrDefault(false)
-}
-
-private fun hasActivityContext(context: Context): Boolean =
-    generateSequence(context) { (it as? ContextWrapper)?.baseContext }.any { it is Activity }
-
-private fun queryViewActivities(context: Context, intent: Intent): List<ResolveInfo> {
-    val pm = context.packageManager
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        pm.queryIntentActivities(
-            intent,
-            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
-        )
-    } else {
-        @Suppress("DEPRECATION")
-        pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-    }
-}
-
-@Composable
-private fun ConfirmActionPromptRow(
-    promptText: String,
-    promptStyle: TextStyle,
-    buttonMinHeight: Dp,
-    buttonMinWidth: Dp,
-    buttonContentPadding: PaddingValues,
-    buttonTextStyle: TextStyle = EInkTypography.button,
-    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp),
-    fillPromptWeight: Boolean = true,
-    promptModifier: Modifier = Modifier,
-    rowModifier: Modifier = Modifier,
-    onConfirm: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    Row(
-        modifier = rowModifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = horizontalArrangement,
-    ) {
-        BasicText(
-            text = promptText,
-            style = promptStyle,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = promptModifier.weight(1f, fill = fillPromptWeight),
-        )
-        EInkButton(
-            text = "Yes",
-            onClick = onConfirm,
-            filled = true,
-            minHeight = buttonMinHeight,
-            contentPadding = buttonContentPadding,
-            textStyle = buttonTextStyle,
-            modifier = Modifier.defaultMinSize(minWidth = buttonMinWidth),
-        )
-        EInkButton(
-            text = "No",
-            onClick = onCancel,
-            filled = false,
-            minHeight = buttonMinHeight,
-            contentPadding = buttonContentPadding,
-            textStyle = buttonTextStyle,
-            modifier = Modifier.defaultMinSize(minWidth = buttonMinWidth),
         )
     }
 }

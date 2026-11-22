@@ -3148,4 +3148,62 @@ class ReadingSessionAndSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun flushOutbox_preservesNewerUpdateProgressAfterOlderArchiveMutation() = runTest {
+        val tempDir = Files.createTempDirectory("outbox_order_test").toFile()
+        try {
+            val api = FakeReaderApi(validToken = "tok")
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "doc_order_1",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Order Test",
+                    ),
+                ),
+            )
+            val outboxDao = InMemoryOutboxDao()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = StandardTestDispatcher(testScheduler),
+                authStore = InMemoryAuthStore("tok"),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                readerApi = api,
+            )
+
+            // Enqueue older ARCHIVE_ARTICLE (id=2), then newer UPDATE_PROGRESS (id=3)
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 2L,
+                    docId = "doc_order_1",
+                    mutationType = MutationTypes.ARCHIVE_ARTICLE,
+                    payloadJson = "{}",
+                    createdAtMs = 1_000L,
+                ),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 3L,
+                    docId = "doc_order_1",
+                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = """{"readingProgress":0.42}""",
+                    createdAtMs = 2_000L,
+                ),
+            )
+
+            assertTrue(harness.syncCoordinator.flushOutbox())
+            assertEquals(0, outboxDao.getAllOrdered().size)
+            assertEquals(
+                "Newer UPDATE_PROGRESS after older ARCHIVE_ARTICLE must not be dropped",
+                0.42f,
+                api.updatedProgress["doc_order_1"]!!,
+                0.001f,
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

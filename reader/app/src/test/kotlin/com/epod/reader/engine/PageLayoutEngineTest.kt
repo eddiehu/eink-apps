@@ -368,11 +368,7 @@ class PageLayoutEngineTest {
         // Even on a tall 800px viewport, PageBreak forces Chapter Two onto page 1
         assertEquals(2, paginated.pageCount)
         assertEquals(listOf(0, 1), paginated.chapterStartPages)
-        assertEquals(1, paginated.pagesLeftInBook(0))
-        assertEquals(0, paginated.pagesLeftInChapter(0))
         assertEquals(1 to 1, paginated.chapterPagePosition(0))
-        assertEquals(0, paginated.pagesLeftInBook(1))
-        assertEquals(0, paginated.pagesLeftInChapter(1))
         assertEquals(1 to 1, paginated.chapterPagePosition(1))
         assertTrue(paginated.remainingCharsInChapter(0) < paginated.remainingCharsInBook(0))
 
@@ -1947,6 +1943,54 @@ class PageLayoutEngineTest {
             }
         }
         assertEquals(0, reserved.pages.first().items.filterIsInstance<PageSlice.TextSlice>().first().xPx)
+    }
+
+    @Test
+    fun paginate_inlineGlyphWithSmallBodyTextSize_clampsSafelyWithoutThrowing() {
+        val doc = ParsedDocument.create(
+            docId = "inline_glyph_small",
+            title = "Inline Glyph Small",
+            author = null,
+            blocks = listOf(
+                DocBlock.ImageBlock(
+                    src = "glyph_zero.png",
+                    intrinsicWidth = 0,
+                    intrinsicHeight = 0,
+                    isInlineGlyph = true,
+                ),
+                DocBlock.ImageBlock(
+                    src = "glyph_wide.png",
+                    intrinsicWidth = 120,
+                    intrinsicHeight = 20,
+                    isInlineGlyph = true,
+                ),
+                DocBlock.ImageBlock(
+                    src = "glyph_tiny.png",
+                    intrinsicWidth = 16,
+                    intrinsicHeight = 16,
+                    isInlineGlyph = true,
+                ),
+            ),
+            toc = emptyList(),
+        )
+
+        // 14sp * 0.85 fontScale * 1.5 density = 17.85px -> glyphPx = 21 (< 24)
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(fontSizeSp = 14),
+            density = 1.5f,
+            scaledDensity = 1.5f * 0.85f,
+            finalPageFooterReservePx = 0,
+        )
+
+        val imageSlices = paginated.pages.flatMap { it.items }.filterIsInstance<PageSlice.ImageSlice>()
+        assertEquals(3, imageSlices.size)
+        for (slice in imageSlices) {
+            assertTrue("Expected positive width, got ${slice.widthPx}", slice.widthPx in 16..84)
+            assertTrue("Expected clamped glyph height <= 21, got ${slice.heightPx}", slice.heightPx in 16..21)
+        }
     }
 
     private fun assertNullOrEquals(expected: String?, actual: String?) {
