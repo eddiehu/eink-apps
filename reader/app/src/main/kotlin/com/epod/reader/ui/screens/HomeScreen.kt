@@ -37,6 +37,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +61,7 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.ui.ArticleFilter
 import com.epod.reader.ui.FeedFilter
+import com.epod.reader.ui.HomePaginationHelper
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.eink.ui.components.EInkButton
@@ -86,6 +88,7 @@ import com.epod.reader.ui.components.HeartGlyph
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 
 private const val SYNC_PROGRESS_POLL_INTERVAL_MS = 5_000L
@@ -123,6 +126,8 @@ fun HomeScreen(
     onFeedItemsPerPageChange: (Int) -> Unit = {},
     onAdvancePastFinalFeedUnseenPage: () -> Unit = {},
     onAdvancePastFinalFeedSeenPage: () -> Unit = {},
+    onMarkFeedArticlesSeenOnScroll: (List<String>) -> Unit = {},
+    onMarkAllFeedUnseenSeen: () -> Unit = {},
     onLaterPageChange: (Int) -> Unit,
     onArchivePageChange: (Int) -> Unit,
     onAdvancePastFinalArchivePage: () -> Unit = {},
@@ -358,6 +363,48 @@ fun HomeScreen(
                                     }
                                     key(selectedTab, feedFilter) {
                                         val listState = rememberLazyListState()
+                                        if (feedFilter == FeedFilter.UNSEEN) {
+                                            val latestItems by rememberUpdatedState(activeFeedItems)
+                                            val latestSessionSeenIds by rememberUpdatedState(sessionSeenIds)
+                                            val latestOnMarkScrolledPast by rememberUpdatedState(onMarkFeedArticlesSeenOnScroll)
+                                            LaunchedEffect(listState) {
+                                                snapshotFlow { listState.firstVisibleItemIndex }
+                                                    .distinctUntilChanged()
+                                                    .collect { firstVisible ->
+                                                        val toMark = HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                                                            items = latestItems,
+                                                            firstVisibleItemIndex = firstVisible,
+                                                            sessionSeenIds = latestSessionSeenIds,
+                                                        )
+                                                        if (toMark.isNotEmpty()) {
+                                                            latestOnMarkScrolledPast(toMark)
+                                                        }
+                                                    }
+                                            }
+                                        }
+                                        val footerContent: (@Composable () -> Unit)? = if (feedFilter == FeedFilter.UNSEEN) {
+                                            {
+                                                Column(modifier = Modifier.fillMaxWidth()) {
+                                                    EInkDivider(thickness = 1.dp)
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        EInkButton(
+                                                            text = "Mark All Seen",
+                                                            onClick = onMarkAllFeedUnseenSeen,
+                                                            minHeight = 36.dp,
+                                                            borderWidth = 2.dp,
+                                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        }
                                         Box(
                                             modifier = Modifier.fillMaxSize(),
                                             contentAlignment = Alignment.TopCenter,
@@ -371,6 +418,7 @@ fun HomeScreen(
                                                     onSyncNow()
                                                 },
                                                 onNearEnd = scrollableNearEnd,
+                                                footerContent = footerContent,
                                                 modifier = Modifier
                                                     .widthIn(max = 680.dp)
                                                     .fillMaxSize(),

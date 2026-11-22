@@ -314,6 +314,8 @@ private fun ReaderAppShell(
                             onFeedItemsPerPageChange = viewModel::setFeedItemsPerPage,
                             onAdvancePastFinalFeedUnseenPage = viewModel::advancePastFinalFeedUnseenPage,
                             onAdvancePastFinalFeedSeenPage = viewModel::advancePastFinalFeedSeenPage,
+                            onMarkFeedArticlesSeenOnScroll = viewModel::markFeedArticlesSeenOnScroll,
+                            onMarkAllFeedUnseenSeen = viewModel::markAllFeedUnseenSeen,
                             onLaterPageChange = viewModel::setLaterPage,
                             onArchivePageChange = viewModel::setArchivePage,
                             onAdvancePastFinalArchivePage = viewModel::advancePastFinalArchivePage,

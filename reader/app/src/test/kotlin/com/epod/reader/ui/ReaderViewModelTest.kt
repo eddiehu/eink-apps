@@ -3619,6 +3619,229 @@ class ReaderViewModelTest {
         assertEquals(cpmAfterForward, prefs.readingCharsPerMinuteFlow.value, 0.001f)
     }
 
+    @Test
+    fun feedUnseenScrolledPastIdsToMark_handlesBoundsSeenAndSessionSeen() {
+        val docs = listOf(
+            ReaderDocumentEntity(
+                id = "u1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Unseen 1",
+                isSeen = false,
+            ),
+            ReaderDocumentEntity(
+                id = "s2",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Already Seen 2",
+                isSeen = true,
+            ),
+            ReaderDocumentEntity(
+                id = "ss3",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Session Seen 3",
+                isSeen = false,
+            ),
+            ReaderDocumentEntity(
+                id = "u4",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Unseen 4",
+                isSeen = false,
+            ),
+        )
+
+        assertEquals(
+            emptyList<String>(),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = emptyList(),
+                firstVisibleItemIndex = 2,
+                sessionSeenIds = emptySet(),
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = docs,
+                firstVisibleItemIndex = 0,
+                sessionSeenIds = emptySet(),
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = docs,
+                firstVisibleItemIndex = -1,
+                sessionSeenIds = emptySet(),
+            ),
+        )
+        assertEquals(
+            listOf("u1"),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = docs,
+                firstVisibleItemIndex = 3,
+                sessionSeenIds = setOf("ss3"),
+            ),
+        )
+        assertEquals(
+            listOf("u1", "u4"),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = docs,
+                firstVisibleItemIndex = 99,
+                sessionSeenIds = setOf("ss3"),
+            ),
+        )
+    }
+
+    @Test
+    fun markFeedArticlesSeenOnScroll_marksSessionSeenKeepsStableDebouncesFlushAndDeduplicates() = runTest(testDispatcher) {
+        val feedDocs = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "f_scroll_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Scroll $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok")
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = feedDocs,
+        )
+        advanceUntilIdle()
+
+        // 1. No-op when nonEInkMode == false
+        assertFalse(harness.viewModel.uiState.value.nonEInkMode)
+        harness.viewModel.markFeedArticlesSeenOnScroll(listOf("f_scroll_1"))
+        advanceTimeBy(2_000L)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertFalse(harness.documentDao.getById("f_scroll_1")!!.isSeen)
+        assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+        assertTrue(api.bulkUpdateCalls.isEmpty())
+
+        // Enable Non-E-Ink Mode
+        harness.viewModel.setNonEInkMode(true)
+        advanceUntilIdle()
+
+        // 2. Empty or unknown IDs are strict no-ops
+        harness.viewModel.markFeedArticlesSeenOnScroll(emptyList())
+        harness.viewModel.markFeedArticlesSeenOnScroll(listOf("missing_doc"))
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+
+        // 3. Scroll past items 1 & 2 (with duplicate in input): stays in feedUnseenArticles via sessionSeenIds
+        harness.viewModel.markFeedArticlesSeenOnScroll(listOf("f_scroll_1", "f_scroll_2", "f_scroll_1"))
+        assertEquals(setOf("f_scroll_1", "f_scroll_2"), harness.viewModel.uiState.value.sessionSeenIds)
+        advanceTimeBy(200L)
+        assertEquals(6, harness.viewModel.uiState.value.feedUnseenArticles.size)
+        assertTrue(harness.documentDao.getById("f_scroll_1")!!.isSeen)
+        assertTrue(harness.documentDao.getById("f_scroll_2")!!.isSeen)
+        assertFalse(harness.documentDao.getById("f_scroll_3")!!.isSeen)
+        assertTrue("Outbox flush should wait for 1500ms debounce", api.bulkUpdateCalls.isEmpty())
+
+        // 4. Re-calling with already session-seen IDs is a no-op (does not reset debounce or duplicate outbox)
+        harness.viewModel.markFeedArticlesSeenOnScroll(listOf("f_scroll_1", "f_scroll_2"))
+        advanceTimeBy(1_300L)
+        advanceUntilIdle()
+        assertEquals(1, api.bulkUpdateCalls.size)
+        assertEquals(listOf("f_scroll_1", "f_scroll_2"), api.bulkUpdateCalls[0].map { it.id })
+        assertEquals(6, harness.viewModel.uiState.value.feedUnseenArticles.size)
+
+        // 5. Switching tab or filter clears sessionSeenIds and removes seen items from feedUnseenArticles
+        harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertEquals(
+            listOf("f_scroll_3", "f_scroll_4", "f_scroll_5", "f_scroll_6"),
+            harness.viewModel.uiState.value.feedUnseenArticles.map { it.id },
+        )
+
+        // Switching back to UNSEEN and then switching tabs also leaves only unseen items
+        harness.viewModel.selectFeedFilter(FeedFilter.UNSEEN)
+        harness.viewModel.markFeedArticlesSeenOnScroll(listOf("f_scroll_3"))
+        advanceUntilIdle()
+        assertEquals(setOf("f_scroll_3"), harness.viewModel.uiState.value.sessionSeenIds)
+
+        harness.viewModel.selectHomeTab(HomeTab.LATER)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertEquals(
+            listOf("f_scroll_4", "f_scroll_5", "f_scroll_6"),
+            harness.viewModel.uiState.value.feedUnseenArticles.map { it.id },
+        )
+    }
+
+    @Test
+    fun markAllFeedUnseenSeen_marksRemainingItemsClearsWithoutFlickerAndFlushesOnce() = runTest(testDispatcher) {
+        val feedDocs = (1..4).map { idx ->
+            ReaderDocumentEntity(
+                id = "f_all_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed All $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(validToken = "tok")
+        val prefs = InMemoryAppPreferences(nonEInkMode = true)
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = feedDocs,
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        // Scroll past item 1 first (pending 1.5s debounce)
+        harness.viewModel.markFeedArticlesSeenOnScroll(listOf("f_all_1"))
+        advanceTimeBy(200L)
+        assertEquals(setOf("f_all_1"), harness.viewModel.uiState.value.sessionSeenIds)
+        assertTrue(api.bulkUpdateCalls.isEmpty())
+
+        // Fail flush once to verify outbox is flushed exactly ONCE (attemptCount == 1)
+        val observedUnseenSizes = ArrayList<Int>()
+        val collectJob = backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            harness.viewModel.uiState.collect { state ->
+                observedUnseenSizes.add(state.feedUnseenArticles.size)
+            }
+        }
+        api.failBulkUpdateException = com.epod.reader.api.ReadwiseApiException(503, "Temp offline")
+        harness.viewModel.markAllFeedUnseenSeen()
+        advanceUntilIdle()
+        collectJob.cancel()
+
+        val postClearIdx = observedUnseenSizes.indexOf(0)
+        assertTrue("feedUnseenArticles must clear immediately to 0", postClearIdx >= 0)
+        assertTrue(
+            "Zero non-empty feedUnseenArticles frames allowed after optimistic clear: $observedUnseenSizes",
+            observedUnseenSizes.subList(postClearIdx, observedUnseenSizes.size).all { it == 0 },
+        )
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        for (idx in 1..4) {
+            assertTrue("Expected f_all_$idx marked seen in DB", harness.documentDao.getById("f_all_$idx")!!.isSeen)
+        }
+        val markSeenOutbox = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.MARK_SEEN }
+        assertTrue(markSeenOutbox.isNotEmpty())
+        assertTrue(
+            "Outbox must be flushed ONCE (attemptCount == 1, not 2)",
+            markSeenOutbox.all { it.attemptCount == 1 },
+        )
+
+        // Calling markAllFeedUnseenSeen() when already empty is a clean no-op
+        api.failBulkUpdateException = null
+        api.bulkUpdateCalls.clear()
+        harness.viewModel.markAllFeedUnseenSeen()
+        advanceUntilIdle()
+        assertTrue(api.bulkUpdateCalls.isEmpty())
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray =
         ReaderTestFixtures.minimalEpubBytes(
             title = "Offline Book",

@@ -111,6 +111,18 @@ internal object HomePaginationHelper {
         return items.subList(startIdx, endIdx).map { it.id }
     }
 
+    fun feedUnseenScrolledPastIdsToMark(
+        items: List<ReaderDocumentEntity>,
+        firstVisibleItemIndex: Int,
+        sessionSeenIds: Set<String>,
+    ): List<String> {
+        if (items.isEmpty() || firstVisibleItemIndex <= 0) return emptyList()
+        val endIdx = firstVisibleItemIndex.coerceAtMost(items.size)
+        return items.subList(0, endIdx)
+            .filter { !it.isSeen && it.id !in sessionSeenIds }
+            .map { it.id }
+    }
+
     fun isAtFinalFeedUnseenPage(state: ReaderUiState): Boolean {
         val items = state.feedUnseenArticles
         val feedPageSize = state.feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)

@@ -161,7 +161,7 @@ private fun NearEndPaginationEffect(
 
 /**
  * Reusable zero-animation scrollable list with optional 1.dp dividers, pull-to-refresh,
- * and debounced near-end pagination callback.
+ * debounced near-end pagination callback, and optional footer item.
  */
 @Composable
 fun <T> EInkScrollableList(
@@ -174,6 +174,7 @@ fun <T> EInkScrollableList(
     onPullToRefresh: (() -> Unit)? = null,
     onNearEnd: (() -> Unit)? = null,
     nearEndThreshold: Int = 3,
+    footerContent: (@Composable () -> Unit)? = null,
     itemContent: @Composable (index: Int, item: T) -> Unit,
 ) {
     NearEndPaginationEffect(
@@ -201,6 +202,11 @@ fun <T> EInkScrollableList(
                     EInkDivider(thickness = 1.dp)
                 }
                 itemContent(index, item)
+            }
+        }
+        if (footerContent != null) {
+            item(key = "__eink_list_footer__") {
+                footerContent()
             }
         }
     }

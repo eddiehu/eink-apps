@@ -214,7 +214,9 @@ class ReaderViewModel(
     @Volatile
     private var isAppInForeground: Boolean = true
     @Volatile
-    private var suppressFeedUnseenUntilCleared: Boolean = false
+    private var suppressedFeedUnseenIds: Set<String> = emptySet()
+    @Volatile
+    private var suppressFeedUnseenWriteInFlight: Boolean = false
     @Volatile
     private var pendingFavoriteOverride: FavoriteOverride? = null
     private val favoriteWriteLock = Any()
@@ -346,10 +348,24 @@ class ReaderViewModel(
                 )
             }.collect { snap ->
                 _uiState.update { cur ->
-                    val suppressUnseen = suppressFeedUnseenUntilCleared
-                    val feedUnseen = if (suppressUnseen) emptyList() else snap.feedPartition.feedUnseen
+                    val suppressedIds = suppressedFeedUnseenIds
+                    val feedUnseen = if (suppressedIds.isNotEmpty()) {
+                        snap.feedPartition.feedUnseen.filterNot { it.id in suppressedIds }
+                    } else {
+                        snap.feedPartition.feedUnseen
+                    }
+                    if (suppressedIds.isNotEmpty() &&
+                        !suppressFeedUnseenWriteInFlight &&
+                        snap.feedPartition.feedUnseen.none { it.id in suppressedIds }
+                    ) {
+                        suppressedFeedUnseenIds = emptySet()
+                    }
                     val feedSeen = snap.feedPartition.feedSeen
-                    val effectiveSessionSeen = if (suppressUnseen) emptySet() else snap.feedPartition.sessionSeenIds
+                    val effectiveSessionSeen = if (suppressedIds.isNotEmpty()) {
+                        snap.feedPartition.sessionSeenIds - suppressedIds
+                    } else {
+                        snap.feedPartition.sessionSeenIds
+                    }
 
                     val rawCandidateActiveDoc = cur.activeDoc?.let { active ->
                         snap.later.firstOrNull { it.id == active.id }
@@ -615,10 +631,44 @@ class ReaderViewModel(
     fun advancePastFinalFeedUnseenPage() {
         val state = _uiState.value
         if (state.feedUnseenArticles.isEmpty()) return
-        val finalPageIds = HomePaginationHelper.finalFeedUnseenPageIds(state)
+        clearFeedUnseenAndMarkIds(HomePaginationHelper.finalFeedUnseenPageIds(state))
+    }
+
+    fun markFeedArticlesSeenOnScroll(docIds: List<String>) {
+        val state = _uiState.value
+        if (!state.nonEInkMode || docIds.isEmpty()) return
+        val unseenById = state.feedUnseenArticles.associateBy { it.id }
+        val currentSessionSeen = _sessionSeenIds.value
+        val toMark = docIds.distinct().filter { id ->
+            val doc = unseenById[id]
+            doc != null && !doc.isSeen && id !in currentSessionSeen
+        }
+        if (toMark.isEmpty()) return
+        _sessionSeenIds.update { it + toMark }
+        _uiState.update { it.copy(sessionSeenIds = _sessionSeenIds.value) }
+        viewModelScope.launch {
+            syncCoordinator.markArticlesSeen(toMark, flushImmediately = false)
+        }
+        scheduleFeedSeenFlush()
+    }
+
+    fun markAllFeedUnseenSeen() {
+        val state = _uiState.value
+        if (state.feedUnseenArticles.isEmpty()) return
+        val currentSessionSeen = _sessionSeenIds.value
+        val remainingIds = state.feedUnseenArticles
+            .filter { !it.isSeen && it.id !in currentSessionSeen }
+            .map { it.id }
+        clearFeedUnseenAndMarkIds(remainingIds)
+    }
+
+    private fun clearFeedUnseenAndMarkIds(idsToMark: List<String>) {
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
-        suppressFeedUnseenUntilCleared = true
+        val clearedIds = _uiState.value.feedUnseenArticles.mapTo(HashSet()) { it.id }
+        suppressedFeedUnseenIds = clearedIds
+        suppressFeedUnseenWriteInFlight = true
+        _sessionSeenIds.value = emptySet()
         _uiState.update {
             it.copy(
                 feedUnseenArticles = emptyList(),
@@ -628,12 +678,14 @@ class ReaderViewModel(
         }
         viewModelScope.launch {
             try {
-                if (finalPageIds.isNotEmpty()) {
-                    syncCoordinator.markArticlesSeen(finalPageIds, flushImmediately = false)
+                if (idsToMark.isNotEmpty()) {
+                    syncCoordinator.markArticlesSeen(idsToMark, flushImmediately = false)
                 }
+            } catch (t: Throwable) {
+                suppressedFeedUnseenIds = emptySet()
+                throw t
             } finally {
-                suppressFeedUnseenUntilCleared = false
-                _sessionSeenIds.value = emptySet()
+                suppressFeedUnseenWriteInFlight = false
             }
             syncCoordinator.flushOutbox()
         }
@@ -1350,6 +1402,7 @@ class ReaderViewModel(
         if (!doc.isFeed) return
         cancelReaderJobsAndCaches()
         sessionTracker.onArticleOpened()
+        suppressedFeedUnseenIds = suppressedFeedUnseenIds - doc.id
         _sessionSeenIds.update { it - doc.id }
         resetReaderToHomeState { it.copy(sessionSeenIds = _sessionSeenIds.value) }
         viewModelScope.launch {
@@ -1740,6 +1793,8 @@ class ReaderViewModel(
         archiveLoadMoreJob = null
         feedLoadMoreJob?.cancel()
         feedLoadMoreJob = null
+        suppressedFeedUnseenIds = emptySet()
+        suppressFeedUnseenWriteInFlight = false
         _sessionSeenIds.value = emptySet()
         synchronized(favoriteWriteLock) {
             favoritePersistJob?.cancel()
