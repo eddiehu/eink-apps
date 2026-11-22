@@ -1,9 +1,9 @@
 package com.epod.podcasts.playback
 
+import com.epod.eink.system.NetworkState
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.data.MonochromeArtworkRepository
-import com.epod.podcasts.data.NetworkState
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
@@ -823,5 +823,63 @@ class AudioPlayerControllerTest {
             // 5. release() releases underlying MediaPlayerAdapter
             controller.release()
             assertTrue(adapter.released)
+        }
+
+    @Test
+    fun `external backward seek, paused onEpisodeDownloaded upgrade, and stream error local fallback preserve position`() =
+        runTest {
+            val ep = makeQueuedEpisode(
+                uuid = "ep-ext-seek",
+                pos = 0,
+                enclosureUrl = "https://cdn.example.com/ep-ext-seek.mp3",
+                durationSec = 600L,
+                playedUpToMs = 90_000L,
+            )
+            val h = createPlayerHarness(initialQueue = listOf(ep))
+            drainTasks()
+
+            assertEquals(90_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertFalse(h.controller.playbackStateFlow.value.isUsingLocalFile)
+
+            // 1. External notification / Bluetooth AVRCP backward seek from 90s -> 15s updates state & DB
+            h.adapter.simulateExternalSeek(15_000L)
+            drainTasks()
+            assertEquals(15_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertEquals(15_000L, h.localStore.getEpisode("ep-ext-seek")?.playedUpToMs)
+
+            // 2. Download completes while paused -> onEpisodeDownloaded upgrades immediately at 15s (not 90s!)
+            val localAudio = File(tempDir, "ep-ext-seek.audio").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+            h.downloads.localFilesByUuid["ep-ext-seek"] = localAudio
+            h.controller.onEpisodeDownloaded("ep-ext-seek")
+            drainTasks()
+
+            assertTrue(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertEquals(localAudio.toURI().toString(), h.adapter.currentItem?.uri)
+            assertEquals(15_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertEquals(15_000L, h.adapter.currentPositionMs)
+            assertFalse("Paused episode must stay paused on download upgrade", h.adapter.isPlaying)
+
+            // 3. Stream error automatically recovers to local .audio file when available
+            val epStreamErr = makeQueuedEpisode(
+                uuid = "ep-stream-err",
+                pos = 0,
+                enclosureUrl = "https://cdn.example.com/ep-stream-err.mp3",
+                durationSec = 600L,
+                playedUpToMs = 42_000L,
+            )
+            h.localStore.replaceQueue(listOf(epStreamErr))
+            h.controller.onActiveEpisodeChanged(epStreamErr, autoPlay = false)
+            drainTasks()
+            assertFalse(h.controller.playbackStateFlow.value.isUsingLocalFile)
+
+            val errLocalAudio = File(tempDir, "ep-stream-err.audio").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            h.downloads.localFilesByUuid["ep-stream-err"] = errLocalAudio
+            h.adapter.simulateError("Stream dropped")
+            drainTasks()
+
+            assertTrue(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertNull(h.controller.playbackStateFlow.value.errorMessage)
+            assertEquals(errLocalAudio.toURI().toString(), h.adapter.currentItem?.uri)
+            assertEquals(42_000L, h.controller.playbackStateFlow.value.positionMs)
         }
 }

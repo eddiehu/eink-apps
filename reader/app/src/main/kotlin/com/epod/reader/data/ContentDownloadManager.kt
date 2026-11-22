@@ -758,12 +758,7 @@ class ContentDownloadManager(
 
     suspend fun pruneDocumentContent(docId: String, clearCover: Boolean = false) = withContext(ioDispatcher) {
         mutexFor(docId).withLock {
-            runCatching { articleHtmlFile(docId).delete() }
-            runCatching { File(articlesDir, "${articleHtmlFile(docId).name}.tmp").delete() }
-            runCatching { articleImagesDir(docId).deleteRecursively() }
-            runCatching { bookEpubFile(docId).delete() }
-            runCatching { bookEpubPartFile(docId).delete() }
-            runCatching { SafeKey.resolveChildDir(epubAssetsCacheDir, docId).deleteRecursively() }
+            deleteDocumentLocalFiles(docId)
             documentDao.updateDownloadState(
                 id = docId,
                 isDownloaded = false,
@@ -774,12 +769,28 @@ class ContentDownloadManager(
         }
     }
 
+    private fun deleteDocumentLocalFiles(docId: String) {
+        runCatching { articleHtmlFile(docId).delete() }
+        runCatching { File(articlesDir, "${articleHtmlFile(docId).name}.tmp").delete() }
+        runCatching { articleImagesDir(docId).deleteRecursively() }
+        runCatching { bookEpubFile(docId).delete() }
+        runCatching { bookEpubPartFile(docId).delete() }
+        runCatching { SafeKey.resolveChildDir(epubAssetsCacheDir, docId).deleteRecursively() }
+    }
+
     suspend fun clearUnpinnedCache(pinnedDocIds: Set<String>) = withContext(ioDispatcher) {
         val allDocs = documentDao.getAll()
+        val unpinnedCachedIds = ArrayList<String>()
         for (doc in allDocs) {
             if (doc.id !in pinnedDocIds && (doc.isDownloaded || !doc.localContentPath.isNullOrBlank())) {
-                pruneDocumentContent(doc.id, clearCover = false)
+                mutexFor(doc.id).withLock {
+                    deleteDocumentLocalFiles(doc.id)
+                }
+                unpinnedCachedIds.add(doc.id)
             }
+        }
+        if (unpinnedCachedIds.isNotEmpty()) {
+            documentDao.resetUnpinnedDownloadStateByIds(unpinnedCachedIds)
         }
         val allowedStems = pinnedDocIds.mapTo(HashSet()) { SafeKey.toSafeFileStem(it) }
         articlesDir.listFiles()?.forEach { file ->
@@ -797,6 +808,10 @@ class ContentDownloadManager(
             if (dir.name !in allowedStems) dir.deleteRecursively()
         }
         animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    fun invalidateActiveDownloads() {
+        downloadGeneration.incrementAndGet()
     }
 
     suspend fun clearAllLocalFiles() {

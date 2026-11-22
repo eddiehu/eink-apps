@@ -116,6 +116,8 @@ fun HomeScreen(
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     isSyncing: Boolean,
+    isLoadingMoreFeed: Boolean = false,
+    isLoadingMoreArchive: Boolean = false,
     syncProgressFlow: StateFlow<SyncProgress> = EMPTY_SYNC_PROGRESS_FLOW,
     syncError: String?,
     onSelectTab: (HomeTab) -> Unit,
@@ -356,7 +358,7 @@ fun HomeScreen(
                                         emptyMessage = emptyMessage,
                                     )
                                 } else {
-                                    val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN) {
+                                    val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN && syncError == null) {
                                         onAdvancePastFinalFeedSeenPage
                                     } else {
                                         null
@@ -418,6 +420,7 @@ fun HomeScreen(
                                                     onSyncNow()
                                                 },
                                                 onNearEnd = scrollableNearEnd,
+                                                isLoadingMore = feedFilter == FeedFilter.SEEN && isLoadingMoreFeed,
                                                 footerContent = footerContent,
                                                 modifier = Modifier
                                                     .widthIn(max = 680.dp)
@@ -515,7 +518,8 @@ fun HomeScreen(
                                                     refreshToastTrigger++
                                                     onSyncNow()
                                                 },
-                                                onNearEnd = swipePastEndHandler,
+                                                onNearEnd = if (syncError == null) swipePastEndHandler else null,
+                                                isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
                                                 modifier = Modifier
                                                     .widthIn(max = 680.dp)
                                                     .fillMaxSize(),

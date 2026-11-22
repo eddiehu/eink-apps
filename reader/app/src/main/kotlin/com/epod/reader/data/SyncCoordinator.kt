@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
@@ -10,6 +11,8 @@ import com.epod.reader.api.ReadwiseJson
 import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.api.TokenStorage
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -50,6 +53,7 @@ class SyncCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val onSignOutCallback: (() -> Unit)? = null,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
 ) {
     private val syncMutex = Mutex()
     private val archiveLoadMutex = Mutex()
@@ -58,8 +62,15 @@ class SyncCoordinator(
     private val flushMutex = Mutex()
     private val authSessionEpoch = AtomicLong(0L)
 
-    private fun isSessionValid(callerEpoch: Long): Boolean =
-        authStore.isLoggedIn && authSessionEpoch.get() == callerEpoch
+    private fun isSessionValid(callerEpoch: Long): Boolean {
+        if (!authStore.isLoggedIn || authSessionEpoch.get() != callerEpoch) return false
+        val ownerHash = preferences.sessionOwnerTokenHash
+        if (ownerHash != null) {
+            val currentHash = hashSessionToken(authStore.currentToken)
+            if (currentHash != ownerHash) return false
+        }
+        return true
+    }
 
     private val reconciler = CatalogReconciler(
         downloadManager = downloadManager,
@@ -94,14 +105,155 @@ class SyncCoordinator(
     val canLoadMoreFeedFlow: StateFlow<Boolean>
         get() = preferences.canLoadMoreFeedFlow
 
+    suspend fun ensureSessionOwnerIntegrity(): Boolean = withContext(ioDispatcher) {
+        syncMutex.withLock {
+            archiveLoadMutex.withLock {
+                feedLoadMutex.withLock {
+                    ensureSessionOwnerIntegrityUnderSyncLocks()
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureSessionOwnerIntegrityUnderSyncLocks(): Boolean {
+        val currentHash = hashSessionToken(authStore.currentToken)
+        val storedHash = preferences.sessionOwnerTokenHash
+        if (currentHash == null) {
+            val hasResidual = storedHash != null ||
+                preferences.persistedBookSessionJson != null ||
+                documentDao.hasAnyDocuments() ||
+                outboxDao.getAllOrdered().isNotEmpty()
+            if (hasResidual) {
+                flushMutex.withLock {
+                    wipeLocalUserDataUnderFlushLock()
+                }
+            }
+            return false
+        }
+        if (storedHash != null && storedHash != currentHash) {
+            flushMutex.withLock {
+                val latestHash = hashSessionToken(authStore.currentToken)
+                val latestStored = preferences.sessionOwnerTokenHash
+                if (latestHash == null) {
+                    wipeLocalUserDataUnderFlushLock()
+                    return false
+                }
+                if (latestStored != null && latestStored != latestHash) {
+                    wipeLocalUserDataUnderFlushLock()
+                    outboxMutex.withLock {
+                        preferences.sessionOwnerTokenHash = latestHash
+                    }
+                }
+            }
+            return authStore.isLoggedIn
+        }
+        if (storedHash == null) {
+            outboxMutex.withLock {
+                if (preferences.sessionOwnerTokenHash == null) {
+                    hashSessionToken(authStore.currentToken)?.let { h ->
+                        preferences.sessionOwnerTokenHash = h
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private suspend fun wipeLocalUserDataUnderFlushLock() {
+        downloadManager.invalidateActiveDownloads()
+        sessionTracker.clearAndDiscard()
+        booksMcpApi.clearSession()
+        outboxMutex.withLock {
+            preferences.resetSyncState()
+            outboxDao.clearAll()
+            documentDao.clearAll()
+        }
+        downloadManager.clearAllLocalFiles()
+        _syncProgressFlow.value = SyncProgress()
+        _lastSyncErrorFlow.value = null
+    }
+
+    suspend fun completeSignIn(rawToken: String) {
+        val cleaned = TokenStorage.sanitizeToken(rawToken)
+        if (cleaned.isBlank()) return
+        val newHash = hashSessionToken(cleaned) ?: return
+        withContext(ioDispatcher) {
+            syncMutex.withLock {
+                archiveLoadMutex.withLock {
+                    feedLoadMutex.withLock {
+                        flushMutex.withLock {
+                            val prevOwnerHash = preferences.sessionOwnerTokenHash
+                            val prevTokenHash = hashSessionToken(authStore.currentToken)
+                            val wasLoggedOut = prevTokenHash == null
+                            val hasOrphanedLocalData = wasLoggedOut && (
+                                prevOwnerHash != null ||
+                                    preferences.persistedBookSessionJson != null ||
+                                    documentDao.hasAnyDocuments() ||
+                                    outboxDao.getAllOrdered().isNotEmpty()
+                                )
+                            val ownerChanged = (prevOwnerHash != null && prevOwnerHash != newHash) ||
+                                (prevTokenHash != null && prevTokenHash != newHash)
+                            authSessionEpoch.incrementAndGet()
+                            booksMcpApi.clearSession()
+                            if (ownerChanged || hasOrphanedLocalData) {
+                                wipeLocalUserDataUnderFlushLock()
+                            }
+                            outboxMutex.withLock {
+                                authStore.saveToken(cleaned)
+                                preferences.sessionOwnerTokenHash = newHash
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureTokenOwnerAlignedBeforeSubOperation(): Boolean {
+        val currentHash = hashSessionToken(authStore.currentToken)
+        val storedHash = preferences.sessionOwnerTokenHash
+        if (currentHash == null) {
+            if (!syncMutex.isLocked && (storedHash != null || preferences.persistedBookSessionJson != null)) {
+                ensureSessionOwnerIntegrity()
+            }
+            return false
+        }
+        if (storedHash != null && storedHash != currentHash) {
+            if (!syncMutex.isLocked) {
+                ensureSessionOwnerIntegrity()
+            }
+            return false
+        }
+        if (storedHash == null) {
+            outboxMutex.withLock {
+                if (preferences.sessionOwnerTokenHash == null) {
+                    hashSessionToken(authStore.currentToken)?.let { h ->
+                        preferences.sessionOwnerTokenHash = h
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     suspend fun syncAll(forceFullSync: Boolean = false): Boolean {
-        val callerEpoch = authSessionEpoch.get()
+        val startEpoch = authSessionEpoch.get()
         return withContext(ioDispatcher) {
-            if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
+            if (!authStore.isLoggedIn || authSessionEpoch.get() != startEpoch || !networkMonitor.isOnline) {
+                if (!authStore.isLoggedIn && !syncMutex.isLocked) {
+                    ensureSessionOwnerIntegrity()
+                }
                 return@withContext false
             }
 
             syncMutex.withLock {
+                if (authSessionEpoch.get() != startEpoch) {
+                    return@withLock false
+                }
+                if (!ensureSessionOwnerIntegrityUnderSyncLocks()) {
+                    return@withLock false
+                }
+                val callerEpoch = authSessionEpoch.get()
                 if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
                     return@withLock false
                 }
@@ -561,7 +713,10 @@ class SyncCoordinator(
     suspend fun loadMoreArchivePage(): Int {
         val callerEpoch = authSessionEpoch.get()
         return withContext(ioDispatcher) {
-            if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
+            if (!ensureTokenOwnerAlignedBeforeSubOperation() ||
+                !isSessionValid(callerEpoch) ||
+                !networkMonitor.isOnline
+            ) {
                 return@withContext 0
             }
 
@@ -692,7 +847,10 @@ class SyncCoordinator(
     suspend fun loadMoreFeedPage(): Int {
         val callerEpoch = authSessionEpoch.get()
         return withContext(ioDispatcher) {
-            if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
+            if (!ensureTokenOwnerAlignedBeforeSubOperation() ||
+                !isSessionValid(callerEpoch) ||
+                !networkMonitor.isOnline
+            ) {
                 return@withContext 0
             }
 
@@ -1000,7 +1158,10 @@ class SyncCoordinator(
     suspend fun flushOutbox(): Boolean {
         val callerEpoch = authSessionEpoch.get()
         return withContext(ioDispatcher) {
-            if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline || syncMutex.isLocked) {
+            if (syncMutex.isLocked || !networkMonitor.isOnline) {
+                return@withContext false
+            }
+            if (!ensureTokenOwnerAlignedBeforeSubOperation() || !isSessionValid(callerEpoch)) {
                 return@withContext false
             }
             val outcome = outboxProcessor.flushOutbox()
@@ -1012,7 +1173,11 @@ class SyncCoordinator(
     }
 
     private suspend fun flushOutboxIfIdle(callerEpoch: Long) {
-        if (!syncMutex.isLocked && networkMonitor.isOnline && isSessionValid(callerEpoch)) {
+        if (!syncMutex.isLocked &&
+            networkMonitor.isOnline &&
+            ensureTokenOwnerAlignedBeforeSubOperation() &&
+            isSessionValid(callerEpoch)
+        ) {
             runCatching {
                 val outcome = outboxProcessor.flushOutbox()
                 if (isSessionValid(callerEpoch)) {
@@ -1097,33 +1262,48 @@ class SyncCoordinator(
         withContext(ioDispatcher) {
             val shouldFlush = outboxMutex.withLock {
                 if (!isSessionValid(callerEpoch)) return@withLock false
-                val allOutbox = outboxDao.getAllOrdered()
-                val pendingByDoc = allOutbox.groupBy { it.docId }
-                val idsToMark = ArrayList<String>(candidateIds.size)
-                for (id in candidateIds) {
-                    val existing = documentDao.getById(id) ?: continue
-                    val hasPendingUnseen = pendingByDoc[id]?.any {
-                        it.mutationType == MutationTypes.MARK_UNSEEN
-                    } == true
-                    if (!existing.isSeen || hasPendingUnseen) {
-                        idsToMark.add(id)
+                var flushNeeded = false
+                runInTransaction {
+                    val allOutbox = outboxDao.getAllOrdered()
+                    val pendingByDoc = allOutbox.groupBy { it.docId }
+                    val existingById = if (candidateIds.isNotEmpty()) {
+                        documentDao.getByIds(candidateIds).associateBy { it.id }
+                    } else {
+                        emptyMap()
                     }
-                }
-                if (idsToMark.isNotEmpty()) {
-                    val now = nowMs()
-                    documentDao.updateSeenState(idsToMark, isSeen = true)
-                    for (id in idsToMark) {
-                        outboxProcessor.enqueueMutationLocked(
-                            docId = id,
-                            replaceTypes = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
-                            mutationType = MutationTypes.MARK_SEEN,
-                            createdAtMs = now,
+                    val idsToMark = ArrayList<String>(candidateIds.size)
+                    for (id in candidateIds) {
+                        val existing = existingById[id] ?: continue
+                        val hasPendingUnseen = pendingByDoc[id]?.any {
+                            it.mutationType == MutationTypes.MARK_UNSEEN
+                        } == true
+                        if (!existing.isSeen || hasPendingUnseen) {
+                            idsToMark.add(id)
+                        }
+                    }
+                    if (idsToMark.isNotEmpty()) {
+                        val now = nowMs()
+                        documentDao.updateSeenState(idsToMark, isSeen = true)
+                        outboxDao.deleteByDocsAndTypes(
+                            docIds = idsToMark,
+                            types = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
                         )
+                        outboxDao.insertAll(
+                            idsToMark.map { id ->
+                                OutboxMutationEntity(
+                                    docId = id,
+                                    mutationType = MutationTypes.MARK_SEEN,
+                                    payloadJson = "{}",
+                                    createdAtMs = now,
+                                )
+                            },
+                        )
+                        flushNeeded = true
+                    } else {
+                        flushNeeded = allOutbox.isNotEmpty()
                     }
-                    true
-                } else {
-                    allOutbox.isNotEmpty()
                 }
+                flushNeeded
             }
             if (flushImmediately && shouldFlush) {
                 flushOutboxIfIdle(callerEpoch)
@@ -1398,22 +1578,27 @@ class SyncCoordinator(
 
     suspend fun signOutAndClearLocalData() {
         authSessionEpoch.incrementAndGet()
+        downloadManager.invalidateActiveDownloads()
+        sessionTracker.clearAndDiscard()
+        booksMcpApi.clearSession()
         withContext(ioDispatcher) {
-            sessionTracker.clearAndDiscard()
-            authStore.clear()
-            runCatching { onSignOutCallback?.invoke() }
-            downloadManager.clearAllLocalFiles()
             syncMutex.withLock {
                 archiveLoadMutex.withLock {
                     feedLoadMutex.withLock {
-                        outboxMutex.withLock {
-                            preferences.resetSyncState()
-                            outboxDao.clearAll()
-                            documentDao.clearAll()
+                        flushMutex.withLock {
+                            outboxMutex.withLock {
+                                authStore.clear()
+                                runCatching { onSignOutCallback?.invoke() }
+                                booksMcpApi.clearSession()
+                                sessionTracker.clearAndDiscard()
+                                preferences.resetSyncState()
+                                outboxDao.clearAll()
+                                documentDao.clearAll()
+                            }
+                            downloadManager.clearAllLocalFiles()
+                            _syncProgressFlow.value = SyncProgress()
+                            _lastSyncErrorFlow.value = null
                         }
-                        downloadManager.clearAllLocalFiles()
-                        _syncProgressFlow.value = SyncProgress()
-                        _lastSyncErrorFlow.value = null
                     }
                 }
             }
@@ -1536,5 +1721,20 @@ class SyncCoordinator(
         private const val MAX_STALE_CURSOR_EXTRA_PAGES = 3
         private const val FULL_SYNC_INTERVAL_MS = 24L * 3_600_000L
         private const val INCREMENTAL_OVERLAP_MS = 120_000L
+        private const val HEX_CHARS = "0123456789abcdef"
+
+        internal fun hashSessionToken(rawToken: String?): String? {
+            val cleaned = rawToken?.let(TokenStorage::sanitizeToken)?.takeIf { it.isNotBlank() }
+                ?: return null
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(cleaned.toByteArray(StandardCharsets.UTF_8))
+            return buildString(digest.size * 2) {
+                for (b in digest) {
+                    val v = b.toInt() and 0xFF
+                    append(HEX_CHARS[v ushr 4])
+                    append(HEX_CHARS[v and 0x0F])
+                }
+            }
+        }
     }
 }

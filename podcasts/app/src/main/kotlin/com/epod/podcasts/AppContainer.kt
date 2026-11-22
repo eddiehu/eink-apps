@@ -1,18 +1,18 @@
 package com.epod.podcasts
 
 import android.content.Context
+import com.epod.eink.system.AndroidNetworkMonitor
 import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.system.NetworkMonitor
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EncryptedPrefsAuthStore
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PocketCastsApiClient
-import com.epod.podcasts.data.AndroidNetworkMonitor
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.EpisodeDownloadManager
 import com.epod.podcasts.data.MonochromeArtworkRepository
-import com.epod.podcasts.data.NetworkMonitor
 import com.epod.podcasts.data.PodcastLocalStore
 import com.epod.podcasts.data.PodcastsDatabase
 import com.epod.podcasts.data.RoomPodcastLocalStore
@@ -21,15 +21,26 @@ import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.playback.AudioPlayerController
 import com.epod.podcasts.playback.PlayerController
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val prewarmStarted = AtomicBoolean(false)
+    private val _isCoreReadyFlow = MutableStateFlow(false)
+    val isCoreReadyFlow: StateFlow<Boolean> = _isCoreReadyFlow.asStateFlow()
+
+    @Volatile
+    private var isPlayerControllerCreated: Boolean = false
 
     val authStore: AuthStore by lazy { EncryptedPrefsAuthStore(appContext) }
     val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
@@ -66,6 +77,9 @@ class AppContainer(context: Context) {
             scope = appScope,
             onEpisodeDownloaded = { episodeUuid, audioFile ->
                 chapterExtractor.extractEmbeddedFromAudioFile(episodeUuid, audioFile)
+                if (isPlayerControllerCreated) {
+                    audioPlayerController.onEpisodeDownloaded(episodeUuid)
+                }
             },
         )
     }
@@ -103,41 +117,52 @@ class AppContainer(context: Context) {
             syncCoordinator = syncCoordinator,
             appScope = appScope,
             isLoggedInProvider = { authStore.isLoggedIn },
-        )
+        ).also {
+            isPlayerControllerCreated = true
+        }
     }
     val playerController: PlayerController
         get() = audioPlayerController
 
+    internal fun markCoreReadyForTest() {
+        _isCoreReadyFlow.value = true
+    }
+
     /**
      * Pre-warms Keystore/Tink, Room DB, disk cache directories, and OkHttp TLS on a background IO
-     * thread so Application.onCreate() returns immediately on low-end Cortex-A53 E-Ink devices.
+     * thread so Application.onCreate() and MainActivity Frame 1 never block on Main.
      */
     fun prewarmAsync() {
+        if (!prewarmStarted.compareAndSet(false, true)) return
         appScope.launch(Dispatchers.IO) {
-            val authWarm = launch { authStore }
-            val dbWarm = launch {
-                runCatching { database.openHelper.writableDatabase }
-                localStore
+            try {
+                val authWarm = launch { authStore }
+                val dbWarm = launch {
+                    runCatching { database.openHelper.writableDatabase }
+                    localStore
+                }
+                val httpWarm = launch { baseHttpClient }
+                appPreferences
+                LauncherIconManager.apply(appContext, appPreferences.darkAppIconFlow.value)
+                networkMonitor
+                authWarm.join()
+                dbWarm.join()
+                httpWarm.join()
+                api
+                chapterExtractor
+                downloadManager
+                artworkRepository
+                syncCoordinator
+                audioPlayerController
+            } finally {
+                _isCoreReadyFlow.value = true
             }
-            val httpWarm = launch { baseHttpClient }
-            appPreferences
-            LauncherIconManager.apply(appContext, appPreferences.darkAppIconFlow.value)
-            networkMonitor
-            authWarm.join()
-            dbWarm.join()
-            httpWarm.join()
-            api
-            chapterExtractor
-            downloadManager
-            artworkRepository
-            syncCoordinator
             if (authStore.isLoggedIn) {
                 val headPodcastUuid = runCatching { localStore.getQueue().firstOrNull()?.podcastUuid }.getOrNull()
                 if (!headPodcastUuid.isNullOrBlank()) {
                     artworkRepository.warmDiskCachedBitmapIfPresent(headPodcastUuid)
                 }
             }
-            audioPlayerController
         }
     }
 }

@@ -1,13 +1,21 @@
 package com.epod.reader.ui
 
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EmbedKind
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.RichText
+import com.epod.reader.engine.TocEntry
+import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
 import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
 import com.epod.reader.ui.screens.computeScrollableBookColumns
+import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
+import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveDualPaneTapTarget
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
@@ -211,5 +219,64 @@ class ResponsiveLayoutHelperTest {
         assertEquals(4, computeAdaptiveFeedRowsPerPage(availableHeightDp = 420f, fontScale = 1f, requestedRowsPerPage = 4))
         assertTrue(computeAdaptiveFeedRowsPerPage(availableHeightDp = 180f, fontScale = 1f, requestedRowsPerPage = 4) < 4)
         assertEquals(2, computeAdaptiveFeedRowsPerPage(availableHeightDp = 80f, fontScale = 1f, requestedRowsPerPage = 4))
+    }
+
+    @Test
+    fun `resolveActiveReaderCharOffset highlights chapter starting on right-hand page of dual-pane spread`() {
+        val parsed = ParsedDocument.create(
+            docId = "dual_toc",
+            title = "Dual TOC",
+            author = null,
+            blocks = listOf(
+                DocBlock.Heading(level = 1, text = RichText.plain("Chapter 1")),
+                DocBlock.Paragraph(RichText.plain("a".repeat(100))),
+                DocBlock.Heading(level = 1, text = RichText.plain("Chapter 2")),
+                DocBlock.Paragraph(RichText.plain("b".repeat(100))),
+            ),
+            toc = listOf(
+                TocEntry(title = "Chapter 1", blockIndex = 0, charOffset = 0, depth = 0),
+                TocEntry(title = "Chapter 2", blockIndex = 2, charOffset = 0, depth = 0),
+            ),
+        )
+        val ch2StartOffset = parsed.globalCharOffset(2, 0)
+        val leftPage = RenderedPage(
+            pageIndex = 0,
+            items = emptyList(),
+            startCharOffset = 0,
+            endCharOffset = ch2StartOffset,
+            contentBottomPx = 400,
+            activeChapterTitle = "Chapter 1",
+            isFinalPage = false,
+        )
+        val rightPage = RenderedPage(
+            pageIndex = 1,
+            items = emptyList(),
+            startCharOffset = ch2StartOffset,
+            endCharOffset = parsed.totalChars,
+            contentBottomPx = 400,
+            activeChapterTitle = "Chapter 2",
+            isFinalPage = true,
+        )
+        val paginated = PaginatedDocument(
+            docId = "dual_toc",
+            pages = listOf(leftPage, rightPage),
+            totalChars = parsed.totalChars,
+        )
+
+        // Single-pane on page 0 -> Chapter 1 (index 0)
+        val singleOffset = resolveActiveReaderCharOffset(paginated, currentPage = 0, dualPane = false)
+        assertEquals(0, resolveActiveTocIndex(parsed.toc, parsed, singleOffset))
+
+        // Dual-pane on spread 0..1 -> right-hand page 1 is visible -> Chapter 2 (index 1)!
+        val dualOffset = resolveActiveReaderCharOffset(paginated, currentPage = 0, dualPane = true)
+        assertEquals(1, resolveActiveTocIndex(parsed.toc, parsed, dualOffset))
+    }
+
+    @Test
+    fun `computeAspectPreservingGifTargetSize downscales any oversized axis while preserving aspect ratio`() {
+        assertNull(computeAspectPreservingGifTargetSize(srcWidth = 300, srcHeight = 200, maxWidth = 300, maxHeight = 200))
+        // 1.5x oversized (previously missed by > 2x check) is now downscaled proportionally
+        assertEquals(400 to 200, computeAspectPreservingGifTargetSize(srcWidth = 600, srcHeight = 300, maxWidth = 400, maxHeight = 400))
+        assertEquals(150 to 300, computeAspectPreservingGifTargetSize(srcWidth = 300, srcHeight = 600, maxWidth = 300, maxHeight = 300))
     }
 }

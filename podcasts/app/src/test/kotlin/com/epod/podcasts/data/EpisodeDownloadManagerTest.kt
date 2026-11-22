@@ -1,5 +1,6 @@
 package com.epod.podcasts.data
 
+import com.epod.eink.system.NetworkState
 import com.epod.podcasts.testutil.FakeNetworkMonitor
 import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore

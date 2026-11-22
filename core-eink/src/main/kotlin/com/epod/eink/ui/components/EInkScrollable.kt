@@ -73,6 +73,35 @@ internal fun shouldTriggerNearEnd(
     return lastVisibleItemIndex >= (itemCount - 1) - safeThreshold
 }
 
+internal data class NearEndTriggerStep(
+    val shouldFire: Boolean,
+    val nextFiredForCurrentSize: Boolean,
+)
+
+internal fun evaluateNearEndTrigger(
+    lastVisibleItemIndex: Int?,
+    itemCount: Int,
+    nearEndThreshold: Int,
+    isLoadingMore: Boolean,
+    firedForCurrentSize: Boolean,
+): NearEndTriggerStep {
+    if (itemCount <= 0) {
+        return NearEndTriggerStep(shouldFire = false, nextFiredForCurrentSize = false)
+    }
+    val nearEnd = shouldTriggerNearEnd(
+        lastVisibleItemIndex = lastVisibleItemIndex,
+        itemCount = itemCount,
+        nearEndThreshold = nearEndThreshold,
+    )
+    if (!nearEnd) {
+        return NearEndTriggerStep(shouldFire = false, nextFiredForCurrentSize = false)
+    }
+    if (isLoadingMore || firedForCurrentSize) {
+        return NearEndTriggerStep(shouldFire = false, nextFiredForCurrentSize = firedForCurrentSize)
+    }
+    return NearEndTriggerStep(shouldFire = true, nextFiredForCurrentSize = true)
+}
+
 /**
  * Animation-free pull-to-refresh modifier using [NestedScrollConnection] for scrollable containers.
  */
@@ -133,26 +162,28 @@ private fun NearEndPaginationEffect(
     scrollStateKey: Any,
     itemCount: Int,
     nearEndThreshold: Int,
+    isLoadingMore: Boolean,
     onNearEnd: (() -> Unit)?,
     lastVisibleIndexProvider: () -> Int?,
 ) {
     val currentOnNearEnd by rememberUpdatedState(onNearEnd)
     val currentLastVisibleIndex by rememberUpdatedState(lastVisibleIndexProvider)
 
-    LaunchedEffect(scrollStateKey, itemCount, nearEndThreshold, onNearEnd != null) {
-        if (onNearEnd == null || itemCount <= 0) return@LaunchedEffect
+    LaunchedEffect(scrollStateKey, itemCount, nearEndThreshold, isLoadingMore, onNearEnd != null) {
+        if (onNearEnd == null || itemCount <= 0 || isLoadingMore) return@LaunchedEffect
         var firedForCurrentSize = false
         snapshotFlow { currentLastVisibleIndex() }
             .distinctUntilChanged()
             .collect { lastVisible ->
-                if (!firedForCurrentSize &&
-                    shouldTriggerNearEnd(
-                        lastVisibleItemIndex = lastVisible,
-                        itemCount = itemCount,
-                        nearEndThreshold = nearEndThreshold,
-                    )
-                ) {
-                    firedForCurrentSize = true
+                val step = evaluateNearEndTrigger(
+                    lastVisibleItemIndex = lastVisible,
+                    itemCount = itemCount,
+                    nearEndThreshold = nearEndThreshold,
+                    isLoadingMore = isLoadingMore,
+                    firedForCurrentSize = firedForCurrentSize,
+                )
+                firedForCurrentSize = step.nextFiredForCurrentSize
+                if (step.shouldFire) {
                     currentOnNearEnd?.invoke()
                 }
             }
@@ -174,6 +205,7 @@ fun <T> EInkScrollableList(
     onPullToRefresh: (() -> Unit)? = null,
     onNearEnd: (() -> Unit)? = null,
     nearEndThreshold: Int = 3,
+    isLoadingMore: Boolean = false,
     footerContent: (@Composable () -> Unit)? = null,
     itemContent: @Composable (index: Int, item: T) -> Unit,
 ) {
@@ -181,6 +213,7 @@ fun <T> EInkScrollableList(
         scrollStateKey = state,
         itemCount = items.size,
         nearEndThreshold = nearEndThreshold,
+        isLoadingMore = isLoadingMore,
         onNearEnd = onNearEnd,
         lastVisibleIndexProvider = { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index },
     )
@@ -228,12 +261,14 @@ fun <T> EInkScrollableGrid(
     onPullToRefresh: (() -> Unit)? = null,
     onNearEnd: (() -> Unit)? = null,
     nearEndThreshold: Int = 4,
+    isLoadingMore: Boolean = false,
     itemContent: @Composable (index: Int, item: T) -> Unit,
 ) {
     NearEndPaginationEffect(
         scrollStateKey = state,
         itemCount = items.size,
         nearEndThreshold = nearEndThreshold,
+        isLoadingMore = isLoadingMore,
         onNearEnd = onNearEnd,
         lastVisibleIndexProvider = { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index },
     )

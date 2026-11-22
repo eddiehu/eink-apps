@@ -61,6 +61,7 @@ import com.epod.reader.ui.screens.LoginScreen
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
+import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 
 class MainActivity : ComponentActivity() {
 
@@ -83,35 +84,55 @@ class MainActivity : ComponentActivity() {
         }
 
         val container = (application as ReaderApplication).container
+        container.prewarmAsync()
         val viewModelFactory = ReaderViewModel.Factory.fromContainer(container)
+        val applySystemBars: (Boolean, Int, Boolean) -> Unit = { nightMode, backgroundArgb, showStatusBar ->
+            @Suppress("DEPRECATION")
+            run {
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                window.navigationBarColor = backgroundArgb
+            }
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !nightMode
+            controller.isAppearanceLightNavigationBars = !nightMode
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (showStatusBar) {
+                controller.show(WindowInsetsCompat.Type.statusBars())
+            } else {
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            }
+        }
 
         setContent {
-            val viewModel: ReaderViewModel = viewModel(factory = viewModelFactory)
-            activeViewModel = viewModel
-            ReaderAppShell(
-                viewModel = viewModel,
-                onFirstFrameDrawn = {
-                    ReaderApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
-                    runCatching { reportFullyDrawn() }
-                },
-                onApplySystemBars = { nightMode, backgroundArgb, showStatusBar ->
-                    @Suppress("DEPRECATION")
-                    run {
-                        window.statusBarColor = android.graphics.Color.TRANSPARENT
-                        window.navigationBarColor = backgroundArgb
+            val isCoreReady by container.isCoreReadyFlow.collectAsStateWithLifecycle()
+            if (!isCoreReady) {
+                activeViewModel = null
+                val bootstrapNightMode by container.appPreferences.nightModeSettingFlow.collectAsStateWithLifecycle()
+                EInkTheme(nightModeSetting = bootstrapNightMode) {
+                    val colors = EInkTheme.colors
+                    val bgArgb = colors.background.toArgb()
+                    LaunchedEffect(colors.isNightMode, bgArgb) {
+                        applySystemBars(colors.isNightMode, bgArgb, true)
                     }
-                    val controller = WindowInsetsControllerCompat(window, window.decorView)
-                    controller.isAppearanceLightStatusBars = !nightMode
-                    controller.isAppearanceLightNavigationBars = !nightMode
-                    controller.systemBarsBehavior =
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    if (showStatusBar) {
-                        controller.show(WindowInsetsCompat.Type.statusBars())
-                    } else {
-                        controller.hide(WindowInsetsCompat.Type.statusBars())
-                    }
-                },
-            )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.background),
+                    )
+                }
+            } else {
+                val viewModel: ReaderViewModel = viewModel(factory = viewModelFactory)
+                activeViewModel = viewModel
+                ReaderAppShell(
+                    viewModel = viewModel,
+                    onFirstFrameDrawn = {
+                        ReaderApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
+                        runCatching { reportFullyDrawn() }
+                    },
+                    onApplySystemBars = applySystemBars,
+                )
+            }
         }
     }
 
@@ -304,6 +325,8 @@ private fun ReaderAppShell(
                             activeDownloads = state.activeDownloads,
                             readingCharsPerMinute = state.readingCharsPerMinute,
                             isSyncing = state.isSyncing,
+                            isLoadingMoreFeed = state.isLoadingMoreFeed,
+                            isLoadingMoreArchive = state.isLoadingMoreArchive,
                             syncProgressFlow = viewModel.syncProgressFlow,
                             syncError = state.syncError,
                             onSelectTab = viewModel::selectHomeTab,
@@ -384,10 +407,11 @@ private fun ReaderAppShell(
                     }
 
                     is AppRoute.Toc -> {
-                        val currentPageObj = state.paginatedDocument?.pages?.getOrNull(state.currentReaderPage)
-                        val currentCharOffset = currentPageObj?.let {
-                            (it.endCharOffset - 1).coerceAtLeast(it.startCharOffset)
-                        } ?: 0
+                        val currentCharOffset = resolveActiveReaderCharOffset(
+                            paginatedDocument = state.paginatedDocument,
+                            currentPage = state.currentReaderPage,
+                            dualPane = state.isEffectiveDualPane,
+                        )
                         TocScreen(
                             toc = state.parsedDocument?.toc.orEmpty(),
                             parsedDocument = state.parsedDocument,

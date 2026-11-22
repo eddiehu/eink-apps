@@ -880,6 +880,22 @@ internal fun resolveStatusStripPageIndex(
     return minOf(spreadStart + 1, lastIdx)
 }
 
+internal fun resolveActiveReaderCharOffset(
+    paginatedDocument: PaginatedDocument?,
+    currentPage: Int,
+    dualPane: Boolean,
+): Int {
+    val pages = paginatedDocument?.pages ?: return 0
+    if (pages.isEmpty()) return 0
+    val effectiveIdx = resolveStatusStripPageIndex(
+        currentPage = currentPage,
+        pageCount = pages.size,
+        dualPane = dualPane,
+    )
+    val pageObj = pages.getOrNull(effectiveIdx) ?: return 0
+    return (pageObj.endCharOffset - 1).coerceAtLeast(pageObj.startCharOffset)
+}
+
 internal data class VisiblePageItemBounds(
     val index: Int,
     val offset: Int,

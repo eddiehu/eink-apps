@@ -1,6 +1,7 @@
 package com.epod.podcasts.data
 
 import com.epod.eink.storage.SafeKey
+import com.epod.eink.system.NetworkMonitor
 import com.epod.podcasts.api.PocketCastsApiClient
 import java.io.File
 import java.io.FileOutputStream

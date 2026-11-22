@@ -55,4 +55,74 @@ class EInkScrollableTest {
         assertFalse(shouldTriggerNearEnd(lastVisibleItemIndex = 8, itemCount = 10, nearEndThreshold = -2))
         assertTrue(shouldTriggerNearEnd(lastVisibleItemIndex = 9, itemCount = 10, nearEndThreshold = -2))
     }
+
+    @Test
+    fun `evaluateNearEndTrigger suppresses while loading, resets on scroll away, and re-arms after loading completes`() {
+        // Initial scroll into near-end window fires once and latches firedForCurrentSize = true
+        val first = evaluateNearEndTrigger(
+            lastVisibleItemIndex = 17,
+            itemCount = 20,
+            nearEndThreshold = 3,
+            isLoadingMore = false,
+            firedForCurrentSize = false,
+        )
+        assertTrue(first.shouldFire)
+        assertTrue(first.nextFiredForCurrentSize)
+
+        // Staying in near-end window with same latch does not duplicate-fire
+        val duplicate = evaluateNearEndTrigger(
+            lastVisibleItemIndex = 19,
+            itemCount = 20,
+            nearEndThreshold = 3,
+            isLoadingMore = false,
+            firedForCurrentSize = first.nextFiredForCurrentSize,
+        )
+        assertFalse(duplicate.shouldFire)
+        assertTrue(duplicate.nextFiredForCurrentSize)
+
+        // Scrolling back above near-end window resets firedForCurrentSize = false even when itemCount is unchanged
+        val scrolledAway = evaluateNearEndTrigger(
+            lastVisibleItemIndex = 10,
+            itemCount = 20,
+            nearEndThreshold = 3,
+            isLoadingMore = false,
+            firedForCurrentSize = duplicate.nextFiredForCurrentSize,
+        )
+        assertFalse(scrolledAway.shouldFire)
+        assertFalse(scrolledAway.nextFiredForCurrentSize)
+
+        // Scrolling back down re-fires cleanly for the same itemCount (e.g. after transient failure)
+        val refired = evaluateNearEndTrigger(
+            lastVisibleItemIndex = 18,
+            itemCount = 20,
+            nearEndThreshold = 3,
+            isLoadingMore = false,
+            firedForCurrentSize = scrolledAway.nextFiredForCurrentSize,
+        )
+        assertTrue(refired.shouldFire)
+        assertTrue(refired.nextFiredForCurrentSize)
+
+        // While isLoadingMore == true, near-end never fires
+        val whileLoading = evaluateNearEndTrigger(
+            lastVisibleItemIndex = 19,
+            itemCount = 20,
+            nearEndThreshold = 3,
+            isLoadingMore = true,
+            firedForCurrentSize = false,
+        )
+        assertFalse(whileLoading.shouldFire)
+        assertFalse(whileLoading.nextFiredForCurrentSize)
+
+        // When isLoadingMore transitions true -> false (new LaunchedEffect key), near-end re-evaluates
+        // even if itemCount stayed 20 (e.g. Feed batch added only unseen items)
+        val afterLoadFinished = evaluateNearEndTrigger(
+            lastVisibleItemIndex = 19,
+            itemCount = 20,
+            nearEndThreshold = 3,
+            isLoadingMore = false,
+            firedForCurrentSize = false,
+        )
+        assertTrue(afterLoadFinished.shouldFire)
+        assertTrue(afterLoadFinished.nextFiredForCurrentSize)
+    }
 }

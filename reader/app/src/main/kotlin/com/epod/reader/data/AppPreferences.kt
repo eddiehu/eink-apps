@@ -58,6 +58,7 @@ interface AppPreferences {
     var feedPaginationInitialized: Boolean
     var feedHistoryExhausted: Boolean
     var oldestLoadedFeedCutoffMs: Long
+    var sessionOwnerTokenHash: String?
 
     fun updateArchivePaginationState(
         nextPageCursor: String?,
@@ -292,6 +293,17 @@ class SharedPrefsAppPreferences internal constructor(
             }
         }
 
+    override var sessionOwnerTokenHash: String?
+        get() = prefs.getString(KEY_SESSION_OWNER_TOKEN_HASH, null)?.trim()?.takeIf { it.isNotEmpty() }
+        set(value) {
+            val cleaned = value?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleaned == null) {
+                prefs.edit().remove(KEY_SESSION_OWNER_TOKEN_HASH).apply()
+            } else {
+                prefs.edit().putString(KEY_SESSION_OWNER_TOKEN_HASH, cleaned).apply()
+            }
+        }
+
     override fun updateArchivePaginationState(
         nextPageCursor: String?,
         initialized: Boolean,
@@ -447,6 +459,8 @@ class SharedPrefsAppPreferences internal constructor(
 
     override fun resetSyncState() {
         prefs.edit()
+            .remove(KEY_POST_SESSIONS_TO_FEED)
+            .remove(KEY_SESSION_OWNER_TOKEN_HASH)
             .remove(KEY_LAST_READER_SYNC_ISO)
             .remove(KEY_LAST_FULL_SYNC_MS)
             .remove(KEY_FEED_BACKFILL_V3)
@@ -461,6 +475,7 @@ class SharedPrefsAppPreferences internal constructor(
             .remove(KEY_FEED_HISTORY_EXHAUSTED)
             .remove(KEY_OLDEST_LOADED_FEED_CUTOFF_MS)
             .apply()
+        _postSessionsToFeedFlow.value = false
         _lastSyncEpochMsFlow.value = null
         refreshPaginationFlows()
     }
@@ -644,6 +659,7 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_FEED_PAGINATION_INITIALIZED = "feed_pagination_initialized"
         private const val KEY_FEED_HISTORY_EXHAUSTED = "feed_history_exhausted"
         private const val KEY_OLDEST_LOADED_FEED_CUTOFF_MS = "oldest_loaded_feed_cutoff_ms"
+        private const val KEY_SESSION_OWNER_TOKEN_HASH = "session_owner_token_hash"
 
         private fun createSharedPrefs(appContext: Context): SharedPreferences =
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

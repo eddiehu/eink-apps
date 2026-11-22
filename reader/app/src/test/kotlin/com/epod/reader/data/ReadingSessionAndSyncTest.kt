@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import com.epod.eink.system.NetworkState
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
@@ -3232,6 +3233,151 @@ class ReadingSessionAndSyncTest {
             assertFalse(harness.syncCoordinator.flushOutbox())
             assertTrue("404 SET_FAVORITE must be dropped immediately", outboxDao.getAllOrdered().isEmpty())
             assertFalse(api.updatedTags.containsKey("fav_404"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sessionOwnerTokenIsolation_wipesOutboxSessionsPrefsAndMcpSessionOnAccountSwitchAndChunksLargeMarkSeen() = runTest {
+        val tempDir = Files.createTempDirectory("owner_isolation_test").toFile()
+        try {
+            val ioDispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore("token_account_a")
+            val prefs = InMemoryAppPreferences()
+            prefs.setPostSessionsToFeed(true)
+            prefs.persistedBookSessionJson = """{"docId":"book_a"}"""
+
+            val initialDocs = (1..620).map { idx ->
+                ReaderDocumentEntity(
+                    id = "feed_a_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Account A Feed $idx",
+                    isSeen = false,
+                )
+            }
+            val docDao = InMemoryReaderDocumentDao(initialDocs)
+            val outboxDao = InMemoryOutboxDao()
+
+            // Verify ReadwiseMcpClient.clearSession() resets cached Mcp-Session-Id & handshake
+            val seenAuthHeaders = ArrayList<String>()
+            val seenSessionHeaders = ArrayList<String?>()
+            var initHandshakeCount = 0
+            val mcpCallFactory = okhttp3.Call.Factory { request ->
+                val bodyBuffer = okio.Buffer()
+                request.body?.writeTo(bodyBuffer)
+                val bodyText = bodyBuffer.readUtf8()
+                seenAuthHeaders.add(request.header("Authorization").orEmpty())
+                seenSessionHeaders.add(request.header(com.epod.reader.api.ReadwiseMcpClient.HEADER_MCP_SESSION_ID))
+                val isInit = bodyText.contains("\"method\":\"initialize\"")
+                if (isInit) initHandshakeCount++
+                val responseJson = when {
+                    isInit -> """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}"""
+                    bodyText.contains("notifications/initialized") -> "{}"
+                    else -> """{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"results":[]}}}"""
+                }
+                object : okhttp3.Call {
+                    override fun request(): okhttp3.Request = request
+                    override fun execute(): okhttp3.Response = okhttp3.Response.Builder()
+                        .request(request)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "application/json")
+                        .header(
+                            com.epod.reader.api.ReadwiseMcpClient.HEADER_MCP_SESSION_ID,
+                            if (initHandshakeCount == 1) "sess-account-a" else "sess-account-b",
+                        )
+                        .body(
+                            okhttp3.ResponseBody.Companion.run {
+                                responseJson.toResponseBody(
+                                    okhttp3.MediaType.Companion.run { "application/json".toMediaType() },
+                                )
+                            },
+                        )
+                        .build()
+                    override fun enqueue(responseCallback: okhttp3.Callback) = error("unused")
+                    override fun cancel() = Unit
+                    override fun isExecuted(): Boolean = true
+                    override fun isCanceled(): Boolean = false
+                    override fun timeout(): okio.Timeout = okio.Timeout.NONE
+                    override fun clone(): okhttp3.Call = this
+                }
+            }
+            val realMcpClient = com.epod.reader.api.ReadwiseMcpClient(
+                callFactory = mcpCallFactory,
+                authStore = authStore,
+                ioDispatcher = ioDispatcher,
+            )
+            realMcpClient.listBooks()
+            assertEquals(1, initHandshakeCount)
+            assertEquals("sess-account-a", seenSessionHeaders.last())
+
+            val api = FakeReaderApi(validToken = "token_account_a")
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                networkMonitor = network,
+                readerApi = api,
+                mcpApi = FakeBooksMcpApi(),
+            )
+            val coordinator = SyncCoordinator(
+                authStore = authStore,
+                readerApi = api,
+                booksMcpApi = realMcpClient,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                downloadManager = harness.downloadManager,
+                artworkRepository = harness.artworkRepository,
+                preferences = prefs,
+                networkMonitor = network,
+                sessionTracker = harness.sessionTracker,
+                ioDispatcher = ioDispatcher,
+            )
+
+            // Stamp Account A owner hash and batch-mark >600 articles seen offline (#11 chunking check)
+            assertTrue(coordinator.ensureSessionOwnerIntegrity())
+            org.junit.Assert.assertNotNull(prefs.sessionOwnerTokenHash)
+            val accountAHash = prefs.sessionOwnerTokenHash
+            coordinator.markArticlesSeen(initialDocs.map { it.id }, flushImmediately = false)
+            assertEquals(620, outboxDao.getAllOrdered().size)
+            assertTrue(docDao.getAll().all { it.isSeen })
+
+            // Simulate sudden token replacement to Account B (e.g. interrupted sign-out / account switch)
+            authStore.saveToken("token_account_b")
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            api.feedDocs = listOf(
+                ReaderApiDocument(
+                    id = "feed_b_1",
+                    title = "Account B Doc",
+                    category = "article",
+                    location = "feed",
+                ),
+            )
+
+            // Calling flushOutbox() under Account B must NEVER replay Account A's 620 MARK_SEEN mutations!
+            assertFalse(coordinator.flushOutbox())
+            assertTrue("Zero Account A mutations may be sent after token switch", api.bulkUpdateCalls.isEmpty())
+            assertTrue("Account A outbox must be wiped", outboxDao.getAllOrdered().isEmpty())
+            assertTrue("Account A documents must be wiped", docDao.getAll().isEmpty())
+            assertFalse("postSessionsToFeed must reset to false on owner wipe", prefs.postSessionsToFeedFlow.value)
+            org.junit.Assert.assertNull("persistedBookSessionJson must be wiped", prefs.persistedBookSessionJson)
+            assertFalse(accountAHash == prefs.sessionOwnerTokenHash)
+
+            // Subsequent syncAll() for Account B populates only Account B's catalog and re-handshakes MCP cleanly
+            assertTrue(coordinator.syncAll(forceFullSync = true))
+            assertEquals(listOf("feed_b_1"), docDao.getAll().map { it.id })
+            assertEquals(2, initHandshakeCount)
+            org.junit.Assert.assertNull(
+                "Fresh MCP initialize handshake for Account B must not send Account A's Mcp-Session-Id",
+                seenSessionHeaders[seenSessionHeaders.size - 3],
+            )
         } finally {
             tempDir.deleteRecursively()
         }

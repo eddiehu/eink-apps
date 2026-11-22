@@ -1,5 +1,6 @@
 package com.epod.podcasts.data
 
+import com.epod.eink.system.NetworkState
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.PocketCastsApiException
