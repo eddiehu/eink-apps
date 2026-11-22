@@ -151,7 +151,7 @@ fun HomeScreen(
         )
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             displayedSyncProgress = syncProgressFlow.value
-            while (isActive && syncProgressFlow.value.active) {
+            while (isActive) {
                 delay(pollIntervalMs)
                 displayedSyncProgress = syncProgressFlow.value
             }
