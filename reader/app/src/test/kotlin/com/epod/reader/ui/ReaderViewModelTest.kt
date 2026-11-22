@@ -2752,6 +2752,40 @@ class ReaderViewModelTest {
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, third.footerMetricMode(HomeTabKey.BOOKS))
     }
 
+    @Test
+    fun nightModeSetting_defaultsToAuto_updatesStateAndMigratesLegacyPrefs() = runTest(testDispatcher) {
+        val harness = createHarness()
+        advanceUntilIdle()
+
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, harness.viewModel.uiState.value.nightModeSetting)
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, harness.preferences.nightModeSettingFlow.value)
+
+        harness.viewModel.setNightModeSetting(com.epod.eink.ui.theme.NightModeSetting.ON)
+        advanceUntilIdle()
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.ON, harness.viewModel.uiState.value.nightModeSetting)
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.ON, harness.preferences.nightModeSettingFlow.value)
+
+        harness.viewModel.setNightModeSetting(com.epod.eink.ui.theme.NightModeSetting.OFF)
+        advanceUntilIdle()
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.OFF, harness.viewModel.uiState.value.nightModeSetting)
+
+        harness.viewModel.setNightModeSetting(com.epod.eink.ui.theme.NightModeSetting.AUTO)
+        advanceUntilIdle()
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, harness.viewModel.uiState.value.nightModeSetting)
+
+        // SharedPrefsAppPreferences migrates legacy boolean night_mode and clears it on write
+        val legacyPrefs = com.epod.eink.security.EphemeralMemorySharedPreferences().apply {
+            edit().putBoolean("night_mode", true).commit()
+        }
+        val migrated = SharedPrefsAppPreferences(legacyPrefs)
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.ON, migrated.nightModeSettingFlow.value)
+
+        migrated.setNightModeSetting(com.epod.eink.ui.theme.NightModeSetting.AUTO)
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, migrated.nightModeSettingFlow.value)
+        assertFalse(legacyPrefs.contains("night_mode"))
+        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, SharedPrefsAppPreferences(legacyPrefs).nightModeSettingFlow.value)
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray =
         ReaderTestFixtures.minimalEpubBytes(
             title = "Offline Book",

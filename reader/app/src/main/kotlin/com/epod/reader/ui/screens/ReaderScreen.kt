@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
+import com.epod.eink.ui.theme.NightModeSetting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -118,7 +119,7 @@ fun ReaderScreen(
     formatting: ReaderFormatting,
     footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
-    nightMode: Boolean,
+    nightModeSetting: NightModeSetting,
     nonEInkMode: Boolean = false,
     isScreenInteractive: Boolean = true,
     isDownloading: Boolean,
@@ -151,7 +152,7 @@ fun ReaderScreen(
     onSetLineHeightMultiplier: (Float) -> Unit,
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
-    onSetNightMode: (Boolean) -> Unit,
+    onSetNightModeSetting: (NightModeSetting) -> Unit,
     onCycleFooterMetricMode: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
@@ -598,13 +599,13 @@ fun ReaderScreen(
                     if (showFormattingSheet) {
                         FormattingSheet(
                             formatting = formatting,
-                            nightMode = nightMode,
+                            nightModeSetting = nightModeSetting,
                             onSetFontFamily = onSetFontFamily,
                             onSetFontSizeSp = onSetFontSizeSp,
                             onSetLineHeightMultiplier = onSetLineHeightMultiplier,
                             onSetMarginPreset = onSetMarginPreset,
                             onSetJustified = onSetJustified,
-                            onSetNightMode = onSetNightMode,
+                            onSetNightModeSetting = onSetNightModeSetting,
                         )
                     }
                 }

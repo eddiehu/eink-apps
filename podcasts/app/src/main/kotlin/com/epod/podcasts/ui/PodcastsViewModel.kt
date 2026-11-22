@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.AppContainer
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
@@ -78,7 +79,7 @@ data class PodcastsUiState(
     val isLoggedIn: Boolean = false,
     val session: AuthSession? = null,
     val route: AppRoute = AppRoute.Login,
-    val nightMode: Boolean = false,
+    val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     val darkAppIcon: Boolean = false,
     val nonEInkMode: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
@@ -145,7 +146,7 @@ class PodcastsViewModel(
 
     private data class CoreSnapshot(
         val session: AuthSession?,
-        val nightMode: Boolean,
+        val nightModeSetting: NightModeSetting,
         val wifiOnly: Boolean,
         val playbackSpeed: Float,
         val darkAppIcon: Boolean,
@@ -177,12 +178,12 @@ class PodcastsViewModel(
     private val coreFlow = combine(
         combine(
             authStore.sessionFlow,
-            appPreferences.nightModeFlow,
+            appPreferences.nightModeSettingFlow,
             appPreferences.wifiOnlyDownloadsFlow,
             appPreferences.playbackSpeedFlow,
             appPreferences.darkAppIconFlow,
-        ) { session, nightMode, wifiOnly, speed, darkAppIcon ->
-            CoreSnapshot(session, nightMode, wifiOnly, speed, darkAppIcon, false)
+        ) { session, nightModeSetting, wifiOnly, speed, darkAppIcon ->
+            CoreSnapshot(session, nightModeSetting, wifiOnly, speed, darkAppIcon, false)
         },
         appPreferences.nonEInkModeFlow,
     ) { core, nonEInkMode ->
@@ -226,7 +227,7 @@ class PodcastsViewModel(
             isLoggedIn = isLoggedIn,
             session = core.session,
             route = effectiveRoute,
-            nightMode = core.nightMode,
+            nightModeSetting = core.nightModeSetting,
             darkAppIcon = core.darkAppIcon,
             nonEInkMode = core.nonEInkMode,
             wifiOnlyDownloads = core.wifiOnly,
@@ -247,7 +248,7 @@ class PodcastsViewModel(
             isLoggedIn = authStore.isLoggedIn,
             session = authStore.currentSession,
             route = _route.value,
-            nightMode = appPreferences.nightModeFlow.value,
+            nightModeSetting = appPreferences.nightModeSettingFlow.value,
             darkAppIcon = appPreferences.darkAppIconFlow.value,
             nonEInkMode = appPreferences.nonEInkModeFlow.value,
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
@@ -709,8 +710,8 @@ class PodcastsViewModel(
     // Settings
     // =========================================================================
 
-    fun setNightMode(enabled: Boolean) {
-        appPreferences.setNightMode(enabled)
+    fun setNightModeSetting(setting: NightModeSetting) {
+        appPreferences.setNightModeSetting(setting)
     }
 
     fun setDarkAppIcon(darkIcon: Boolean) {

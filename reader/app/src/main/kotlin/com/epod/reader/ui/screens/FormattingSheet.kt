@@ -26,17 +26,18 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.NightModeSetting
 
 @Composable
 fun FormattingSheet(
     formatting: ReaderFormatting,
-    nightMode: Boolean,
+    nightModeSetting: NightModeSetting,
     onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
     onSetMarginPreset: (MarginPreset) -> Unit,
     onSetJustified: (Boolean) -> Unit,
-    onSetNightMode: (Boolean) -> Unit,
+    onSetNightModeSetting: (NightModeSetting) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -204,9 +205,21 @@ fun FormattingSheet(
             // Theme
             FormattingRow(label = "THEME") {
                 EInkSegmentedToggle(
-                    options = listOf("Day", "Night"),
-                    selectedIndex = if (nightMode) 1 else 0,
-                    onSelect = { idx -> onSetNightMode(idx == 1) },
+                    options = listOf("Auto", "Day", "Night"),
+                    selectedIndex = when (nightModeSetting) {
+                        NightModeSetting.AUTO -> 0
+                        NightModeSetting.OFF -> 1
+                        NightModeSetting.ON -> 2
+                    },
+                    onSelect = { idx ->
+                        onSetNightModeSetting(
+                            when (idx) {
+                                0 -> NightModeSetting.AUTO
+                                1 -> NightModeSetting.OFF
+                                else -> NightModeSetting.ON
+                            },
+                        )
+                    },
                     minHeight = 32.dp,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),

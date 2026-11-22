@@ -1,6 +1,7 @@
 package com.epod.reader.testutil
 
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.api.BookSessionPayload
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.BulkUpdateOutcome
@@ -87,7 +88,7 @@ class FakeNetworkMonitor(
 }
 
 class InMemoryAppPreferences(
-    nightMode: Boolean = false,
+    nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     darkAppIcon: Boolean = false,
     wifiOnlyDownloads: Boolean = true,
     postSessionsToFeed: Boolean = false,
@@ -129,7 +130,7 @@ class InMemoryAppPreferences(
     private val clampedSize = fontSizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
     private val clampedLineHeight = ReaderFormatting.normalizeLineHeight(lineHeightMultiplier)
 
-    private val _nightModeFlow = MutableStateFlow(nightMode)
+    private val _nightModeSettingFlow = MutableStateFlow(nightModeSetting)
     private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _postSessionsToFeedFlow = MutableStateFlow(postSessionsToFeed)
@@ -170,7 +171,7 @@ class InMemoryAppPreferences(
     )
     private val _canLoadMoreFeedFlow = MutableStateFlow(!_feedHistoryExhausted)
 
-    override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
@@ -252,8 +253,8 @@ class InMemoryAppPreferences(
             _oldestLoadedFeedCutoffMs = value.coerceAtLeast(0L)
         }
 
-    override fun setNightMode(enabled: Boolean) {
-        _nightModeFlow.value = enabled
+    override fun setNightModeSetting(setting: NightModeSetting) {
+        _nightModeSettingFlow.value = setting
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {

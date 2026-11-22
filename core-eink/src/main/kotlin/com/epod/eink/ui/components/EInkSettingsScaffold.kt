@@ -38,6 +38,7 @@ import com.epod.eink.system.PerformanceDiagnostics
 import com.epod.eink.system.PerformanceSnapshot
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.NightModeSetting
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -111,10 +112,10 @@ fun EInkSettingSection(
  */
 @Composable
 fun EInkSettingsScaffold(
-    nightMode: Boolean,
+    nightModeSetting: NightModeSetting,
     darkAppIcon: Boolean,
     onBack: () -> Unit,
-    onSetNightMode: (Boolean) -> Unit,
+    onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetDarkAppIcon: (Boolean) -> Unit,
     nonEInkMode: Boolean? = null,
     onSetNonEInkMode: ((Boolean) -> Unit)? = null,
@@ -164,25 +165,33 @@ fun EInkSettingsScaffold(
         )
 
         val renderSections: @Composable ColumnScope.() -> Unit = {
-            if (twoColumnAppearanceRow) {
+            EInkSettingSection(title = "NIGHT MODE", labelGap = labelGap) {
+                EInkSegmentedToggle(
+                    options = listOf("Auto", "Off", "On"),
+                    selectedIndex = when (nightModeSetting) {
+                        NightModeSetting.AUTO -> 0
+                        NightModeSetting.OFF -> 1
+                        NightModeSetting.ON -> 2
+                    },
+                    onSelect = { idx ->
+                        onSetNightModeSetting(
+                            when (idx) {
+                                0 -> NightModeSetting.AUTO
+                                1 -> NightModeSetting.OFF
+                                else -> NightModeSetting.ON
+                            },
+                        )
+                    },
+                    minHeight = controlMinHeight,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (twoColumnAppearanceRow && nonEInkMode != null && onSetNonEInkMode != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    EInkSettingSection(
-                        title = "NIGHT MODE",
-                        modifier = Modifier.weight(1f),
-                        labelGap = labelGap,
-                    ) {
-                        EInkSegmentedToggle(
-                            options = listOf("Off", "On"),
-                            selectedIndex = if (nightMode) 1 else 0,
-                            onSelect = { idx -> onSetNightMode(idx == 1) },
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
                     EInkSettingSection(
                         title = "APP ICON",
                         modifier = Modifier.weight(1f),
@@ -196,18 +205,22 @@ fun EInkSettingsScaffold(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+
+                    EInkSettingSection(
+                        title = "NON E-INK MODE",
+                        modifier = Modifier.weight(1f),
+                        labelGap = labelGap,
+                    ) {
+                        EInkSegmentedToggle(
+                            options = listOf("Off", "On"),
+                            selectedIndex = if (nonEInkMode) 1 else 0,
+                            onSelect = { idx -> onSetNonEInkMode(idx == 1) },
+                            minHeight = controlMinHeight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             } else {
-                EInkSettingSection(title = "NIGHT MODE", labelGap = labelGap) {
-                    EInkSegmentedToggle(
-                        options = listOf("Off", "On"),
-                        selectedIndex = if (nightMode) 1 else 0,
-                        onSelect = { idx -> onSetNightMode(idx == 1) },
-                        minHeight = controlMinHeight,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
                 EInkSettingSection(title = "APP ICON", labelGap = labelGap) {
                     EInkSegmentedToggle(
                         options = listOf("White", "Black"),
@@ -217,17 +230,17 @@ fun EInkSettingsScaffold(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-            }
 
-            if (nonEInkMode != null && onSetNonEInkMode != null) {
-                EInkSettingSection(title = "NON E-INK MODE", labelGap = labelGap) {
-                    EInkSegmentedToggle(
-                        options = listOf("Off", "On"),
-                        selectedIndex = if (nonEInkMode) 1 else 0,
-                        onSelect = { idx -> onSetNonEInkMode(idx == 1) },
-                        minHeight = controlMinHeight,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                if (nonEInkMode != null && onSetNonEInkMode != null) {
+                    EInkSettingSection(title = "NON E-INK MODE", labelGap = labelGap) {
+                        EInkSegmentedToggle(
+                            options = listOf("Off", "On"),
+                            selectedIndex = if (nonEInkMode) 1 else 0,
+                            onSelect = { idx -> onSetNonEInkMode(idx == 1) },
+                            minHeight = controlMinHeight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
