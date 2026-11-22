@@ -50,7 +50,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 18,
             lineHeightMultiplier = 1.45f,
-            marginPreset = MarginPreset.MEDIUM,
+            horizontalMarginDp = MarginPreset.MEDIUM.horizontalDp,
+            verticalMarginDp = MarginPreset.MEDIUM.verticalDp,
             justified = true,
         )
         val footerReservePx = 72
@@ -102,7 +103,7 @@ class PageLayoutEngineTest {
         }
 
         // Verify final page reserves room for inline [Archive Article] / [Mark Finished] button
-        val vPadPx = (baseFormat.marginPreset.verticalDp * 1.5f).toInt()
+        val vPadPx = (baseFormat.verticalMarginDp * 1.5f).toInt()
         val maxAllowedFinalBottom = 768 - vPadPx - footerReservePx
         assertTrue(
             "Final page contentBottomPx (${paginated.pages.last().contentBottomPx}) exceeded $maxAllowedFinalBottom",
@@ -122,7 +123,11 @@ class PageLayoutEngineTest {
                 .any { it.plainTextSlice.contains("Chapter Two") },
         )
 
-        val largeFormat = baseFormat.copy(fontSizeSp = 24, marginPreset = MarginPreset.LARGE)
+        val largeFormat = baseFormat.copy(
+            fontSizeSp = 24,
+            horizontalMarginDp = MarginPreset.LARGE.horizontalDp,
+            verticalMarginDp = MarginPreset.LARGE.verticalDp,
+        )
         val reflowed = engine.paginate(
             doc = doc,
             viewportWidthPx = 480,
@@ -149,7 +154,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 18,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.SMALL,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
             justified = false,
         )
         // 1. Four short paragraphs that fit on 1 full page without footer reserve, but overflow footer reserve:
@@ -168,7 +174,7 @@ class PageLayoutEngineTest {
         assertEquals("Expected exact 2-page split rather than 3-page s0 strand", 2, rebalanced.pageCount)
         assertEquals(3, rebalanced.pages[0].items.size)
         assertEquals(1, rebalanced.pages[1].items.size)
-        val maxFinalBottom = 390 - fmt.marginPreset.verticalDp - 140
+        val maxFinalBottom = 390 - fmt.verticalMarginDp - 140
         assertTrue(rebalanced.pages[1].contentBottomPx <= maxFinalBottom)
 
         // 2. Single multi-line paragraph overflowing footer reserve must slice plainTextSlice per page
@@ -265,7 +271,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 18,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.SMALL,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
             justified = false,
         )
 
@@ -534,7 +541,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 20,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.SMALL,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
             justified = true,
         )
         val scaledDensity = 1.5f
@@ -599,23 +607,24 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 20,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.SMALL,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
             justified = true,
         )
-        val density = 1.0f
+        val density = 3.0f
         val viewportW = 1080
         val viewportH = 1800
-        val hPad = fmt.marginPreset.horizontalDp
+        val hPad = (fmt.horizontalMarginDp * density).roundToInt()
         val contentWidth = viewportW - 2 * hPad
 
-        // 1. Cached 480x320 inline image must upscale >2x to fill full contentWidthPx
+        // 1. Cached 520x347 inline image on a 360dp phone scales up to fill contentWidthPx
         // 2. Caption right after image uses tight imageCaptionGapPx above and full paragraphGapPx below
         val imageAndCaptionDoc = ParsedDocument.create(
             docId = "img_caption_doc",
             title = "Images",
             author = null,
             blocks = listOf(
-                DocBlock.ImageBlock(src = "cached.png", intrinsicWidth = 480, intrinsicHeight = 320),
+                DocBlock.ImageBlock(src = "cached.png", intrinsicWidth = 520, intrinsicHeight = 347),
                 DocBlock.Paragraph(RichText.plain("Figure 1: Full-width monochrome diagram."), isCaption = true),
                 DocBlock.Paragraph(RichText.plain("Body paragraph continuing after the caption.")),
             ),
@@ -638,7 +647,7 @@ class PageLayoutEngineTest {
 
         assertEquals(hPad, imgSlice.xPx)
         assertEquals(contentWidth, imgSlice.widthPx)
-        assertEquals((contentWidth * 320f / 480f).roundToInt(), imgSlice.heightPx)
+        assertEquals((contentWidth * 347f / 520f).roundToInt(), imgSlice.heightPx)
 
         val expectedBodyPx = fmt.fontSizeSp * density
         val expectedCaptionGap = (expectedBodyPx * IMAGE_CAPTION_GAP_EM).roundToInt().coerceAtLeast(4)
@@ -683,7 +692,7 @@ class PageLayoutEngineTest {
         assertEquals(48, edgeSlices[0].widthPx)
         assertEquals(48, edgeSlices[0].heightPx)
 
-        val vPad = fmt.marginPreset.verticalDp
+        val vPad = (fmt.verticalMarginDp * density).roundToInt()
         val fullBudget = viewportH - 2 * vPad
         val maxImgHeight = (fullBudget * 0.88f).roundToInt().coerceAtLeast(48)
         assertTrue(edgeSlices[1].heightPx <= maxImgHeight)
@@ -718,7 +727,8 @@ class PageLayoutEngineTest {
         val baseFmt = ReaderFormatting(
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 16,
-            marginPreset = MarginPreset.SMALL,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
         )
 
         val pagesAt10 = localEngine.paginate(
@@ -928,7 +938,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 18,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.SMALL,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
             justified = false,
         )
         val ytId = "dQw4w9WgXcQ"
@@ -972,8 +983,8 @@ class PageLayoutEngineTest {
         val ytSlice = embedSlices[0]
         val tweetSlice = embedSlices[1]
 
-        val hPadPx = (fmt.marginPreset.horizontalDp * 1.5f).roundToInt().coerceIn(8, 320 / 4)
-        val vPadPx = (fmt.marginPreset.verticalDp * 1.5f).roundToInt().coerceIn(6, 420 / 6)
+        val hPadPx = (fmt.horizontalMarginDp * 1.5f).roundToInt().coerceIn(8, 320 / 4)
+        val vPadPx = (fmt.verticalMarginDp * 1.5f).roundToInt().coerceIn(6, 420 / 6)
         val contentWidthPx = 320 - 2 * hPadPx
         val fullBudgetPx = 420 - 2 * vPadPx
         val maxCardHeight = (fullBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
@@ -1005,7 +1016,7 @@ class PageLayoutEngineTest {
             finalPageFooterReservePx = footerReserve,
         )
         assertTrue(rebalanced.pageCount >= 2)
-        val maxFinalBottom = 360 - fmt.marginPreset.verticalDp.coerceIn(6, 360 / 6) - footerReserve
+        val maxFinalBottom = 360 - fmt.verticalMarginDp.coerceIn(6, 360 / 6) - footerReserve
         assertTrue(rebalanced.pages.last().contentBottomPx <= maxFinalBottom)
         for (i in 1 until rebalanced.pages.size) {
             assertEquals(rebalanced.pages[i - 1].endCharOffset, rebalanced.pages[i].startCharOffset)
@@ -1113,7 +1124,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 18,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.MEDIUM,
+            horizontalMarginDp = MarginPreset.MEDIUM.horizontalDp,
+            verticalMarginDp = MarginPreset.MEDIUM.verticalDp,
             justified = true,
         )
         val density = 1.5f
@@ -1151,7 +1163,7 @@ class PageLayoutEngineTest {
         assertFalse(metaReq.style.justify)
         assertFalse(metaReq.style.centerAlign)
 
-        val hPadPx = (fmt.marginPreset.horizontalDp * density).roundToInt().coerceIn(8, 480 / 4)
+        val hPadPx = (fmt.horizontalMarginDp * density).roundToInt().coerceIn(8, 480 / 4)
         val contentWidthPx = 480 - 2 * hPadPx
         val rules = paginated.pages[0].items.filterIsInstance<PageSlice.RuleSlice>()
         assertEquals(2, rules.size)
@@ -1185,7 +1197,7 @@ class PageLayoutEngineTest {
             density = density,
             scaledDensity = density,
         )
-        val vPadLarge = (largeFmt.marginPreset.verticalDp * density).roundToInt().coerceIn(6, 800 / 6)
+        val vPadLarge = (largeFmt.verticalMarginDp * density).roundToInt().coerceIn(6, 800 / 6)
         val maxBottomPx = 800 - vPadLarge
         for (page in longPaginated.pages) {
             assertTrue(page.contentBottomPx <= maxBottomPx)
@@ -1229,7 +1241,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 18,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.MEDIUM,
+            horizontalMarginDp = MarginPreset.MEDIUM.horizontalDp,
+            verticalMarginDp = MarginPreset.MEDIUM.verticalDp,
             justified = false,
         )
         val density = 1.5f
@@ -1259,7 +1272,7 @@ class PageLayoutEngineTest {
             finalPageFooterReservePx = footerReservePx,
         )
 
-        val vPadPx = (fmt.marginPreset.verticalDp * density).roundToInt().coerceIn(6, viewportH / 6)
+        val vPadPx = (fmt.verticalMarginDp * density).roundToInt().coerceIn(6, viewportH / 6)
         val maxContentBottom = viewportH - vPadPx
         val maxFinalBottom = maxContentBottom - footerReservePx
 
@@ -1289,7 +1302,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 18,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.SMALL,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
             justified = false,
         )
         val longParaText = (1..20).joinToString(" ") { idx -> "LineToken$idx" }
@@ -1510,7 +1524,8 @@ class PageLayoutEngineTest {
             fontFamily = ReaderFontFamily.SERIF,
             fontSizeSp = 18,
             lineHeightMultiplier = 1.4f,
-            marginPreset = MarginPreset.SMALL,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
             justified = false,
         )
         val paragraphGapPx = (18f * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(4)
@@ -1616,6 +1631,322 @@ class PageLayoutEngineTest {
         assertEquals(0, zeroSlices[1].quoteGroupId)
         val zeroRuns = computePageQuoteBarRuns(zeroPaginated.pages[0].items)
         assertEquals(2, zeroRuns.size)
+    }
+
+    @Test
+    fun displayConfigBucket_classifiesKompaktPhonesAndFoldables() {
+        // Kompakt (320 x 533 dp)
+        assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, DisplayConfigBucket.fromDp(320f, 533f))
+        assertEquals(DisplayConfigBucket.COMPACT_LANDSCAPE, DisplayConfigBucket.fromDp(533f, 320f))
+
+        // Standard phone (390 x 844 dp)
+        assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, DisplayConfigBucket.fromDp(390f, 844f))
+        assertEquals(DisplayConfigBucket.COMPACT_LANDSCAPE, DisplayConfigBucket.fromDp(844f, 390f))
+
+        // Z Fold closed cover screen (370 x 820 dp)
+        assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, DisplayConfigBucket.fromDp(370f, 820f))
+        assertEquals(DisplayConfigBucket.COMPACT_LANDSCAPE, DisplayConfigBucket.fromDp(820f, 370f))
+
+        // Z Fold open inner display (670 x 840 dp portrait, 840 x 670 dp landscape)
+        assertEquals(DisplayConfigBucket.EXPANDED_PORTRAIT, DisplayConfigBucket.fromDp(670f, 840f))
+        assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, DisplayConfigBucket.fromDp(840f, 670f))
+
+        // Square expanded boundary (600 x 600 dp -> width >= height => landscape)
+        assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, DisplayConfigBucket.fromDp(600f, 600f))
+
+        // Dual pane support
+        assertFalse(DisplayConfigBucket.COMPACT_PORTRAIT.supportsDualPane)
+        assertFalse(DisplayConfigBucket.COMPACT_LANDSCAPE.supportsDualPane)
+        assertFalse(DisplayConfigBucket.EXPANDED_PORTRAIT.supportsDualPane)
+        assertTrue(DisplayConfigBucket.EXPANDED_LANDSCAPE.supportsDualPane)
+
+        // Margin steppers clamp cleanly
+        assertEquals(8, ReaderFormatting.stepHorizontalMarginDp(10, -1))
+        assertEquals(140, ReaderFormatting.stepHorizontalMarginDp(138, 1))
+        assertEquals(8, ReaderFormatting.stepVerticalMarginDp(10, -1))
+        assertEquals(72, ReaderFormatting.stepVerticalMarginDp(70, 1))
+    }
+
+    @Test
+    fun paginate_symmetricCutoutFloorAbsorbsWithoutDoublePadding() {
+        val doc = ParsedDocument.create(
+            docId = "cutout_doc",
+            title = "Cutout Test",
+            author = null,
+            blocks = listOf(DocBlock.Paragraph(RichText.plain("Hello cutout world."))),
+        )
+        val density = 2f
+        val smallMargins = ReaderFormatting(
+            horizontalMarginDp = 12, // 24px
+            verticalMarginDp = 10,   // 20px
+        )
+        // Asymmetric cutout: left = 60px, right = 0px, top = 50px, bottom = 0px
+        val cutout = DisplayCutoutInsets(leftPx = 60, topPx = 50, rightPx = 0, bottomPx = 0)
+        val withCutout = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 800,
+            viewportHeightPx = 1200,
+            formatting = smallMargins,
+            density = density,
+            cutoutInsets = cutout,
+        )
+        // Expected symmetric floor: 60 + 4*2 = 68px H, 50 + 4*2 = 58px V
+        assertEquals(68, withCutout.layoutMetrics.outerHorizontalMarginPx)
+        assertEquals(58, withCutout.layoutMetrics.outerVerticalMarginPx)
+        val slice = withCutout.pages[0].items.filterIsInstance<PageSlice.TextSlice>().first()
+        assertEquals(68, slice.xPx)
+        assertEquals(58, slice.yPx)
+        assertEquals(800 - 2 * 68, slice.widthPx)
+
+        // When user margin ALREADY exceeds cutout floor, no double-padding occurs
+        val largeMargins = ReaderFormatting(
+            horizontalMarginDp = 60, // 120px > 68px
+            verticalMarginDp = 40,   // 80px > 58px
+        )
+        val absorbed = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 800,
+            viewportHeightPx = 1200,
+            formatting = largeMargins,
+            density = density,
+            cutoutInsets = cutout,
+        )
+        assertEquals(120, absorbed.layoutMetrics.outerHorizontalMarginPx)
+        assertEquals(80, absorbed.layoutMetrics.outerVerticalMarginPx)
+        val absorbedSlice = absorbed.pages[0].items.filterIsInstance<PageSlice.TextSlice>().first()
+        assertEquals(120, absorbedSlice.xPx)
+        assertEquals(80, absorbedSlice.yPx)
+        assertEquals(800 - 2 * 120, absorbedSlice.widthPx)
+    }
+
+    @Test
+    fun paginate_dualPaneColumnGeometryAndCacheKey() {
+        val doc = ParsedDocument.create(
+            docId = "dual_pane_doc",
+            title = "Dual Pane",
+            author = null,
+            blocks = (1..20).map { idx ->
+                DocBlock.Paragraph(
+                    RichText.plain(
+                        "Paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu.",
+                    ),
+                )
+            },
+        )
+        val fmt = ReaderFormatting.defaultsFor(DisplayConfigBucket.EXPANDED_LANDSCAPE)
+        val density = 2f
+        val viewportW = 1680 // 840dp
+        val viewportH = 1340 // 670dp
+
+        val dual = engine.paginate(
+            doc = doc,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            formatting = fmt,
+            density = density,
+            dualPane = true,
+        )
+        val single = engine.paginate(
+            doc = doc,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            formatting = fmt,
+            density = density,
+            dualPane = false,
+        )
+
+        assertTrue(dual.layoutMetrics.dualPane)
+        assertFalse(single.layoutMetrics.dualPane)
+
+        // hPad = 36*2 = 72px; gutter = max(32*2=64, 72*0.75=54) = 64px
+        // paneWidth = (1680 - 144 - 64) / 2 = 736px
+        assertEquals(72, dual.layoutMetrics.outerHorizontalMarginPx)
+        assertEquals(48, dual.layoutMetrics.outerVerticalMarginPx)
+        assertEquals(64, dual.layoutMetrics.centerGutterPx)
+        assertEquals(736, dual.layoutMetrics.paneWidthPx)
+
+        // Dual-pane slices are positioned relative to pane (contentLeftPx = 0)
+        val dualSlice = dual.pages[0].items.filterIsInstance<PageSlice.TextSlice>().first()
+        assertEquals(0, dualSlice.xPx)
+        assertEquals(736, dualSlice.widthPx)
+        assertEquals(48, dualSlice.yPx)
+
+        // Single-pane has wider column and different cache entry
+        val singleSlice = single.pages[0].items.filterIsInstance<PageSlice.TextSlice>().first()
+        assertEquals(72, singleSlice.xPx)
+        assertEquals(viewportW - 144, singleSlice.widthPx)
+        assertTrue(dual.pageCount > single.pageCount)
+    }
+
+    @Test
+    fun paginate_capsWideScreenImageAndEmbedWidthsAndCentersThem() {
+        val doc = ParsedDocument.create(
+            docId = "wide_media_doc",
+            title = "Wide Media",
+            author = null,
+            blocks = listOf(
+                DocBlock.ImageBlock(
+                    src = "https://example.com/large.png",
+                    localPath = "/tmp/large.png",
+                    alt = "Large",
+                    intrinsicWidth = 2000,
+                    intrinsicHeight = 1000,
+                ),
+                DocBlock.ImageBlock(
+                    src = "https://example.com/small.png",
+                    localPath = "/tmp/small.png",
+                    alt = "Small",
+                    intrinsicWidth = 100,
+                    intrinsicHeight = 100,
+                ),
+                DocBlock.EmbedBlock(
+                    kind = EmbedKind.YOUTUBE,
+                    url = "https://youtube.com/watch?v=abc",
+                    title = "Wide Video Title",
+                    providerLabel = "YOUTUBE",
+                    displayUrl = "youtube.com/watch?v=abc",
+                    thumbnailSrc = "https://img.youtube.com/vi/abc/hqdefault.jpg",
+                    thumbnailLocalPath = "/tmp/thumb.png",
+                ),
+            ),
+        )
+        val density = 2f
+        val fmt = ReaderFormatting(horizontalMarginDp = 24, verticalMarginDp = 24)
+        // Wide single-pane viewport: 1600px (800dp), contentWidth = 1600 - 96 = 1504px
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 1600,
+            viewportHeightPx = 2400,
+            formatting = fmt,
+            density = density,
+            dualPane = false,
+        )
+        val allSlices = paginated.pages.flatMap { it.items }
+        val images = allSlices.filterIsInstance<PageSlice.ImageSlice>()
+        val embeds = allSlices.filterIsInstance<PageSlice.EmbedSlice>()
+        assertEquals(2, images.size)
+        assertEquals(1, embeds.size)
+
+        val hPadPx = 48
+        val contentWidthPx = 1600 - 2 * hPadPx
+
+        // Large image capped to MAX_WIDE_IMAGE_WIDTH_DP * density = 440 * 2 = 880px and centered
+        val largeImg = images[0]
+        assertEquals(880, largeImg.widthPx)
+        assertEquals(hPadPx + (contentWidthPx - 880) / 2, largeImg.xPx)
+
+        // Small image (intrinsic 100px) capped to max(100*2, 240*2) = 480px and centered
+        val smallImg = images[1]
+        assertEquals(480, smallImg.widthPx)
+        assertEquals(hPadPx + (contentWidthPx - 480) / 2, smallImg.xPx)
+
+        // Embed card capped to MAX_WIDE_EMBED_WIDTH_DP * density = 480 * 2 = 960px and centered
+        val embed = embeds[0]
+        assertEquals(960, embed.widthPx)
+        assertEquals(hPadPx + (contentWidthPx - 960) / 2, embed.xPx)
+    }
+
+    @Test
+    fun paginate_dualPaneWithNonZeroCutoutInsets_rebalancesFinalPageForFooterWithZeroContentLeftAndMonotonicOffsets() {
+        val blocks = (1..24).map { idx ->
+            DocBlock.Paragraph(
+                RichText.plain(
+                    "Dual pane footer paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda.",
+                ),
+            )
+        }
+        val doc = ParsedDocument.create("dual_footer_cutout", "Dual Footer Cutout", null, blocks)
+        val fmt = ReaderFormatting(
+            fontSizeSp = 17,
+            lineHeightMultiplier = 1.3f,
+            horizontalMarginDp = 12,
+            verticalMarginDp = 12,
+            dualPane = true,
+        )
+        val cutout = DisplayCutoutInsets(leftPx = 60, topPx = 48, rightPx = 20, bottomPx = 12)
+        val density = 2f
+        val viewportW = 1680
+        val viewportH = 900
+        val footerReservePx = 140
+
+        // Find a block count whose unreserved final page extends into the footer reserve zone
+        var chosenDoc = doc
+        var unreserved = engine.paginate(
+            doc = chosenDoc,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+            cutoutInsets = cutout,
+            dualPane = true,
+        )
+        val contentBottomLimitPx = viewportH - unreserved.layoutMetrics.outerVerticalMarginPx
+        for (extraCount in 0..20) {
+            val candidate = ParsedDocument.create(
+                "dual_footer_$extraCount",
+                "Dual Footer",
+                null,
+                blocks + (1..extraCount).map { i ->
+                    DocBlock.Paragraph(RichText.plain("Extra trailing paragraph $i alpha beta gamma delta epsilon."))
+                },
+            )
+            val probe = engine.paginate(
+                doc = candidate,
+                viewportWidthPx = viewportW,
+                viewportHeightPx = viewportH,
+                formatting = fmt,
+                density = density,
+                scaledDensity = density,
+                finalPageFooterReservePx = 0,
+                cutoutInsets = cutout,
+                dualPane = true,
+            )
+            if (probe.pages.last().contentBottomPx > contentBottomLimitPx - footerReservePx) {
+                chosenDoc = candidate
+                unreserved = probe
+                break
+            }
+        }
+        assertTrue(unreserved.pages.last().contentBottomPx > contentBottomLimitPx - footerReservePx)
+
+        val reserved = engine.paginate(
+            doc = chosenDoc,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = footerReservePx,
+            cutoutInsets = cutout,
+            dualPane = true,
+        )
+
+        assertTrue(reserved.layoutMetrics.dualPane)
+        // Symmetrical cutout floor includes 4dp * density = 8px buffer
+        assertEquals(68, reserved.layoutMetrics.outerHorizontalMarginPx)
+        assertEquals(56, reserved.layoutMetrics.outerVerticalMarginPx)
+
+        val finalPage = reserved.pages.last()
+        assertTrue(finalPage.isFinalPage)
+        assertTrue(
+            "Expected finalPage.contentBottomPx (${finalPage.contentBottomPx}) <= ${contentBottomLimitPx - footerReservePx}",
+            finalPage.contentBottomPx <= contentBottomLimitPx - footerReservePx,
+        )
+
+        for (i in reserved.pages.indices) {
+            val page = reserved.pages[i]
+            assertTrue(page.startCharOffset <= page.endCharOffset)
+            if (i > 0) {
+                assertTrue(reserved.pages[i - 1].endCharOffset <= page.startCharOffset)
+            }
+            for (slice in page.items) {
+                assertTrue(slice.xPx >= 0)
+                assertTrue(slice.xPx + slice.widthPx <= reserved.layoutMetrics.paneWidthPx)
+            }
+        }
+        assertEquals(0, reserved.pages.first().items.filterIsInstance<PageSlice.TextSlice>().first().xPx)
     }
 
     private fun assertNullOrEquals(expected: String?, actual: String?) {

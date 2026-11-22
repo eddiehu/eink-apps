@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -283,6 +284,7 @@ fun HomeScreen(
                 .fillMaxWidth(),
         ) {
             val density = LocalDensity.current
+            val bookScrollColumns = computeScrollableBookColumns(maxWidth.value)
             val measuredFeedItemsPerPage = computeFeedItemsPerPage(
                 availableHeightDp = maxHeight.value,
                 fontScale = density.fontScale,
@@ -350,28 +352,35 @@ fun HomeScreen(
                                     }
                                     key(selectedTab, feedFilter) {
                                         val listState = rememberLazyListState()
-                                        EInkScrollableList(
-                                            items = activeFeedItems,
-                                            state = listState,
-                                            key = { _, doc -> doc.id },
-                                            onPullToRefresh = {
-                                                refreshToastTrigger++
-                                                onSyncNow()
-                                            },
-                                            onNearEnd = scrollableNearEnd,
+                                        Box(
                                             modifier = Modifier.fillMaxSize(),
-                                        ) { _, doc ->
-                                            FeedArticleRow(
-                                                doc = doc,
-                                                isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
-                                                isDownloading = doc.id in activeDownloads,
-                                                readingCharsPerMinute = readingCharsPerMinute,
-                                                snippetMaxLines = 2,
-                                                verticalPadding = 10.dp,
-                                                rowGap = 3.dp,
-                                                onOpenDocument = { onOpenDocument(doc) },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
+                                            contentAlignment = Alignment.TopCenter,
+                                        ) {
+                                            EInkScrollableList(
+                                                items = activeFeedItems,
+                                                state = listState,
+                                                key = { _, doc -> doc.id },
+                                                onPullToRefresh = {
+                                                    refreshToastTrigger++
+                                                    onSyncNow()
+                                                },
+                                                onNearEnd = scrollableNearEnd,
+                                                modifier = Modifier
+                                                    .widthIn(max = 680.dp)
+                                                    .fillMaxSize(),
+                                            ) { _, doc ->
+                                                FeedArticleRow(
+                                                    doc = doc,
+                                                    isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
+                                                    isDownloading = doc.id in activeDownloads,
+                                                    readingCharsPerMinute = readingCharsPerMinute,
+                                                    snippetMaxLines = 2,
+                                                    verticalPadding = 10.dp,
+                                                    rowGap = 3.dp,
+                                                    onOpenDocument = { onOpenDocument(doc) },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -387,14 +396,25 @@ fun HomeScreen(
                                     onPageChange = onPageChange,
                                     onSwipePastEnd = swipePastEndHandler,
                                 ) { pageItems ->
-                                    FeedRowPage(
-                                        items = pageItems,
-                                        rowsPerPage = effectiveFeedItemsPerPage,
-                                        sessionSeenIds = sessionSeenIds,
-                                        activeDownloads = activeDownloads,
-                                        readingCharsPerMinute = readingCharsPerMinute,
-                                        onOpenDocument = onOpenDocument,
-                                    )
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.TopCenter,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .widthIn(max = 680.dp)
+                                                .fillMaxSize(),
+                                        ) {
+                                            FeedRowPage(
+                                                items = pageItems,
+                                                rowsPerPage = effectiveFeedItemsPerPage,
+                                                sessionSeenIds = sessionSeenIds,
+                                                activeDownloads = activeDownloads,
+                                                readingCharsPerMinute = readingCharsPerMinute,
+                                                onOpenDocument = onOpenDocument,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -428,27 +448,34 @@ fun HomeScreen(
                                 } else {
                                     key(selectedTab, articleFilter) {
                                         val listState = rememberLazyListState()
-                                        EInkScrollableList(
-                                            items = activeArticles,
-                                            state = listState,
-                                            key = { _, doc -> doc.id },
-                                            onPullToRefresh = {
-                                                refreshToastTrigger++
-                                                onSyncNow()
-                                            },
-                                            onNearEnd = swipePastEndHandler,
+                                        Box(
                                             modifier = Modifier.fillMaxSize(),
-                                        ) { _, doc ->
-                                            SavedArticleRow(
-                                                doc = doc,
-                                                isDownloading = doc.id in activeDownloads,
-                                                readingCharsPerMinute = readingCharsPerMinute,
-                                                titleMaxLines = 2,
-                                                verticalPadding = 10.dp,
-                                                rowGap = 3.dp,
-                                                onOpenDocument = { onOpenDocument(doc) },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
+                                            contentAlignment = Alignment.TopCenter,
+                                        ) {
+                                            EInkScrollableList(
+                                                items = activeArticles,
+                                                state = listState,
+                                                key = { _, doc -> doc.id },
+                                                onPullToRefresh = {
+                                                    refreshToastTrigger++
+                                                    onSyncNow()
+                                                },
+                                                onNearEnd = swipePastEndHandler,
+                                                modifier = Modifier
+                                                    .widthIn(max = 680.dp)
+                                                    .fillMaxSize(),
+                                            ) { _, doc ->
+                                                SavedArticleRow(
+                                                    doc = doc,
+                                                    isDownloading = doc.id in activeDownloads,
+                                                    readingCharsPerMinute = readingCharsPerMinute,
+                                                    titleMaxLines = 2,
+                                                    verticalPadding = 10.dp,
+                                                    rowGap = 3.dp,
+                                                    onOpenDocument = { onOpenDocument(doc) },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -464,12 +491,23 @@ fun HomeScreen(
                                     onPageChange = onPageChange,
                                     onSwipePastEnd = swipePastEndHandler,
                                 ) { pageItems ->
-                                    SavedArticlesSixRowPage(
-                                        items = pageItems,
-                                        activeDownloads = activeDownloads,
-                                        readingCharsPerMinute = readingCharsPerMinute,
-                                        onOpenDocument = onOpenDocument,
-                                    )
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.TopCenter,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .widthIn(max = 680.dp)
+                                                .fillMaxSize(),
+                                        ) {
+                                            SavedArticlesSixRowPage(
+                                                items = pageItems,
+                                                activeDownloads = activeDownloads,
+                                                readingCharsPerMinute = readingCharsPerMinute,
+                                                onOpenDocument = onOpenDocument,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -490,7 +528,7 @@ fun HomeScreen(
                                 } else {
                                     EInkScrollableGrid(
                                         items = activeBooks,
-                                        columns = 2,
+                                        columns = bookScrollColumns,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -525,14 +563,25 @@ fun HomeScreen(
                                     emptyMessage = emptyMessage,
                                     onPageChange = onBooksPageChange,
                                 ) { pageItems ->
-                                    BooksTwoByTwoGridPage(
-                                        books = pageItems,
-                                        nonEInkMode = nonEInkMode,
-                                        activeDownloads = activeDownloads,
-                                        onOpenDocument = onOpenDocument,
-                                        peekCachedCover = peekCachedCover,
-                                        loadCoverBitmap = loadCoverBitmap,
-                                    )
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.TopCenter,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .widthIn(max = 680.dp)
+                                                .fillMaxSize(),
+                                        ) {
+                                            BooksTwoByTwoGridPage(
+                                                books = pageItems,
+                                                nonEInkMode = nonEInkMode,
+                                                activeDownloads = activeDownloads,
+                                                onOpenDocument = onOpenDocument,
+                                                peekCachedCover = peekCachedCover,
+                                                loadCoverBitmap = loadCoverBitmap,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -791,6 +840,15 @@ private fun HomeEmptyState(message: String) {
                 textAlign = TextAlign.Center,
             ),
         )
+    }
+}
+
+internal fun computeScrollableBookColumns(availableWidthDp: Float): Int {
+    val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
+    return when {
+        safeWidth >= 760f -> 4
+        safeWidth >= 520f -> 3
+        else -> 2
     }
 }
 

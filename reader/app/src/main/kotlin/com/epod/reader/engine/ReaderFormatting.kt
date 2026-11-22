@@ -3,6 +3,46 @@ package com.epod.reader.engine
 import java.util.Locale
 import kotlin.math.roundToInt
 
+enum class DisplayConfigBucket(
+    val storageKey: String,
+) {
+    COMPACT_PORTRAIT(storageKey = "compact_portrait"),
+    COMPACT_LANDSCAPE(storageKey = "compact_landscape"),
+    EXPANDED_PORTRAIT(storageKey = "expanded_portrait"),
+    EXPANDED_LANDSCAPE(storageKey = "expanded_landscape");
+
+    val supportsDualPane: Boolean
+        get() = this == EXPANDED_LANDSCAPE
+
+    companion object {
+        const val EXPANDED_MIN_SMALLEST_WIDTH_DP = 600f
+
+        fun fromDp(widthDp: Float, heightDp: Float): DisplayConfigBucket {
+            val safeWidth = widthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
+            val safeHeight = heightDp.takeIf { it.isFinite() && it > 0f } ?: 533f
+            val smallestWidthDp = minOf(safeWidth, safeHeight)
+            val isLandscape = safeWidth >= safeHeight
+            return when {
+                smallestWidthDp >= EXPANDED_MIN_SMALLEST_WIDTH_DP && isLandscape -> EXPANDED_LANDSCAPE
+                smallestWidthDp >= EXPANDED_MIN_SMALLEST_WIDTH_DP -> EXPANDED_PORTRAIT
+                isLandscape -> COMPACT_LANDSCAPE
+                else -> COMPACT_PORTRAIT
+            }
+        }
+    }
+}
+
+data class DisplayCutoutInsets(
+    val leftPx: Int = 0,
+    val topPx: Int = 0,
+    val rightPx: Int = 0,
+    val bottomPx: Int = 0,
+) {
+    companion object {
+        val ZERO = DisplayCutoutInsets()
+    }
+}
+
 enum class ReaderFontFamily(
     val displayName: String,
 ) {
@@ -71,8 +111,10 @@ data class ReaderFormatting(
     val fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     val fontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
     val lineHeightMultiplier: Float = DEFAULT_LINE_HEIGHT,
-    val marginPreset: MarginPreset = MarginPreset.SMALL,
+    val horizontalMarginDp: Int = DEFAULT_HORIZONTAL_MARGIN_DP,
+    val verticalMarginDp: Int = DEFAULT_VERTICAL_MARGIN_DP,
     val justified: Boolean = DEFAULT_JUSTIFIED,
+    val dualPane: Boolean = false,
 ) {
     companion object {
         const val MIN_FONT_SIZE_SP = 14
@@ -84,7 +126,59 @@ data class ReaderFormatting(
         const val LINE_HEIGHT_STEP = 0.1f
         const val DEFAULT_LINE_HEIGHT = 1.2f
 
+        const val MIN_HORIZONTAL_MARGIN_DP = 8
+        const val MAX_HORIZONTAL_MARGIN_DP = 140
+        const val DEFAULT_HORIZONTAL_MARGIN_DP = 14
+
+        const val MIN_VERTICAL_MARGIN_DP = 8
+        const val MAX_VERTICAL_MARGIN_DP = 72
+        const val DEFAULT_VERTICAL_MARGIN_DP = 10
+
+        const val MARGIN_STEP_DP = 4
+
         const val DEFAULT_JUSTIFIED = false
+
+        fun defaultsFor(
+            bucket: DisplayConfigBucket,
+            fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
+        ): ReaderFormatting = when (bucket) {
+            DisplayConfigBucket.COMPACT_PORTRAIT -> ReaderFormatting(
+                fontFamily = fontFamily,
+                fontSizeSp = 16,
+                lineHeightMultiplier = 1.2f,
+                horizontalMarginDp = 14,
+                verticalMarginDp = 10,
+                justified = false,
+                dualPane = false,
+            )
+            DisplayConfigBucket.COMPACT_LANDSCAPE -> ReaderFormatting(
+                fontFamily = fontFamily,
+                fontSizeSp = 16,
+                lineHeightMultiplier = 1.2f,
+                horizontalMarginDp = 28,
+                verticalMarginDp = 12,
+                justified = false,
+                dualPane = false,
+            )
+            DisplayConfigBucket.EXPANDED_PORTRAIT -> ReaderFormatting(
+                fontFamily = fontFamily,
+                fontSizeSp = 18,
+                lineHeightMultiplier = 1.3f,
+                horizontalMarginDp = 48,
+                verticalMarginDp = 24,
+                justified = false,
+                dualPane = false,
+            )
+            DisplayConfigBucket.EXPANDED_LANDSCAPE -> ReaderFormatting(
+                fontFamily = fontFamily,
+                fontSizeSp = 17,
+                lineHeightMultiplier = 1.3f,
+                horizontalMarginDp = 36,
+                verticalMarginDp = 24,
+                justified = false,
+                dualPane = true,
+            )
+        }
 
         fun normalizeLineHeight(multiplier: Float): Float {
             if (!multiplier.isFinite()) return DEFAULT_LINE_HEIGHT
@@ -97,6 +191,20 @@ data class ReaderFormatting(
             return (((normalized * 10f).roundToInt() + deltaSteps) / 10f)
                 .coerceIn(MIN_LINE_HEIGHT, MAX_LINE_HEIGHT)
         }
+
+        fun clampHorizontalMarginDp(marginDp: Int): Int =
+            marginDp.coerceIn(MIN_HORIZONTAL_MARGIN_DP, MAX_HORIZONTAL_MARGIN_DP)
+
+        fun clampVerticalMarginDp(marginDp: Int): Int =
+            marginDp.coerceIn(MIN_VERTICAL_MARGIN_DP, MAX_VERTICAL_MARGIN_DP)
+
+        fun stepHorizontalMarginDp(current: Int, deltaSteps: Int): Int =
+            (current + deltaSteps * MARGIN_STEP_DP)
+                .coerceIn(MIN_HORIZONTAL_MARGIN_DP, MAX_HORIZONTAL_MARGIN_DP)
+
+        fun stepVerticalMarginDp(current: Int, deltaSteps: Int): Int =
+            (current + deltaSteps * MARGIN_STEP_DP)
+                .coerceIn(MIN_VERTICAL_MARGIN_DP, MAX_VERTICAL_MARGIN_DP)
 
         fun formatLineHeight(multiplier: Float): String =
             String.format(Locale.US, "%.1fx", normalizeLineHeight(multiplier))

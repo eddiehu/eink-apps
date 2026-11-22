@@ -19,7 +19,10 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.engine.DisplayConfigBucket
+import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
@@ -1172,8 +1175,11 @@ class ReaderViewModelTest {
 
         // Legacy preference value (1.35f) normalizes on init and through ViewModel/preferences flow
         val prefs = InMemoryAppPreferences(lineHeightMultiplier = 1.35f)
-        assertEquals(1.4f, prefs.lineHeightMultiplierFlow.value, 0.0001f)
-        assertEquals(1.4f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+        assertEquals(
+            1.4f,
+            prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
+            0.0001f,
+        )
 
         val harness = createHarness(preferences = prefs)
         advanceUntilIdle()
@@ -1181,21 +1187,36 @@ class ReaderViewModelTest {
 
         harness.viewModel.setLineHeightMultiplier(1.0f)
         advanceUntilIdle()
-        assertEquals(1.0f, prefs.lineHeightMultiplierFlow.value, 0.0001f)
-        assertEquals(1.0f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+        assertEquals(
+            1.0f,
+            prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
+            0.0001f,
+        )
         assertEquals(1.0f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
 
         harness.viewModel.setLineHeightMultiplier(1.65f)
         advanceUntilIdle()
-        assertEquals(1.7f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+        assertEquals(
+            1.7f,
+            prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
+            0.0001f,
+        )
 
         harness.viewModel.setLineHeightMultiplier(2.5f)
         advanceUntilIdle()
-        assertEquals(2.0f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+        assertEquals(
+            2.0f,
+            prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
+            0.0001f,
+        )
 
         harness.viewModel.setLineHeightMultiplier(0.8f)
         advanceUntilIdle()
-        assertEquals(1.0f, prefs.formattingFlow.value.lineHeightMultiplier, 0.0001f)
+        assertEquals(
+            1.0f,
+            prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
+            0.0001f,
+        )
     }
 
     @Test
@@ -3156,6 +3177,251 @@ class ReaderViewModelTest {
                 canScrollForward = false,
                 pageCount = 3,
             ),
+        )
+    }
+
+    @Test
+    fun configBucketSwitch_preservesPerBucketFormattingAndExactCharOffsetReanchor() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "foldable_article.html").apply {
+            val body = (1..80).joinToString("") { idx ->
+                "<p>Paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron.</p>"
+            }
+            writeText("<html><body><h1>Foldable Test</h1>$body</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "fold_doc_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Foldable Test",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val prefs = InMemoryAppPreferences()
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(doc),
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+
+        // 1. Start in COMPACT_PORTRAIT (Kompakt 480x720 @ 1.5x = 320x480dp)
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, harness.viewModel.uiState.value.activeConfigBucket)
+        assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
+
+        // Customize COMPACT_PORTRAIT font size and global font family
+        harness.viewModel.setFontSizeSp(20)
+        harness.viewModel.setFontFamily(ReaderFontFamily.SANS)
+        advanceUntilIdle()
+        assertEquals(20, prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).fontSizeSp)
+        assertEquals(17, prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).fontSizeSp)
+        assertEquals(ReaderFontFamily.SANS, prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).fontFamily)
+
+        // Advance to page 3 and record its exact startCharOffset
+        harness.viewModel.goToReaderPage(3)
+        advanceUntilIdle()
+        val compactPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        val anchoredChar = compactPaginated.pages[3].startCharOffset
+        assertTrue(anchoredChar > 0)
+
+        // 2. Unfold into EXPANDED_LANDSCAPE (1680x1340 @ 2.0x = 840x670dp) -> dual pane active
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 1680,
+            viewportHeightPx = 1340,
+            density = 2f,
+            scaledDensity = 2f,
+            footerReservePx = 84,
+            cutoutInsets = DisplayCutoutInsets(topPx = 40),
+        )
+        advanceUntilIdle()
+        val expandedState = harness.viewModel.uiState.value
+        assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, expandedState.activeConfigBucket)
+        assertTrue(expandedState.isEffectiveDualPane)
+        assertEquals(17, expandedState.formatting.fontSizeSp)
+        assertEquals(ReaderFontFamily.SANS, expandedState.formatting.fontFamily)
+
+        val expandedPaginated = expandedState.paginatedDocument!!
+        assertTrue(expandedPaginated.layoutMetrics.dualPane)
+        // Current reader page must be even-aligned and the spread must contain anchoredChar
+        assertEquals(0, expandedState.currentReaderPage % 2)
+        val spreadStart = expandedPaginated.pages[expandedState.currentReaderPage].startCharOffset
+        val spreadEnd = expandedPaginated.pages[
+            minOf(expandedState.currentReaderPage + 1, expandedPaginated.pages.lastIndex)
+        ].endCharOffset
+        assertTrue(
+            "Expected anchoredChar ($anchoredChar) in [$spreadStart, $spreadEnd]",
+            anchoredChar in spreadStart..spreadEnd,
+        )
+
+        // 3. Dual-pane stepping moves by 2 pages and snaps to even spread starts
+        val beforeNext = expandedState.currentReaderPage
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val afterNext = harness.viewModel.uiState.value.currentReaderPage
+        if (expandedPaginated.pageCount > beforeNext + 2) {
+            assertEquals(beforeNext + 2, afterNext)
+        }
+        harness.viewModel.prevReaderPage()
+        advanceUntilIdle()
+        assertEquals(beforeNext, harness.viewModel.uiState.value.currentReaderPage)
+
+        // 4. Jump to final spread: even if final page is on the right pane, progress reaches 1.0f
+        val lastSpreadStart = ((expandedPaginated.pageCount - 1) / 2) * 2
+        harness.viewModel.goToReaderPage(expandedPaginated.pageCount - 1)
+        advanceUntilIdle()
+        assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+
+        // Stepping past last spread is a no-op
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
+
+        // 5. Turning off dualPane in EXPANDED_LANDSCAPE disables isEffectiveDualPane
+        harness.viewModel.setDualPane(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertFalse(prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).dualPane)
+    }
+
+    @Test
+    fun nonEInkPaginationAndNonEInkModeToggle_updatesDualPaneLayoutMetricsAndStepping() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "toggle_pagination.html").apply {
+            val body = (1..90).joinToString("") { idx ->
+                "<p>Paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda.</p>"
+            }
+            writeText("<html><body><h1>Toggle Test</h1>$body</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "toggle_doc_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Toggle Test",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val prefs = InMemoryAppPreferences().apply {
+            setNonEInkMode(true)
+        }
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(doc),
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+
+        // EXPANDED_LANDSCAPE with nonEInkMode=true & paginationEnabled=false -> single-pane scroll metrics
+        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        advanceUntilIdle()
+        assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, harness.viewModel.uiState.value.activeConfigBucket)
+        assertTrue(harness.viewModel.uiState.value.formatting.dualPane)
+        assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertFalse(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
+
+        // Stepping in single-pane mode moves by 1
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Enabling pagination in EXPANDED_LANDSCAPE immediately repaginates into dual-pane
+        harness.viewModel.setReaderPaginationEnabled(true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage % 2)
+        val dualStart = harness.viewModel.uiState.value.currentReaderPage
+        if (harness.viewModel.uiState.value.paginatedDocument!!.pageCount > dualStart + 2) {
+            harness.viewModel.nextReaderPage()
+            advanceUntilIdle()
+            assertEquals(dualStart + 2, harness.viewModel.uiState.value.currentReaderPage)
+        }
+
+        // Disabling pagination flips layoutMetrics.dualPane back to false and steps by 1
+        harness.viewModel.setReaderPaginationEnabled(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertFalse(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
+        val beforeSingleStep = harness.viewModel.uiState.value.currentReaderPage
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(beforeSingleStep + 1, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Disabling nonEInkMode while paginationEnabled=false immediately activates dual-pane layoutMetrics
+        harness.viewModel.setNonEInkMode(false)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
+    }
+
+    @Test
+    fun openWithSavedProgressIntoDualPane_andFoldBackFromOddFinalSpread_preservesAlignmentAndAnchor() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "saved_progress_dual.html").apply {
+            val body = (1..75).joinToString("") { idx ->
+                "<p>Paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu.</p>"
+            }
+            writeText("<html><body><h1>Saved Progress Dual</h1>$body</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "saved_prog_dual_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Saved Progress Dual",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+            readingProgress = 0.55f,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(doc),
+        )
+        advanceUntilIdle()
+
+        // Open directly into EXPANDED_LANDSCAPE (anchoredCharOffset == null)
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        advanceUntilIdle()
+
+        val initialState = harness.viewModel.uiState.value
+        assertTrue(initialState.isEffectiveDualPane)
+        assertTrue(initialState.currentReaderPage > 0)
+        assertEquals(0, initialState.currentReaderPage % 2)
+
+        // Find a font size that yields an odd pageCount >= 3 so the final spread has no right page
+        var dualPaginated = initialState.paginatedDocument!!
+        for (candidateSize in listOf(14, 16, 18, 20, 22, 24, 26)) {
+            if (dualPaginated.pageCount >= 3 && dualPaginated.pageCount % 2 == 1) break
+            harness.viewModel.setFontSizeSp(candidateSize)
+            advanceUntilIdle()
+            dualPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        }
+        assertTrue("Expected odd dual-pane pageCount >= 3, got ${dualPaginated.pageCount}", dualPaginated.pageCount >= 3 && dualPaginated.pageCount % 2 == 1)
+
+        val lastSpreadStart = dualPaginated.pageCount - 1
+        harness.viewModel.goToReaderPage(lastSpreadStart)
+        advanceUntilIdle()
+        assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+        val expectedAnchorChar = dualPaginated.pages[lastSpreadStart].startCharOffset
+
+        // Fold back into COMPACT_PORTRAIT from the odd final spread
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        val foldedState = harness.viewModel.uiState.value
+        assertFalse(foldedState.isEffectiveDualPane)
+        val foldedPaginated = foldedState.paginatedDocument!!
+        assertFalse(foldedPaginated.layoutMetrics.dualPane)
+        val landedPage = foldedPaginated.pages[foldedState.currentReaderPage]
+        assertTrue(
+            "Expected expectedAnchorChar ($expectedAnchorChar) in [${landedPage.startCharOffset}, ${landedPage.endCharOffset}]",
+            expectedAnchorChar in landedPage.startCharOffset..landedPage.endCharOffset,
         )
     }
 

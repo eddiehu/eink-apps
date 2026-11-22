@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -36,11 +37,7 @@ interface AppPreferences {
     val selectedHomeTabFlow: StateFlow<HomeTabKey>
     val nonEInkModeFlow: StateFlow<Boolean>
     val fontFamilyFlow: StateFlow<ReaderFontFamily>
-    val fontSizeSpFlow: StateFlow<Int>
-    val lineHeightMultiplierFlow: StateFlow<Float>
-    val marginPresetFlow: StateFlow<MarginPreset>
-    val justifiedFlow: StateFlow<Boolean>
-    val formattingFlow: StateFlow<ReaderFormatting>
+    val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>>
     val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>>
     val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
@@ -88,11 +85,15 @@ interface AppPreferences {
     fun setPostSessionsToFeed(postToFeed: Boolean)
     fun setSelectedHomeTab(tab: HomeTabKey)
     fun setNonEInkMode(enabled: Boolean)
+    fun formattingFor(bucket: DisplayConfigBucket): ReaderFormatting =
+        formattingByBucketFlow.value[bucket] ?: ReaderFormatting.defaultsFor(bucket, fontFamilyFlow.value)
     fun setFontFamily(family: ReaderFontFamily)
-    fun setFontSizeSp(sizeSp: Int)
-    fun setLineHeightMultiplier(multiplier: Float)
-    fun setMarginPreset(preset: MarginPreset)
-    fun setJustified(justified: Boolean)
+    fun setFontSizeSp(bucket: DisplayConfigBucket, sizeSp: Int)
+    fun setLineHeightMultiplier(bucket: DisplayConfigBucket, multiplier: Float)
+    fun setHorizontalMarginDp(bucket: DisplayConfigBucket, marginDp: Int)
+    fun setVerticalMarginDp(bucket: DisplayConfigBucket, marginDp: Int)
+    fun setJustified(bucket: DisplayConfigBucket, justified: Boolean)
+    fun setDualPane(bucket: DisplayConfigBucket, enabled: Boolean)
     fun footerMetricMode(itemType: HomeTabKey): ReaderFooterMetricMode =
         (footerMetricModesFlow.value[itemType] ?: ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK)
             .normalized(isBook = itemType == HomeTabKey.BOOKS)
@@ -128,18 +129,6 @@ class SharedPrefsAppPreferences internal constructor(
         },
     )
 
-    init {
-        if (!prefs.getBoolean(KEY_FORMATTING_DEFAULTS_V2, false)) {
-            prefs.edit()
-                .putInt(KEY_FONT_SIZE_SP, ReaderFormatting.DEFAULT_FONT_SIZE_SP)
-                .putFloat(KEY_LINE_HEIGHT, ReaderFormatting.DEFAULT_LINE_HEIGHT)
-                .putString(KEY_MARGIN_PRESET, MarginPreset.SMALL.name)
-                .putBoolean(KEY_JUSTIFIED, ReaderFormatting.DEFAULT_JUSTIFIED)
-                .putBoolean(KEY_FORMATTING_DEFAULTS_V2, true)
-                .apply()
-        }
-    }
-
     private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
     private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
@@ -153,30 +142,7 @@ class SharedPrefsAppPreferences internal constructor(
     private val _fontFamilyFlow = MutableStateFlow(
         ReaderFontFamily.fromStorageKey(prefs.getString(KEY_FONT_FAMILY, null)),
     )
-    private val _fontSizeSpFlow = MutableStateFlow(
-        prefs.getInt(KEY_FONT_SIZE_SP, AppPreferences.DEFAULT_FONT_SIZE_SP)
-            .coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP),
-    )
-    private val _lineHeightMultiplierFlow = MutableStateFlow(
-        ReaderFormatting.normalizeLineHeight(
-            prefs.getFloat(KEY_LINE_HEIGHT, AppPreferences.DEFAULT_LINE_HEIGHT),
-        ),
-    )
-    private val _marginPresetFlow = MutableStateFlow(
-        MarginPreset.fromStorageKey(prefs.getString(KEY_MARGIN_PRESET, null)),
-    )
-    private val _justifiedFlow = MutableStateFlow(
-        prefs.getBoolean(KEY_JUSTIFIED, ReaderFormatting.DEFAULT_JUSTIFIED),
-    )
-    private val _formattingFlow = MutableStateFlow(
-        ReaderFormatting(
-            fontFamily = _fontFamilyFlow.value,
-            fontSizeSp = _fontSizeSpFlow.value,
-            lineHeightMultiplier = _lineHeightMultiplierFlow.value,
-            marginPreset = _marginPresetFlow.value,
-            justified = _justifiedFlow.value,
-        ),
-    )
+    private val _formattingByBucketFlow = MutableStateFlow(loadFormattingByBucket(_fontFamilyFlow.value))
     private val _footerMetricModesFlow = MutableStateFlow(loadFooterMetricModes())
     private val _readerPaginationEnabledFlow = MutableStateFlow(loadReaderPaginationEnabled())
     private val _kompaktPreviewModeFlow = MutableStateFlow(
@@ -208,11 +174,8 @@ class SharedPrefsAppPreferences internal constructor(
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
-    override val fontSizeSpFlow: StateFlow<Int> = _fontSizeSpFlow.asStateFlow()
-    override val lineHeightMultiplierFlow: StateFlow<Float> = _lineHeightMultiplierFlow.asStateFlow()
-    override val marginPresetFlow: StateFlow<MarginPreset> = _marginPresetFlow.asStateFlow()
-    override val justifiedFlow: StateFlow<Boolean> = _justifiedFlow.asStateFlow()
-    override val formattingFlow: StateFlow<ReaderFormatting> = _formattingFlow.asStateFlow()
+    override val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>> =
+        _formattingByBucketFlow.asStateFlow()
     override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> =
         _footerMetricModesFlow.asStateFlow()
     override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> =
@@ -399,33 +362,44 @@ class SharedPrefsAppPreferences internal constructor(
     override fun setFontFamily(family: ReaderFontFamily) {
         prefs.edit().putString(KEY_FONT_FAMILY, family.name).apply()
         _fontFamilyFlow.value = family
-        rebuildFormatting()
+        _formattingByBucketFlow.value = _formattingByBucketFlow.value.mapValues { (_, fmt) ->
+            fmt.copy(fontFamily = family)
+        }
     }
 
-    override fun setFontSizeSp(sizeSp: Int) {
+    override fun setFontSizeSp(bucket: DisplayConfigBucket, sizeSp: Int) {
         val clamped = sizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
-        prefs.edit().putInt(KEY_FONT_SIZE_SP, clamped).apply()
-        _fontSizeSpFlow.value = clamped
-        rebuildFormatting()
+        prefs.edit().putInt(fontSizePrefKey(bucket), clamped).apply()
+        updateBucketFormatting(bucket) { it.copy(fontSizeSp = clamped) }
     }
 
-    override fun setLineHeightMultiplier(multiplier: Float) {
+    override fun setLineHeightMultiplier(bucket: DisplayConfigBucket, multiplier: Float) {
         val normalized = ReaderFormatting.normalizeLineHeight(multiplier)
-        prefs.edit().putFloat(KEY_LINE_HEIGHT, normalized).apply()
-        _lineHeightMultiplierFlow.value = normalized
-        rebuildFormatting()
+        prefs.edit().putFloat(lineHeightPrefKey(bucket), normalized).apply()
+        updateBucketFormatting(bucket) { it.copy(lineHeightMultiplier = normalized) }
     }
 
-    override fun setMarginPreset(preset: MarginPreset) {
-        prefs.edit().putString(KEY_MARGIN_PRESET, preset.name).apply()
-        _marginPresetFlow.value = preset
-        rebuildFormatting()
+    override fun setHorizontalMarginDp(bucket: DisplayConfigBucket, marginDp: Int) {
+        val clamped = ReaderFormatting.clampHorizontalMarginDp(marginDp)
+        prefs.edit().putInt(horizontalMarginPrefKey(bucket), clamped).apply()
+        updateBucketFormatting(bucket) { it.copy(horizontalMarginDp = clamped) }
     }
 
-    override fun setJustified(justified: Boolean) {
-        prefs.edit().putBoolean(KEY_JUSTIFIED, justified).apply()
-        _justifiedFlow.value = justified
-        rebuildFormatting()
+    override fun setVerticalMarginDp(bucket: DisplayConfigBucket, marginDp: Int) {
+        val clamped = ReaderFormatting.clampVerticalMarginDp(marginDp)
+        prefs.edit().putInt(verticalMarginPrefKey(bucket), clamped).apply()
+        updateBucketFormatting(bucket) { it.copy(verticalMarginDp = clamped) }
+    }
+
+    override fun setJustified(bucket: DisplayConfigBucket, justified: Boolean) {
+        prefs.edit().putBoolean(justifiedPrefKey(bucket), justified).apply()
+        updateBucketFormatting(bucket) { it.copy(justified = justified) }
+    }
+
+    override fun setDualPane(bucket: DisplayConfigBucket, enabled: Boolean) {
+        val effective = enabled && bucket.supportsDualPane
+        prefs.edit().putBoolean(dualPanePrefKey(bucket), effective).apply()
+        updateBucketFormatting(bucket) { it.copy(dualPane = effective) }
     }
 
     override fun setFooterMetricMode(itemType: HomeTabKey, mode: ReaderFooterMetricMode) {
@@ -511,15 +485,115 @@ class SharedPrefsAppPreferences internal constructor(
         HomeTabKey.BOOKS -> KEY_READER_PAGINATION_BOOKS
     }
 
-    private fun rebuildFormatting() {
-        _formattingFlow.value = ReaderFormatting(
-            fontFamily = _fontFamilyFlow.value,
-            fontSizeSp = _fontSizeSpFlow.value,
-            lineHeightMultiplier = _lineHeightMultiplierFlow.value,
-            marginPreset = _marginPresetFlow.value,
-            justified = _justifiedFlow.value,
-        )
+    private fun loadFormattingByBucket(
+        globalFontFamily: ReaderFontFamily,
+    ): Map<DisplayConfigBucket, ReaderFormatting> {
+        return DisplayConfigBucket.entries.associateWith { bucket ->
+            val defaults = ReaderFormatting.defaultsFor(bucket, globalFontFamily)
+            val hasBucketKeys = prefs.contains(fontSizePrefKey(bucket)) ||
+                prefs.contains(lineHeightPrefKey(bucket)) ||
+                prefs.contains(horizontalMarginPrefKey(bucket)) ||
+                prefs.contains(verticalMarginPrefKey(bucket)) ||
+                prefs.contains(justifiedPrefKey(bucket)) ||
+                prefs.contains(dualPanePrefKey(bucket))
+
+            if (!hasBucketKeys && bucket == DisplayConfigBucket.COMPACT_PORTRAIT && hasLegacyFormattingKeys()) {
+                val migratedPreset = if (prefs.contains(KEY_MARGIN_PRESET)) {
+                    MarginPreset.fromStorageKey(prefs.getString(KEY_MARGIN_PRESET, null))
+                } else {
+                    null
+                }
+                val migrated = ReaderFormatting(
+                    fontFamily = globalFontFamily,
+                    fontSizeSp = if (prefs.contains(KEY_FONT_SIZE_SP)) {
+                        prefs.getInt(KEY_FONT_SIZE_SP, defaults.fontSizeSp)
+                            .coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
+                    } else {
+                        defaults.fontSizeSp
+                    },
+                    lineHeightMultiplier = if (prefs.contains(KEY_LINE_HEIGHT)) {
+                        ReaderFormatting.normalizeLineHeight(
+                            prefs.getFloat(KEY_LINE_HEIGHT, defaults.lineHeightMultiplier),
+                        )
+                    } else {
+                        defaults.lineHeightMultiplier
+                    },
+                    horizontalMarginDp = ReaderFormatting.clampHorizontalMarginDp(
+                        migratedPreset?.horizontalDp ?: defaults.horizontalMarginDp,
+                    ),
+                    verticalMarginDp = ReaderFormatting.clampVerticalMarginDp(
+                        migratedPreset?.verticalDp ?: defaults.verticalMarginDp,
+                    ),
+                    justified = if (prefs.contains(KEY_JUSTIFIED)) {
+                        prefs.getBoolean(KEY_JUSTIFIED, defaults.justified)
+                    } else {
+                        defaults.justified
+                    },
+                    dualPane = false,
+                )
+                prefs.edit()
+                    .putInt(fontSizePrefKey(bucket), migrated.fontSizeSp)
+                    .putFloat(lineHeightPrefKey(bucket), migrated.lineHeightMultiplier)
+                    .putInt(horizontalMarginPrefKey(bucket), migrated.horizontalMarginDp)
+                    .putInt(verticalMarginPrefKey(bucket), migrated.verticalMarginDp)
+                    .putBoolean(justifiedPrefKey(bucket), migrated.justified)
+                    .putBoolean(dualPanePrefKey(bucket), false)
+                    .apply()
+                migrated
+            } else {
+                ReaderFormatting(
+                    fontFamily = globalFontFamily,
+                    fontSizeSp = prefs.getInt(fontSizePrefKey(bucket), defaults.fontSizeSp)
+                        .coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP),
+                    lineHeightMultiplier = ReaderFormatting.normalizeLineHeight(
+                        prefs.getFloat(lineHeightPrefKey(bucket), defaults.lineHeightMultiplier),
+                    ),
+                    horizontalMarginDp = ReaderFormatting.clampHorizontalMarginDp(
+                        prefs.getInt(horizontalMarginPrefKey(bucket), defaults.horizontalMarginDp),
+                    ),
+                    verticalMarginDp = ReaderFormatting.clampVerticalMarginDp(
+                        prefs.getInt(verticalMarginPrefKey(bucket), defaults.verticalMarginDp),
+                    ),
+                    justified = prefs.getBoolean(justifiedPrefKey(bucket), defaults.justified),
+                    dualPane = bucket.supportsDualPane &&
+                        prefs.getBoolean(dualPanePrefKey(bucket), defaults.dualPane),
+                )
+            }
+        }
     }
+
+    private fun hasLegacyFormattingKeys(): Boolean =
+        prefs.contains(KEY_FONT_SIZE_SP) ||
+            prefs.contains(KEY_LINE_HEIGHT) ||
+            prefs.contains(KEY_MARGIN_PRESET) ||
+            prefs.contains(KEY_JUSTIFIED)
+
+    private fun updateBucketFormatting(
+        bucket: DisplayConfigBucket,
+        transform: (ReaderFormatting) -> ReaderFormatting,
+    ) {
+        val currentMap = _formattingByBucketFlow.value
+        val current = currentMap[bucket] ?: ReaderFormatting.defaultsFor(bucket, _fontFamilyFlow.value)
+        _formattingByBucketFlow.value = currentMap + (bucket to transform(current))
+    }
+
+    private fun fontSizePrefKey(bucket: DisplayConfigBucket): String =
+        "fmt_${bucket.storageKey}_font_size_sp"
+
+    private fun lineHeightPrefKey(bucket: DisplayConfigBucket): String =
+        "fmt_${bucket.storageKey}_line_height"
+
+    private fun horizontalMarginPrefKey(bucket: DisplayConfigBucket): String =
+        "fmt_${bucket.storageKey}_h_margin_dp"
+
+    private fun verticalMarginPrefKey(bucket: DisplayConfigBucket): String =
+        "fmt_${bucket.storageKey}_v_margin_dp"
+
+    private fun justifiedPrefKey(bucket: DisplayConfigBucket): String =
+        "fmt_${bucket.storageKey}_justified"
+
+    private fun dualPanePrefKey(bucket: DisplayConfigBucket): String =
+        "fmt_${bucket.storageKey}_dual_pane"
 
     companion object {
         private const val PREFS_NAME = "epod_reader_preferences"
@@ -533,7 +607,6 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_LINE_HEIGHT = "line_height_multiplier"
         private const val KEY_MARGIN_PRESET = "margin_preset"
         private const val KEY_JUSTIFIED = "justified"
-        private const val KEY_FORMATTING_DEFAULTS_V2 = "formatting_defaults_v2"
         private const val KEY_FOOTER_METRIC_MODE = "footer_metric_mode"
         private const val KEY_FOOTER_METRIC_MODE_FEED = "footer_metric_mode_feed"
         private const val KEY_FOOTER_METRIC_MODE_LATER = "footer_metric_mode_later"

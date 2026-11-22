@@ -3,12 +3,16 @@ package com.epod.reader.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -16,17 +20,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.epod.reader.data.AppPreferences
-import com.epod.reader.engine.MarginPreset
-import com.epod.reader.engine.ReaderFontFamily
-import com.epod.reader.engine.ReaderFormatting
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFormatting
 
 @Composable
 fun FormattingSheet(
@@ -34,16 +37,21 @@ fun FormattingSheet(
     nightModeSetting: NightModeSetting,
     nonEInkMode: Boolean = false,
     paginationEnabled: Boolean = true,
+    supportsDualPane: Boolean = false,
+    horizontalCutoutInset: Dp = 0.dp,
     onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
-    onSetMarginPreset: (MarginPreset) -> Unit,
+    onSetHorizontalMarginDp: (Int) -> Unit,
+    onSetVerticalMarginDp: (Int) -> Unit,
     onSetJustified: (Boolean) -> Unit,
+    onSetDualPane: (Boolean) -> Unit = {},
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetPaginationEnabled: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val showLayoutToggle = supportsDualPane && (!nonEInkMode || paginationEnabled)
 
     Column(
         modifier = modifier
@@ -54,14 +62,19 @@ fun FormattingSheet(
             },
     ) {
         EInkDivider(thickness = 2.dp)
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+                .padding(horizontal = horizontalCutoutInset),
+            contentAlignment = Alignment.Center,
         ) {
-            // Font family
-            FormattingRow(label = "FONT") {
+            val useTwoColumns = maxWidth >= 520.dp
+            val rowMinHeight = if (useTwoColumns) 32.dp else 30.dp
+            val labelMinWidth = if (useTwoColumns) 84.dp else 78.dp
+            val rowSpacing = if (useTwoColumns) 6.dp else 5.dp
+            val verticalPadding = if (useTwoColumns) 8.dp else 8.dp
+
+            val fontControl: @Composable () -> Unit = {
                 EInkSegmentedToggle(
                     options = listOf("Serif", "Sans", "Mono"),
                     selectedIndex = when (formatting.fontFamily) {
@@ -78,136 +91,100 @@ fun FormattingSheet(
                             },
                         )
                     },
-                    minHeight = 32.dp,
+                    minHeight = rowMinHeight,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            // Font size (14sp..26sp, step 2)
-            FormattingRow(label = "SIZE") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    EInkButton(
-                        text = "-",
-                        contentDescription = "Decrease font size",
-                        onClick = { onSetFontSizeSp(formatting.fontSizeSp - 2) },
-                        enabled = formatting.fontSizeSp > AppPreferences.MIN_FONT_SIZE_SP,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp),
-                    )
-                    BasicText(
-                        text = "${formatting.fontSizeSp}sp",
-                        style = EInkTypography.button.copy(
-                            color = colors.ink,
-                            textAlign = TextAlign.Center,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-                    EInkButton(
-                        text = "+",
-                        contentDescription = "Increase font size",
-                        onClick = { onSetFontSizeSp(formatting.fontSizeSp + 2) },
-                        enabled = formatting.fontSizeSp < AppPreferences.MAX_FONT_SIZE_SP,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp),
-                    )
-                }
+            val sizeControl: @Composable () -> Unit = {
+                FormattingStepper(
+                    valueText = "${formatting.fontSizeSp}sp",
+                    decrementDescription = "Decrease font size",
+                    incrementDescription = "Increase font size",
+                    canDecrement = formatting.fontSizeSp > ReaderFormatting.MIN_FONT_SIZE_SP,
+                    canIncrement = formatting.fontSizeSp < ReaderFormatting.MAX_FONT_SIZE_SP,
+                    onDecrement = { onSetFontSizeSp(formatting.fontSizeSp - 2) },
+                    onIncrement = { onSetFontSizeSp(formatting.fontSizeSp + 2) },
+                    minHeight = rowMinHeight,
+                )
             }
 
-            // Line spacing (1.0x..2.0x, step 0.1x)
-            FormattingRow(label = "SPACING") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    EInkButton(
-                        text = "-",
-                        contentDescription = "Decrease line spacing",
-                        onClick = {
-                            onSetLineHeightMultiplier(
-                                ReaderFormatting.stepLineHeight(formatting.lineHeightMultiplier, -1),
-                            )
-                        },
-                        enabled = formatting.lineHeightMultiplier > AppPreferences.MIN_LINE_HEIGHT + 0.01f,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp),
-                    )
-                    BasicText(
-                        text = ReaderFormatting.formatLineHeight(formatting.lineHeightMultiplier),
-                        style = EInkTypography.button.copy(
-                            color = colors.ink,
-                            textAlign = TextAlign.Center,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-                    EInkButton(
-                        text = "+",
-                        contentDescription = "Increase line spacing",
-                        onClick = {
-                            onSetLineHeightMultiplier(
-                                ReaderFormatting.stepLineHeight(formatting.lineHeightMultiplier, 1),
-                            )
-                        },
-                        enabled = formatting.lineHeightMultiplier < AppPreferences.MAX_LINE_HEIGHT - 0.01f,
-                        minHeight = 32.dp,
-                        borderWidth = 2.dp,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp),
-                    )
-                }
-            }
-
-            // Margins
-            FormattingRow(label = "MARGINS") {
-                EInkSegmentedToggle(
-                    options = listOf("S", "M", "L"),
-                    selectedIndex = when (formatting.marginPreset) {
-                        MarginPreset.SMALL -> 0
-                        MarginPreset.MEDIUM -> 1
-                        MarginPreset.LARGE -> 2
-                    },
-                    onSelect = { idx ->
-                        onSetMarginPreset(
-                            when (idx) {
-                                0 -> MarginPreset.SMALL
-                                2 -> MarginPreset.LARGE
-                                else -> MarginPreset.MEDIUM
-                            },
+            val spacingControl: @Composable () -> Unit = {
+                FormattingStepper(
+                    valueText = ReaderFormatting.formatLineHeight(formatting.lineHeightMultiplier),
+                    decrementDescription = "Decrease line spacing",
+                    incrementDescription = "Increase line spacing",
+                    canDecrement = formatting.lineHeightMultiplier > ReaderFormatting.MIN_LINE_HEIGHT + 0.01f,
+                    canIncrement = formatting.lineHeightMultiplier < ReaderFormatting.MAX_LINE_HEIGHT - 0.01f,
+                    onDecrement = {
+                        onSetLineHeightMultiplier(
+                            ReaderFormatting.stepLineHeight(formatting.lineHeightMultiplier, -1),
                         )
                     },
-                    minHeight = 32.dp,
-                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.fillMaxWidth(),
+                    onIncrement = {
+                        onSetLineHeightMultiplier(
+                            ReaderFormatting.stepLineHeight(formatting.lineHeightMultiplier, 1),
+                        )
+                    },
+                    minHeight = rowMinHeight,
                 )
             }
 
-            // Alignment
-            FormattingRow(label = "ALIGN") {
+            val hMarginControl: @Composable () -> Unit = {
+                FormattingStepper(
+                    valueText = "${formatting.horizontalMarginDp}dp",
+                    decrementDescription = "Decrease horizontal margin",
+                    incrementDescription = "Increase horizontal margin",
+                    canDecrement = formatting.horizontalMarginDp > ReaderFormatting.MIN_HORIZONTAL_MARGIN_DP,
+                    canIncrement = formatting.horizontalMarginDp < ReaderFormatting.MAX_HORIZONTAL_MARGIN_DP,
+                    onDecrement = {
+                        onSetHorizontalMarginDp(
+                            ReaderFormatting.stepHorizontalMarginDp(formatting.horizontalMarginDp, -1),
+                        )
+                    },
+                    onIncrement = {
+                        onSetHorizontalMarginDp(
+                            ReaderFormatting.stepHorizontalMarginDp(formatting.horizontalMarginDp, 1),
+                        )
+                    },
+                    minHeight = rowMinHeight,
+                )
+            }
+
+            val vMarginControl: @Composable () -> Unit = {
+                FormattingStepper(
+                    valueText = "${formatting.verticalMarginDp}dp",
+                    decrementDescription = "Decrease vertical margin",
+                    incrementDescription = "Increase vertical margin",
+                    canDecrement = formatting.verticalMarginDp > ReaderFormatting.MIN_VERTICAL_MARGIN_DP,
+                    canIncrement = formatting.verticalMarginDp < ReaderFormatting.MAX_VERTICAL_MARGIN_DP,
+                    onDecrement = {
+                        onSetVerticalMarginDp(
+                            ReaderFormatting.stepVerticalMarginDp(formatting.verticalMarginDp, -1),
+                        )
+                    },
+                    onIncrement = {
+                        onSetVerticalMarginDp(
+                            ReaderFormatting.stepVerticalMarginDp(formatting.verticalMarginDp, 1),
+                        )
+                    },
+                    minHeight = rowMinHeight,
+                )
+            }
+
+            val alignControl: @Composable () -> Unit = {
                 EInkSegmentedToggle(
                     options = listOf("Justified", "Left"),
                     selectedIndex = if (formatting.justified) 0 else 1,
                     onSelect = { idx -> onSetJustified(idx == 0) },
-                    minHeight = 32.dp,
+                    minHeight = rowMinHeight,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            // Theme
-            FormattingRow(label = "THEME") {
+            val themeControl: @Composable () -> Unit = {
                 EInkSegmentedToggle(
                     options = listOf("Auto", "Day", "Night"),
                     selectedIndex = when (nightModeSetting) {
@@ -224,22 +201,111 @@ fun FormattingSheet(
                             },
                         )
                     },
-                    minHeight = 32.dp,
+                    minHeight = rowMinHeight,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            if (nonEInkMode) {
-                FormattingRow(label = "PAGINATION") {
-                    EInkSegmentedToggle(
-                        options = listOf("Off", "On"),
-                        selectedIndex = if (paginationEnabled) 1 else 0,
-                        onSelect = { idx -> onSetPaginationEnabled(idx == 1) },
-                        minHeight = 32.dp,
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            val paginationControl: @Composable () -> Unit = {
+                EInkSegmentedToggle(
+                    options = listOf("Off", "On"),
+                    selectedIndex = if (paginationEnabled) 1 else 0,
+                    onSelect = { idx -> onSetPaginationEnabled(idx == 1) },
+                    minHeight = rowMinHeight,
+                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            val layoutControl: @Composable () -> Unit = {
+                EInkSegmentedToggle(
+                    options = listOf("Single", "Dual"),
+                    selectedIndex = if (formatting.dualPane) 1 else 0,
+                    onSelect = { idx -> onSetDualPane(idx == 1) },
+                    minHeight = rowMinHeight,
+                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            val items = buildList<Pair<String, @Composable () -> Unit>> {
+                add("FONT" to fontControl)
+                add("SIZE" to sizeControl)
+                add("SPACING" to spacingControl)
+                add("H-MARGIN" to hMarginControl)
+                add("V-MARGIN" to vMarginControl)
+                add("ALIGN" to alignControl)
+                add("THEME" to themeControl)
+                if (nonEInkMode) {
+                    add("PAGINATION" to paginationControl)
+                }
+                if (showLayoutToggle) {
+                    add("LAYOUT" to layoutControl)
+                }
+            }
+
+            if (useTwoColumns) {
+                // Reorder into balanced 2-column pairs so related controls sit side-by-side.
+                val pairedItems = buildList<Pair<String, @Composable () -> Unit>> {
+                    add("FONT" to fontControl)
+                    add("SIZE" to sizeControl)
+                    add("SPACING" to spacingControl)
+                    add("ALIGN" to alignControl)
+                    add("H-MARGIN" to hMarginControl)
+                    add("V-MARGIN" to vMarginControl)
+                    add("THEME" to themeControl)
+                    if (nonEInkMode) add("PAGINATION" to paginationControl)
+                    if (showLayoutToggle) add("LAYOUT" to layoutControl)
+                }
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 680.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = verticalPadding),
+                    verticalArrangement = Arrangement.spacedBy(rowSpacing),
+                ) {
+                    for (pair in pairedItems.chunked(2)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val (leftLabel, leftControl) = pair[0]
+                            FormattingRow(
+                                label = leftLabel,
+                                labelMinWidth = labelMinWidth,
+                                modifier = Modifier.weight(1f),
+                                control = leftControl,
+                            )
+                            if (pair.size > 1) {
+                                val (rightLabel, rightControl) = pair[1]
+                                FormattingRow(
+                                    label = rightLabel,
+                                    labelMinWidth = labelMinWidth,
+                                    modifier = Modifier.weight(1f),
+                                    control = rightControl,
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = verticalPadding),
+                    verticalArrangement = Arrangement.spacedBy(rowSpacing),
+                ) {
+                    for ((label, control) in items) {
+                        FormattingRow(
+                            label = label,
+                            labelMinWidth = labelMinWidth,
+                            control = control,
+                        )
+                    }
                 }
             }
         }
@@ -247,20 +313,73 @@ fun FormattingSheet(
 }
 
 @Composable
-private fun FormattingRow(
-    label: String,
-    control: @Composable () -> Unit,
+private fun FormattingStepper(
+    valueText: String,
+    decrementDescription: String,
+    incrementDescription: String,
+    canDecrement: Boolean,
+    canIncrement: Boolean,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    minHeight: Dp,
 ) {
     val colors = EInkTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        EInkButton(
+            text = "-",
+            contentDescription = decrementDescription,
+            onClick = onDecrement,
+            enabled = canDecrement,
+            minHeight = minHeight,
+            borderWidth = 2.dp,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 3.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 42.dp),
+        )
+        BasicText(
+            text = valueText,
+            style = EInkTypography.button.copy(
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        EInkButton(
+            text = "+",
+            contentDescription = incrementDescription,
+            onClick = onIncrement,
+            enabled = canIncrement,
+            minHeight = minHeight,
+            borderWidth = 2.dp,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 3.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 42.dp),
+        )
+    }
+}
+
+@Composable
+private fun FormattingRow(
+    label: String,
+    labelMinWidth: Dp,
+    modifier: Modifier = Modifier,
+    control: @Composable () -> Unit,
+) {
+    val colors = EInkTheme.colors
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         BasicText(
             text = label,
             style = EInkTypography.sectionLabel.copy(color = colors.ink),
-            modifier = Modifier.defaultMinSize(minWidth = 78.dp),
+            maxLines = 1,
+            modifier = Modifier.defaultMinSize(minWidth = labelMinWidth),
         )
         Row(modifier = Modifier.weight(1f)) {
             control()

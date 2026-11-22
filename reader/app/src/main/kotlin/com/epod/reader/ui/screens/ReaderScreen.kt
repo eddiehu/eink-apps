@@ -30,12 +30,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -88,9 +90,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.EmbedCardMetrics
 import com.epod.reader.engine.EmbedKind
-import com.epod.reader.engine.MarginPreset
+import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -141,12 +144,16 @@ fun ReaderScreen(
     showOverlay: Boolean,
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
+    cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
+    supportsDualPane: Boolean = false,
+    isDualPane: Boolean = false,
     onViewportMeasured: (
         widthPx: Int,
         heightPx: Int,
         density: Float,
         scaledDensity: Float,
         footerReservePx: Int,
+        cutoutInsets: DisplayCutoutInsets,
     ) -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
@@ -165,8 +172,10 @@ fun ReaderScreen(
     onSetFontFamily: (ReaderFontFamily) -> Unit,
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
-    onSetMarginPreset: (MarginPreset) -> Unit,
+    onSetHorizontalMarginDp: (Int) -> Unit,
+    onSetVerticalMarginDp: (Int) -> Unit,
     onSetJustified: (Boolean) -> Unit,
+    onSetDualPane: (Boolean) -> Unit = {},
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetPaginationEnabled: (Boolean) -> Unit = {},
     onCycleFooterMetricMode: () -> Unit,
@@ -199,9 +208,22 @@ fun ReaderScreen(
     }
     val shouldPlayAnimation = nonEInkMode && isLifecycleResumed && isScreenInteractive
     val isPaginated = !nonEInkMode || paginationEnabled
+    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+    val effectiveCutoutInsets = if (isKompaktPreview) DisplayCutoutInsets.ZERO else cutoutInsets
+    val symHorizontalCutoutDp = with(density) {
+        maxOf(effectiveCutoutInsets.leftPx, effectiveCutoutInsets.rightPx)
+            .coerceAtLeast(0)
+            .toDp()
+    }
     val canOpenExternalUrls = remember(context) { canResolveHttpViewIntent(context) }
     val currentPageData = paginatedDocument?.pages?.getOrNull(
         currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0)),
+    )
+    val effectiveDualPane = isPaginated && (paginatedDocument?.layoutMetrics?.dualPane ?: isDualPane)
+    val statusStripPage = resolveStatusStripPageIndex(
+        currentPage = currentPage,
+        pageCount = paginatedDocument?.pageCount ?: 0,
+        dualPane = effectiveDualPane,
     )
 
     Box(
@@ -229,6 +251,9 @@ fun ReaderScreen(
                 viewportWidthPx,
                 viewportHeightPx,
                 formatting,
+                effectiveCutoutInsets,
+                isPaginated,
+                isDualPane,
                 density.density,
                 density.fontScale,
             ) {
@@ -239,6 +264,7 @@ fun ReaderScreen(
                         density.density,
                         density.fontScale * density.density,
                         footerReservePx,
+                        effectiveCutoutInsets,
                     )
                 }
             }
@@ -267,7 +293,23 @@ fun ReaderScreen(
                 }
 
                 isPaginated -> {
-                    val latestPageData by rememberUpdatedState(currentPageData)
+                    val metrics = paginatedDocument.layoutMetrics
+                    val isSpreadMode = metrics.dualPane
+                    val spreadStart = if (isSpreadMode) {
+                        (currentPage - (currentPage % 2))
+                            .coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0))
+                    } else {
+                        currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0))
+                    }
+                    val leftPage = paginatedDocument.pages[spreadStart]
+                    val rightPage = if (isSpreadMode) {
+                        paginatedDocument.pages.getOrNull(spreadStart + 1)
+                    } else {
+                        null
+                    }
+                    val latestLeftPage by rememberUpdatedState(leftPage)
+                    val latestRightPage by rememberUpdatedState(rightPage)
+                    val latestMetrics by rememberUpdatedState(metrics)
                     val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                     val latestShowOverlay by rememberUpdatedState(showOverlay)
                     val latestOnPrevPage by rememberUpdatedState(onPrevPage)
@@ -292,15 +334,45 @@ fun ReaderScreen(
                             )
                             .pointerInput(Unit) {
                                 detectTapGestures { offset ->
-                                    if (tryHandlePageLinkOrEmbedTap(
+                                    val activeMetrics = latestMetrics
+                                    val handled = if (activeMetrics.dualPane) {
+                                        val hit = resolveDualPaneTapTarget(
+                                            tapX = offset.x,
+                                            metrics = activeMetrics,
+                                            hasRightPage = latestRightPage != null,
+                                        )
+                                        when (hit?.paneIndex) {
+                                            0 -> tryHandlePageLinkOrEmbedTap(
+                                                context = context,
+                                                page = latestLeftPage,
+                                                tapX = hit.localTapX,
+                                                tapY = offset.y,
+                                                showOverlay = latestShowOverlay,
+                                                canOpenExternalUrls = latestCanOpenExternalUrls,
+                                            )
+                                            1 -> latestRightPage?.let { rp ->
+                                                tryHandlePageLinkOrEmbedTap(
+                                                    context = context,
+                                                    page = rp,
+                                                    tapX = hit.localTapX,
+                                                    tapY = offset.y,
+                                                    showOverlay = latestShowOverlay,
+                                                    canOpenExternalUrls = latestCanOpenExternalUrls,
+                                                )
+                                            } ?: false
+                                            else -> false
+                                        }
+                                    } else {
+                                        tryHandlePageLinkOrEmbedTap(
                                             context = context,
-                                            page = latestPageData,
+                                            page = latestLeftPage,
                                             tapX = offset.x,
                                             tapY = offset.y,
                                             showOverlay = latestShowOverlay,
                                             canOpenExternalUrls = latestCanOpenExternalUrls,
                                         )
-                                    ) {
+                                    }
+                                    if (handled) {
                                         return@detectTapGestures
                                     }
                                     val third = size.width / 3f
@@ -312,31 +384,78 @@ fun ReaderScreen(
                                 }
                             },
                     ) {
-                        ReaderPageView(
-                            page = currentPageData,
-                            trimTopPx = 0,
-                            nonEInkMode = nonEInkMode,
-                            shouldPlayAnimation = shouldPlayAnimation,
-                            canOpenExternalUrls = canOpenExternalUrls,
-                            paints = paints,
-                            peekInlineImageBitmap = peekInlineImageBitmap,
-                            loadInlineImageBitmap = loadInlineImageBitmap,
-                            loadAnimatedMediaFile = loadAnimatedMediaFile,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-
-                        if (currentPageData.isFinalPage && doc != null) {
-                            FinalPageInlineActionBar(
+                        if (isSpreadMode) {
+                            val outerHorizontalMarginDp = with(density) { metrics.outerHorizontalMarginPx.toDp() }
+                            val paneWidthDp = with(density) { metrics.paneWidthPx.toDp() }
+                            val centerGutterDp = with(density) { metrics.centerGutterPx.toDp() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = outerHorizontalMarginDp),
+                            ) {
+                                ReaderPaneSlot(
+                                    page = leftPage,
+                                    doc = doc,
+                                    nonEInkMode = nonEInkMode,
+                                    shouldPlayAnimation = shouldPlayAnimation,
+                                    canOpenExternalUrls = canOpenExternalUrls,
+                                    paints = paints,
+                                    peekInlineImageBitmap = peekInlineImageBitmap,
+                                    loadInlineImageBitmap = loadInlineImageBitmap,
+                                    loadAnimatedMediaFile = loadAnimatedMediaFile,
+                                    onConfirmPendingAction = onConfirmPendingAction,
+                                    onSaveFeedToLater = onSaveFeedToLater,
+                                    onMarkFeedUnseen = onMarkFeedUnseen,
+                                    onToggleFavorite = onToggleFavorite,
+                                    horizontalActionBarInset = 0.dp,
+                                    modifier = Modifier
+                                        .width(paneWidthDp)
+                                        .fillMaxHeight(),
+                                )
+                                Spacer(modifier = Modifier.width(centerGutterDp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(paneWidthDp)
+                                        .fillMaxHeight(),
+                                ) {
+                                    if (rightPage != null) {
+                                        ReaderPaneSlot(
+                                            page = rightPage,
+                                            doc = doc,
+                                            nonEInkMode = nonEInkMode,
+                                            shouldPlayAnimation = shouldPlayAnimation,
+                                            canOpenExternalUrls = canOpenExternalUrls,
+                                            paints = paints,
+                                            peekInlineImageBitmap = peekInlineImageBitmap,
+                                            loadInlineImageBitmap = loadInlineImageBitmap,
+                                            loadAnimatedMediaFile = loadAnimatedMediaFile,
+                                            onConfirmPendingAction = onConfirmPendingAction,
+                                            onSaveFeedToLater = onSaveFeedToLater,
+                                            onMarkFeedUnseen = onMarkFeedUnseen,
+                                            onToggleFavorite = onToggleFavorite,
+                                            horizontalActionBarInset = 0.dp,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            ReaderPaneSlot(
+                                page = leftPage,
                                 doc = doc,
-                                onCompleteAction = onConfirmPendingAction,
+                                nonEInkMode = nonEInkMode,
+                                shouldPlayAnimation = shouldPlayAnimation,
+                                canOpenExternalUrls = canOpenExternalUrls,
+                                paints = paints,
+                                peekInlineImageBitmap = peekInlineImageBitmap,
+                                loadInlineImageBitmap = loadInlineImageBitmap,
+                                loadAnimatedMediaFile = loadAnimatedMediaFile,
+                                onConfirmPendingAction = onConfirmPendingAction,
                                 onSaveFeedToLater = onSaveFeedToLater,
                                 onMarkFeedUnseen = onMarkFeedUnseen,
                                 onToggleFavorite = onToggleFavorite,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalActionBarInset = symHorizontalCutoutDp,
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
                     }
@@ -360,6 +479,15 @@ fun ReaderScreen(
                     val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
                         .coerceAtLeast(10f)
                     val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
+                    val scrollBottomPadDp = maxOf(
+                        16.dp,
+                        with(density) { activePaginated.layoutMetrics.outerVerticalMarginPx.toDp() },
+                    )
+                    val scrollHorizPadDp = maxOf(
+                        12.dp,
+                        with(density) { activePaginated.layoutMetrics.outerHorizontalMarginPx.toDp() },
+                        symHorizontalCutoutDp,
+                    )
 
                     LaunchedEffect(activePaginated, isPaginated) {
                         val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
@@ -420,7 +548,8 @@ fun ReaderScreen(
                                     val trimTopPx = if (index == 0) {
                                         0
                                     } else {
-                                        page.items.minOfOrNull { it.yPx } ?: 0
+                                        page.items.minOfOrNull { it.yPx }
+                                            ?: activePaginated.layoutMetrics.outerVerticalMarginPx
                                     }
                                     val topGapPx = if (index > 0 && page.items.isNotEmpty()) {
                                         val prevLastBlock = activePaginated.pages[index - 1]
@@ -494,7 +623,20 @@ fun ReaderScreen(
                                         onToggleFavorite = onToggleFavorite,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 16.dp),
+                                            .padding(
+                                                start = scrollHorizPadDp,
+                                                end = scrollHorizPadDp,
+                                                top = 16.dp,
+                                                bottom = scrollBottomPadDp,
+                                            ),
+                                    )
+                                }
+                            } else {
+                                item(key = "scroll_bottom_spacer") {
+                                    Spacer(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(scrollBottomPadDp),
                                     )
                                 }
                             }
@@ -508,16 +650,16 @@ fun ReaderScreen(
         ReaderBottomStatusStrip(
             doc = doc,
             paginatedDocument = paginatedDocument,
-            currentPage = currentPage,
+            currentPage = statusStripPage,
             footerMetricMode = footerMetricMode,
             readingCharsPerMinute = readingCharsPerMinute,
+            horizontalCutoutInset = symHorizontalCutoutDp,
             onCycleMode = onCycleFooterMetricMode,
         )
     }
 
         if (showOverlay) {
-            val effectiveOverlayTopInset =
-                if (LocalKompaktViewportSpec.current?.isActive == true) 0.dp else overlayTopInset
+            val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else overlayTopInset
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -536,6 +678,7 @@ fun ReaderScreen(
                 }
                 ReaderTopOverlayBar(
                     title = doc?.title.orEmpty(),
+                    horizontalCutoutInset = symHorizontalCutoutDp,
                     onBack = onBack,
                 )
             }
@@ -555,11 +698,15 @@ fun ReaderScreen(
                         nightModeSetting = nightModeSetting,
                         nonEInkMode = nonEInkMode,
                         paginationEnabled = paginationEnabled,
+                        supportsDualPane = supportsDualPane,
+                        horizontalCutoutInset = symHorizontalCutoutDp,
                         onSetFontFamily = onSetFontFamily,
                         onSetFontSizeSp = onSetFontSizeSp,
                         onSetLineHeightMultiplier = onSetLineHeightMultiplier,
-                        onSetMarginPreset = onSetMarginPreset,
+                        onSetHorizontalMarginDp = onSetHorizontalMarginDp,
+                        onSetVerticalMarginDp = onSetVerticalMarginDp,
                         onSetJustified = onSetJustified,
+                        onSetDualPane = onSetDualPane,
                         onSetNightModeSetting = onSetNightModeSetting,
                         onSetPaginationEnabled = onSetPaginationEnabled,
                     )
@@ -570,6 +717,7 @@ fun ReaderScreen(
                     hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
                     showFormattingSheet = showFormattingSheet,
                     confirmAction = confirmAction,
+                    horizontalCutoutInset = symHorizontalCutoutDp,
                     onOpenToc = onOpenToc,
                     onToggleFormatting = onToggleFormattingSheet,
                     onRequestConfirm = { onRequestConfirmAction(null) },
@@ -582,6 +730,91 @@ fun ReaderScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ReaderPaneSlot(
+    page: RenderedPage,
+    doc: ReaderDocumentEntity?,
+    nonEInkMode: Boolean,
+    shouldPlayAnimation: Boolean,
+    canOpenExternalUrls: Boolean,
+    paints: ReaderDrawPaints,
+    peekInlineImageBitmap: (String) -> Bitmap?,
+    loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    loadAnimatedMediaFile: suspend (String, String?) -> File?,
+    onConfirmPendingAction: () -> Unit,
+    onSaveFeedToLater: () -> Unit,
+    onMarkFeedUnseen: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    horizontalActionBarInset: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier) {
+        ReaderPageView(
+            page = page,
+            trimTopPx = 0,
+            nonEInkMode = nonEInkMode,
+            shouldPlayAnimation = shouldPlayAnimation,
+            canOpenExternalUrls = canOpenExternalUrls,
+            paints = paints,
+            peekInlineImageBitmap = peekInlineImageBitmap,
+            loadInlineImageBitmap = loadInlineImageBitmap,
+            loadAnimatedMediaFile = loadAnimatedMediaFile,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (page.isFinalPage && doc != null) {
+            FinalPageInlineActionBar(
+                doc = doc,
+                onCompleteAction = onConfirmPendingAction,
+                onSaveFeedToLater = onSaveFeedToLater,
+                onMarkFeedUnseen = onMarkFeedUnseen,
+                onToggleFavorite = onToggleFavorite,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 12.dp + horizontalActionBarInset, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+internal data class DualPaneTapTarget(
+    val paneIndex: Int,
+    val localTapX: Float,
+)
+
+internal fun resolveDualPaneTapTarget(
+    tapX: Float,
+    metrics: PageLayoutMetrics,
+    hasRightPage: Boolean,
+): DualPaneTapTarget? {
+    if (!metrics.dualPane || !tapX.isFinite()) return null
+    val leftStart = metrics.outerHorizontalMarginPx.toFloat()
+    val leftEnd = leftStart + metrics.paneWidthPx.toFloat()
+    if (tapX in leftStart..leftEnd) {
+        return DualPaneTapTarget(paneIndex = 0, localTapX = tapX - leftStart)
+    }
+    if (!hasRightPage) return null
+    val rightStart = leftEnd + metrics.centerGutterPx.toFloat()
+    val rightEnd = rightStart + metrics.paneWidthPx.toFloat()
+    if (tapX in rightStart..rightEnd) {
+        return DualPaneTapTarget(paneIndex = 1, localTapX = tapX - rightStart)
+    }
+    return null
+}
+
+internal fun resolveStatusStripPageIndex(
+    currentPage: Int,
+    pageCount: Int,
+    dualPane: Boolean,
+): Int {
+    if (pageCount <= 0) return 0
+    val lastIdx = pageCount - 1
+    if (!dualPane) return currentPage.coerceIn(0, lastIdx)
+    val spreadStart = (currentPage.coerceIn(0, lastIdx)).let { it - (it % 2) }
+    return minOf(spreadStart + 1, lastIdx)
 }
 
 internal data class VisiblePageItemBounds(
@@ -1117,6 +1350,7 @@ private fun FinalPageInlineActionBar(
 @Composable
 private fun ReaderTopOverlayBar(
     title: String,
+    horizontalCutoutInset: Dp = 0.dp,
     onBack: () -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -1125,7 +1359,7 @@ private fun ReaderTopOverlayBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1160,6 +1394,7 @@ private fun ReaderBottomOverlayBar(
     hasToc: Boolean,
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
+    horizontalCutoutInset: Dp = 0.dp,
     onOpenToc: () -> Unit,
     onToggleFormatting: () -> Unit,
     onRequestConfirm: () -> Unit,
@@ -1185,7 +1420,7 @@ private fun ReaderBottomOverlayBar(
             rowModifier = Modifier
                 .defaultMinSize(minHeight = 52.dp)
                 .background(colors.background)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 7.dp),
             onConfirm = onConfirm,
             onCancel = onCancel,
         )
@@ -1195,7 +1430,7 @@ private fun ReaderBottomOverlayBar(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 52.dp)
                 .background(colors.background)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
         ) {
@@ -1288,6 +1523,7 @@ private fun ReaderBottomStatusStrip(
     currentPage: Int,
     footerMetricMode: com.epod.reader.engine.ReaderFooterMetricMode,
     readingCharsPerMinute: Float,
+    horizontalCutoutInset: Dp = 0.dp,
     onCycleMode: () -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -1318,7 +1554,7 @@ private fun ReaderBottomStatusStrip(
                 contentDescription = "Reading progress: $rightLabel. Tap to cycle page and time metrics.",
                 onClick = onCycleMode,
             )
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp + horizontalCutoutInset),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

@@ -2,6 +2,7 @@ package com.epod.eink.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -333,6 +335,7 @@ fun EInkSettingsScaffold(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter,
             ) {
                 val rhythm = computeSettingsVerticalRhythm(
                     availableHeightDp = maxHeight.value,
@@ -342,6 +345,7 @@ fun EInkSettingsScaffold(
                 )
                 Column(
                     modifier = Modifier
+                        .widthIn(max = 600.dp)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .padding(
@@ -353,15 +357,22 @@ fun EInkSettingsScaffold(
                 )
             }
         } else {
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                content = renderSections,
-            )
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    content = renderSections,
+                )
+            }
         }
     }
 }
@@ -424,14 +435,20 @@ fun EInkDevSettingsScreen(
             },
         )
 
-        Column(
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter,
         ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
             EInkSettingSection(title = "SMALL SCREEN PREVIEW (480\u00D7800)") {
                 EInkSegmentedToggle(
                     options = listOf("Off", "4.3\" Real", "Fit 3:5"),
@@ -521,6 +538,7 @@ fun EInkDevSettingsScreen(
                     minHeight = 40.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
             }
         }
     }

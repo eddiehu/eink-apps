@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -36,8 +35,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -51,6 +52,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.ui.AppRoute
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.EInkFormatters
@@ -223,23 +225,35 @@ private fun ReaderAppShell(
         }
 
         val hostDensity = LocalDensity.current
-        val cutoutTopPx = WindowInsets.displayCutout.getTop(hostDensity)
+        val hostLayoutDirection = LocalLayoutDirection.current
+        val configuration = LocalConfiguration.current
+        val cutoutWindowInsets = WindowInsets.displayCutout
+        val rawCutoutInsets = DisplayCutoutInsets(
+            leftPx = cutoutWindowInsets.getLeft(hostDensity, hostLayoutDirection),
+            topPx = cutoutWindowInsets.getTop(hostDensity),
+            rightPx = cutoutWindowInsets.getRight(hostDensity, hostLayoutDirection),
+            bottomPx = cutoutWindowInsets.getBottom(hostDensity),
+        )
+        val cutoutTopPx = rawCutoutInsets.topPx
         val liveStatusBarTopPx = WindowInsets.statusBars.getTop(hostDensity)
         @OptIn(ExperimentalLayoutApi::class)
         val staticStatusBarTopPx = WindowInsets.statusBarsIgnoringVisibility.getTop(hostDensity)
-        var cachedStatusBarTopPx by remember { mutableIntStateOf(0) }
+        var cachedStatusBarTopPx by remember(
+            configuration.orientation,
+            configuration.screenWidthDp,
+            configuration.screenHeightDp,
+        ) { mutableIntStateOf(0) }
         val observedStatusBarTopPx = maxOf(liveStatusBarTopPx, staticStatusBarTopPx)
         if (observedStatusBarTopPx > cachedStatusBarTopPx) {
             cachedStatusBarTopPx = observedStatusBarTopPx
         }
         val effectiveStatusBarTopPx = maxOf(observedStatusBarTopPx, cachedStatusBarTopPx)
         val readerOverlayTopInset = with(hostDensity) {
-            (effectiveStatusBarTopPx - cutoutTopPx).coerceAtLeast(0).toDp()
+            maxOf(effectiveStatusBarTopPx, cutoutTopPx).toDp()
         }
 
         val insetsModifier = if (immersive) {
             Modifier
-                .displayCutoutPadding()
                 .navigationBarsPadding()
                 .imePadding()
         } else {
@@ -331,6 +345,9 @@ private fun ReaderAppShell(
                             showOverlay = state.showOverlay,
                             showFormattingSheet = state.showFormattingSheet,
                             confirmAction = state.confirmAction,
+                            cutoutInsets = rawCutoutInsets,
+                            supportsDualPane = state.activeConfigBucket.supportsDualPane,
+                            isDualPane = state.isEffectiveDualPane,
                             onViewportMeasured = viewModel::paginateReaderViewport,
                             onPrevPage = viewModel::prevReaderPage,
                             onNextPage = viewModel::nextReaderPage,
@@ -349,8 +366,10 @@ private fun ReaderAppShell(
                             onSetFontFamily = viewModel::setFontFamily,
                             onSetFontSizeSp = viewModel::setFontSizeSp,
                             onSetLineHeightMultiplier = viewModel::setLineHeightMultiplier,
-                            onSetMarginPreset = viewModel::setMarginPreset,
+                            onSetHorizontalMarginDp = viewModel::setHorizontalMarginDp,
+                            onSetVerticalMarginDp = viewModel::setVerticalMarginDp,
                             onSetJustified = viewModel::setJustified,
+                            onSetDualPane = viewModel::setDualPane,
                             onSetNightModeSetting = viewModel::setNightModeSetting,
                             onSetPaginationEnabled = viewModel::setReaderPaginationEnabled,
                             onCycleFooterMetricMode = viewModel::cycleFooterMetricMode,

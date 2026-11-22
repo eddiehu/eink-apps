@@ -23,7 +23,8 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.data.SyncProgress
-import com.epod.reader.engine.MarginPreset
+import com.epod.reader.engine.DisplayConfigBucket
+import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -120,6 +121,7 @@ data class ReaderUiState(
     val nonEInkMode: Boolean = false,
     val isScreenInteractive: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    val activeConfigBucket: DisplayConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
     val formatting: ReaderFormatting = ReaderFormatting(),
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     val readerPaginationEnabled: Boolean = false,
@@ -141,6 +143,9 @@ data class ReaderUiState(
 ) {
     val isEffectiveReaderPaginated: Boolean
         get() = !nonEInkMode || readerPaginationEnabled
+
+    val isEffectiveDualPane: Boolean
+        get() = isEffectiveReaderPaginated && activeConfigBucket.supportsDualPane && formatting.dualPane
 
     val isPaginatedScreen: Boolean
         get() = when (route) {
@@ -188,7 +193,8 @@ class ReaderViewModel(
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
             nonEInkMode = preferences.nonEInkModeFlow.value,
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
-            formatting = preferences.formattingFlow.value,
+            activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
+            formatting = preferences.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT),
             footerMetricMode = resolveFooterMetricMode(
                 activeDoc = null,
                 selectedTab = initialTab,
@@ -226,6 +232,7 @@ class ReaderViewModel(
     private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
     private var lastViewportSpec: ViewportSpec? = null
+    private var anchoredCharOffset: Int? = null
 
     private data class ViewportSpec(
         val widthPx: Int,
@@ -233,6 +240,7 @@ class ReaderViewModel(
         val density: Float,
         val scaledDensity: Float,
         val footerReservePx: Int,
+        val cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
     )
 
     init {
@@ -398,9 +406,9 @@ class ReaderViewModel(
                 preferences.wifiOnlyDownloadsFlow,
                 preferences.postSessionsToFeedFlow,
                 preferences.kompaktPreviewModeFlow,
-                preferences.formattingFlow,
-            ) { nightSetting, wifi, postFeed, preview, formatting ->
-                PrefSnapshot(nightSetting, wifi, postFeed, preview, formatting)
+                preferences.formattingByBucketFlow,
+            ) { nightSetting, wifi, postFeed, preview, formattingByBucket ->
+                PrefSnapshot(nightSetting, wifi, postFeed, preview, formattingByBucket)
             }.collect { prefs ->
                 _uiState.update { cur ->
                     cur.copy(
@@ -408,7 +416,8 @@ class ReaderViewModel(
                         wifiOnlyDownloads = prefs.wifiOnlyDownloads,
                         postSessionsToFeed = prefs.postSessionsToFeed,
                         kompaktPreviewMode = prefs.kompaktPreviewMode,
-                        formatting = prefs.formatting,
+                        formatting = prefs.formattingByBucket[cur.activeConfigBucket]
+                            ?: preferences.formattingFor(cur.activeConfigBucket),
                     )
                 }
             }
@@ -473,6 +482,7 @@ class ReaderViewModel(
                 ),
             )
         }
+        repaginateLastViewportIfOpen()
     }
 
     fun clearLoginError() {
@@ -830,6 +840,7 @@ class ReaderViewModel(
         progressPersistJob?.cancel()
         progressPersistJob = null
         lastViewportSpec = null
+        anchoredCharOffset = null
         readingPaceTracker.clearSession()
 
         val prevState = _uiState.value
@@ -948,6 +959,7 @@ class ReaderViewModel(
                         density = spec.density,
                         scaledDensity = spec.scaledDensity,
                         footerReservePx = spec.footerReservePx,
+                        cutoutInsets = spec.cutoutInsets,
                     )
                 }
 
@@ -985,6 +997,7 @@ class ReaderViewModel(
                                     density = spec.density,
                                     scaledDensity = spec.scaledDensity,
                                     footerReservePx = spec.footerReservePx,
+                                    cutoutInsets = spec.cutoutInsets,
                                 )
                             }
                         }
@@ -1015,19 +1028,39 @@ class ReaderViewModel(
         density: Float,
         scaledDensity: Float,
         footerReservePx: Int,
+        cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
     ) {
         if (viewportWidthPx <= 0 || viewportHeightPx <= 0) return
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val bucket = DisplayConfigBucket.fromDp(
+            widthDp = viewportWidthPx / safeDensity,
+            heightDp = viewportHeightPx / safeDensity,
+        )
+        val bucketFormatting = preferences.formattingFor(bucket)
         lastViewportSpec = ViewportSpec(
             widthPx = viewportWidthPx,
             heightPx = viewportHeightPx,
             density = density,
             scaledDensity = scaledDensity,
             footerReservePx = footerReservePx,
+            cutoutInsets = cutoutInsets,
         )
+        _uiState.update { cur ->
+            if (cur.activeConfigBucket == bucket && cur.formatting == bucketFormatting) {
+                cur
+            } else {
+                cur.copy(
+                    activeConfigBucket = bucket,
+                    formatting = bucketFormatting,
+                )
+            }
+        }
         val state = _uiState.value
         val parsed = state.parsedDocument ?: return
 
         val formatting = state.formatting
+        val effectiveDualPane = state.isEffectiveDualPane
+        val targetCharOffset = anchoredCharOffset
         val targetProgress = state.anchoredProgress
 
         paginateJob?.cancel()
@@ -1041,9 +1074,17 @@ class ReaderViewModel(
                     density = density,
                     scaledDensity = scaledDensity,
                     finalPageFooterReservePx = footerReservePx,
+                    cutoutInsets = cutoutInsets,
+                    dualPane = effectiveDualPane,
                 )
             }
-            val resolvedPage = paginated.pageIndexForProgress(targetProgress)
+            val rawResolvedPage = targetCharOffset?.let { paginated.pageIndexForCharOffset(it) }
+                ?: paginated.pageIndexForProgress(targetProgress)
+            val resolvedPage = if (effectiveDualPane) {
+                rawResolvedPage - (rawResolvedPage % 2)
+            } else {
+                rawResolvedPage
+            }
             _uiState.update { cur ->
                 if (cur.parsedDocument !== parsed) cur
                 else cur.copy(
@@ -1056,7 +1097,7 @@ class ReaderViewModel(
                 readingPaceTracker.onPageDisplayed(
                     docId = parsed.docId,
                     pageIndex = resolvedPage,
-                    pageChars = pageCharCount(paginated, resolvedPage),
+                    pageChars = spreadCharCount(paginated, resolvedPage, effectiveDualPane),
                     isActive = isReaderPageActivelyVisible(updatedState),
                 )
             }
@@ -1087,14 +1128,19 @@ class ReaderViewModel(
     private fun goToReaderPageInternal(
         pageIndex: Int,
         recordPaceSample: Boolean,
+        explicitCharOffset: Int? = null,
     ) {
         val state = _uiState.value
         val paginated = state.paginatedDocument ?: return
         val doc = state.activeDoc ?: return
         val total = paginated.pageCount.coerceAtLeast(1)
-        val clamped = pageIndex.coerceIn(0, total - 1)
+        val rawClamped = pageIndex.coerceIn(0, total - 1)
+        val dualPane = state.isEffectiveDualPane
+        val clamped = if (dualPane) rawClamped - (rawClamped % 2) else rawClamped
         val previousPage = state.currentReaderPage
-        val newProgress = paginated.progressForPage(clamped)
+        val progressPage = if (dualPane) minOf(clamped + 1, total - 1) else clamped
+        val newProgress = paginated.progressForPage(progressPage)
+        anchoredCharOffset = explicitCharOffset ?: paginated.pages.getOrNull(clamped)?.startCharOffset
 
         _uiState.update { cur ->
             cur.copy(
@@ -1108,12 +1154,13 @@ class ReaderViewModel(
             )
         }
 
+        val spreadChars = spreadCharCount(paginated, clamped, dualPane)
         if (recordPaceSample) {
             if (clamped != previousPage) {
                 readingPaceTracker.onPageChanged(
                     docId = doc.id,
                     newPageIndex = clamped,
-                    newPageChars = pageCharCount(paginated, clamped),
+                    newPageChars = spreadChars,
                     currentCpm = state.readingCharsPerMinute,
                     isActive = isReaderPageActivelyVisible(),
                 )?.let { updatedCpm ->
@@ -1124,7 +1171,7 @@ class ReaderViewModel(
             readingPaceTracker.onPageDisplayed(
                 docId = doc.id,
                 pageIndex = clamped,
-                pageChars = pageCharCount(paginated, clamped),
+                pageChars = spreadChars,
                 isActive = isReaderPageActivelyVisible(),
             )
         }
@@ -1146,7 +1193,13 @@ class ReaderViewModel(
     fun nextReaderPage() {
         val cur = _uiState.value
         val total = cur.paginatedDocument?.pageCount ?: return
-        if (cur.currentReaderPage < total - 1) {
+        if (cur.isEffectiveDualPane) {
+            val lastSpreadStart = ((total - 1).coerceAtLeast(0) / 2) * 2
+            val currentSpreadStart = cur.currentReaderPage - (cur.currentReaderPage % 2)
+            if (currentSpreadStart < lastSpreadStart) {
+                goToReaderPage(minOf(currentSpreadStart + 2, lastSpreadStart))
+            }
+        } else if (cur.currentReaderPage < total - 1) {
             goToReaderPage(cur.currentReaderPage + 1)
         }
     }
@@ -1154,7 +1207,12 @@ class ReaderViewModel(
     fun prevReaderPage() {
         val cur = _uiState.value
         if (cur.paginatedDocument == null) return
-        if (cur.currentReaderPage > 0) {
+        if (cur.isEffectiveDualPane) {
+            val currentSpreadStart = cur.currentReaderPage - (cur.currentReaderPage % 2)
+            if (currentSpreadStart > 0) {
+                goToReaderPage((currentSpreadStart - 2).coerceAtLeast(0))
+            }
+        } else if (cur.currentReaderPage > 0) {
             goToReaderPage(cur.currentReaderPage - 1)
         }
     }
@@ -1419,6 +1477,7 @@ class ReaderViewModel(
         progressPersistJob?.cancel()
         progressPersistJob = null
         lastViewportSpec = null
+        anchoredCharOffset = null
         readingPaceTracker.clearSession()
         pageLayoutEngine.clearCache()
     }
@@ -1459,6 +1518,7 @@ class ReaderViewModel(
         val paginated = state.paginatedDocument
         val globalOffset = state.parsedDocument?.globalCharOffset(entry.blockIndex, entry.charOffset)
             ?: entry.charOffset
+        anchoredCharOffset = globalOffset
         val targetPage = paginated?.pageIndexForCharOffset(globalOffset) ?: 0
         _uiState.update {
             it.copy(
@@ -1470,7 +1530,11 @@ class ReaderViewModel(
         }
         ensureBookSessionActive(_uiState.value)
         if (paginated != null) {
-            goToReaderPageInternal(targetPage, recordPaceSample = false)
+            goToReaderPageInternal(
+                pageIndex = targetPage,
+                recordPaceSample = false,
+                explicitCharOffset = globalOffset,
+            )
         } else {
             readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible())
         }
@@ -1645,18 +1709,38 @@ class ReaderViewModel(
     fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
     fun setPostSessionsToFeed(postToFeed: Boolean) = preferences.setPostSessionsToFeed(postToFeed)
     fun setFontFamily(family: ReaderFontFamily) = preferences.setFontFamily(family)
-    fun setFontSizeSp(sizeSp: Int) = preferences.setFontSizeSp(sizeSp)
-    fun setLineHeightMultiplier(multiplier: Float) = preferences.setLineHeightMultiplier(multiplier)
-    fun setMarginPreset(preset: MarginPreset) = preferences.setMarginPreset(preset)
-    fun setJustified(justified: Boolean) = preferences.setJustified(justified)
+    fun setFontSizeSp(sizeSp: Int) = preferences.setFontSizeSp(_uiState.value.activeConfigBucket, sizeSp)
+    fun setLineHeightMultiplier(multiplier: Float) =
+        preferences.setLineHeightMultiplier(_uiState.value.activeConfigBucket, multiplier)
+    fun setHorizontalMarginDp(marginDp: Int) =
+        preferences.setHorizontalMarginDp(_uiState.value.activeConfigBucket, marginDp)
+    fun setVerticalMarginDp(marginDp: Int) =
+        preferences.setVerticalMarginDp(_uiState.value.activeConfigBucket, marginDp)
+    fun setJustified(justified: Boolean) = preferences.setJustified(_uiState.value.activeConfigBucket, justified)
+    fun setDualPane(enabled: Boolean) = preferences.setDualPane(_uiState.value.activeConfigBucket, enabled)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
 
     fun setNonEInkMode(enabled: Boolean) {
         val prev = preferences.nonEInkModeFlow.value
         preferences.setNonEInkMode(enabled)
         if (prev != enabled) {
+            _uiState.update { it.copy(nonEInkMode = enabled) }
+            repaginateLastViewportIfOpen()
             reloadActiveDocumentImagesIfOpen()
         }
+    }
+
+    private fun repaginateLastViewportIfOpen() {
+        if (_uiState.value.parsedDocument == null) return
+        val spec = lastViewportSpec ?: return
+        paginateReaderViewport(
+            viewportWidthPx = spec.widthPx,
+            viewportHeightPx = spec.heightPx,
+            density = spec.density,
+            scaledDensity = spec.scaledDensity,
+            footerReservePx = spec.footerReservePx,
+            cutoutInsets = spec.cutoutInsets,
+        )
     }
 
     private fun reloadActiveDocumentImagesIfOpen() {
@@ -1687,6 +1771,7 @@ class ReaderViewModel(
                         density = spec.density,
                         scaledDensity = spec.scaledDensity,
                         footerReservePx = spec.footerReservePx,
+                        cutoutInsets = spec.cutoutInsets,
                     )
                 }
             }
@@ -1715,6 +1800,7 @@ class ReaderViewModel(
         progressPersistJob?.cancel()
         progressPersistJob = null
         lastViewportSpec = null
+        anchoredCharOffset = null
         feedSeenFlushJob?.cancel()
         feedSeenFlushJob = null
         archiveLoadMoreJob?.cancel()
@@ -1746,7 +1832,8 @@ class ReaderViewModel(
                     nonEInkMode = preferences.nonEInkModeFlow.value,
                     isScreenInteractive = isScreenInteractive,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
-                    formatting = preferences.formattingFlow.value,
+                    activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
+                    formatting = preferences.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT),
                     footerMetricMode = resolveFooterMetricMode(
                         activeDoc = null,
                         selectedTab = tab,
@@ -1848,6 +1935,16 @@ class ReaderViewModel(
     ): Int {
         val page = paginated.pages.getOrNull(pageIndex) ?: return 0
         return (page.endCharOffset - page.startCharOffset).coerceAtLeast(0)
+    }
+
+    private fun spreadCharCount(
+        paginated: PaginatedDocument,
+        pageIndex: Int,
+        dualPane: Boolean,
+    ): Int {
+        val leftChars = pageCharCount(paginated, pageIndex)
+        if (!dualPane) return leftChars
+        return leftChars + pageCharCount(paginated, pageIndex + 1)
     }
 
     private fun AppRoute.isDocumentSessionRoute(): Boolean =
@@ -1988,7 +2085,7 @@ class ReaderViewModel(
         val wifiOnlyDownloads: Boolean,
         val postSessionsToFeed: Boolean,
         val kompaktPreviewMode: KompaktPreviewMode,
-        val formatting: ReaderFormatting,
+        val formattingByBucket: Map<DisplayConfigBucket, ReaderFormatting>,
     )
 
     private data class SecondaryPrefSnapshot(

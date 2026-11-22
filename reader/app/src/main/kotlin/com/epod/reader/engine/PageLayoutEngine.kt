@@ -151,11 +151,20 @@ data class RenderedPage(
     val contentBottomPx: Int,
 )
 
+data class PageLayoutMetrics(
+    val dualPane: Boolean = false,
+    val outerHorizontalMarginPx: Int = 0,
+    val outerVerticalMarginPx: Int = 0,
+    val centerGutterPx: Int = 0,
+    val paneWidthPx: Int = 0,
+)
+
 data class PaginatedDocument(
     val docId: String,
     val totalChars: Int,
     val pages: List<RenderedPage>,
     val chapterStartPages: List<Int> = listOf(0),
+    val layoutMetrics: PageLayoutMetrics = PageLayoutMetrics(),
 ) {
     val pageCount: Int
         get() = pages.size
@@ -279,6 +288,9 @@ class PageLayoutEngine(
         val scaledDensityBits: Int,
         val footerReservePx: Int,
         val formatting: ReaderFormatting,
+        val cutoutInsets: DisplayCutoutInsets,
+        val dualPane: Boolean,
+        val centerGutterDpBits: Int,
     )
 
     private val lruCache = LinkedHashMap<CacheKey, PaginatedDocument>(16, 0.75f, true)
@@ -293,10 +305,14 @@ class PageLayoutEngine(
         scaledDensity: Float = density,
         finalPageFooterReservePx: Int = 0,
         contentStamp: Int = computeContentStamp(doc),
+        cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
+        dualPane: Boolean = false,
+        centerGutterDp: Float = DEFAULT_DUAL_PANE_GUTTER_DP,
     ): PaginatedDocument {
         val safeWidth = viewportWidthPx.coerceAtLeast(160)
         val safeHeight = viewportHeightPx.coerceAtLeast(200)
         val safeFooterReserve = finalPageFooterReservePx.coerceIn(0, safeHeight / 2)
+        val safeCenterGutterDp = centerGutterDp.takeIf { it.isFinite() && it >= 0f } ?: DEFAULT_DUAL_PANE_GUTTER_DP
 
         val key = CacheKey(
             docId = doc.docId,
@@ -307,6 +323,9 @@ class PageLayoutEngine(
             scaledDensityBits = scaledDensity.toRawBits(),
             footerReservePx = safeFooterReserve,
             formatting = formatting,
+            cutoutInsets = cutoutInsets,
+            dualPane = dualPane,
+            centerGutterDpBits = safeCenterGutterDp.toRawBits(),
         )
         synchronized(lruCache) {
             lruCache[key]?.let { return it }
@@ -320,6 +339,9 @@ class PageLayoutEngine(
             density = density.coerceAtLeast(0.5f),
             scaledDensity = scaledDensity.coerceAtLeast(0.5f),
             finalPageFooterReservePx = safeFooterReserve,
+            cutoutInsets = cutoutInsets,
+            dualPane = dualPane,
+            centerGutterDp = safeCenterGutterDp,
         )
         synchronized(lruCache) {
             if (maxCachedLayouts <= 0) {
@@ -376,14 +398,56 @@ class PageLayoutEngine(
         density: Float,
         scaledDensity: Float,
         finalPageFooterReservePx: Int,
+        cutoutInsets: DisplayCutoutInsets,
+        dualPane: Boolean,
+        centerGutterDp: Float,
     ): PaginatedDocument {
-        val hPadPx = (formatting.marginPreset.horizontalDp * density).roundToInt()
-            .coerceIn(8, viewportWidthPx / 4)
-        val vPadPx = (formatting.marginPreset.verticalDp * density).roundToInt()
-            .coerceIn(6, viewportHeightPx / 6)
+        val symCutoutHPx = maxOf(cutoutInsets.leftPx.coerceAtLeast(0), cutoutInsets.rightPx.coerceAtLeast(0))
+        val symCutoutVPx = maxOf(cutoutInsets.topPx.coerceAtLeast(0), cutoutInsets.bottomPx.coerceAtLeast(0))
+        val cutoutBufferPx = (4f * density).roundToInt()
+        val minCutoutHPx = if (symCutoutHPx > 0) symCutoutHPx + cutoutBufferPx else 0
+        val minCutoutVPx = if (symCutoutVPx > 0) symCutoutVPx + cutoutBufferPx else 0
 
-        val contentLeftPx = hPadPx
-        val contentWidthPx = (viewportWidthPx - 2 * hPadPx).coerceAtLeast(64)
+        val userHPx = (formatting.horizontalMarginDp * density).roundToInt()
+        val userVPx = (formatting.verticalMarginDp * density).roundToInt()
+        val maxHPx = if (dualPane) {
+            (viewportWidthPx * 0.20f).roundToInt().coerceAtLeast(8)
+        } else {
+            (viewportWidthPx * 0.35f).roundToInt().coerceAtLeast(8)
+        }
+        val hPadPx = maxOf(userHPx, minCutoutHPx).coerceIn(8, maxHPx)
+        val vPadPx = maxOf(userVPx, minCutoutVPx)
+            .coerceIn(6, (viewportHeightPx * 0.25f).roundToInt().coerceAtLeast(6))
+
+        val contentLeftPx: Int
+        val contentWidthPx: Int
+        val layoutMetrics: PageLayoutMetrics
+        if (dualPane) {
+            val minGutterPx = (16f * density).roundToInt().coerceAtLeast(1)
+            val maxGutterPx = (viewportWidthPx * 0.15f).roundToInt().coerceAtLeast(minGutterPx)
+            val gutterPx = maxOf((centerGutterDp * density).roundToInt(), (hPadPx * 0.75f).roundToInt())
+                .coerceIn(minGutterPx, maxGutterPx)
+            val paneWidthPx = ((viewportWidthPx - 2 * hPadPx - gutterPx) / 2).coerceAtLeast(64)
+            contentLeftPx = 0
+            contentWidthPx = paneWidthPx
+            layoutMetrics = PageLayoutMetrics(
+                dualPane = true,
+                outerHorizontalMarginPx = hPadPx,
+                outerVerticalMarginPx = vPadPx,
+                centerGutterPx = gutterPx,
+                paneWidthPx = paneWidthPx,
+            )
+        } else {
+            contentLeftPx = hPadPx
+            contentWidthPx = (viewportWidthPx - 2 * hPadPx).coerceAtLeast(64)
+            layoutMetrics = PageLayoutMetrics(
+                dualPane = false,
+                outerHorizontalMarginPx = hPadPx,
+                outerVerticalMarginPx = vPadPx,
+                centerGutterPx = 0,
+                paneWidthPx = viewportWidthPx,
+            )
+        }
         val contentTopPx = vPadPx
         val contentBottomLimitPx = (viewportHeightPx - vPadPx).coerceAtLeast(contentTopPx + 64)
         val fullPageBudgetPx = contentBottomLimitPx - contentTopPx
@@ -422,7 +486,12 @@ class PageLayoutEngine(
                 isFinalPage = true,
                 contentBottomPx = contentTopPx,
             )
-            return PaginatedDocument(doc.docId, doc.totalChars, listOf(emptyPage))
+            return PaginatedDocument(
+                docId = doc.docId,
+                totalChars = doc.totalChars,
+                pages = listOf(emptyPage),
+                layoutMetrics = layoutMetrics,
+            )
         }
 
         val rawPages = ArrayList<PageBuilder>()
@@ -504,10 +573,22 @@ class PageLayoutEngine(
                         )
                     } else {
                         val maxImgHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
+                        val wideCappedWidth = minOf(
+                            contentWidthPx,
+                            (MAX_WIDE_IMAGE_WIDTH_DP * density).roundToInt().coerceAtLeast(24),
+                        )
+                        val effectiveMaxImgWidth = if (block.intrinsicWidth > 0) {
+                            minOf(
+                                wideCappedWidth,
+                                maxOf(block.intrinsicWidth * 2, (240f * density).roundToInt()),
+                            )
+                        } else {
+                            wideCappedWidth
+                        }.coerceAtLeast(24)
                         computeImageDimensions(
                             intrinsicW = block.intrinsicWidth,
                             intrinsicH = block.intrinsicHeight,
-                            maxWidthPx = contentWidthPx,
+                            maxWidthPx = effectiveMaxImgWidth,
                             maxHeightPx = maxImgHeight,
                         )
                     }
@@ -540,16 +621,21 @@ class PageLayoutEngine(
                 is DocBlock.EmbedBlock -> {
                     val metrics = EmbedCardMetrics.from(bodyTextSizePx, density)
                     val maxCardHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
+                    val cardWidthPx = minOf(
+                        contentWidthPx,
+                        (MAX_WIDE_EMBED_WIDTH_DP * density).roundToInt().coerceAtLeast(64),
+                    )
+                    val cardLeftPx = contentLeftPx + (contentWidthPx - cardWidthPx) / 2
                     val hasThumb = block.thumbnailLocalPath != null ||
                         (block.kind == EmbedKind.YOUTUBE && block.thumbnailSrc != null)
                     var thumbH = if (hasThumb) {
-                        minOf(contentWidthPx * 9 / 16, (fullPageBudgetPx * 0.45f).toInt()).coerceAtLeast(0)
+                        minOf(cardWidthPx * 9 / 16, (fullPageBudgetPx * 0.45f).toInt()).coerceAtLeast(0)
                     } else {
                         0
                     }
                     var titleLines = estimateEmbedTitleLines(
                         title = block.title,
-                        innerWidthPx = contentWidthPx - 2 * metrics.paddingPx,
+                        innerWidthPx = cardWidthPx - 2 * metrics.paddingPx,
                         titleTextSizePx = metrics.titleTextSizePx,
                     )
                     while (titleLines > 0 && metrics.textAreaHeightPx(titleLines) > maxCardHeight) {
@@ -570,9 +656,9 @@ class PageLayoutEngine(
                     currentPage.addSlice(
                         slice = PageSlice.EmbedSlice(
                             blockIndex = blockIndex,
-                            xPx = contentLeftPx,
+                            xPx = cardLeftPx,
                             yPx = y,
-                            widthPx = contentWidthPx,
+                            widthPx = cardWidthPx,
                             heightPx = cardH,
                             kind = block.kind,
                             url = block.url,
@@ -765,6 +851,7 @@ class PageLayoutEngine(
             totalChars = doc.totalChars,
             pages = finalPages,
             chapterStartPages = chapterStartPagesSet.sorted(),
+            layoutMetrics = layoutMetrics,
         )
     }
 
@@ -1247,6 +1334,10 @@ class PageLayoutEngine(
     }
 
     companion object {
+        const val DEFAULT_DUAL_PANE_GUTTER_DP = 32f
+        const val MAX_WIDE_IMAGE_WIDTH_DP = 440f
+        const val MAX_WIDE_EMBED_WIDTH_DP = 480f
+
         fun computeContentStamp(doc: ParsedDocument): Int {
             var h = doc.docId.hashCode()
             h = 31 * h + doc.totalChars
