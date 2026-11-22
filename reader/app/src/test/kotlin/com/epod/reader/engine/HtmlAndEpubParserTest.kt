@@ -483,54 +483,6 @@ class HtmlAndEpubParserTest {
     }
 
     @Test
-    fun imageHeaderSniffer_parsesJpegGifAndWebpDimensions() {
-        // 1. GIF89a (640x480 LE)
-        val gif = "GIF89a".toByteArray(StandardCharsets.US_ASCII) +
-            byteArrayOf(0x80.toByte(), 0x02, 0xE0.toByte(), 0x01)
-        assertEquals(640 to 480, ImageHeaderSniffer.sniffBytes(gif))
-
-        // 2. JPEG SOF0 (800x600 BE) after APP0 segment
-        val jpeg = byteArrayOf(
-            0xFF.toByte(), 0xD8.toByte(),
-            0xFF.toByte(), 0xE0.toByte(), 0x00, 0x04, 0x00, 0x00,
-            0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08,
-            0x02, 0x58, // height = 600
-            0x03, 0x20, // width = 800
-            0x03, 0x01, 0x11, 0x00,
-        )
-        assertEquals(800 to 600, ImageHeaderSniffer.sniffBytes(jpeg))
-
-        // 3. WebP VP8 (480x720)
-        val vp8 = ByteArray(30)
-        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 0)
-        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 8)
-        "VP8 ".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 12)
-        vp8[26] = 0xE0.toByte(); vp8[27] = 0x01 // 480
-        vp8[28] = 0xD0.toByte(); vp8[29] = 0x02 // 720
-        assertEquals(480 to 720, ImageHeaderSniffer.sniffBytes(vp8))
-
-        // 4. WebP VP8L (320x240)
-        val vp8l = ByteArray(30)
-        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 0)
-        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 8)
-        "VP8L".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8l, 12)
-        vp8l[21] = 0x3F
-        vp8l[22] = 0xC1.toByte()
-        vp8l[23] = 0x3B
-        vp8l[24] = 0x00
-        assertEquals(320 to 240, ImageHeaderSniffer.sniffBytes(vp8l))
-
-        // 5. WebP VP8X (1024x768)
-        val vp8x = ByteArray(30)
-        "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 0)
-        "WEBP".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 8)
-        "VP8X".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8x, 12)
-        vp8x[24] = 0xFF.toByte(); vp8x[25] = 0x03; vp8x[26] = 0x00 // 1 + 1023 = 1024
-        vp8x[27] = 0xFF.toByte(); vp8x[28] = 0x02; vp8x[29] = 0x00 // 1 + 767 = 768
-        assertEquals(1024 to 768, ImageHeaderSniffer.sniffBytes(vp8x))
-    }
-
-    @Test
     fun gifFirstFrameExtractor_slices12MbMultiFrameStreamInUnder2KbAndDetectsSingleFrameAndWebp() {
         var bytesReadFrom12MbStream = 0L
         val raw12MbStream = ReaderTestFixtures.openLargeMultiFrameGifStream(

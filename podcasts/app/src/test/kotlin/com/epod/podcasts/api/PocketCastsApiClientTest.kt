@@ -1,5 +1,6 @@
 package com.epod.podcasts.api
 
+import com.epod.podcasts.testutil.InMemoryAuthStore
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -528,5 +529,94 @@ class PocketCastsApiClientTest {
         val chapters = client.fetchChaptersJson(server.url("/chunked-chapters-ok.json").toString())
         assertEquals(1, chapters.size)
         assertEquals("Intro", chapters.single().title)
+    }
+
+    @Test
+    fun `cache metadata, show notes, chapters, raw bytes, and artwork URL guard invalid inputs and fallbacks`() = runTest {
+        val authStore = InMemoryAuthStore()
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val client = PocketCastsApiClient(
+            authStore = authStore,
+            apiBaseUrl = baseUrl,
+            cacheBaseUrl = baseUrl,
+            staticBaseUrl = "https://static.pocketcasts.com",
+            maxArtworkBytes = 32L,
+        )
+
+        // 1. Unsafe path segment ID is rejected without issuing HTTP requests
+        assertNull(client.fetchPodcastMetadata("..", "ep-1"))
+        assertNull(client.fetchPodcastShowNotes(".."))
+        assertEquals(0, server.requestCount)
+
+        // 2. fetchPodcastMetadata falls back from findbyepisode 404 to full
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"podcast":{"uuid":"pod-1","title":"Fallback Show","episodes":[]}}"""),
+        )
+        val meta = client.fetchPodcastMetadata("pod-1", "ep-1")
+        assertEquals("Fallback Show", meta?.title)
+        assertEquals("/mobile/podcast/findbyepisode/pod-1/ep-1", server.takeRequest().path)
+        assertEquals("/mobile/podcast/full/pod-1", server.takeRequest().path)
+
+        // 3. fetchPodcastShowNotes follows redirect URL envelope and supports direct podcast envelope
+        val targetNotesUrl = server.url("/cdn/notes.json").toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"url":"$targetNotesUrl"}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"podcast":{"episodes":[{"uuid":"ep-1","show_notes":"<p>Redirected</p>"}]}}"""),
+        )
+        val redirected = client.fetchPodcastShowNotes("pod-1")
+        assertEquals("<p>Redirected</p>", redirected?.podcast?.episodes?.single()?.showNotes)
+        server.takeRequest()
+        server.takeRequest()
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"podcast":{"episodes":[{"uuid":"ep-2","show_notes":"<p>Direct</p>"}]}}"""),
+        )
+        val direct = client.fetchPodcastShowNotes("pod-1")
+        assertEquals("<p>Direct</p>", direct?.podcast?.episodes?.single()?.showNotes)
+        server.takeRequest()
+
+        // 4. fetchChaptersJson: blank/invalid URL -> empty, 404 -> empty, 500 -> IOException
+        assertTrue(client.fetchChaptersJson("   ").isEmpty())
+        assertTrue(client.fetchChaptersJson("not-a-url").isEmpty())
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertTrue(client.fetchChaptersJson(server.url("/missing.json").toString()).isEmpty())
+        server.takeRequest()
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertTrue(runCatching { client.fetchChaptersJson(server.url("/err.json").toString()) }.exceptionOrNull() is IOException)
+        server.takeRequest()
+
+        // 5. fetchRawBytes rejects invalid URL, HTTP 404, and > maxArtworkBytes
+        assertTrue(runCatching { client.fetchRawBytes("ftp://bad") }.exceptionOrNull() is IOException)
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertTrue(runCatching { client.fetchRawBytes(server.url("/art-404.jpg").toString()) }.exceptionOrNull() is IOException)
+        server.takeRequest()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("0123456789".repeat(5)))
+        assertTrue(runCatching { client.fetchRawBytes(server.url("/art-big.jpg").toString()) }.exceptionOrNull() is IOException)
+        server.takeRequest()
+
+        // 6. podcastArtworkUrl size buckets & unsafe UUID sanitization
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/webp/960/pod-1.webp",
+            client.podcastArtworkUrl("pod-1", 960),
+        )
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/webp/480/pod-1.webp",
+            client.podcastArtworkUrl("pod-1", 480),
+        )
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/webp/200/pod-1.webp",
+            client.podcastArtworkUrl("pod-1", 120),
+        )
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/webp/480/invalid.webp",
+            client.podcastArtworkUrl("..", 480),
+        )
     }
 }

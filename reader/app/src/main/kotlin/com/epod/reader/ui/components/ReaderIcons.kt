@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -84,27 +85,7 @@ fun EyeGlyph(
     Canvas(
         modifier = baseModifier.semantics { contentDescription = "Seen" },
     ) {
-        val stroke = (size.minDimension * 0.105f).coerceAtLeast(1.3.dp.toPx())
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val leftX = size.width * 0.08f
-        val rightX = size.width * 0.92f
-        val eyePath = Path().apply {
-            moveTo(leftX, cy)
-            quadraticTo(cx, -size.height * 0.14f, rightX, cy)
-            quadraticTo(cx, size.height * 1.14f, leftX, cy)
-            close()
-        }
-        drawPath(
-            path = eyePath,
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        drawCircle(
-            color = color,
-            radius = size.minDimension * 0.13f,
-            center = Offset(cx, cy),
-        )
+        drawEyeGlyph(color = color, withSlash = false)
     }
 }
 
@@ -239,27 +220,36 @@ fun EyeOffGlyph(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
-        val stroke = (size.minDimension * 0.105f).coerceAtLeast(1.3.dp.toPx())
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val leftX = size.width * 0.08f
-        val rightX = size.width * 0.92f
-        val eyePath = Path().apply {
-            moveTo(leftX, cy)
-            quadraticTo(cx, -size.height * 0.14f, rightX, cy)
-            quadraticTo(cx, size.height * 1.14f, leftX, cy)
-            close()
-        }
-        drawPath(
-            path = eyePath,
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        drawCircle(
-            color = color,
-            radius = size.minDimension * 0.13f,
-            center = Offset(cx, cy),
-        )
+        drawEyeGlyph(color = color, withSlash = true)
+    }
+}
+
+private fun DrawScope.drawEyeGlyph(
+    color: Color,
+    withSlash: Boolean,
+) {
+    val stroke = (size.minDimension * 0.105f).coerceAtLeast(1.3.dp.toPx())
+    val cx = size.width * 0.5f
+    val cy = size.height * 0.5f
+    val leftX = size.width * 0.08f
+    val rightX = size.width * 0.92f
+    val eyePath = Path().apply {
+        moveTo(leftX, cy)
+        quadraticTo(cx, -size.height * 0.14f, rightX, cy)
+        quadraticTo(cx, size.height * 1.14f, leftX, cy)
+        close()
+    }
+    drawPath(
+        path = eyePath,
+        color = color,
+        style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+    )
+    drawCircle(
+        color = color,
+        radius = size.minDimension * 0.13f,
+        center = Offset(cx, cy),
+    )
+    if (withSlash) {
         drawLine(
             color = color,
             start = Offset(size.width * 0.16f, size.height * 0.16f),

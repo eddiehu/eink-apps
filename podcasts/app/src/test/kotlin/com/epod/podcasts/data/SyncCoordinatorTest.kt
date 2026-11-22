@@ -2,7 +2,6 @@ package com.epod.podcasts.data
 
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.EpisodePlayingStatus
-import com.epod.podcasts.api.InMemoryAuthStore
 import com.epod.podcasts.api.PocketCastsApiException
 import com.epod.podcasts.api.PocketCastsConstants
 import com.epod.podcasts.api.PodcastCacheEpisodeDto
@@ -12,7 +11,11 @@ import com.epod.podcasts.api.UpNextSyncResponse
 import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.api.UserPodcastEpisodeDto
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
+import com.epod.podcasts.testutil.FakeNetworkMonitor
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import com.epod.podcasts.testutil.InMemoryAppPreferences
+import com.epod.podcasts.testutil.InMemoryAuthStore
+import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.testutil.RecordingPlaybackBridge
 import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
@@ -806,5 +809,125 @@ class SyncCoordinatorTest {
             assertEquals(1500L, enriched.durationSec)
             assertEquals("https://cdn.example.com/E1-recovered.mp3", enriched.enclosureUrl)
             assertEquals(listOf("E1" to false), bridge.activeChanges)
+        }
+
+    @Test
+    fun `direct user switch wipes prior user data, active playback pins index 0, offline emits Offline, and 304 respects TTL`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 1_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok-A", "ref-A", "a@epod.dev", "user-A"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(
+                upNextServerModified = 100L,
+                sessionOwnerUserUuid = "user-A",
+            )
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            // 1. Offline sync with pending outbox emits SyncStatus.Offline(pendingCount)
+            val epA = makeQueuedEpisode("ep-A", 0, podcastUuid = "pod-A")
+            val epB = makeQueuedEpisode("ep-B", 1, podcastUuid = "pod-B")
+            localStore.replaceQueue(listOf(epA, epB))
+            localStore.recordPlaybackProgressTransaction("ep-A", 45_000L, 1800_000L, nowMs)
+            network.setState(isConnected = false, isUnmeteredWifi = false)
+            val offlineResult = coordinator.syncNow()
+            assertTrue(offlineResult.isSuccess)
+            assertEquals(SyncStatus.Offline(1), coordinator.syncStatusFlow.value)
+
+            // 2. Online sync while ep-A is actively playing pins ep-A at index 0 even if server returns [ep-B, ep-A]
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            bridge.activelyPlayingUuid = "ep-A"
+            api.onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 200L,
+                        episodes = listOf(
+                            UpNextEpisodeDto(uuid = "ep-B", podcast = "pod-B", title = "Episode B"),
+                            UpNextEpisodeDto(uuid = "ep-A", podcast = "pod-A", title = "Episode A"),
+                        ),
+                    ),
+                )
+            }
+            api.podcastMetadataByUuid["pod-A"] = PodcastCacheInfoDto(
+                uuid = "pod-A",
+                title = "Pod A",
+                episodes = listOf(PodcastCacheEpisodeDto(uuid = "ep-A", duration = 1800.0, url = "https://cdn.example.com/ep-A.mp3")),
+            )
+            api.podcastMetadataByUuid["pod-B"] = PodcastCacheInfoDto(
+                uuid = "pod-B",
+                title = "Pod B",
+                episodes = listOf(PodcastCacheEpisodeDto(uuid = "ep-B", duration = 1800.0, url = "https://cdn.example.com/ep-B.mp3")),
+            )
+
+            coordinator.syncNow().getOrThrow()
+            drainTasks()
+            assertEquals(listOf("ep-A", "ep-B"), localStore.getQueue().map { it.uuid })
+
+            // Flush the queued UP_NEXT_PLAY_NOW re-pin so outbox is empty before testing 304 TTL behavior
+            api.onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 201L,
+                        episodes = listOf(
+                            UpNextEpisodeDto(uuid = "ep-A", podcast = "pod-A", title = "Episode A"),
+                            UpNextEpisodeDto(uuid = "ep-B", podcast = "pod-B", title = "Episode B"),
+                        ),
+                    ),
+                )
+            }
+            coordinator.syncNow().getOrThrow()
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+
+            // 3. 304 NotModified skips episode reconcile when silent within TTL,
+            //    does NOT skip when non-silent within TTL, and runs when past TTL
+            api.userEpisodesCalls.clear()
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            nowMs += 60_000L // 1 minute < 5 minute FULL_RECONCILE_TTL_MS
+            coordinator.syncNow(silent = true).getOrThrow()
+            assertTrue("Silent 304 within TTL must skip userEpisodesCalls", api.userEpisodesCalls.isEmpty())
+
+            coordinator.syncNow(silent = false).getOrThrow()
+            assertTrue("Non-silent 304 within TTL must NOT skip userEpisodesCalls", api.userEpisodesCalls.isNotEmpty())
+
+            api.userEpisodesCalls.clear()
+            nowMs += SyncCoordinator.FULL_RECONCILE_TTL_MS + 1_000L
+            coordinator.syncNow(silent = true).getOrThrow()
+            assertTrue("304 past TTL must NOT skip episode reconcile", api.userEpisodesCalls.isNotEmpty())
+
+            // 4. Direct User A -> User B switch without explicit signOut wipes User A queue/files/owner
+            bridge.activelyPlayingUuid = null
+            api.loginHandler = { email, _ ->
+                AuthSession("tok-B", "ref-B", email, "user-B").also { authStore.saveSession(it) }
+            }
+            api.onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 300L,
+                        episodes = listOf(UpNextEpisodeDto(uuid = "userB-ep", podcast = "pod-B", title = "User B Ep")),
+                    ),
+                )
+            }
+            coordinator.signIn("b@epod.dev", "pw").getOrThrow()
+            drainTasks()
+
+            assertEquals("user-B", prefs.getSessionOwnerUserUuid())
+            assertEquals(listOf("userB-ep"), localStore.getQueue().map { it.uuid })
+            assertTrue(downloads.deleteAllCalls >= 1)
         }
 }

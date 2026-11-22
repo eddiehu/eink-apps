@@ -129,7 +129,7 @@ object BinaryMediaChapterParser {
                     majorVersion = majorVersion,
                     stepCounter = stepCounter,
                 )?.let(rawChapters::add)
-                if (rawChapters.size >= MAX_CHAPTER_COUNT) {
+                if (rawChapters.size >= ChapterExtractor.MAX_CHAPTER_COUNT) {
                     break
                 }
             }
@@ -140,7 +140,7 @@ object BinaryMediaChapterParser {
 
         return rawChapters
             .sortedBy { it.startTimeMs }
-            .take(MAX_CHAPTER_COUNT)
+            .take(ChapterExtractor.MAX_CHAPTER_COUNT)
             .mapIndexed { idx, raw ->
                 ChapterEntity(
                     episodeUuid = episodeUuid,
@@ -397,7 +397,7 @@ object BinaryMediaChapterParser {
             // Version 0: 1 (version) + 3 (flags) + 1 (reserved) + 4 (uint32 count) = 9 bytes
             val rawCount = readUint32Be(payload, 5)
             if (rawCount <= 0L) return emptyList()
-            count = minOf(rawCount, MAX_CHAPTER_COUNT.toLong()).toInt()
+            count = minOf(rawCount, ChapterExtractor.MAX_CHAPTER_COUNT.toLong()).toInt()
             cursor = 9
         }
 
@@ -512,6 +512,5 @@ object BinaryMediaChapterParser {
     private const val MAX_CHAP_HEADER_PROBE_BYTES = 272
     internal const val MAX_TEXT_SUBFRAME_BYTES = 16 * 1024
     internal const val MAX_MP4_BOX_DEPTH = 16
-    const val MAX_CHAPTER_COUNT = 4096
     internal const val MAX_CONTAINER_SCAN_STEPS = 16_384
 }

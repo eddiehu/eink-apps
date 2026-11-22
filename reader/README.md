@@ -10,7 +10,7 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
   - Fetches `Feed` articles (unpinned cache, auto-evicted past 7 days / 25 items on sync), `Archive` bodies, and unstarted (`0%`) `.epub` files on tap with HTTP `Range` resume and automatic S3 pre-signed URL refresh; prunes local files immediately when archived or marked finished.
   - Shows a 5-second (`1s` in Non E-Ink Mode) sync/download progress banner on Home (`0 Hz` when idle) and batches Feed seen/unseen updates via `PATCH /api/v3/bulk_update/`.
 - **Native `StaticLayout` Reflow & Pagination**: Tokenizes HTML/EPUB into unified blocks (`MarkupTokenizer`, `HtmlBlockParser`, `EpubParser`) and paginates off the main thread using Android's C++ Minikin `StaticLayout` (`Noto Serif`, `Noto Sans`, `Hack` mono).
-  - Applies a `0.9em` first-line indent to body paragraphs; left-aligned by default with optional inter-word justification and hyphenation when `Justify` is enabled.
+  - Separates body paragraphs with `0.85em` vertical spacing; left-aligned by default with optional inter-word justification and hyphenation when `Justify` is enabled.
   - Renders full-width dithered inline images (plus Frame-0 GIFs with a `GIF` badge, or resized full-color images and color GIF playback when **Non E-Ink Mode** is enabled) with centered captions, bordered 2-token embed cards (YouTube thumbnails, X/Vimeo/Spotify/generic iframes, `<video>`/`<audio>`, with external tap-to-open when a browser is installed), EPUB spine chapter breaks, normalized character-offset anchoring across reflows, and reserved final-page footer space for completion or Feed triage actions.
 - **Reading Pace & Session Telemetry**: Adaptive character-based pace (`ReadingPaceTracker`) powers tappable `page x / y` and chapter/book time-left footer counters; `ReadingSessionTracker` records active awake screen time (`3m` idle cap, `>10m` session split, `<60s` discard).
 - **Carta 1300 E-Ink UI & Settings**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`) with automatic device dark-theme switching (`Auto` / `Off` / `On`), zero animations/ripples/overscroll (aside from opt-in **Non E-Ink Mode** GIF playback), Rec. 601 + smoothstep S-curve monochrome `.v2.png` (or resized `.color.png` in Non E-Ink Mode) `RGB_565` artwork (lazy per-page EPUB inline transcoding, non-inverted in Night Mode), adaptive & fallback mipmap launcher icons with a White/Black toggle, and one-screen **Settings (`⚙`)** (Night Mode `Auto`/`Off`/`On`, Launcher Icon White/Black + Non E-Ink Mode, Auto-Download network, Readwise Books Feed, Sign Out, `Dev Settings`). **Dev Settings** houses `Small Screen Preview (480×800)`, `Storage` breakdown (`Clear Unpinned Cache`), and `Performance` diagnostics.
@@ -18,7 +18,7 @@ Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita
 ## Controls & Reading Experience
 
 - **Home (`Feed | Later | Books`)**:
-  - **Feed**: Fixed 4-row pages with source, published date, reading time, 2-line snippet, 1-bit `HeartGlyph` favorite badge, and 1-bit `EyeGlyph` seen indicator (`Unseen` oldest-first / `Seen` newest-first). Turning forward past an `Unseen` page (or past the final `Unseen` page) marks those items seen automatically while keeping flipped items stable in-place during the active paging session; reaching or swiping/Volume-Down past the end of `Seen` lazily loads older Feed history.
+  - **Feed**: Dynamic `4+` row pages (scaled to screen height; adaptive on compact landscape) with source, published date, reading time, 2-line snippet, 1-bit `HeartGlyph` favorite badge, and 1-bit `EyeGlyph` seen indicator (`Unseen` oldest-first / `Seen` newest-first). Turning forward past an `Unseen` page (or past the final `Unseen` page) marks those items seen automatically while keeping flipped items stable in-place during the active paging session; reaching or swiping/Volume-Down past the end of `Seen` lazily loads older Feed history.
   - **Later**: Fixed 6-row article pages (`Later | Archive`) with `HeartGlyph` favorite badges; reaching or swiping/Volume-Down past the end of `Archive` lazily loads older Archive pages.
   - **Books**: `2×2` cover grid (`Books (N)`) with `HeartGlyph` favorite badges (or an adaptive `2`/`3`/`4`-column scrollable grid in **Non E-Ink Mode** across phones, foldables, and tablets).
   - Pull down to refresh, swipe or press **Volume Up/Down** to flip pages, and tap `[x / y]` to jump to page 1 (or scroll continuously with pull-to-refresh and near-end history loading when **Non E-Ink Mode** is enabled); Feed, Later, TOC, and Settings center cleanly at comfortable reading widths on large displays.
@@ -33,14 +33,15 @@ reader/
 │   └── kotlin/com/epod/reader/
 │       ├── ReaderApplication.kt, AppContainer.kt, MainActivity.kt
 │       ├── api/               # ReadwiseReaderApiClient, ReadwiseMcpClient, AuthStore, ReadwiseModels
-│       ├── data/              # ReaderDatabase (+ sync_outbox), SyncCoordinator, ContentDownloadManager,
-│       │                      # ReadingPaceTracker, ReadingSessionTracker, MonochromeArtworkRepository,
-│       │                      # AppPreferences, NetworkMonitor, FeedSyncJobService
+│       ├── data/              # ReaderDatabase (+ sync_outbox), SyncCoordinator, CatalogReconciler,
+│       │                      # SyncOutboxProcessor, ContentDownloadManager, ReadingPaceTracker,
+│       │                      # ReadingSessionTracker, MonochromeArtworkRepository, AppPreferences,
+│       │                      # NetworkMonitor, FeedSyncJobService
 │       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EmbedClassifier,
 │       │                      # GifFirstFrameExtractor, EpubParser, PageLayoutEngine,
 │       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels
-│       └── ui/                # ReaderViewModel,
-│                              # components/ (ReaderIcons, EInkFormatters),
+│       └── ui/                # ReaderViewModel, HomePaginationHelper,
+│                              # components/ (ReaderIcons, EInkFormatters, ReaderPageCanvas),
 │                              # screens/ (LoginScreen, HomeScreen, ReaderScreen, TocScreen,
 │                              #           FormattingSheet, SettingsScreen)
 └── scripts/                   # adb-common.sh, adb-deploy.sh, perf-check.sh, publish-release.sh

@@ -31,6 +31,7 @@ class MonochromeArtworkAndHeaderSnifferTest {
         // Fully transparent black composites over white -> opaque #FFFFFF for RGB_565
         assertEquals(0xFFFFFFFF.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(0x00000000))
         assertEquals(0xFF000000.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(0xFF000000.toInt()))
+        assertEquals(0xFFFFFFFF.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(0xFFFFFFFF.toInt()))
 
         val pixels = intArrayOf(0x00000000, (0x80 shl 24) or (40 shl 16) or (20 shl 8) or 0)
         MonochromeLuminanceConverter.convertPixelsInPlace(pixels)

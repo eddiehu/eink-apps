@@ -120,10 +120,11 @@ private fun PodcastsAppShell(
         .takeIf { activeEpisodeUuid != null && it.episodeUuid == activeEpisodeUuid }
         ?.chapters
         .orEmpty()
-    val shouldPollPlaybackPosition = isScreenInteractive && (
-        state.route == AppRoute.NowPlaying ||
-            (state.route is AppRoute.Chapters && activeChapters.isNotEmpty())
-        )
+    val shouldPollPlaybackPosition = shouldPollPlaybackPosition(
+        isScreenInteractive = isScreenInteractive,
+        route = state.route,
+        hasActiveChapters = activeChapters.isNotEmpty(),
+    )
 
     // Awake-only playback position ticker: 5s in E-Ink mode, 1s in non-E-Ink mode (0 Hz when paused/bg/screen-off)
     LaunchedEffect(
@@ -293,6 +294,15 @@ private fun PodcastsAppShell(
         }
     }
 }
+
+internal fun shouldPollPlaybackPosition(
+    isScreenInteractive: Boolean,
+    route: AppRoute,
+    hasActiveChapters: Boolean,
+): Boolean = isScreenInteractive && (
+    route == AppRoute.NowPlaying ||
+        (route is AppRoute.Chapters && hasActiveChapters)
+    )
 
 private const val FOREGROUND_SYNC_POLL_MS = 60_000L
 private const val POSITION_POLL_INTERVAL_MS = 5_000L

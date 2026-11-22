@@ -1,17 +1,18 @@
 package com.epod.podcasts.playback
 
 import com.epod.podcasts.api.AuthSession
-import com.epod.podcasts.api.InMemoryAuthStore
-import com.epod.podcasts.data.FakeNetworkMonitor
-import com.epod.podcasts.data.InMemoryAppPreferences
-import com.epod.podcasts.data.InMemoryPodcastLocalStore
+import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.NetworkState
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
 import com.epod.podcasts.testutil.FakeMediaPlayerAdapter
+import com.epod.podcasts.testutil.FakeNetworkMonitor
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import com.epod.podcasts.testutil.InMemoryAppPreferences
+import com.epod.podcasts.testutil.InMemoryAuthStore
+import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
 import java.io.File
@@ -729,4 +730,98 @@ class AudioPlayerControllerTest {
         assertNull(AudioPlayerController.sanitizeMediaMetadataArtworkBytes(ByteArray(AudioPlayerController.MAX_MEDIA_METADATA_ARTWORK_BYTES + 1)))
         assertNotNull(AudioPlayerController.sanitizeMediaMetadataArtworkBytes(ByteArray(AudioPlayerController.MAX_MEDIA_METADATA_ARTWORK_BYTES)))
     }
+
+    @Test
+    fun `release, markCurrentPlayed, blank URL error, seekTo local upgrade, and seekRelative during prepare`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val epBlank = makeQueuedEpisode("ep-blank", 0, enclosureUrl = "")
+            val epRemote = makeQueuedEpisode("ep-remote", 0, enclosureUrl = "https://cdn.example.com/ep-remote.mp3")
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+            }
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+            val artRepo = MonochromeArtworkRepository(
+                artworkDir = File(tempDir, "art-ctrl"),
+                api = api,
+                ioDispatcher = dispatcher,
+            )
+
+            val pendingArt = CompletableDeferred<Unit>()
+            val adapter = FakeMediaPlayerAdapter()
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = artRepo,
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = dispatcher,
+                ioDispatcher = dispatcher,
+                playerFactory = { adapter },
+                serviceStarter = {},
+                isLoggedInProvider = { true },
+            )
+
+            // 1. Blank URL sets errorMessage cleanly without calling prepare()
+            localStore.replaceQueue(listOf(epBlank))
+            controller.onActiveEpisodeChanged(epBlank, autoPlay = true)
+            drainTasks()
+            assertNotNull(controller.playbackStateFlow.value.errorMessage)
+            assertEquals(0, adapter.prepareCallCount)
+
+            // 2. seekTo upgrades remote stream to newly-available local audio file
+            localStore.replaceQueue(listOf(epRemote))
+            controller.onActiveEpisodeChanged(epRemote, autoPlay = false)
+            drainTasks()
+            assertEquals("https://cdn.example.com/ep-remote.mp3", adapter.currentItem?.uri)
+
+            val localAudio = File(tempDir, "ep-remote.audio").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            downloads.localFilesByUuid["ep-remote"] = localAudio
+            controller.seekTo(120_000L)
+            drainTasks()
+            assertEquals(localAudio.toURI().toString(), adapter.currentItem?.uri)
+            assertEquals(120_000L, controller.playbackStateFlow.value.positionMs)
+
+            // 3. markCurrentPlayed advances/clears queue via syncCoordinator
+            controller.markCurrentPlayed(autoPlayNext = false)
+            drainTasks()
+            assertTrue(localStore.getQueue().isEmpty())
+
+            // 4. seekRelative during prepare updates pendingSeekPositionMs and applies when ready
+            val epPrep = makeQueuedEpisode("ep-prep", 0, durationSec = 600L)
+            localStore.replaceQueue(listOf(epPrep))
+            // Suspend artwork lookup by delaying onFetchRawBytes via pendingArt
+            api.onFetchRawBytes = {
+                pendingArt.await()
+                ByteArray(0)
+            }
+            // Start prepare while IO lookup is active by having localStore take a moment or running before drain
+            controller.onActiveEpisodeChanged(epPrep, autoPlay = false)
+            runCurrent()
+            controller.seekRelative(30_000L)
+            pendingArt.complete(Unit)
+            drainTasks()
+            assertEquals(30_000L, controller.playbackStateFlow.value.positionMs)
+            assertEquals(30_000L, adapter.currentPositionMs)
+
+            // 5. release() releases underlying MediaPlayerAdapter
+            controller.release()
+            assertTrue(adapter.released)
+        }
 }

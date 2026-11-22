@@ -61,17 +61,6 @@ object EInkFormatters {
         else -> listOf("59:59") to listOf("-59:59")
     }
 
-    /**
-     * Returns worst-case (leftElapsedTemplates, rightRemainingTemplates) for a given episode's
-     * duration tier so inline timestamp slots stay compact on normal episodes, never shift width
-     * mid-episode, and still accommodate 1h+, 10h+, 100h+, and 1000h+ feeds without clipping.
-     */
-    fun timestampTemplatesForDuration(
-        durationMs: Long,
-        positionMs: Long = 0L,
-    ): Pair<List<String>, List<String>> =
-        timestampTemplatesForTier(timestampDurationTier(durationMs = durationMs, positionMs = positionMs))
-
     fun formatShortDuration(seconds: Long): String {
         val clamped = seconds.coerceAtLeast(0L)
         if (clamped in 1L..59L) return "< 1m"
@@ -105,18 +94,6 @@ object EInkFormatters {
         val noun = if (episodeCount == 1) "episode" else "episodes"
         return String.format(Locale.US, "%d %s downloaded · %.1f MB", episodeCount, noun, totalMegabytes)
     }
-
-    fun formatPerformanceSummary(
-        coldStartMs: Long?,
-        totalPssMb: Float,
-        cpuTimeMs: Long,
-    ): String = com.epod.eink.ui.components.formatPerformanceSummary(
-        coldStartMs = coldStartMs,
-        totalPssMb = totalPssMb,
-        cpuTimeMs = cpuTimeMs,
-    )
-
-    const val PAGER_BAR_RESERVE_DP = 47f
 
     /**
      * Greedily packs variable-height items in order into pages without exceeding [availableHeightPx].

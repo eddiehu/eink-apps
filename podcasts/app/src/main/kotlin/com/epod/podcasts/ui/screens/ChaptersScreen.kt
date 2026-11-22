@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkCollapseTopBar
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
+import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
@@ -137,20 +139,20 @@ private fun ChaptersContent(
             val minRowHeightPx = with(density) { 48.dp.roundToPx() }
             val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
 
+            val activeIconReservePx = with(density) { (10.dp + 4.dp).roundToPx() }
+            val timeStyle = EInkTypography.caption.copy(fontFeatureSettings = "tnum")
+
             val itemHeightsPx = remember(chapters, activeChapterIndex, widthPx, fontScale) {
                 chapters.mapIndexed { index, chapter ->
                     val isActive = index == activeChapterIndex
-                    val timeLabel = if (isActive) {
-                        "▶ ${EInkFormatters.formatClockTime(chapter.startTimeMs)}"
-                    } else {
-                        EInkFormatters.formatClockTime(chapter.startTimeMs)
-                    }
+                    val timeLabel = EInkFormatters.formatClockTime(chapter.startTimeMs)
                     val timeSize = textMeasurer.measure(
                         text = AnnotatedString(timeLabel),
-                        style = EInkTypography.caption,
+                        style = timeStyle,
                         maxLines = 1,
                     ).size
-                    val titleWidthPx = (widthPx - horizPaddingPx - gapPx - timeSize.width)
+                    val timeWidthWithIconPx = timeSize.width + if (isActive) activeIconReservePx else 0
+                    val titleWidthPx = (widthPx - horizPaddingPx - gapPx - timeWidthWithIconPx)
                         .coerceAtLeast(minTitleWidthPx)
                     val titleHeight = textMeasurer.measure(
                         text = AnnotatedString(chapter.title),
@@ -216,15 +218,26 @@ private fun ChapterRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        BasicText(
-            text = if (isActive) {
-                "▶ ${EInkFormatters.formatClockTime(chapter.startTimeMs)}"
-            } else {
-                EInkFormatters.formatClockTime(chapter.startTimeMs)
-            },
-            style = EInkTypography.caption.copy(color = rowFg),
-            maxLines = 1,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (isActive) {
+                PlayPauseGlyph(
+                    isPlaying = false,
+                    color = rowFg,
+                    modifier = Modifier.size(10.dp),
+                )
+            }
+            BasicText(
+                text = EInkFormatters.formatClockTime(chapter.startTimeMs),
+                style = EInkTypography.caption.copy(
+                    color = rowFg,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+            )
+        }
         BasicText(
             text = chapter.title,
             style = EInkTypography.rowTitle.copy(color = rowFg),

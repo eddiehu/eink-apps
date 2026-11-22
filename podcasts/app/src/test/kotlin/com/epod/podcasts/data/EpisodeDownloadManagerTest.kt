@@ -1,6 +1,8 @@
 package com.epod.podcasts.data
 
-import com.epod.eink.storage.SafeKey
+import com.epod.podcasts.testutil.FakeNetworkMonitor
+import com.epod.podcasts.testutil.InMemoryAppPreferences
+import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -392,6 +394,7 @@ class EpisodeDownloadManagerTest {
                                     return minOf(len, 1024)
                                 }
                                 allowNextChunk.await(2, TimeUnit.SECONDS)
+                                    .also { if (!it) throw IOException("Timed out waiting for allowNextChunk") }
                                 return minOf(len, 1024)
                             }
                         }
@@ -444,21 +447,6 @@ class EpisodeDownloadManagerTest {
         }
 
     @Test
-    fun `SafeKey confines path traversal IDs inside episodesDir while preserving standard UUID stems`() {
-        assertEquals("ep-1", SafeKey.toSafeFileStem("ep-1"))
-        assertEquals("A", SafeKey.toSafeFileStem("A"))
-
-        val hashedTraversal = SafeKey.toSafeFileStem("../../etc/passwd")
-        assertTrue(hashedTraversal.startsWith("id_"))
-        assertFalse(hashedTraversal.contains("/"))
-        assertFalse(hashedTraversal.contains(".."))
-
-        val resolved = SafeKey.resolveChildFile(tempDir, "../evil", ".audio")
-        assertEquals(tempDir.canonicalFile, resolved.canonicalFile.parentFile)
-        assertNotEquals("../evil.audio", resolved.name)
-    }
-
-    @Test
     fun `cancelling in-flight ep-1 via deleteEpisodeFiles continues downloading ep-2`() = runTest {
         val ep1ChunkRead = CountDownLatch(1)
         val allowEp1Continue = CountDownLatch(1)
@@ -478,7 +466,7 @@ class EpisodeDownloadManagerTest {
                                     minOf(len, 256)
                                 }
                                 1 -> {
-                                    allowEp1Continue.await(2, TimeUnit.SECONDS)
+                                    assertTrue(allowEp1Continue.await(2, TimeUnit.SECONDS))
                                     minOf(len, 256)
                                 }
                                 else -> -1
@@ -668,7 +656,7 @@ class EpisodeDownloadManagerTest {
                                         minOf(len, 128)
                                     }
                                     1 -> {
-                                        allowEp1Continue.await(2, TimeUnit.SECONDS)
+                                        assertTrue(allowEp1Continue.await(2, TimeUnit.SECONDS))
                                         minOf(len, 128)
                                     }
                                     else -> -1
@@ -739,11 +727,12 @@ class EpisodeDownloadManagerTest {
             manager.reconcileWithQueue(listOf(epEmpty.copy(queuePosition = 0)))
             allowEp1Continue.countDown()
 
-            val deadline = System.currentTimeMillis() + 2_000L
-            while (localStore.getEpisode("ep-empty")?.downloadStatus != DownloadStatus.FAILED &&
-                System.currentTimeMillis() < deadline
-            ) {
-                Thread.sleep(10)
+            kotlinx.coroutines.withContext(Dispatchers.Default.limitedParallelism(1)) {
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-empty" }?.downloadStatus == DownloadStatus.FAILED
+                    }
+                }
             }
 
             assertFalse(File(tempDir, "ep-removed.audio").exists())
@@ -751,5 +740,144 @@ class EpisodeDownloadManagerTest {
             assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-empty")?.downloadStatus)
             assertFalse(File(tempDir, "ep-empty.audio").exists())
             assertFalse(File(tempDir, "ep-empty.part").exists())
+        }
+
+    @Test
+    fun `deleteAllDownloads, mid-stream network pause, upfront Content-Length cap, and stale DOWNLOADING recovery`() =
+        runTest {
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            // 1. Mid-stream PAUSED_BY_NETWORK keeps .part file and resets DB status to PENDING
+            val firstChunkSent = CountDownLatch(1)
+            val resumeRead = CountDownLatch(1)
+            val client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val path = chain.request().url.encodedPath
+                    if (path == "/ep-pause.mp3") {
+                        val stream = object : InputStream() {
+                            private var step = 0
+                            override fun read(): Int = 0
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                return when (step++) {
+                                    0 -> {
+                                        firstChunkSent.countDown()
+                                        minOf(len, 128)
+                                    }
+                                    1 -> {
+                                        assertTrue(resumeRead.await(2, TimeUnit.SECONDS))
+                                        minOf(len, 128)
+                                    }
+                                    else -> -1
+                                }
+                            }
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(
+                                object : ResponseBody() {
+                                    override fun contentType() = "audio/mpeg".toMediaType()
+                                    override fun contentLength(): Long = 256L
+                                    override fun source(): BufferedSource = stream.source().buffer()
+                                },
+                            )
+                            .build()
+                    } else {
+                        // Oversized Content-Length (> maxEpisodeAudioBytes = 1024)
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(
+                                object : ResponseBody() {
+                                    override fun contentType() = "audio/mpeg".toMediaType()
+                                    override fun contentLength(): Long = 4096L
+                                    override fun source(): BufferedSource = Buffer()
+                                },
+                            )
+                            .build()
+                    }
+                }
+                .build()
+
+            val manager = EpisodeDownloadManager(
+                episodesDir = tempDir,
+                localStore = localStore,
+                appPreferences = prefs,
+                networkMonitor = network,
+                httpClient = client,
+                scope = backgroundScope,
+                ioDispatcher = Dispatchers.IO,
+                maxEpisodeAudioBytes = 1024L,
+            )
+
+            val epPause = QueuedEpisodeEntity(
+                uuid = "ep-pause",
+                queuePosition = 0,
+                podcastUuid = "pod-1",
+                enclosureUrl = "https://cdn.example.com/ep-pause.mp3",
+            )
+            localStore.replaceQueue(listOf(epPause))
+            manager.reconcileWithQueue(listOf(epPause))
+            assertTrue(firstChunkSent.await(2, TimeUnit.SECONDS))
+            network.setState(isConnected = true, isUnmeteredWifi = false)
+            resumeRead.countDown()
+
+            kotlinx.coroutines.withContext(Dispatchers.Default.limitedParallelism(1)) {
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-pause" }?.downloadStatus == DownloadStatus.PENDING
+                    }
+                }
+            }
+            assertTrue(File(tempDir, "ep-pause.part").exists())
+
+            // 2. Upfront Content-Length > maxEpisodeAudioBytes marks FAILED immediately
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            val epHuge = QueuedEpisodeEntity(
+                uuid = "ep-huge",
+                queuePosition = 0,
+                podcastUuid = "pod-1",
+                enclosureUrl = "https://cdn.example.com/ep-huge.mp3",
+            )
+            localStore.replaceQueue(listOf(epHuge))
+            manager.reconcileWithQueue(listOf(epHuge))
+            kotlinx.coroutines.withContext(Dispatchers.Default.limitedParallelism(1)) {
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-huge" }?.downloadStatus == DownloadStatus.FAILED
+                    }
+                }
+            }
+            assertFalse(File(tempDir, "ep-huge.audio").exists())
+
+            // 3. Stale DOWNLOADING state recovers back to PENDING when no active download matches
+            network.setState(isConnected = false, isUnmeteredWifi = false)
+            val epStale = QueuedEpisodeEntity(
+                uuid = "ep-stale",
+                queuePosition = 0,
+                podcastUuid = "pod-1",
+                enclosureUrl = "https://cdn.example.com/ep-stale.mp3",
+                downloadStatus = DownloadStatus.DOWNLOADING,
+                downloadProgressPct = 50,
+            )
+            localStore.replaceQueue(listOf(epStale))
+            manager.reconcileWithQueue(listOf(epStale))
+            assertEquals(DownloadStatus.PENDING, localStore.getEpisode("ep-stale")?.downloadStatus)
+
+            // 4. deleteAllDownloads wipes all files and resets storage stats
+            File(tempDir, "ep-stale.audio").writeBytes(byteArrayOf(1, 2, 3, 4))
+            manager.refreshStorageStats()
+            assertEquals(1, manager.storageStatsFlow.value.downloadedEpisodeCount)
+            manager.deleteAllDownloads()
+            assertEquals(0, manager.storageStatsFlow.value.downloadedEpisodeCount)
+            assertEquals(0L, manager.storageStatsFlow.value.totalBytes)
+            assertFalse(File(tempDir, "ep-stale.audio").exists())
+            assertFalse(File(tempDir, "ep-pause.part").exists())
         }
 }

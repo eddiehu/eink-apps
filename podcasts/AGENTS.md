@@ -7,7 +7,7 @@
 - `data/`: `PodcastsDatabase.kt`, `PodcastsEntities.kt`, `PodcastLocalStore.kt`, `SyncCoordinator.kt`, `EpisodeDownloadManager.kt`, `ChapterExtractor.kt`, `BinaryMediaChapterParser.kt`, `ShowNotesParser.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`, `NetworkMonitor.kt`.
 - `playback/`: `PlaybackService.kt`, `PlayerController.kt` (`AudioPlayerController`), `BatteryOptimizationHelper.kt`.
 - `ui/`: `PodcastsViewModel.kt`, `components/` (`EInkFormatters`), `screens/` (`LoginScreen`, `QueueScreen`, `NowPlayingScreen`, `ChaptersScreen`, `DescriptionScreen`, `SettingsScreen`).
-- `test/kotlin/com/epod/podcasts/`: `PocketCastsApiClientTest`, `ChapterExtractorAndShowNotesTest`, `EpisodeDownloadManagerTest`, `SyncCoordinatorTest`, `AudioPlayerControllerTest`, `PlaybackServiceTest`, `EInkFormattersTest`, `PodcastsViewModelTest`, `testutil/TestFakes`.
+- `test/kotlin/com/epod/podcasts/`: `PocketCastsApiClientTest`, `ChapterExtractorAndShowNotesTest`, `EpisodeDownloadManagerTest`, `MonochromeArtworkRepositoryTest`, `SyncCoordinatorTest`, `AudioPlayerControllerTest`, `PlaybackServiceTest`, `EInkFormattersTest`, `PodcastsViewModelTest`, `testutil/TestFakes`.
 
 ## Pocket Casts Auth & Sync Invariants
 - **Token Refresh (`AuthInterceptorAndAuthenticator`)**: Synchronized `TokenRefreshAuthenticator` uses a double-checked lock on `POST /user/token`. Clear session **only** on HTTP 400/401/403; preserve tokens on transient `IOException`.

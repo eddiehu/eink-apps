@@ -56,16 +56,19 @@ object ShowNotesParser {
     private const val BULLET_MARKER = "\u0001B:"
     private const val END_MARKER = "\u0001E"
 
+    fun capHtml(rawHtml: String): String =
+        if (rawHtml.length > MAX_SHOW_NOTES_CHARS) {
+            rawHtml.substring(0, MAX_SHOW_NOTES_CHARS)
+        } else {
+            rawHtml
+        }
+
     fun parse(rawHtml: String?): ParsedShowNotes {
         if (rawHtml.isNullOrBlank()) {
             return ParsedShowNotes(plainText = "", blocks = emptyList())
         }
 
-        val capped = if (rawHtml.length > MAX_SHOW_NOTES_CHARS) {
-            rawHtml.substring(0, MAX_SHOW_NOTES_CHARS)
-        } else {
-            rawHtml
-        }
+        val capped = capHtml(rawHtml)
         val hasHtmlTags = containsHtmlTags(capped)
         val scanned = scanHtmlLinearly(capped, hasHtmlTags = hasHtmlTags)
         val decoded = decodeHtmlEntities(scanned)

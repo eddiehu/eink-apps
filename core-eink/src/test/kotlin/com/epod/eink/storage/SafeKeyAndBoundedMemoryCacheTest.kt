@@ -15,6 +15,7 @@ class SafeKeyAndBoundedMemoryCacheTest {
     @Test
     fun `SafeKey preserves standard stems and hashes path traversal or oversized inputs`() {
         assertEquals("ep-123_ABC", SafeKey.toSafeFileStem("ep-123_ABC"))
+        assertEquals("A", SafeKey.toSafeFileStem("A"))
         assertEquals("a".repeat(128), SafeKey.toSafeFileStem("a".repeat(128)))
 
         val traversalStem = SafeKey.toSafeFileStem("../../etc/passwd")

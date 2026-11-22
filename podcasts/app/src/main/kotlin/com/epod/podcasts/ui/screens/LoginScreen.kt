@@ -15,14 +15,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,21 +38,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.ui.LoginUiState
+import kotlinx.coroutines.flow.drop
 
 @Composable
 fun LoginScreen(
@@ -56,9 +60,21 @@ fun LoginScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val emailState = rememberTextFieldState()
+    val passwordState = rememberTextFieldState()
     var passwordVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(emailState, passwordState) {
+        snapshotFlow { emailState.text.toString() to passwordState.text.toString() }
+            .drop(1)
+            .collect { onInputChanged() }
+    }
+
+    val submitSignIn = {
+        focusManager.clearFocus()
+        onSignIn(emailState.text.toString(), passwordState.text.toString())
+    }
 
     Column(
         modifier = modifier
@@ -86,14 +102,11 @@ fun LoginScreen(
         )
         Spacer(modifier = Modifier.height(6.dp))
         EInkTextField(
-            value = email,
-            onValueChange = {
-                email = it
-                onInputChanged()
-            },
+            state = emailState,
             contentDescription = "Email",
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Email,
+                autoCorrectEnabled = false,
                 imeAction = ImeAction.Next,
             ),
         )
@@ -111,20 +124,23 @@ fun LoginScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             EInkTextField(
-                value = password,
-                onValueChange = {
-                    password = it
-                    onInputChanged()
-                },
+                state = passwordState,
                 contentDescription = "Password",
-                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                outputTransformation = if (passwordVisible) {
+                    null
+                } else {
+                    OutputTransformation {
+                        for (i in 0 until length) {
+                            replace(i, i + 1, "\u2022")
+                        }
+                    }
+                },
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
                     imeAction = ImeAction.Done,
                 ),
-                keyboardActions = KeyboardActions(
-                    onDone = { onSignIn(email, password) },
-                ),
+                onKeyboardAction = KeyboardActionHandler { submitSignIn() },
                 modifier = Modifier.weight(1f),
             )
             EInkButton(
@@ -156,7 +172,7 @@ fun LoginScreen(
 
         EInkButton(
             text = if (loginState.isSubmitting) "Signing in…" else "Sign In",
-            onClick = { onSignIn(email, password) },
+            onClick = submitSignIn,
             filled = true,
             enabled = !loginState.isSubmitting,
             minHeight = 52.dp,
@@ -167,87 +183,82 @@ fun LoginScreen(
 
 @Composable
 private fun EInkTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
+    outputTransformation: OutputTransformation? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    onKeyboardAction: KeyboardActionHandler? = null,
 ) {
     val colors = EInkTheme.colors
-    var textFieldValue by remember {
-        mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
-    }
-    if (textFieldValue.text != value) {
-        textFieldValue = textFieldValue.copy(
-            text = value,
-            selection = TextRange(value.length),
-        )
-    }
+    val scrollState = rememberScrollState()
     var isFocused by remember { mutableStateOf(false) }
-    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var textLayoutProvider by remember { mutableStateOf<(() -> TextLayoutResult?)?>(null) }
 
-    Box(
+    BasicTextField(
+        state = state,
+        lineLimits = TextFieldLineLimits.SingleLine,
+        scrollState = scrollState,
+        textStyle = EInkTypography.body.copy(color = colors.ink),
+        // Color.Unspecified suppresses Compose Foundation's 2 Hz cursor blink coroutine on E-Ink
+        cursorBrush = SolidColor(Color.Unspecified),
+        outputTransformation = outputTransformation,
+        keyboardOptions = keyboardOptions,
+        onKeyboardAction = onKeyboardAction,
+        onTextLayout = { getResult -> textLayoutProvider = getResult },
+        decorator = { innerTextField ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(EInkButtonShape)
+                    .background(colors.background, EInkButtonShape)
+                    .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawWithContent {
+                            drawContent()
+                            if (isFocused) {
+                                val layout = textLayoutProvider?.invoke()
+                                val cursorWidthPx = 2.dp.toPx()
+                                if (layout != null && state.selection.collapsed) {
+                                    val len = layout.layoutInput.text.length
+                                    val offset = state.selection.start.coerceIn(0, len)
+                                    val rect = layout.getCursorRect(offset)
+                                    val x = (rect.left - scrollState.value)
+                                        .coerceIn(0f, (size.width - cursorWidthPx).coerceAtLeast(0f))
+                                    drawRect(
+                                        color = colors.ink,
+                                        topLeft = Offset(x, rect.top),
+                                        size = Size(cursorWidthPx, (rect.bottom - rect.top).coerceAtLeast(1f)),
+                                    )
+                                } else if (layout == null) {
+                                    drawRect(
+                                        color = colors.ink,
+                                        topLeft = Offset(0f, 0f),
+                                        size = Size(cursorWidthPx, size.height),
+                                    )
+                                }
+                            }
+                        },
+                ) {
+                    innerTextField()
+                }
+            }
+        },
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(EInkButtonShape)
-            .background(colors.background, EInkButtonShape)
-            .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        BasicTextField(
-            value = textFieldValue,
-            onValueChange = { updated ->
-                textFieldValue = updated
-                if (updated.text != value) {
-                    onValueChange(updated.text)
-                }
-            },
-            singleLine = true,
-            textStyle = EInkTypography.body.copy(color = colors.ink),
-            // Color.Unspecified suppresses Compose Foundation's 2 Hz cursor blink coroutine on E-Ink
-            cursorBrush = SolidColor(Color.Unspecified),
-            visualTransformation = visualTransformation,
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            onTextLayout = { textLayoutResult = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (contentDescription != null) {
-                        Modifier.semantics { this.contentDescription = contentDescription }
-                    } else {
-                        Modifier
-                    },
-                )
-                .onFocusChanged { isFocused = it.isFocused }
-                .drawWithContent {
-                    drawContent()
-                    if (isFocused) {
-                        val layout = textLayoutResult
-                        val cursorWidthPx = 2.dp.toPx()
-                        if (layout != null) {
-                            val transformedLen = layout.layoutInput.text.length
-                            val offset = textFieldValue.selection.start.coerceIn(0, transformedLen)
-                            val rect = layout.getCursorRect(offset)
-                            val x = rect.left.coerceIn(0f, (size.width - cursorWidthPx).coerceAtLeast(0f))
-                            drawRect(
-                                color = colors.ink,
-                                topLeft = Offset(x, rect.top),
-                                size = Size(cursorWidthPx, (rect.bottom - rect.top).coerceAtLeast(1f)),
-                            )
-                        } else {
-                            drawRect(
-                                color = colors.ink,
-                                topLeft = Offset(0f, 0f),
-                                size = Size(cursorWidthPx, size.height),
-                            )
-                        }
-                    }
+            .then(
+                if (contentDescription != null) {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                } else {
+                    Modifier
                 },
-        )
-    }
+            )
+            .onFocusChanged { isFocused = it.isFocused },
+    )
 }

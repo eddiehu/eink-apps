@@ -297,17 +297,14 @@ class SharedPrefsAppPreferences internal constructor(
         initialized: Boolean,
         exhausted: Boolean,
     ) {
-        val cleaned = nextPageCursor?.trim()?.takeIf { it.isNotEmpty() }
-        val editor = prefs.edit()
-            .putBoolean(KEY_ARCHIVE_PAGINATION_INITIALIZED, initialized)
-            .putBoolean(KEY_ARCHIVE_HISTORY_EXHAUSTED, exhausted)
-        if (cleaned == null) {
-            editor.remove(KEY_ARCHIVE_NEXT_PAGE_CURSOR)
-        } else {
-            editor.putString(KEY_ARCHIVE_NEXT_PAGE_CURSOR, cleaned)
-        }
-        editor.apply()
-        refreshPaginationFlows()
+        updatePaginationState(
+            cursorKey = KEY_ARCHIVE_NEXT_PAGE_CURSOR,
+            initializedKey = KEY_ARCHIVE_PAGINATION_INITIALIZED,
+            exhaustedKey = KEY_ARCHIVE_HISTORY_EXHAUSTED,
+            nextPageCursor = nextPageCursor,
+            initialized = initialized,
+            exhausted = exhausted,
+        )
     }
 
     override fun updateFeedPaginationState(
@@ -315,14 +312,32 @@ class SharedPrefsAppPreferences internal constructor(
         initialized: Boolean,
         exhausted: Boolean,
     ) {
+        updatePaginationState(
+            cursorKey = KEY_FEED_NEXT_PAGE_CURSOR,
+            initializedKey = KEY_FEED_PAGINATION_INITIALIZED,
+            exhaustedKey = KEY_FEED_HISTORY_EXHAUSTED,
+            nextPageCursor = nextPageCursor,
+            initialized = initialized,
+            exhausted = exhausted,
+        )
+    }
+
+    private fun updatePaginationState(
+        cursorKey: String,
+        initializedKey: String,
+        exhaustedKey: String,
+        nextPageCursor: String?,
+        initialized: Boolean,
+        exhausted: Boolean,
+    ) {
         val cleaned = nextPageCursor?.trim()?.takeIf { it.isNotEmpty() }
         val editor = prefs.edit()
-            .putBoolean(KEY_FEED_PAGINATION_INITIALIZED, initialized)
-            .putBoolean(KEY_FEED_HISTORY_EXHAUSTED, exhausted)
+            .putBoolean(initializedKey, initialized)
+            .putBoolean(exhaustedKey, exhausted)
         if (cleaned == null) {
-            editor.remove(KEY_FEED_NEXT_PAGE_CURSOR)
+            editor.remove(cursorKey)
         } else {
-            editor.putString(KEY_FEED_NEXT_PAGE_CURSOR, cleaned)
+            editor.putString(cursorKey, cleaned)
         }
         editor.apply()
         refreshPaginationFlows()

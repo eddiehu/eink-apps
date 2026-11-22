@@ -141,6 +141,29 @@ internal fun rememberReaderDrawPaints(
     }
 }
 
+internal fun findPageLinkOrEmbedUrl(
+    page: RenderedPage,
+    tapX: Float,
+    tapY: Float,
+): String? {
+    val embedHit = page.items
+        .filterIsInstance<PageSlice.EmbedSlice>()
+        .firstOrNull { slice ->
+            tapX >= slice.xPx &&
+                tapX <= slice.xPx + slice.widthPx &&
+                tapY >= slice.yPx &&
+                tapY <= slice.yPx + slice.heightPx
+        }
+    if (embedHit != null) {
+        return embedHit.url
+    }
+    return page.items
+        .filterIsInstance<PageSlice.TextSlice>()
+        .firstNotNullOfOrNull { slice ->
+            AndroidStaticLayoutMeasurer.findLinkUrlAt(slice, tapX, tapY)
+        }
+}
+
 internal fun tryHandlePageLinkOrEmbedTap(
     context: Context,
     page: RenderedPage,
@@ -150,23 +173,8 @@ internal fun tryHandlePageLinkOrEmbedTap(
     canOpenExternalUrls: Boolean,
 ): Boolean {
     if (showOverlay || !canOpenExternalUrls) return false
-    val embedHit = page.items
-        .filterIsInstance<PageSlice.EmbedSlice>()
-        .firstOrNull { slice ->
-            tapX >= slice.xPx &&
-                tapX <= slice.xPx + slice.widthPx &&
-                tapY >= slice.yPx &&
-                tapY <= slice.yPx + slice.heightPx
-        }
-    if (embedHit != null && tryOpenExternalUrl(context, embedHit.url)) {
-        return true
-    }
-    val textLinkUrl = page.items
-        .filterIsInstance<PageSlice.TextSlice>()
-        .firstNotNullOfOrNull { slice ->
-            AndroidStaticLayoutMeasurer.findLinkUrlAt(slice, tapX, tapY)
-        }
-    return textLinkUrl != null && tryOpenExternalUrl(context, textLinkUrl)
+    val url = findPageLinkOrEmbedUrl(page, tapX, tapY) ?: return false
+    return tryOpenExternalUrl(context, url)
 }
 
 @Composable
@@ -744,7 +752,7 @@ internal fun canResolveHttpViewIntent(context: Context): Boolean {
     return queryViewActivities(context, probe).isNotEmpty()
 }
 
-private fun tryOpenExternalUrl(context: Context, rawUrl: String): Boolean {
+internal fun tryOpenExternalUrl(context: Context, rawUrl: String): Boolean {
     val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
     if (scheme != "http" && scheme != "https") return false

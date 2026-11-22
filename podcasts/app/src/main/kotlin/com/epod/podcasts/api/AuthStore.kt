@@ -24,24 +24,6 @@ interface AuthStore {
     fun clear()
 }
 
-class InMemoryAuthStore(initial: AuthSession? = null) : AuthStore {
-    private val _sessionFlow = MutableStateFlow(initial)
-    override val sessionFlow: StateFlow<AuthSession?> = _sessionFlow.asStateFlow()
-
-    override val currentSession: AuthSession?
-        get() = _sessionFlow.value
-
-    @Synchronized
-    override fun saveSession(session: AuthSession) {
-        _sessionFlow.value = session
-    }
-
-    @Synchronized
-    override fun clear() {
-        _sessionFlow.value = null
-    }
-}
-
 class EncryptedPrefsAuthStore(context: Context) : AuthStore {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = EncryptedSharedPreferencesFactory.openOrFallback(

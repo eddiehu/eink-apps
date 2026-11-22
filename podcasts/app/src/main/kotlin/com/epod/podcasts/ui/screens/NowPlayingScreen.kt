@@ -309,7 +309,10 @@ private fun NowPlayingTopBar(
     onCancelMarkPlayed: () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    val compactLabelStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
+    val compactLabelStyle = EInkTypography.caption.copy(
+        fontWeight = FontWeight.Bold,
+        fontFeatureSettings = "tnum",
+    )
     val isDefaultMode = mode == NowPlayingTopBarMode.Default
 
     Row(

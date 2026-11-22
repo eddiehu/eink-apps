@@ -382,17 +382,7 @@ class ReaderViewModel(
                             activeDownloads = snap.downloads,
                             isSyncing = snap.syncing,
                             activeDoc = updatedActiveDoc,
-                            footerMetricMode = resolveFooterMetricMode(
-                                activeDoc = updatedActiveDoc,
-                                selectedTab = cur.selectedTab,
-                                modes = preferences.footerMetricModesFlow.value,
-                            ),
-                            readerPaginationEnabled = resolveReaderPaginationEnabled(
-                                activeDoc = updatedActiveDoc,
-                                selectedTab = cur.selectedTab,
-                                modes = preferences.readerPaginationEnabledFlow.value,
-                            ),
-                        ),
+                        ).withResolvedReaderModes(),
                         feedUnseenCount = feedUnseen.size,
                         feedSeenCount = feedSeen.size,
                         laterCount = snap.later.size,
@@ -445,18 +435,11 @@ class ReaderViewModel(
                 _uiState.update { cur ->
                     cur.copy(
                         darkAppIcon = prefs.darkAppIcon,
-                        footerMetricMode = resolveFooterMetricMode(
-                            activeDoc = cur.activeDoc,
-                            selectedTab = cur.selectedTab,
-                            modes = prefs.footerMetricModes,
-                        ),
-                        readerPaginationEnabled = resolveReaderPaginationEnabled(
-                            activeDoc = cur.activeDoc,
-                            selectedTab = cur.selectedTab,
-                            modes = prefs.readerPaginationModes,
-                        ),
                         readingCharsPerMinute = prefs.readingCharsPerMinute,
                         nonEInkMode = prefs.nonEInkMode,
+                    ).withResolvedReaderModes(
+                        footerModes = prefs.footerMetricModes,
+                        paginationModes = prefs.readerPaginationModes,
                     )
                 }
             }
@@ -468,30 +451,14 @@ class ReaderViewModel(
         val itemType = state.activeDoc?.footerItemType() ?: state.selectedTab.toPreferenceKey()
         val next = state.footerMetricMode.next(isBook = itemType == HomeTabKey.BOOKS)
         preferences.setFooterMetricMode(itemType, next)
-        _uiState.update { cur ->
-            cur.copy(
-                footerMetricMode = resolveFooterMetricMode(
-                    activeDoc = cur.activeDoc,
-                    selectedTab = cur.selectedTab,
-                    modes = preferences.footerMetricModesFlow.value,
-                ),
-            )
-        }
+        _uiState.update { it.withResolvedReaderModes() }
     }
 
     fun setReaderPaginationEnabled(enabled: Boolean) {
         val state = _uiState.value
         val itemType = state.activeDoc?.footerItemType() ?: state.selectedTab.toPreferenceKey()
         preferences.setReaderPaginationEnabled(itemType, enabled)
-        _uiState.update { cur ->
-            cur.copy(
-                readerPaginationEnabled = resolveReaderPaginationEnabled(
-                    activeDoc = cur.activeDoc,
-                    selectedTab = cur.selectedTab,
-                    modes = preferences.readerPaginationEnabledFlow.value,
-                ),
-            )
-        }
+        _uiState.update { it.withResolvedReaderModes() }
         repaginateLastViewportIfOpen()
     }
 
@@ -561,19 +528,7 @@ class ReaderViewModel(
         }
         preferences.setSelectedHomeTab(tab.toPreferenceKey())
         _uiState.update { cur ->
-            cur.copy(
-                selectedTab = tab,
-                footerMetricMode = resolveFooterMetricMode(
-                    activeDoc = cur.activeDoc,
-                    selectedTab = tab,
-                    modes = preferences.footerMetricModesFlow.value,
-                ),
-                readerPaginationEnabled = resolveReaderPaginationEnabled(
-                    activeDoc = cur.activeDoc,
-                    selectedTab = tab,
-                    modes = preferences.readerPaginationEnabledFlow.value,
-                ),
-            )
+            cur.copy(selectedTab = tab).withResolvedReaderModes()
         }
         if (prevTab != tab && tab == HomeTab.FEED) {
             syncIfCooldownElapsed(flushOutboxWhenSkipped = false)
@@ -888,16 +843,6 @@ class ReaderViewModel(
             it.copy(
                 route = AppRoute.Reader(doc.id),
                 activeDoc = initialActiveDoc,
-                footerMetricMode = resolveFooterMetricMode(
-                    activeDoc = initialActiveDoc,
-                    selectedTab = it.selectedTab,
-                    modes = preferences.footerMetricModesFlow.value,
-                ),
-                readerPaginationEnabled = resolveReaderPaginationEnabled(
-                    activeDoc = initialActiveDoc,
-                    selectedTab = it.selectedTab,
-                    modes = preferences.readerPaginationEnabledFlow.value,
-                ),
                 isDownloadingDocument = !initialActiveDoc.isDownloaded,
                 isLoadingDocument = true,
                 documentLoadError = null,
@@ -910,7 +855,7 @@ class ReaderViewModel(
                 confirmAction = ConfirmAction.NONE,
                 tocPage = 0,
                 sessionSeenIds = _sessionSeenIds.value,
-            )
+            ).withResolvedReaderModes()
         }
 
         loadDocumentJob = viewModelScope.launch {
@@ -963,16 +908,7 @@ class ReaderViewModel(
                         documentLoadError = null,
                     )
                 }
-                lastViewportSpec?.let { spec ->
-                    paginateReaderViewport(
-                        viewportWidthPx = spec.widthPx,
-                        viewportHeightPx = spec.heightPx,
-                        density = spec.density,
-                        scaledDensity = spec.scaledDensity,
-                        footerReservePx = spec.footerReservePx,
-                        cutoutInsets = spec.cutoutInsets,
-                    )
-                }
+                repaginateLastViewportIfOpen()
 
                 if (!latestEntity.isBook) {
                     val backfilled = try {
@@ -1001,16 +937,7 @@ class ReaderViewModel(
                                 if (cur.activeDoc?.id != doc.id) cur
                                 else cur.copy(parsedDocument = refreshedParsed)
                             }
-                            lastViewportSpec?.let { spec ->
-                                paginateReaderViewport(
-                                    viewportWidthPx = spec.widthPx,
-                                    viewportHeightPx = spec.heightPx,
-                                    density = spec.density,
-                                    scaledDensity = spec.scaledDensity,
-                                    footerReservePx = spec.footerReservePx,
-                                    cutoutInsets = spec.cutoutInsets,
-                                )
-                            }
+                            repaginateLastViewportIfOpen()
                         }
                     }
                 }
@@ -1407,20 +1334,10 @@ class ReaderViewModel(
                 val updatedDoc = doc.copy(location = DocumentLocations.LATER, isSeen = true)
                 cur.copy(
                     activeDoc = updatedDoc,
-                    footerMetricMode = resolveFooterMetricMode(
-                        activeDoc = updatedDoc,
-                        selectedTab = cur.selectedTab,
-                        modes = preferences.footerMetricModesFlow.value,
-                    ),
-                    readerPaginationEnabled = resolveReaderPaginationEnabled(
-                        activeDoc = updatedDoc,
-                        selectedTab = cur.selectedTab,
-                        modes = preferences.readerPaginationEnabledFlow.value,
-                    ),
                     showOverlay = false,
                     confirmAction = ConfirmAction.NONE,
                     sessionSeenIds = _sessionSeenIds.value,
-                )
+                ).withResolvedReaderModes()
             }
         }
         viewModelScope.launch {
@@ -1471,16 +1388,6 @@ class ReaderViewModel(
                 cur.copy(
                     route = AppRoute.Home,
                     activeDoc = null,
-                    footerMetricMode = resolveFooterMetricMode(
-                        activeDoc = null,
-                        selectedTab = cur.selectedTab,
-                        modes = preferences.footerMetricModesFlow.value,
-                    ),
-                    readerPaginationEnabled = resolveReaderPaginationEnabled(
-                        activeDoc = null,
-                        selectedTab = cur.selectedTab,
-                        modes = preferences.readerPaginationEnabledFlow.value,
-                    ),
                     parsedDocument = null,
                     paginatedDocument = null,
                     showOverlay = false,
@@ -1489,7 +1396,7 @@ class ReaderViewModel(
                     isLoadingDocument = false,
                     isDownloadingDocument = false,
                     documentLoadError = null,
-                ),
+                ).withResolvedReaderModes(),
             )
         }
     }
@@ -1798,16 +1705,7 @@ class ReaderViewModel(
                 _uiState.update { cur ->
                     if (cur.activeDoc?.id != doc.id) cur else cur.copy(parsedDocument = refreshed)
                 }
-                lastViewportSpec?.let { spec ->
-                    paginateReaderViewport(
-                        viewportWidthPx = spec.widthPx,
-                        viewportHeightPx = spec.heightPx,
-                        density = spec.density,
-                        scaledDensity = spec.scaledDensity,
-                        footerReservePx = spec.footerReservePx,
-                        cutoutInsets = spec.cutoutInsets,
-                    )
-                }
+                repaginateLastViewportIfOpen()
             }
         }
     }
@@ -1869,21 +1767,27 @@ class ReaderViewModel(
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
                     formatting = preferences.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT),
-                    footerMetricMode = resolveFooterMetricMode(
-                        activeDoc = null,
-                        selectedTab = tab,
-                        modes = preferences.footerMetricModesFlow.value,
-                    ),
-                    readerPaginationEnabled = resolveReaderPaginationEnabled(
-                        activeDoc = null,
-                        selectedTab = tab,
-                        modes = preferences.readerPaginationEnabledFlow.value,
-                    ),
                     readingCharsPerMinute = preferences.readingCharsPerMinuteFlow.value,
-                )
+                ).withResolvedReaderModes()
             }
         }
     }
+
+    private fun ReaderUiState.withResolvedReaderModes(
+        footerModes: Map<HomeTabKey, ReaderFooterMetricMode> = preferences.footerMetricModesFlow.value,
+        paginationModes: Map<HomeTabKey, Boolean> = preferences.readerPaginationEnabledFlow.value,
+    ): ReaderUiState = copy(
+        footerMetricMode = resolveFooterMetricMode(
+            activeDoc = activeDoc,
+            selectedTab = selectedTab,
+            modes = footerModes,
+        ),
+        readerPaginationEnabled = resolveReaderPaginationEnabled(
+            activeDoc = activeDoc,
+            selectedTab = selectedTab,
+            modes = paginationModes,
+        ),
+    )
 
     fun peekCachedCoverBitmap(docId: String): Bitmap? =
         artworkRepository.peekCachedBitmapOrNull(docId)

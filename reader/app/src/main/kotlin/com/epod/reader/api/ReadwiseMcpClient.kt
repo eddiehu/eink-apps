@@ -71,7 +71,7 @@ class ReadwiseMcpClient(
         shelf: String?,
         updatedAfter: String?,
     ): List<ReadwiseBook> = withContext(ioDispatcher) {
-        val normalizedStatus = normalizeListBookStatus(shelf)
+        val normalizedStatus = normalizeBookStatus(shelf, VALID_LIST_BOOK_STATUSES)
         val cleanUpdatedAfter = updatedAfter?.trim()?.takeIf { it.isNotEmpty() }
         val allBooks = ArrayList<ReadwiseBook>()
         val seenIds = HashSet<String>()
@@ -157,7 +157,7 @@ class ReadwiseMcpClient(
                 INVALID_BOOK_ID_CODE,
                 "books_update_books requires numeric book id, got '${bookId.trim()}'",
             )
-        val normalizedStatus = normalizeUpdateBookStatus(shelf)
+        val normalizedStatus = normalizeBookStatus(shelf, VALID_UPDATE_BOOK_STATUSES)
         val cleanFinishedAt = finishedReadingAt?.trim()?.takeIf { it.isNotEmpty() }
         val validManualPages = pageCount?.takeIf { it > 0 }
 
@@ -606,7 +606,10 @@ class ReadwiseMcpClient(
         }
     }
 
-    private fun normalizeListBookStatus(raw: String?): String? {
+    private fun normalizeBookStatus(
+        raw: String?,
+        validStatuses: Set<String>,
+    ): String? {
         val norm = normalizeStatusToken(raw) ?: return null
         val mapped = when (norm) {
             "read", "completed" -> "finished"
@@ -615,19 +618,7 @@ class ReadwiseMcpClient(
             "dnf", "abandoned" -> "did_not_finish"
             else -> norm
         }
-        return mapped.takeIf { it in VALID_LIST_BOOK_STATUSES }
-    }
-
-    private fun normalizeUpdateBookStatus(raw: String?): String? {
-        val norm = normalizeStatusToken(raw) ?: return null
-        val mapped = when (norm) {
-            "read", "completed" -> "finished"
-            "reading", "in_progress" -> "currently_reading"
-            "to_read" -> "want_to_read"
-            "dnf", "abandoned" -> "did_not_finish"
-            else -> norm
-        }
-        return mapped.takeIf { it in VALID_UPDATE_BOOK_STATUSES }
+        return mapped.takeIf { it in validStatuses }
     }
 
     private fun normalizeStatusToken(raw: String?): String? =

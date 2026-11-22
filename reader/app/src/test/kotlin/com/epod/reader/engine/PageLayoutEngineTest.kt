@@ -1991,6 +1991,12 @@ class PageLayoutEngineTest {
             assertTrue("Expected positive width, got ${slice.widthPx}", slice.widthPx in 16..84)
             assertTrue("Expected clamped glyph height <= 21, got ${slice.heightPx}", slice.heightPx in 16..21)
         }
+        // 0x0 intrinsic glyph keeps non-zero square fallback dimensions; wide glyph preserves width > height
+        assertEquals(imageSlices[0].heightPx, imageSlices[0].widthPx)
+        assertTrue(
+            "Expected wide inline glyph to preserve wide aspect (${imageSlices[1].widthPx}x${imageSlices[1].heightPx})",
+            imageSlices[1].widthPx > imageSlices[1].heightPx,
+        )
     }
 
     private fun assertNullOrEquals(expected: String?, actual: String?) {

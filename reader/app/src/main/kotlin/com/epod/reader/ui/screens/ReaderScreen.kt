@@ -77,8 +77,10 @@ import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.TocListGlyph
 import com.epod.reader.ui.components.canResolveHttpViewIntent
+import com.epod.reader.ui.components.findPageLinkOrEmbedUrl
 import com.epod.reader.ui.components.rememberReaderDrawPaints
 import com.epod.reader.ui.components.tryHandlePageLinkOrEmbedTap
+import com.epod.reader.ui.components.tryOpenExternalUrl
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -293,52 +295,28 @@ fun ReaderScreen(
                             )
                             .pointerInput(Unit) {
                                 detectTapGestures { offset ->
-                                    val activeMetrics = latestMetrics
-                                    val handled = if (activeMetrics.dualPane) {
-                                        val hit = resolveDualPaneTapTarget(
-                                            tapX = offset.x,
-                                            metrics = activeMetrics,
-                                            hasRightPage = latestRightPage != null,
-                                        )
-                                        when (hit?.paneIndex) {
-                                            0 -> tryHandlePageLinkOrEmbedTap(
-                                                context = context,
-                                                page = latestLeftPage,
-                                                tapX = hit.localTapX,
-                                                tapY = offset.y,
-                                                showOverlay = latestShowOverlay,
-                                                canOpenExternalUrls = latestCanOpenExternalUrls,
-                                            )
-                                            1 -> latestRightPage?.let { rp ->
-                                                tryHandlePageLinkOrEmbedTap(
-                                                    context = context,
-                                                    page = rp,
-                                                    tapX = hit.localTapX,
-                                                    tapY = offset.y,
-                                                    showOverlay = latestShowOverlay,
-                                                    canOpenExternalUrls = latestCanOpenExternalUrls,
-                                                )
-                                            } ?: false
-                                            else -> false
-                                        }
-                                    } else {
-                                        tryHandlePageLinkOrEmbedTap(
-                                            context = context,
-                                            page = latestLeftPage,
-                                            tapX = offset.x,
-                                            tapY = offset.y,
-                                            showOverlay = latestShowOverlay,
-                                            canOpenExternalUrls = latestCanOpenExternalUrls,
-                                        )
-                                    }
+                                    val decision = resolvePaginatedReaderTapDecision(
+                                        tapX = offset.x,
+                                        tapY = offset.y,
+                                        viewportWidthPx = size.width,
+                                        metrics = latestMetrics,
+                                        leftPage = latestLeftPage,
+                                        rightPage = latestRightPage,
+                                        showOverlay = latestShowOverlay,
+                                        canOpenExternalUrls = latestCanOpenExternalUrls,
+                                    )
+                                    val handled = decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
+                                        decision.hitUrl != null &&
+                                        tryOpenExternalUrl(context, decision.hitUrl)
                                     if (handled) {
                                         return@detectTapGestures
                                     }
-                                    val third = size.width / 3f
-                                    when {
-                                        offset.x < third -> latestOnPrevPage()
-                                        offset.x > third * 2f -> latestOnNextPage()
-                                        else -> latestOnToggleOverlay()
+                                    when (resolveReaderTapZoneAction(offset.x, size.width)) {
+                                        ReaderTapAction.PREV_PAGE -> latestOnPrevPage()
+                                        ReaderTapAction.NEXT_PAGE -> latestOnNextPage()
+                                        ReaderTapAction.TOGGLE_OVERLAY,
+                                        ReaderTapAction.OPEN_LINK_OR_EMBED,
+                                        -> latestOnToggleOverlay()
                                     }
                                 }
                             },
@@ -484,6 +462,9 @@ fun ReaderScreen(
                         }
                     }
 
+                    val topCutoutDp = with(density) {
+                        effectiveCutoutInsets.topPx.coerceAtLeast(0).toDp()
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -495,7 +476,9 @@ fun ReaderScreen(
                     ) {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = topCutoutDp),
                         ) {
                             itemsIndexed(
                                 items = activePaginated.pages,
@@ -505,7 +488,9 @@ fun ReaderScreen(
                                     Spacer(modifier = Modifier.height(0.dp))
                                 } else {
                                     val trimTopPx = if (index == 0) {
-                                        0
+                                        effectiveCutoutInsets.topPx
+                                            .coerceAtLeast(0)
+                                            .coerceAtMost((page.contentBottomPx - 1).coerceAtLeast(0))
                                     } else {
                                         page.items.minOfOrNull { it.yPx }
                                             ?: activePaginated.layoutMetrics.outerVerticalMarginPx
@@ -619,73 +604,81 @@ fun ReaderScreen(
 
         if (showOverlay) {
             val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else overlayTopInset
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .background(colors.background)
-                    .pointerInput(Unit) {
-                        detectTapGestures { /* Consume overlay taps */ }
-                    },
-            ) {
-                if (effectiveOverlayTopInset > 0.dp) {
-                    Spacer(
+            Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.background)
+                        .pointerInput(Unit) {
+                            detectTapGestures { /* Consume overlay taps */ }
+                        },
+                ) {
+                    if (effectiveOverlayTopInset > 0.dp) {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(effectiveOverlayTopInset),
+                        )
+                    }
+                    ReaderTopOverlayBar(
+                        title = doc?.title.orEmpty(),
+                        horizontalCutoutInset = symHorizontalCutoutDp,
+                        onBack = onBack,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(effectiveOverlayTopInset),
-                    )
+                            .background(colors.background)
+                            .pointerInput(Unit) {
+                                detectTapGestures { /* Consume overlay taps */ }
+                            },
+                    ) {
+                        if (showFormattingSheet) {
+                            FormattingSheet(
+                                formatting = formatting,
+                                nightModeSetting = nightModeSetting,
+                                nonEInkMode = nonEInkMode,
+                                paginationEnabled = paginationEnabled,
+                                supportsDualPane = supportsDualPane,
+                                horizontalCutoutInset = symHorizontalCutoutDp,
+                                onSetFontFamily = onSetFontFamily,
+                                onSetFontSizeSp = onSetFontSizeSp,
+                                onSetLineHeightMultiplier = onSetLineHeightMultiplier,
+                                onSetHorizontalMarginDp = onSetHorizontalMarginDp,
+                                onSetVerticalMarginDp = onSetVerticalMarginDp,
+                                onSetJustified = onSetJustified,
+                                onSetDualPane = onSetDualPane,
+                                onSetNightModeSetting = onSetNightModeSetting,
+                                onSetPaginationEnabled = onSetPaginationEnabled,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        EInkDivider(thickness = 2.dp)
+                        ReaderBottomOverlayBar(
+                            doc = doc,
+                            hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
+                            showFormattingSheet = showFormattingSheet,
+                            confirmAction = confirmAction,
+                            horizontalCutoutInset = symHorizontalCutoutDp,
+                            onOpenToc = onOpenToc,
+                            onToggleFormatting = onToggleFormattingSheet,
+                            onRequestConfirm = { onRequestConfirmAction(null) },
+                            onConfirm = onConfirmPendingAction,
+                            onCancel = onCancelConfirmAction,
+                            onSaveFeedToLater = onSaveFeedToLater,
+                            onMarkFeedUnseen = onMarkFeedUnseen,
+                            onToggleFavorite = onToggleFavorite,
+                        )
+                    }
                 }
-                ReaderTopOverlayBar(
-                    title = doc?.title.orEmpty(),
-                    horizontalCutoutInset = symHorizontalCutoutDp,
-                    onBack = onBack,
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(colors.background)
-                    .pointerInput(Unit) {
-                        detectTapGestures { /* Consume overlay taps */ }
-                    },
-            ) {
-                if (showFormattingSheet) {
-                    FormattingSheet(
-                        formatting = formatting,
-                        nightModeSetting = nightModeSetting,
-                        nonEInkMode = nonEInkMode,
-                        paginationEnabled = paginationEnabled,
-                        supportsDualPane = supportsDualPane,
-                        horizontalCutoutInset = symHorizontalCutoutDp,
-                        onSetFontFamily = onSetFontFamily,
-                        onSetFontSizeSp = onSetFontSizeSp,
-                        onSetLineHeightMultiplier = onSetLineHeightMultiplier,
-                        onSetHorizontalMarginDp = onSetHorizontalMarginDp,
-                        onSetVerticalMarginDp = onSetVerticalMarginDp,
-                        onSetJustified = onSetJustified,
-                        onSetDualPane = onSetDualPane,
-                        onSetNightModeSetting = onSetNightModeSetting,
-                        onSetPaginationEnabled = onSetPaginationEnabled,
-                    )
-                }
-                EInkDivider(thickness = 2.dp)
-                ReaderBottomOverlayBar(
-                    doc = doc,
-                    hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
-                    showFormattingSheet = showFormattingSheet,
-                    confirmAction = confirmAction,
-                    horizontalCutoutInset = symHorizontalCutoutDp,
-                    onOpenToc = onOpenToc,
-                    onToggleFormatting = onToggleFormattingSheet,
-                    onRequestConfirm = { onRequestConfirmAction(null) },
-                    onConfirm = onConfirmPendingAction,
-                    onCancel = onCancelConfirmAction,
-                    onSaveFeedToLater = onSaveFeedToLater,
-                    onMarkFeedUnseen = onMarkFeedUnseen,
-                    onToggleFavorite = onToggleFavorite,
-                )
             }
         }
     }
@@ -737,6 +730,65 @@ private fun ReaderPaneSlot(
             )
         }
     }
+}
+
+internal enum class ReaderTapAction {
+    OPEN_LINK_OR_EMBED,
+    PREV_PAGE,
+    NEXT_PAGE,
+    TOGGLE_OVERLAY,
+}
+
+internal data class ReaderTapDecision(
+    val action: ReaderTapAction,
+    val hitUrl: String? = null,
+)
+
+internal fun resolveReaderTapZoneAction(
+    tapX: Float,
+    viewportWidthPx: Int,
+): ReaderTapAction {
+    if (viewportWidthPx <= 0 || !tapX.isFinite()) return ReaderTapAction.TOGGLE_OVERLAY
+    val third = viewportWidthPx / 3f
+    return when {
+        tapX < third -> ReaderTapAction.PREV_PAGE
+        tapX > third * 2f -> ReaderTapAction.NEXT_PAGE
+        else -> ReaderTapAction.TOGGLE_OVERLAY
+    }
+}
+
+internal fun resolvePaginatedReaderTapDecision(
+    tapX: Float,
+    tapY: Float,
+    viewportWidthPx: Int,
+    metrics: PageLayoutMetrics,
+    leftPage: RenderedPage,
+    rightPage: RenderedPage?,
+    showOverlay: Boolean,
+    canOpenExternalUrls: Boolean,
+): ReaderTapDecision {
+    val hitUrl = if (!showOverlay && canOpenExternalUrls) {
+        if (metrics.dualPane) {
+            val target = resolveDualPaneTapTarget(
+                tapX = tapX,
+                metrics = metrics,
+                hasRightPage = rightPage != null,
+            )
+            when (target?.paneIndex) {
+                0 -> findPageLinkOrEmbedUrl(leftPage, target.localTapX, tapY)
+                1 -> rightPage?.let { findPageLinkOrEmbedUrl(it, target.localTapX, tapY) }
+                else -> null
+            }
+        } else {
+            findPageLinkOrEmbedUrl(leftPage, tapX, tapY)
+        }
+    } else {
+        null
+    }
+    if (hitUrl != null) {
+        return ReaderTapDecision(action = ReaderTapAction.OPEN_LINK_OR_EMBED, hitUrl = hitUrl)
+    }
+    return ReaderTapDecision(action = resolveReaderTapZoneAction(tapX, viewportWidthPx))
 }
 
 internal data class DualPaneTapTarget(

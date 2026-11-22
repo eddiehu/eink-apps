@@ -2,8 +2,11 @@ package com.epod.podcasts.testutil
 
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
+import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.EpisodeSyncRequest
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PodcastCacheInfoDto
@@ -12,18 +15,31 @@ import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.api.UpNextSyncRequest
 import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.api.UserPodcastEpisodeDto
+import com.epod.podcasts.data.AppPreferences
+import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
+import com.epod.podcasts.data.EpisodeShowNotesEntity
+import com.epod.podcasts.data.NetworkMonitor
+import com.epod.podcasts.data.NetworkState
+import com.epod.podcasts.data.OutboxActionType
 import com.epod.podcasts.data.PlaybackSyncBridge
+import com.epod.podcasts.data.PodcastLocalStore
 import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.data.ShowNotesParser
 import com.epod.podcasts.data.StorageStats
+import com.epod.podcasts.data.SyncOutboxEntity
 import com.epod.podcasts.playback.MediaPlayerAdapter
 import com.epod.podcasts.playback.PlayerMediaRequest
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -339,3 +355,277 @@ fun makeQueuedEpisode(
     playedUpToMs = playedUpToMs,
     downloadStatus = downloadStatus,
 )
+
+class InMemoryAuthStore(initial: AuthSession? = null) : AuthStore {
+    private val _sessionFlow = MutableStateFlow(initial)
+    override val sessionFlow: StateFlow<AuthSession?> = _sessionFlow.asStateFlow()
+
+    override val currentSession: AuthSession?
+        get() = _sessionFlow.value
+
+    @Synchronized
+    override fun saveSession(session: AuthSession) {
+        _sessionFlow.value = session
+    }
+
+    @Synchronized
+    override fun clear() {
+        _sessionFlow.value = null
+    }
+}
+
+class FakeNetworkMonitor(
+    initialState: NetworkState = NetworkState(isConnected = true, isUnmeteredWifi = true),
+) : NetworkMonitor {
+    private val _networkStateFlow = MutableStateFlow(initialState)
+    override val networkStateFlow: StateFlow<NetworkState> = _networkStateFlow.asStateFlow()
+
+    fun setState(isConnected: Boolean, isUnmeteredWifi: Boolean = isConnected) {
+        _networkStateFlow.value = NetworkState(
+            isConnected = isConnected,
+            isUnmeteredWifi = isConnected && isUnmeteredWifi,
+        )
+    }
+}
+
+class InMemoryAppPreferences(
+    nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
+    darkAppIcon: Boolean = false,
+    nonEInkMode: Boolean = false,
+    wifiOnlyDownloads: Boolean = true,
+    playbackSpeed: Float = 1.0f,
+    override var upNextServerModified: Long = 0L,
+    lastSyncEpochMs: Long? = null,
+    kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    sessionOwnerUserUuid: String? = null,
+) : AppPreferences {
+    @Volatile
+    private var sessionOwnerUuid: String? = sessionOwnerUserUuid?.takeIf { it.isNotBlank() }
+
+    private val _nightModeSettingFlow = MutableStateFlow(nightModeSetting)
+    private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
+    private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
+    private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
+    private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
+    private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
+    private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
+
+    override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
+    override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
+    override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
+    override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
+    override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
+    override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
+    override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> =
+        _kompaktPreviewModeFlow.asStateFlow()
+
+    override fun getSessionOwnerUserUuid(): String? = sessionOwnerUuid
+
+    override fun setSessionOwnerUserUuid(uuid: String?) {
+        sessionOwnerUuid = uuid?.takeIf { it.isNotBlank() }
+    }
+
+    override fun setNightModeSetting(setting: NightModeSetting) {
+        _nightModeSettingFlow.value = setting
+    }
+
+    override fun setDarkAppIcon(darkIcon: Boolean) {
+        _darkAppIconFlow.value = darkIcon
+    }
+
+    override fun setNonEInkMode(enabled: Boolean) {
+        _nonEInkModeFlow.value = enabled
+    }
+
+    override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
+        _wifiOnlyDownloadsFlow.value = wifiOnly
+    }
+
+    override fun setPlaybackSpeed(speed: Float) {
+        _playbackSpeedFlow.value = speed.coerceIn(0.5f, 3.0f)
+    }
+
+    override fun setLastSyncEpochMs(epochMs: Long?) {
+        _lastSyncEpochMsFlow.value = epochMs
+    }
+
+    override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
+        _kompaktPreviewModeFlow.value = mode
+    }
+
+    override fun resetSyncState() {
+        upNextServerModified = 0L
+        _lastSyncEpochMsFlow.value = null
+    }
+}
+
+class InMemoryPodcastLocalStore : PodcastLocalStore {
+    private val mutex = Mutex()
+    private val queueState = MutableStateFlow<List<QueuedEpisodeEntity>>(emptyList())
+    private val outboxState = MutableStateFlow<List<SyncOutboxEntity>>(emptyList())
+    private val chaptersState = MutableStateFlow<Map<String, List<ChapterEntity>>>(emptyMap())
+    private val showNotesMap = LinkedHashMap<String, EpisodeShowNotesEntity>()
+    private var nextOutboxId = 1L
+
+    override fun observeQueue(): Flow<List<QueuedEpisodeEntity>> = queueState
+
+    override suspend fun getQueue(): List<QueuedEpisodeEntity> = mutex.withLock {
+        queueState.value.sortedBy { it.queuePosition }
+    }
+
+    override suspend fun getEpisode(uuid: String): QueuedEpisodeEntity? = mutex.withLock {
+        queueState.value.firstOrNull { it.uuid == uuid }
+    }
+
+    override suspend fun replaceQueue(episodes: List<QueuedEpisodeEntity>) = mutex.withLock {
+        val normalized = episodes.mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
+        if (queueState.value != normalized) {
+            queueState.value = normalized
+        }
+    }
+
+    override suspend fun upsertEpisode(episode: QueuedEpisodeEntity) = mutex.withLock {
+        val current = queueState.value.toMutableList()
+        val existingIdx = current.indexOfFirst { it.uuid == episode.uuid }
+        if (existingIdx >= 0) {
+            current[existingIdx] = episode
+        } else {
+            current.add(episode)
+        }
+        queueState.value = current.sortedBy { it.queuePosition }
+    }
+
+    override suspend fun recordPlaybackProgressTransaction(
+        uuid: String,
+        positionMs: Long,
+        durationMs: Long,
+        modifiedAtMs: Long,
+    ) = mutex.withLock {
+        val existing = queueState.value.firstOrNull { it.uuid == uuid } ?: return@withLock
+        val clampedPosMs = positionMs.coerceAtLeast(0L)
+        val durationSec = if (durationMs > 0L) durationMs / 1000L else existing.durationSec
+        val status = if (clampedPosMs > 0L) {
+            EpisodePlayingStatus.IN_PROGRESS.code
+        } else {
+            existing.playingStatus
+        }
+        queueState.value = queueState.value.map { ep ->
+            if (ep.uuid == uuid) {
+                ep.copy(
+                    playedUpToMs = clampedPosMs,
+                    durationSec = durationSec,
+                    playingStatus = status,
+                    localModifiedAtMs = modifiedAtMs,
+                )
+            } else {
+                ep
+            }
+        }
+        val assigned = SyncOutboxEntity(
+            id = nextOutboxId++,
+            type = OutboxActionType.EPISODE_PROGRESS,
+            episodeUuid = uuid,
+            podcastUuid = existing.podcastUuid,
+            title = existing.title,
+            enclosureUrl = existing.enclosureUrl,
+            publishedIso = existing.publishedIso,
+            positionSec = clampedPosMs / 1000L,
+            durationSec = durationSec,
+            playingStatus = status,
+            clientModifiedMs = modifiedAtMs,
+        )
+        outboxState.value = (
+            outboxState.value.filterNot {
+                it.episodeUuid == uuid && it.type == OutboxActionType.EPISODE_PROGRESS
+            } + assigned
+            ).sortedWith(compareBy<SyncOutboxEntity> { it.clientModifiedMs }.thenBy { it.id })
+    }
+
+    override suspend fun updateDownloadState(
+        uuid: String,
+        status: DownloadStatus,
+        progressPct: Int,
+        localAudioPath: String?,
+    ) = mutex.withLock {
+        queueState.value = queueState.value.map { ep ->
+            if (ep.uuid == uuid) {
+                ep.copy(
+                    downloadStatus = status,
+                    downloadProgressPct = progressPct,
+                    localAudioPath = localAudioPath,
+                )
+            } else {
+                ep
+            }
+        }
+    }
+
+    override suspend fun getShowNotes(episodeUuid: String): String? = mutex.withLock {
+        showNotesMap[episodeUuid]?.html
+    }
+
+    override suspend fun saveShowNotes(notesByEpisodeUuid: Map<String, String>, fetchedAtMs: Long) = mutex.withLock {
+        for ((uuid, html) in notesByEpisodeUuid) {
+            showNotesMap[uuid] = EpisodeShowNotesEntity(
+                episodeUuid = uuid,
+                html = ShowNotesParser.capHtml(html),
+                fetchedAtMs = fetchedAtMs,
+            )
+        }
+    }
+
+    override suspend fun getOutboxEntries(): List<SyncOutboxEntity> = mutex.withLock {
+        outboxState.value.sortedWith(compareBy<SyncOutboxEntity> { it.clientModifiedMs }.thenBy { it.id })
+    }
+
+    override suspend fun addOutboxEntry(entry: SyncOutboxEntity): Long = mutex.withLock {
+        val id = if (entry.id == 0L) nextOutboxId++ else entry.id
+        val assigned = entry.copy(id = id)
+        outboxState.value = (outboxState.value.filterNot { it.id == id } + assigned)
+            .sortedWith(compareBy<SyncOutboxEntity> { it.clientModifiedMs }.thenBy { it.id })
+        id
+    }
+
+    override suspend fun deleteOutboxEntries(ids: List<Long>) = mutex.withLock {
+        val set = ids.toSet()
+        outboxState.value = outboxState.value.filterNot { it.id in set }
+    }
+
+    override suspend fun deleteOutboxForEpisode(episodeUuid: String, types: List<OutboxActionType>) =
+        mutex.withLock {
+            val typeSet = types.toSet()
+            outboxState.value = outboxState.value.filterNot {
+                it.episodeUuid == episodeUuid && it.type in typeSet
+            }
+        }
+
+    override fun observeChapters(episodeUuid: String): Flow<List<ChapterEntity>> =
+        chaptersState.map { it[episodeUuid].orEmpty() }
+
+    override suspend fun getChapters(episodeUuid: String): List<ChapterEntity> = mutex.withLock {
+        chaptersState.value[episodeUuid].orEmpty()
+    }
+
+    override suspend fun replaceChapters(episodeUuid: String, chapters: List<ChapterEntity>) = mutex.withLock {
+        val updated = chaptersState.value.toMutableMap()
+        updated[episodeUuid] = chapters.sortedBy { it.chapterIndex }
+        chaptersState.value = updated
+    }
+
+    override suspend fun pruneOrphanedMetadata(activeEpisodeUuids: Set<String>) = mutex.withLock {
+        chaptersState.value = chaptersState.value.filterKeys { it in activeEpisodeUuids }
+        val iter = showNotesMap.keys.iterator()
+        while (iter.hasNext()) {
+            if (iter.next() !in activeEpisodeUuids) {
+                iter.remove()
+            }
+        }
+    }
+
+    override suspend fun clearAllUserData() = mutex.withLock {
+        queueState.value = emptyList()
+        outboxState.value = emptyList()
+        chaptersState.value = emptyMap()
+        showNotesMap.clear()
+    }
+}

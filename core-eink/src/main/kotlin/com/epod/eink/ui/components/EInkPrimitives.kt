@@ -670,7 +670,10 @@ fun EInkPagerBar(
         }
         BasicText(
             text = "${safePage + 1} / $safeTotal",
-            style = EInkTypography.button.copy(color = colors.ink),
+            style = EInkTypography.button.copy(
+                color = colors.ink,
+                fontFeatureSettings = "tnum",
+            ),
             maxLines = 1,
             modifier = Modifier.align(Alignment.Center),
         )

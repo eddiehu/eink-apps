@@ -1390,39 +1390,6 @@ class ReaderViewModelTest {
     }
 
     @Test
-    fun feedMarkSeenOnFlip_isAlwaysActiveOnVolumeDownAndPageFlip() = runTest(testDispatcher) {
-        val feedDocs = (1..6).map { idx ->
-            ReaderDocumentEntity(
-                id = "feed_always_$idx",
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.FEED,
-                title = "Feed Always $idx",
-                isSeen = false,
-                feedPublishedAtMs = idx * 1_000L,
-            )
-        }
-        val api = FakeReaderApi(validToken = "tok")
-        val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
-            initialDocs = feedDocs,
-        )
-        advanceUntilIdle()
-
-        harness.viewModel.setFeedUnseenPage(1)
-        advanceTimeBy(2_000L)
-        advanceUntilIdle()
-        assertEquals(setOf("feed_always_1", "feed_always_2", "feed_always_3", "feed_always_4"), harness.viewModel.uiState.value.sessionSeenIds)
-        assertTrue(harness.viewModel.onVolumeDownPressed())
-        advanceUntilIdle()
-
-        assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
-        for (i in 1..6) {
-            assertTrue(harness.documentDao.getById("feed_always_$i")!!.isSeen)
-        }
-    }
-
-    @Test
     fun openFeedArticle_autoMarksSeenAndSupportsOneTapSaveToLaterAndMarkUnseen() = runTest(testDispatcher) {
         val feed1 = ReaderDocumentEntity(
             id = "feed_open_1",
@@ -3400,6 +3367,8 @@ class ReaderViewModelTest {
             if (dualPaginated.pageCount >= 3 && dualPaginated.pageCount % 2 == 1) break
             harness.viewModel.setFontSizeSp(candidateSize)
             advanceUntilIdle()
+            harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+            advanceUntilIdle()
             dualPaginated = harness.viewModel.uiState.value.paginatedDocument!!
         }
         assertTrue("Expected odd dual-pane pageCount >= 3, got ${dualPaginated.pageCount}", dualPaginated.pageCount >= 3 && dualPaginated.pageCount % 2 == 1)
@@ -3587,6 +3556,67 @@ class ReaderViewModelTest {
         vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(afterFirst, recordingMeasurer.callCount)
+    }
+
+    @Test
+    fun onScrollReaderPageVisible_isIdempotentAndSkipsPaceOnBackwardScroll() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "scroll_visible_test.html").apply {
+            val paras = (1..40).joinToString("") { idx ->
+                "<p>Scroll paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda.</p>"
+            }
+            writeText("<html><body>$paras</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "scroll_vis_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Scroll Visible",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        var now = DEFAULT_TEST_NOW_MS
+        val prefs = InMemoryAppPreferences(nonEInkMode = true)
+        val initialCpm = prefs.readingCharsPerMinuteFlow.value
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(doc),
+            nowMs = { now },
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+
+        val pageCount = harness.viewModel.uiState.value.paginatedDocument!!.pageCount
+        assertTrue(pageCount >= 3)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Idempotent call for already-active page 0 must not record pace or alter state
+        now += 35_000L
+        harness.viewModel.onScrollReaderPageVisible(0)
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(initialCpm, prefs.readingCharsPerMinuteFlow.value, 0.001f)
+
+        // Forward scroll (0 -> 1) updates page and readingCharsPerMinute
+        now += 35_000L
+        harness.viewModel.onScrollReaderPageVisible(1)
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        val cpmAfterForward = prefs.readingCharsPerMinuteFlow.value
+        assertTrue("Expected forward scroll to update CPM", cpmAfterForward != initialCpm)
+
+        // Backward scroll (1 -> 0) updates page & anchoredProgress without recording a pace sample
+        now += 35_000L
+        harness.viewModel.onScrollReaderPageVisible(0)
+        advanceUntilIdle()
+        val expectedPage0Progress = harness.viewModel.uiState.value.paginatedDocument!!.progressForPage(0)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(expectedPage0Progress, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+        assertEquals(cpmAfterForward, prefs.readingCharsPerMinuteFlow.value, 0.001f)
     }
 
     private fun buildMinimalEpubBytes(): ByteArray =

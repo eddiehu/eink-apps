@@ -1,6 +1,5 @@
 package com.epod.reader.data
 
-import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
@@ -30,26 +29,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReadingSessionAndSyncTest {
-
-    @Test
-    fun monochromeLuminanceConverter_preservesExtremesAndCompositesAlphaOverWhite() {
-        assertEquals(0, MonochromeLuminanceConverter.rgbToCarta1300Gray(0, 0, 0))
-        assertEquals(255, MonochromeLuminanceConverter.rgbToCarta1300Gray(255, 255, 255))
-
-        // Fully transparent black pixel must composite over white -> opaque #FFFFFF
-        val transparentBlack = 0x00000000
-        assertEquals(0xFFFFFFFF.toInt(), MonochromeLuminanceConverter.argbToMonochromeArgb(transparentBlack))
-
-        // Opaque mid-gray stays grayscale with R == G == B and alpha == 0xFF
-        val mid = MonochromeLuminanceConverter.argbToMonochromeArgb(0xFF4080C0.toInt())
-        val a = mid ushr 24
-        val r = (mid shr 16) and 0xFF
-        val g = (mid shr 8) and 0xFF
-        val b = mid and 0xFF
-        assertEquals(0xFF, a)
-        assertEquals(r, g)
-        assertEquals(g, b)
-    }
 
     @Test
     fun readingSessionTracker_enforces60sMinimum3mIdleCapScreenPauseAnd10mSplit() {
@@ -3202,6 +3181,57 @@ class ReadingSessionAndSyncTest {
                 api.updatedProgress["doc_order_1"]!!,
                 0.001f,
             )
+
+            // 1. SET_FAVORITE falls back to local tagsJson when fetchDocumentById returns null,
+            //    and falls back to payload.fallbackTags when local tagsJson is empty.
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = "fav_local_fb",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Local Fallback",
+                    tagsJson = """["local-tag"]""",
+                ),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 10L,
+                    docId = "fav_local_fb",
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = """{"isFavorite":true,"fallbackTags":["payload-tag"]}""",
+                    createdAtMs = 3_000L,
+                ),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 11L,
+                    docId = "fav_payload_fb",
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = """{"isFavorite":true,"fallbackTags":["payload-only"]}""",
+                    createdAtMs = 3_100L,
+                ),
+            )
+            assertTrue(harness.syncCoordinator.flushOutbox())
+            assertEquals(listOf("local-tag", "favorites"), api.updatedTags["fav_local_fb"])
+            assertEquals(listOf("payload-only", "favorites"), api.updatedTags["fav_payload_fb"])
+            assertTrue(docDao.getById("fav_local_fb")!!.isFavorite)
+
+            // 2. Permanent HTTP 404 drops outbox mutation immediately without retrying
+            api.onFetchDocumentHook = { docId ->
+                if (docId == "fav_404") throw ReadwiseApiException(404, "Gone")
+            }
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 12L,
+                    docId = "fav_404",
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = """{"isFavorite":false,"fallbackTags":["favorites"]}""",
+                    createdAtMs = 4_000L,
+                ),
+            )
+            assertFalse(harness.syncCoordinator.flushOutbox())
+            assertTrue("404 SET_FAVORITE must be dropped immediately", outboxDao.getAllOrdered().isEmpty())
+            assertFalse(api.updatedTags.containsKey("fav_404"))
         } finally {
             tempDir.deleteRecursively()
         }

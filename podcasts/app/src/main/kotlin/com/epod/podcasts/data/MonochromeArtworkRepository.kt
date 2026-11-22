@@ -74,19 +74,6 @@ class MonochromeArtworkRepository(
     }
 
     /**
-     * Non-blocking synchronous RAM bitmap lookup so switching episodes of cached podcasts never flashes null.
-     */
-    fun getCachedBitmapOrNull(podcastUuid: String): Bitmap? {
-        if (podcastUuid.isBlank()) return null
-        val key = memKey(podcastUuid)
-        memoryBitmapCache.get(key)?.let { return it }
-        val pngBytes = memoryPngCache.get(key) ?: return null
-        val decoded = bitmapDecoder(pngBytes) ?: return null
-        memoryBitmapCache.put(key, decoded)
-        return decoded
-    }
-
-    /**
      * Pre-loads an already disk-cached podcast cover into RAM during background startup warmup
      * (zero network calls) so frame 1 of NowPlayingScreen renders the cover art without a monogram flash.
      */

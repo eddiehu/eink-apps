@@ -32,39 +32,55 @@ class EInkFormattersTest {
     }
 
     @Test
-    fun `timestampTemplatesForDuration selects compact constant-width tiers and guards long episodes`() {
+    fun `timestampTemplatesForTier selects compact constant-width tiers and guards long episodes`() {
         assertEquals(
             listOf("9:59") to listOf("-9:59"),
-            EInkFormatters.timestampTemplatesForDuration(durationMs = 5 * 60_000L, positionMs = 30_000L),
+            EInkFormatters.timestampTemplatesForTier(
+                EInkFormatters.timestampDurationTier(durationMs = 5 * 60_000L, positionMs = 30_000L),
+            ),
         )
         assertEquals(
             listOf("59:59") to listOf("-59:59"),
-            EInkFormatters.timestampTemplatesForDuration(durationMs = 36 * 60_000L, positionMs = 0L),
+            EInkFormatters.timestampTemplatesForTier(
+                EInkFormatters.timestampDurationTier(durationMs = 36 * 60_000L, positionMs = 0L),
+            ),
         )
         assertEquals(
             listOf("59:59") to listOf("-59:59"),
-            EInkFormatters.timestampTemplatesForDuration(durationMs = 0L, positionMs = 0L),
+            EInkFormatters.timestampTemplatesForTier(
+                EInkFormatters.timestampDurationTier(durationMs = 0L, positionMs = 0L),
+            ),
         )
         assertEquals(
             listOf("9:59:59") to listOf("-9:59:59"),
-            EInkFormatters.timestampTemplatesForDuration(durationMs = 2 * 3600_000L, positionMs = 45_000L),
+            EInkFormatters.timestampTemplatesForTier(
+                EInkFormatters.timestampDurationTier(durationMs = 2 * 3600_000L, positionMs = 45_000L),
+            ),
         )
         // Dynamic-ad overrun past 1h on an episode originally listed as 59m
         assertEquals(
             listOf("9:59:59") to listOf("-9:59:59"),
-            EInkFormatters.timestampTemplatesForDuration(durationMs = 59 * 60_000L, positionMs = 3605_000L),
+            EInkFormatters.timestampTemplatesForTier(
+                EInkFormatters.timestampDurationTier(durationMs = 59 * 60_000L, positionMs = 3605_000L),
+            ),
         )
         assertEquals(
             listOf("99:59:59") to listOf("-99:59:59"),
-            EInkFormatters.timestampTemplatesForDuration(durationMs = 24 * 3600_000L),
+            EInkFormatters.timestampTemplatesForTier(
+                EInkFormatters.timestampDurationTier(durationMs = 24 * 3600_000L),
+            ),
         )
         assertEquals(
             listOf("99:59:59", "999h59m") to listOf("-99:59:59", "-999h59m"),
-            EInkFormatters.timestampTemplatesForDuration(durationMs = 150L * 3600_000L),
+            EInkFormatters.timestampTemplatesForTier(
+                EInkFormatters.timestampDurationTier(durationMs = 150L * 3600_000L),
+            ),
         )
         assertEquals(
             listOf("99:59:59", "999h59m", "99999h") to listOf("-99:59:59", "-999h59m", "-99999h"),
-            EInkFormatters.timestampTemplatesForDuration(durationMs = 1200L * 3600_000L),
+            EInkFormatters.timestampTemplatesForTier(
+                EInkFormatters.timestampDurationTier(durationMs = 1200L * 3600_000L),
+            ),
         )
     }
 
@@ -101,11 +117,11 @@ class EInkFormattersTest {
         assertEquals("4 episodes downloaded · 98.0 MB", EInkFormatters.formatStorageSummary(4, 98.04f))
         assertEquals(
             "Startup: 142 ms · RAM: 38.4 MB PSS · CPU: 0.84s",
-            EInkFormatters.formatPerformanceSummary(coldStartMs = 142L, totalPssMb = 38.42f, cpuTimeMs = 840L),
+            com.epod.eink.ui.components.formatPerformanceSummary(coldStartMs = 142L, totalPssMb = 38.42f, cpuTimeMs = 840L),
         )
         assertEquals(
             "Startup: — · RAM: 24.0 MB PSS · CPU: 0.12s",
-            EInkFormatters.formatPerformanceSummary(coldStartMs = null, totalPssMb = 24.0f, cpuTimeMs = 120L),
+            com.epod.eink.ui.components.formatPerformanceSummary(coldStartMs = null, totalPssMb = 24.0f, cpuTimeMs = 120L),
         )
     }
 

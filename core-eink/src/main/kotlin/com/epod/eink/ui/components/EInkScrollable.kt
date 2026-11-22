@@ -128,6 +128,37 @@ fun Modifier.eInkPullToRefresh(
     return this.nestedScroll(connection)
 }
 
+@Composable
+private fun NearEndPaginationEffect(
+    scrollStateKey: Any,
+    itemCount: Int,
+    nearEndThreshold: Int,
+    onNearEnd: (() -> Unit)?,
+    lastVisibleIndexProvider: () -> Int?,
+) {
+    val currentOnNearEnd by rememberUpdatedState(onNearEnd)
+    val currentLastVisibleIndex by rememberUpdatedState(lastVisibleIndexProvider)
+
+    LaunchedEffect(scrollStateKey, itemCount, nearEndThreshold, onNearEnd != null) {
+        if (onNearEnd == null || itemCount <= 0) return@LaunchedEffect
+        var firedForCurrentSize = false
+        snapshotFlow { currentLastVisibleIndex() }
+            .distinctUntilChanged()
+            .collect { lastVisible ->
+                if (!firedForCurrentSize &&
+                    shouldTriggerNearEnd(
+                        lastVisibleItemIndex = lastVisible,
+                        itemCount = itemCount,
+                        nearEndThreshold = nearEndThreshold,
+                    )
+                ) {
+                    firedForCurrentSize = true
+                    currentOnNearEnd?.invoke()
+                }
+            }
+    }
+}
+
 /**
  * Reusable zero-animation scrollable list with optional 1.dp dividers, pull-to-refresh,
  * and debounced near-end pagination callback.
@@ -145,29 +176,13 @@ fun <T> EInkScrollableList(
     nearEndThreshold: Int = 3,
     itemContent: @Composable (index: Int, item: T) -> Unit,
 ) {
-    val currentOnNearEnd by rememberUpdatedState(onNearEnd)
-    val itemCount = items.size
-
-    LaunchedEffect(state, itemCount, nearEndThreshold, onNearEnd != null) {
-        if (onNearEnd == null || itemCount <= 0) return@LaunchedEffect
-        var firedForCurrentSize = false
-        snapshotFlow {
-            state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-        }
-            .distinctUntilChanged()
-            .collect { lastVisible ->
-                if (!firedForCurrentSize &&
-                    shouldTriggerNearEnd(
-                        lastVisibleItemIndex = lastVisible,
-                        itemCount = itemCount,
-                        nearEndThreshold = nearEndThreshold,
-                    )
-                ) {
-                    firedForCurrentSize = true
-                    currentOnNearEnd?.invoke()
-                }
-            }
-    }
+    NearEndPaginationEffect(
+        scrollStateKey = state,
+        itemCount = items.size,
+        nearEndThreshold = nearEndThreshold,
+        onNearEnd = onNearEnd,
+        lastVisibleIndexProvider = { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index },
+    )
 
     LazyColumn(
         state = state,
@@ -209,29 +224,13 @@ fun <T> EInkScrollableGrid(
     nearEndThreshold: Int = 4,
     itemContent: @Composable (index: Int, item: T) -> Unit,
 ) {
-    val currentOnNearEnd by rememberUpdatedState(onNearEnd)
-    val itemCount = items.size
-
-    LaunchedEffect(state, itemCount, nearEndThreshold, onNearEnd != null) {
-        if (onNearEnd == null || itemCount <= 0) return@LaunchedEffect
-        var firedForCurrentSize = false
-        snapshotFlow {
-            state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-        }
-            .distinctUntilChanged()
-            .collect { lastVisible ->
-                if (!firedForCurrentSize &&
-                    shouldTriggerNearEnd(
-                        lastVisibleItemIndex = lastVisible,
-                        itemCount = itemCount,
-                        nearEndThreshold = nearEndThreshold,
-                    )
-                ) {
-                    firedForCurrentSize = true
-                    currentOnNearEnd?.invoke()
-                }
-            }
-    }
+    NearEndPaginationEffect(
+        scrollStateKey = state,
+        itemCount = items.size,
+        nearEndThreshold = nearEndThreshold,
+        onNearEnd = onNearEnd,
+        lastVisibleIndexProvider = { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index },
+    )
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns.coerceAtLeast(1)),

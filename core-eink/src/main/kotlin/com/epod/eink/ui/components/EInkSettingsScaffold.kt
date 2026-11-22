@@ -194,55 +194,37 @@ fun EInkSettingsScaffold(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    EInkSettingSection(
-                        title = "APP ICON",
-                        modifier = Modifier.weight(1f),
+                    AppIconSettingSection(
+                        darkAppIcon = darkAppIcon,
+                        onSetDarkAppIcon = onSetDarkAppIcon,
                         labelGap = labelGap,
-                    ) {
-                        EInkSegmentedToggle(
-                            options = listOf("White", "Black"),
-                            selectedIndex = if (darkAppIcon) 1 else 0,
-                            onSelect = { idx -> onSetDarkAppIcon(idx == 1) },
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    EInkSettingSection(
-                        title = "NON E-INK MODE",
+                        controlMinHeight = controlMinHeight,
+                        horizontalPadding = 4.dp,
                         modifier = Modifier.weight(1f),
+                    )
+                    NonEInkModeSettingSection(
+                        nonEInkMode = nonEInkMode,
+                        onSetNonEInkMode = onSetNonEInkMode,
                         labelGap = labelGap,
-                    ) {
-                        EInkSegmentedToggle(
-                            options = listOf("Off", "On"),
-                            selectedIndex = if (nonEInkMode) 1 else 0,
-                            onSelect = { idx -> onSetNonEInkMode(idx == 1) },
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            } else {
-                EInkSettingSection(title = "APP ICON", labelGap = labelGap) {
-                    EInkSegmentedToggle(
-                        options = listOf("White", "Black"),
-                        selectedIndex = if (darkAppIcon) 1 else 0,
-                        onSelect = { idx -> onSetDarkAppIcon(idx == 1) },
-                        minHeight = controlMinHeight,
-                        modifier = Modifier.fillMaxWidth(),
+                        controlMinHeight = controlMinHeight,
+                        horizontalPadding = 4.dp,
+                        modifier = Modifier.weight(1f),
                     )
                 }
-
+            } else {
+                AppIconSettingSection(
+                    darkAppIcon = darkAppIcon,
+                    onSetDarkAppIcon = onSetDarkAppIcon,
+                    labelGap = labelGap,
+                    controlMinHeight = controlMinHeight,
+                )
                 if (nonEInkMode != null && onSetNonEInkMode != null) {
-                    EInkSettingSection(title = "NON E-INK MODE", labelGap = labelGap) {
-                        EInkSegmentedToggle(
-                            options = listOf("Off", "On"),
-                            selectedIndex = if (nonEInkMode) 1 else 0,
-                            onSelect = { idx -> onSetNonEInkMode(idx == 1) },
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    NonEInkModeSettingSection(
+                        nonEInkMode = nonEInkMode,
+                        onSetNonEInkMode = onSetNonEInkMode,
+                        labelGap = labelGap,
+                        controlMinHeight = controlMinHeight,
+                    )
                 }
             }
 
@@ -330,6 +312,18 @@ fun EInkSettingsScaffold(
             )
         }
 
+        val renderScrollColumn: @Composable (Dp, Dp) -> Unit = { vPad, sGap ->
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = vPad),
+                verticalArrangement = Arrangement.spacedBy(sGap),
+                content = renderSections,
+            )
+        }
+
         if (useAdaptiveVerticalRhythm) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -343,18 +337,7 @@ fun EInkSettingsScaffold(
                     estimatedContentHeightDp = estimatedContentHeightDp,
                     gapCount = adaptiveGapCount,
                 )
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(
-                            horizontal = 14.dp,
-                            vertical = rhythm.verticalPaddingDp.dp,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(rhythm.sectionSpacingDp.dp),
-                    content = renderSections,
-                )
+                renderScrollColumn(rhythm.verticalPaddingDp.dp, rhythm.sectionSpacingDp.dp)
             }
         } else {
             Box(
@@ -363,17 +346,59 @@ fun EInkSettingsScaffold(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    content = renderSections,
-                )
+                renderScrollColumn(12.dp, 14.dp)
             }
         }
+    }
+}
+
+@Composable
+private fun AppIconSettingSection(
+    darkAppIcon: Boolean,
+    onSetDarkAppIcon: (Boolean) -> Unit,
+    labelGap: Dp,
+    controlMinHeight: Dp,
+    horizontalPadding: Dp = 8.dp,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    EInkSettingSection(
+        title = "APP ICON",
+        modifier = modifier,
+        labelGap = labelGap,
+    ) {
+        EInkSegmentedToggle(
+            options = listOf("White", "Black"),
+            selectedIndex = if (darkAppIcon) 1 else 0,
+            onSelect = { idx -> onSetDarkAppIcon(idx == 1) },
+            minHeight = controlMinHeight,
+            horizontalPadding = horizontalPadding,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun NonEInkModeSettingSection(
+    nonEInkMode: Boolean,
+    onSetNonEInkMode: (Boolean) -> Unit,
+    labelGap: Dp,
+    controlMinHeight: Dp,
+    horizontalPadding: Dp = 8.dp,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    EInkSettingSection(
+        title = "NON E-INK MODE",
+        modifier = modifier,
+        labelGap = labelGap,
+    ) {
+        EInkSegmentedToggle(
+            options = listOf("Off", "On"),
+            selectedIndex = if (nonEInkMode) 1 else 0,
+            onSelect = { idx -> onSetNonEInkMode(idx == 1) },
+            minHeight = controlMinHeight,
+            horizontalPadding = horizontalPadding,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

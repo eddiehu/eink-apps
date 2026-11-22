@@ -417,25 +417,27 @@ class PodcastsViewModel(
         _route.value = AppRoute.NowPlaying
     }
 
+    private fun returnToTarget(route: AppRoute): AppRoute = when (route) {
+        is AppRoute.Settings -> route.returnTo
+        is AppRoute.DevSettings -> route.returnTo
+        else -> route
+    }
+
+    private fun sanitizeReturnRoute(route: AppRoute): AppRoute =
+        if (route is AppRoute.Settings || route is AppRoute.DevSettings || route == AppRoute.Login) {
+            AppRoute.Queue
+        } else {
+            route
+        }
+
     fun openSettings() {
         hasUserNavigated = true
-        val current = _route.value
-        val returnTarget = when (current) {
-            is AppRoute.Settings -> current.returnTo
-            is AppRoute.DevSettings -> current.returnTo
-            else -> current
-        }
-        _route.value = AppRoute.Settings(returnTo = returnTarget)
+        _route.value = AppRoute.Settings(returnTo = returnToTarget(_route.value))
     }
 
     fun openDevSettings() {
         hasUserNavigated = true
-        val current = _route.value
-        val returnTarget = when (current) {
-            is AppRoute.Settings -> current.returnTo
-            is AppRoute.DevSettings -> current.returnTo
-            else -> current
-        }
+        val returnTarget = returnToTarget(_route.value)
         refreshStorageStats()
         _route.value = AppRoute.DevSettings(returnTo = returnTarget)
     }
@@ -475,26 +477,11 @@ class PodcastsViewModel(
                 true
             }
             is AppRoute.Settings -> {
-                _route.value = if (current.returnTo is AppRoute.Settings ||
-                    current.returnTo is AppRoute.DevSettings ||
-                    current.returnTo == AppRoute.Login
-                ) {
-                    AppRoute.Queue
-                } else {
-                    current.returnTo
-                }
+                _route.value = sanitizeReturnRoute(current.returnTo)
                 true
             }
             is AppRoute.DevSettings -> {
-                val safeReturnTo = if (current.returnTo is AppRoute.Settings ||
-                    current.returnTo is AppRoute.DevSettings ||
-                    current.returnTo == AppRoute.Login
-                ) {
-                    AppRoute.Queue
-                } else {
-                    current.returnTo
-                }
-                _route.value = AppRoute.Settings(returnTo = safeReturnTo)
+                _route.value = AppRoute.Settings(returnTo = sanitizeReturnRoute(current.returnTo))
                 true
             }
             AppRoute.NowPlaying -> {
@@ -824,31 +811,6 @@ class PodcastsViewModel(
     class Factory(
         private val creator: () -> PodcastsViewModel,
     ) : ViewModelProvider.Factory {
-        constructor(
-            authStore: AuthStore,
-            appPreferences: AppPreferences,
-            syncCoordinator: SyncCoordinator,
-            downloadController: EpisodeDownloadController,
-            chapterExtractor: ChapterExtractor,
-            playerController: PlayerController,
-            artworkRepository: MonochromeArtworkRepository,
-        ) : this(
-            creator = {
-                PodcastsViewModel(
-                    authStore = authStore,
-                    appPreferences = appPreferences,
-                    syncCoordinator = syncCoordinator,
-                    downloadController = downloadController,
-                    chapterExtractor = chapterExtractor,
-                    playerController = playerController,
-                    cachedArtworkLookup = artworkRepository::peekCachedBitmapOrNull,
-                    artworkLoader = { podcastUuid, fallbackUrl ->
-                        artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
-                    },
-                )
-            },
-        )
-
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return creator() as T

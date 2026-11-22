@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,7 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1021,6 +1024,30 @@ private fun HomeClickableRowShell(
     }
 }
 
+internal fun computeAdaptiveSavedArticleRowsPerPage(
+    availableHeightDp: Float,
+    fontScale: Float = 1f,
+): Int {
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    // 1 line title (20sp) + 1 line meta (17sp) + min gaps/padding (6dp)
+    val minSlotDp = 37f * safeScale + 6f
+    val fit = ((availableHeightDp + 1f) / (minSlotDp + 1f)).toInt()
+    return fit.coerceIn(2, ReaderViewModel.SAVED_ARTICLES_PER_PAGE)
+}
+
+internal fun computeAdaptiveFeedRowsPerPage(
+    availableHeightDp: Float,
+    fontScale: Float = 1f,
+    requestedRowsPerPage: Int = ReaderViewModel.FEED_ITEMS_PER_PAGE,
+): Int {
+    val maxRows = requestedRowsPerPage.coerceAtLeast(ReaderViewModel.FEED_ITEMS_PER_PAGE)
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    // 1 line title (20sp) + 1 line meta (17sp) + 1 line snippet (17sp) + min gaps/padding (8dp)
+    val minSlotDp = 54f * safeScale + 8f
+    val fit = ((availableHeightDp + 1f) / (minSlotDp + 1f)).toInt()
+    return fit.coerceIn(2, maxRows)
+}
+
 @Composable
 private fun FeedRowPage(
     items: List<ReaderDocumentEntity>,
@@ -1030,33 +1057,64 @@ private fun FeedRowPage(
     readingCharsPerMinute: Float,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
-    val safeRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.FEED_ITEMS_PER_PAGE)
+    val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.FEED_ITEMS_PER_PAGE)
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val adaptiveRowsPerPage = computeAdaptiveFeedRowsPerPage(
+            availableHeightDp = maxHeight.value,
+            fontScale = density.fontScale,
+            requestedRowsPerPage = requestedRowsPerPage,
+        )
         val rowLayout = computeFeedRowLayout(
             availableHeightDp = maxHeight.value,
             fontScale = density.fontScale,
-            rowsPerPage = safeRowsPerPage,
+            rowsPerPage = adaptiveRowsPerPage,
         )
         val snippetMaxLines = rowLayout.snippetMaxLines
         val verticalPadding = rowLayout.verticalPaddingDp.dp
         val rowGap = rowLayout.rowGapDp.dp
 
-        FixedSlotRowPage(
-            items = items,
-            rowsPerPage = safeRowsPerPage,
-        ) { doc, rowModifier ->
-            FeedArticleRow(
-                doc = doc,
-                isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
-                isDownloading = doc.id in activeDownloads,
-                readingCharsPerMinute = readingCharsPerMinute,
-                snippetMaxLines = snippetMaxLines,
-                verticalPadding = verticalPadding,
-                rowGap = rowGap,
-                onOpenDocument = { onOpenDocument(doc) },
-                modifier = rowModifier,
-            )
+        if (items.size > adaptiveRowsPerPage) {
+            val minSlotDp = (54f * density.fontScale.coerceAtLeast(0.85f) + 8f).dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                items.forEachIndexed { index, doc ->
+                    if (index > 0) EInkDivider(thickness = 1.dp)
+                    FeedArticleRow(
+                        doc = doc,
+                        isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
+                        isDownloading = doc.id in activeDownloads,
+                        readingCharsPerMinute = readingCharsPerMinute,
+                        snippetMaxLines = snippetMaxLines,
+                        verticalPadding = verticalPadding,
+                        rowGap = rowGap,
+                        onOpenDocument = { onOpenDocument(doc) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = minSlotDp),
+                    )
+                }
+            }
+        } else {
+            FixedSlotRowPage(
+                items = items,
+                rowsPerPage = adaptiveRowsPerPage,
+            ) { doc, rowModifier ->
+                FeedArticleRow(
+                    doc = doc,
+                    isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
+                    isDownloading = doc.id in activeDownloads,
+                    readingCharsPerMinute = readingCharsPerMinute,
+                    snippetMaxLines = snippetMaxLines,
+                    verticalPadding = verticalPadding,
+                    rowGap = rowGap,
+                    onOpenDocument = { onOpenDocument(doc) },
+                    modifier = rowModifier,
+                )
+            }
         }
     }
 }
@@ -1141,28 +1199,58 @@ private fun SavedArticlesSixRowPage(
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val adaptiveRowsPerPage = computeAdaptiveSavedArticleRowsPerPage(
+            availableHeightDp = maxHeight.value,
+            fontScale = density.fontScale,
+        )
         val rowLayout = computeSavedArticleRowLayout(
             availableHeightDp = maxHeight.value,
             fontScale = density.fontScale,
+            rowsPerPage = adaptiveRowsPerPage,
         )
         val titleMaxLines = rowLayout.titleMaxLines
         val verticalPadding = rowLayout.verticalPaddingDp.dp
         val rowGap = rowLayout.rowGapDp.dp
 
-        FixedSlotRowPage(
-            items = items,
-            rowsPerPage = ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
-        ) { doc, rowModifier ->
-            SavedArticleRow(
-                doc = doc,
-                isDownloading = doc.id in activeDownloads,
-                readingCharsPerMinute = readingCharsPerMinute,
-                titleMaxLines = titleMaxLines,
-                verticalPadding = verticalPadding,
-                rowGap = rowGap,
-                onOpenDocument = { onOpenDocument(doc) },
-                modifier = rowModifier,
-            )
+        if (items.size > adaptiveRowsPerPage) {
+            val minSlotDp = (37f * density.fontScale.coerceAtLeast(0.85f) + 6f).dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                items.forEachIndexed { index, doc ->
+                    if (index > 0) EInkDivider(thickness = 1.dp)
+                    SavedArticleRow(
+                        doc = doc,
+                        isDownloading = doc.id in activeDownloads,
+                        readingCharsPerMinute = readingCharsPerMinute,
+                        titleMaxLines = titleMaxLines,
+                        verticalPadding = verticalPadding,
+                        rowGap = rowGap,
+                        onOpenDocument = { onOpenDocument(doc) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = minSlotDp),
+                    )
+                }
+            }
+        } else {
+            FixedSlotRowPage(
+                items = items,
+                rowsPerPage = adaptiveRowsPerPage,
+            ) { doc, rowModifier ->
+                SavedArticleRow(
+                    doc = doc,
+                    isDownloading = doc.id in activeDownloads,
+                    readingCharsPerMinute = readingCharsPerMinute,
+                    titleMaxLines = titleMaxLines,
+                    verticalPadding = verticalPadding,
+                    rowGap = rowGap,
+                    onOpenDocument = { onOpenDocument(doc) },
+                    modifier = rowModifier,
+                )
+            }
         }
     }
 }

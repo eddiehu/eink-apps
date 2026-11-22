@@ -516,11 +516,17 @@ class ReadwiseReaderApiClient(
         }
     }
 
-    private fun readBoundedUtf8(body: ResponseBody?, maxBytes: Int): String {
-        if (body == null) return ""
+    private fun readBoundedUtf8(body: ResponseBody?, maxBytes: Int): String =
+        String(
+            readBoundedBytes(body = body, maxBytes = maxBytes, label = "JSON response"),
+            StandardCharsets.UTF_8,
+        )
+
+    private fun readBoundedBytes(body: ResponseBody?, maxBytes: Int, label: String): ByteArray {
+        if (body == null) return ByteArray(0)
         val contentLength = body.contentLength()
         if (contentLength > maxBytes) {
-            throw IOException("JSON response exceeds max size ($contentLength > $maxBytes)")
+            throw IOException("$label exceeds max size ($contentLength > $maxBytes)")
         }
         return body.byteStream().use { input ->
             val out = ByteArrayOutputStream(
@@ -533,11 +539,11 @@ class ReadwiseReaderApiClient(
                 if (read < 0) break
                 total += read
                 if (total > maxBytes) {
-                    throw IOException("JSON response stream exceeded max size ($maxBytes)")
+                    throw IOException("$label stream exceeded max size ($maxBytes)")
                 }
                 out.write(buf, 0, read)
             }
-            out.toString(StandardCharsets.UTF_8.name())
+            out.toByteArray()
         }
     }
 
@@ -593,27 +599,7 @@ class ReadwiseReaderApiClient(
                 )
             }
             val body = response.body ?: throw IOException("Empty response body for $url")
-            val contentLength = body.contentLength()
-            if (contentLength > maxBytes) {
-                throw IOException("Asset exceeds max size ($contentLength > $maxBytes)")
-            }
-            body.byteStream().use { input ->
-                val out = ByteArrayOutputStream(
-                    if (contentLength in 1..262_144) contentLength.toInt() else 16_384,
-                )
-                val buf = ByteArray(8_192)
-                var total = 0
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    total += read
-                    if (total > maxBytes) {
-                        throw IOException("Asset stream exceeded max size ($maxBytes)")
-                    }
-                    out.write(buf, 0, read)
-                }
-                out.toByteArray()
-            }
+            readBoundedBytes(body = body, maxBytes = maxBytes, label = "Asset")
         }
     }
 

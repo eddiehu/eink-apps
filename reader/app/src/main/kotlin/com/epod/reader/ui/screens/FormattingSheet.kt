@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,14 +67,16 @@ fun FormattingSheet(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = horizontalCutoutInset),
             contentAlignment = Alignment.Center,
         ) {
-            val useTwoColumns = maxWidth >= 520.dp
+            val useTwoColumns = maxWidth >= 600.dp
             val rowMinHeight = if (useTwoColumns) 32.dp else 30.dp
-            val labelMinWidth = if (useTwoColumns) 84.dp else 78.dp
+            val labelMinWidth = if (useTwoColumns) 76.dp else 78.dp
+            val toggleHorizontalPadding = if (useTwoColumns) 4.dp else 8.dp
             val rowSpacing = if (useTwoColumns) 6.dp else 5.dp
-            val verticalPadding = if (useTwoColumns) 8.dp else 8.dp
+            val verticalPadding = 8.dp
 
             val fontControl: @Composable () -> Unit = {
                 EInkSegmentedToggle(
@@ -92,6 +96,7 @@ fun FormattingSheet(
                         )
                     },
                     minHeight = rowMinHeight,
+                    horizontalPadding = toggleHorizontalPadding,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -179,6 +184,7 @@ fun FormattingSheet(
                     selectedIndex = if (formatting.justified) 0 else 1,
                     onSelect = { idx -> onSetJustified(idx == 0) },
                     minHeight = rowMinHeight,
+                    horizontalPadding = toggleHorizontalPadding,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -202,6 +208,7 @@ fun FormattingSheet(
                         )
                     },
                     minHeight = rowMinHeight,
+                    horizontalPadding = toggleHorizontalPadding,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -213,6 +220,7 @@ fun FormattingSheet(
                     selectedIndex = if (paginationEnabled) 1 else 0,
                     onSelect = { idx -> onSetPaginationEnabled(idx == 1) },
                     minHeight = rowMinHeight,
+                    horizontalPadding = toggleHorizontalPadding,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -224,25 +232,10 @@ fun FormattingSheet(
                     selectedIndex = if (formatting.dualPane) 1 else 0,
                     onSelect = { idx -> onSetDualPane(idx == 1) },
                     minHeight = rowMinHeight,
+                    horizontalPadding = toggleHorizontalPadding,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.fillMaxWidth(),
                 )
-            }
-
-            val items = buildList<Pair<String, @Composable () -> Unit>> {
-                add("FONT" to fontControl)
-                add("SIZE" to sizeControl)
-                add("SPACING" to spacingControl)
-                add("H-MARGIN" to hMarginControl)
-                add("V-MARGIN" to vMarginControl)
-                add("ALIGN" to alignControl)
-                add("THEME" to themeControl)
-                if (nonEInkMode) {
-                    add("PAGINATION" to paginationControl)
-                }
-                if (showLayoutToggle) {
-                    add("LAYOUT" to layoutControl)
-                }
             }
 
             if (useTwoColumns) {
@@ -293,6 +286,21 @@ fun FormattingSheet(
                     }
                 }
             } else {
+                val items = buildList<Pair<String, @Composable () -> Unit>> {
+                    add("FONT" to fontControl)
+                    add("SIZE" to sizeControl)
+                    add("SPACING" to spacingControl)
+                    add("H-MARGIN" to hMarginControl)
+                    add("V-MARGIN" to vMarginControl)
+                    add("ALIGN" to alignControl)
+                    add("THEME" to themeControl)
+                    if (nonEInkMode) {
+                        add("PAGINATION" to paginationControl)
+                    }
+                    if (showLayoutToggle) {
+                        add("LAYOUT" to layoutControl)
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

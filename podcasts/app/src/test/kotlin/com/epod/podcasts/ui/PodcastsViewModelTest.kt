@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.AuthSession
-import com.epod.podcasts.api.InMemoryAuthStore
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto
@@ -15,9 +14,6 @@ import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.FakeNetworkMonitor
-import com.epod.podcasts.data.InMemoryAppPreferences
-import com.epod.podcasts.data.InMemoryPodcastLocalStore
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.StorageStats
@@ -25,7 +21,11 @@ import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
+import com.epod.podcasts.testutil.FakeNetworkMonitor
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import com.epod.podcasts.testutil.InMemoryAppPreferences
+import com.epod.podcasts.testutil.InMemoryAuthStore
+import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -1035,6 +1035,141 @@ class PodcastsViewModelTest {
             assertTrue(
                 "Re-signIn after forced 401 must never flash Settings, observed=$observedRoutes",
                 observedRoutes.none { it is AppRoute.Settings },
+            )
+        }
+
+    @Test
+    fun `index-0 progress and download updates do not emit redundant uiState, foreground hooks sync, and pre-roll skips to prior chapter`() =
+        runTest(testDispatcher) {
+            val ep0 = sampleEpisode("ep-guard-0", 0, podcastUuid = "pod-guard").copy(durationSec = 600L)
+            val ep1 = sampleEpisode("ep-guard-1", 1, podcastUuid = "pod-guard")
+            val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep0, ep1)) }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L)
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+            }
+            val downloads = FakeEpisodeDownloadController(StorageStats(0, 0L))
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val playerController = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = downloads,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = playerController,
+                ioDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+
+            // 1. uiState emission-count guard on index-0 progress & download updates
+            var emissions = 0
+            val countJob = backgroundScope.launch {
+                vm.uiState.collect { emissions++ }
+            }
+            testScheduler.runCurrent()
+            val baselineEmissions = emissions
+
+            localStore.upsertEpisode(
+                ep0.copy(
+                    playedUpToMs = 15_000L,
+                    localModifiedAtMs = 999L,
+                    downloadStatus = DownloadStatus.DOWNLOADING,
+                    downloadProgressPct = 50,
+                    localAudioPath = "/tmp/ep.audio",
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(
+                "Index-0 checkpoint/download mutation must emit 0 extra uiState updates",
+                baselineEmissions,
+                emissions,
+            )
+            countJob.cancel()
+
+            // 2. onForegroundStart & onBackgroundPollSync trigger sync when logged in
+            val callsBefore = api.upNextRequests.size
+            vm.onForegroundStart()
+            testScheduler.runCurrent()
+            advanceUntilIdle()
+            testScheduler.runCurrent()
+            assertTrue(
+                "Expected onForegroundStart to trigger syncUpNext (before=$callsBefore, after=${api.upNextRequests.size})",
+                api.upNextRequests.size > callsBefore,
+            )
+
+            val callsAfterFg = api.upNextRequests.size
+            vm.onBackgroundPollSync()
+            testScheduler.runCurrent()
+            advanceUntilIdle()
+            testScheduler.runCurrent()
+            assertTrue(
+                "Expected onBackgroundPollSync to trigger syncUpNext (before=$callsAfterFg, after=${api.upNextRequests.size})",
+                api.upNextRequests.size > callsAfterFg,
+            )
+
+            // 3. <=3s pre-roll skipToPreviousChapter jumps to previous chapter; >3s restarts current chapter
+            val ch1 = com.epod.podcasts.data.ChapterEntity("ep-guard-0", 0, 0L, 60_000L, "Intro", null, com.epod.podcasts.data.ChapterSource.EMBEDDED_ID3)
+            val ch2 = com.epod.podcasts.data.ChapterEntity("ep-guard-0", 1, 60_000L, 180_000L, "Topic", null, com.epod.podcasts.data.ChapterSource.EMBEDDED_ID3)
+            localStore.replaceChapters("ep-guard-0", listOf(ch1, ch2))
+            vm.loadNotesAndChapters(ep0)
+            advanceUntilIdle()
+
+            playerController.seekTo(62_000L) // 2s into chapter 2 (<= 3s pre-roll) -> jumps to chapter 1 (0ms)
+            vm.skipToPreviousChapter()
+            advanceUntilIdle()
+            assertEquals(0L, playerController.playbackStateFlow.value.positionMs)
+
+            playerController.seekTo(70_000L) // 10s into chapter 2 (> 3s) -> restarts chapter 2 (60_000ms)
+            vm.skipToPreviousChapter()
+            advanceUntilIdle()
+            assertEquals(60_000L, playerController.playbackStateFlow.value.positionMs)
+
+            // 4. shouldPollPlaybackPosition helper checks screen interactivity and active route
+            assertFalse(
+                com.epod.podcasts.shouldPollPlaybackPosition(
+                    isScreenInteractive = false,
+                    route = AppRoute.NowPlaying,
+                    hasActiveChapters = true,
+                ),
+            )
+            assertTrue(
+                com.epod.podcasts.shouldPollPlaybackPosition(
+                    isScreenInteractive = true,
+                    route = AppRoute.NowPlaying,
+                    hasActiveChapters = false,
+                ),
+            )
+            assertFalse(
+                com.epod.podcasts.shouldPollPlaybackPosition(
+                    isScreenInteractive = true,
+                    route = AppRoute.Chapters("ep-guard-0"),
+                    hasActiveChapters = false,
+                ),
+            )
+            assertTrue(
+                com.epod.podcasts.shouldPollPlaybackPosition(
+                    isScreenInteractive = true,
+                    route = AppRoute.Chapters("ep-guard-0"),
+                    hasActiveChapters = true,
+                ),
+            )
+            assertFalse(
+                com.epod.podcasts.shouldPollPlaybackPosition(
+                    isScreenInteractive = true,
+                    route = AppRoute.Queue,
+                    hasActiveChapters = true,
+                ),
             )
         }
 
