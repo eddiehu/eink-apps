@@ -4,12 +4,13 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.ui.theme.NightModeSetting
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 interface AppPreferences {
-    val nightModeFlow: StateFlow<Boolean>
+    val nightModeSettingFlow: StateFlow<NightModeSetting>
     val darkAppIconFlow: StateFlow<Boolean>
     val nonEInkModeFlow: StateFlow<Boolean>
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
@@ -21,7 +22,7 @@ interface AppPreferences {
 
     fun getSessionOwnerUserUuid(): String?
     fun setSessionOwnerUserUuid(uuid: String?)
-    fun setNightMode(enabled: Boolean)
+    fun setNightModeSetting(setting: NightModeSetting)
     fun setDarkAppIcon(darkIcon: Boolean)
     fun setNonEInkMode(enabled: Boolean)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
@@ -36,7 +37,7 @@ interface AppPreferences {
 }
 
 class InMemoryAppPreferences(
-    nightMode: Boolean = false,
+    nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     darkAppIcon: Boolean = false,
     nonEInkMode: Boolean = false,
     wifiOnlyDownloads: Boolean = true,
@@ -49,7 +50,7 @@ class InMemoryAppPreferences(
     @Volatile
     private var sessionOwnerUuid: String? = sessionOwnerUserUuid?.takeIf { it.isNotBlank() }
 
-    private val _nightModeFlow = MutableStateFlow(nightMode)
+    private val _nightModeSettingFlow = MutableStateFlow(nightModeSetting)
     private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
     private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
@@ -57,7 +58,7 @@ class InMemoryAppPreferences(
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
 
-    override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
@@ -72,8 +73,8 @@ class InMemoryAppPreferences(
         sessionOwnerUuid = uuid?.takeIf { it.isNotBlank() }
     }
 
-    override fun setNightMode(enabled: Boolean) {
-        _nightModeFlow.value = enabled
+    override fun setNightModeSetting(setting: NightModeSetting) {
+        _nightModeSettingFlow.value = setting
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {
@@ -111,7 +112,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _nightModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_MODE, false))
+    private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
     private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
     private val _nonEInkModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NON_EINK_MODE, false))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
@@ -125,7 +126,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
     )
 
-    override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
@@ -152,9 +153,9 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
         }
     }
 
-    override fun setNightMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
-        _nightModeFlow.value = enabled
+    override fun setNightModeSetting(setting: NightModeSetting) {
+        NightModeSetting.writeToPrefs(prefs, setting)
+        _nightModeSettingFlow.value = setting
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {
@@ -199,7 +200,6 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
 
     companion object {
         private const val PREFS_NAME = "epod_podcasts_preferences"
-        private const val KEY_NIGHT_MODE = "night_mode"
         private const val KEY_DARK_APP_ICON = "dark_app_icon"
         private const val KEY_NON_EINK_MODE = "non_eink_mode"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"

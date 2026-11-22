@@ -1,7 +1,9 @@
 package com.epod.eink.ui.theme
 
+import android.content.SharedPreferences
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
@@ -15,6 +17,60 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import java.util.Locale
+
+enum class NightModeSetting(val storageKey: String) {
+    AUTO("auto"),
+    OFF("off"),
+    ON("on");
+
+    fun resolveNightMode(isSystemDarkTheme: Boolean): Boolean = when (this) {
+        AUTO -> isSystemDarkTheme
+        OFF -> false
+        ON -> true
+    }
+
+    companion object {
+        const val DEFAULT_PREF_KEY = "night_mode_setting"
+        const val LEGACY_PREF_KEY = "night_mode"
+
+        fun fromStorageKey(value: String?): NightModeSetting =
+            when (value?.trim()?.lowercase(Locale.US)) {
+                "auto" -> AUTO
+                "off", "false", "day" -> OFF
+                "on", "true", "night" -> ON
+                else -> AUTO
+            }
+
+        fun readFromPrefs(
+            prefs: SharedPreferences,
+            settingKey: String = DEFAULT_PREF_KEY,
+            legacyBoolKey: String? = LEGACY_PREF_KEY,
+        ): NightModeSetting {
+            val stored = prefs.getString(settingKey, null)
+            if (stored != null) {
+                return fromStorageKey(stored)
+            }
+            if (legacyBoolKey != null && prefs.contains(legacyBoolKey)) {
+                return if (prefs.getBoolean(legacyBoolKey, false)) ON else OFF
+            }
+            return AUTO
+        }
+
+        fun writeToPrefs(
+            prefs: SharedPreferences,
+            setting: NightModeSetting,
+            settingKey: String = DEFAULT_PREF_KEY,
+            legacyBoolKey: String? = LEGACY_PREF_KEY,
+        ) {
+            val editor = prefs.edit().putString(settingKey, setting.storageKey)
+            if (legacyBoolKey != null) {
+                editor.remove(legacyBoolKey)
+            }
+            editor.apply()
+        }
+    }
+}
 
 @Immutable
 data class EInkColors(
@@ -125,6 +181,21 @@ object EInkTypography {
 object EInkTheme {
     val colors: EInkColors
         @Composable get() = LocalEInkColors.current
+}
+
+@Composable
+fun rememberIsNightMode(setting: NightModeSetting): Boolean =
+    setting.resolveNightMode(isSystemInDarkTheme())
+
+@Composable
+fun EInkTheme(
+    nightModeSetting: NightModeSetting,
+    content: @Composable () -> Unit,
+) {
+    EInkTheme(
+        nightMode = rememberIsNightMode(nightModeSetting),
+        content = content,
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

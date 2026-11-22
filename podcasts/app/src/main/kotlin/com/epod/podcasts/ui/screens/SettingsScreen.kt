@@ -21,16 +21,17 @@ import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.playback.BatteryOptimizationHelper
 
 @Composable
 fun SettingsScreen(
-    nightMode: Boolean,
+    nightModeSetting: NightModeSetting,
     wifiOnlyDownloads: Boolean,
     accountEmail: String,
     nonEInkMode: Boolean = false,
     onBack: () -> Unit,
-    onSetNightMode: (Boolean) -> Unit,
+    onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit = {},
     onOpenDevSettings: () -> Unit,
@@ -58,10 +59,10 @@ fun SettingsScreen(
     }
 
     EInkSettingsScaffold(
-        nightMode = nightMode,
+        nightModeSetting = nightModeSetting,
         darkAppIcon = darkAppIcon,
         onBack = onBack,
-        onSetNightMode = onSetNightMode,
+        onSetNightModeSetting = onSetNightModeSetting,
         onSetDarkAppIcon = onSetDarkAppIcon,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,

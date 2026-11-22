@@ -142,12 +142,12 @@ private fun PodcastsAppShell(
         }
     }
 
-    EInkTheme(nightMode = state.nightMode) {
+    EInkTheme(nightModeSetting = state.nightModeSetting) {
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
 
-        LaunchedEffect(state.nightMode, bgArgb) {
-            onApplySystemBars(state.nightMode, bgArgb)
+        LaunchedEffect(colors.isNightMode, bgArgb) {
+            onApplySystemBars(colors.isNightMode, bgArgb)
         }
 
         BackHandler(enabled = state.route != AppRoute.Login && state.route != AppRoute.Queue) {
@@ -253,12 +253,12 @@ private fun PodcastsAppShell(
 
                     is AppRoute.Settings -> {
                         SettingsScreen(
-                            nightMode = state.nightMode,
+                            nightModeSetting = state.nightModeSetting,
                             wifiOnlyDownloads = state.wifiOnlyDownloads,
                             accountEmail = state.session?.email.orEmpty(),
                             nonEInkMode = state.nonEInkMode,
                             onBack = { viewModel.navigateBack() },
-                            onSetNightMode = viewModel::setNightMode,
+                            onSetNightModeSetting = viewModel::setNightModeSetting,
                             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
                             onSetNonEInkMode = viewModel::setNonEInkMode,
                             onOpenDevSettings = viewModel::openDevSettings,

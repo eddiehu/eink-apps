@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -28,7 +29,7 @@ enum class HomeTabKey {
 }
 
 interface AppPreferences {
-    val nightModeFlow: StateFlow<Boolean>
+    val nightModeSettingFlow: StateFlow<NightModeSetting>
     val darkAppIconFlow: StateFlow<Boolean>
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
     val postSessionsToFeedFlow: StateFlow<Boolean>
@@ -79,7 +80,7 @@ interface AppPreferences {
         feedHistoryExhausted = exhausted
     }
 
-    fun setNightMode(enabled: Boolean)
+    fun setNightModeSetting(setting: NightModeSetting)
     fun setDarkAppIcon(darkIcon: Boolean)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPostSessionsToFeed(postToFeed: Boolean)
@@ -134,7 +135,7 @@ class SharedPrefsAppPreferences internal constructor(
         }
     }
 
-    private val _nightModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_MODE, false))
+    private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
     private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     private val _postSessionsToFeedFlow = MutableStateFlow(prefs.getBoolean(KEY_POST_SESSIONS_TO_FEED, false))
@@ -194,7 +195,7 @@ class SharedPrefsAppPreferences internal constructor(
         !prefs.getBoolean(KEY_FEED_HISTORY_EXHAUSTED, false),
     )
 
-    override val nightModeFlow: StateFlow<Boolean> = _nightModeFlow.asStateFlow()
+    override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
@@ -350,9 +351,9 @@ class SharedPrefsAppPreferences internal constructor(
         refreshPaginationFlows()
     }
 
-    override fun setNightMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
-        _nightModeFlow.value = enabled
+    override fun setNightModeSetting(setting: NightModeSetting) {
+        NightModeSetting.writeToPrefs(prefs, setting)
+        _nightModeSettingFlow.value = setting
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {
@@ -491,7 +492,6 @@ class SharedPrefsAppPreferences internal constructor(
 
     companion object {
         private const val PREFS_NAME = "epod_reader_preferences"
-        private const val KEY_NIGHT_MODE = "night_mode"
         private const val KEY_DARK_APP_ICON = "dark_app_icon"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_POST_SESSIONS_TO_FEED = "post_sessions_to_feed"

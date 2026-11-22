@@ -7,18 +7,19 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
+import com.epod.eink.ui.theme.NightModeSetting
 
 internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 316f
 internal const val READER_SETTINGS_GAP_COUNT = 5
 
 @Composable
 fun SettingsScreen(
-    nightMode: Boolean,
+    nightModeSetting: NightModeSetting,
     wifiOnlyDownloads: Boolean,
     postSessionsToFeed: Boolean,
     nonEInkMode: Boolean = false,
     onBack: () -> Unit,
-    onSetNightMode: (Boolean) -> Unit,
+    onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetPostSessionsToFeed: (Boolean) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit = {},
@@ -29,10 +30,10 @@ fun SettingsScreen(
     onSetDarkAppIcon: (Boolean) -> Unit = {},
 ) {
     EInkSettingsScaffold(
-        nightMode = nightMode,
+        nightModeSetting = nightModeSetting,
         darkAppIcon = darkAppIcon,
         onBack = onBack,
-        onSetNightMode = onSetNightMode,
+        onSetNightModeSetting = onSetNightModeSetting,
         onSetDarkAppIcon = onSetDarkAppIcon,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,

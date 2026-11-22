@@ -208,14 +208,14 @@ private fun ReaderAppShell(
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    EInkTheme(nightMode = state.nightMode) {
+    EInkTheme(nightModeSetting = state.nightModeSetting) {
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
         val immersive = state.isImmersiveReader
         val showStatusBar = state.isStatusBarVisible
 
-        LaunchedEffect(state.nightMode, bgArgb, showStatusBar) {
-            onApplySystemBars(state.nightMode, bgArgb, showStatusBar)
+        LaunchedEffect(colors.isNightMode, bgArgb, showStatusBar) {
+            onApplySystemBars(colors.isNightMode, bgArgb, showStatusBar)
         }
 
         BackHandler(enabled = state.route != AppRoute.Login && state.route != AppRoute.Home) {
@@ -321,7 +321,7 @@ private fun ReaderAppShell(
                             formatting = state.formatting,
                             footerMetricMode = state.footerMetricMode,
                             readingCharsPerMinute = state.readingCharsPerMinute,
-                            nightMode = state.nightMode,
+                            nightModeSetting = state.nightModeSetting,
                             nonEInkMode = state.nonEInkMode,
                             isScreenInteractive = state.isScreenInteractive,
                             isDownloading = state.isDownloadingDocument,
@@ -348,7 +348,7 @@ private fun ReaderAppShell(
                             onSetLineHeightMultiplier = viewModel::setLineHeightMultiplier,
                             onSetMarginPreset = viewModel::setMarginPreset,
                             onSetJustified = viewModel::setJustified,
-                            onSetNightMode = viewModel::setNightMode,
+                            onSetNightModeSetting = viewModel::setNightModeSetting,
                             onCycleFooterMetricMode = viewModel::cycleFooterMetricMode,
                             peekInlineImageBitmap = viewModel::peekLocalFileBitmap,
                             loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
@@ -377,12 +377,12 @@ private fun ReaderAppShell(
 
                     AppRoute.Settings -> {
                         SettingsScreen(
-                            nightMode = state.nightMode,
+                            nightModeSetting = state.nightModeSetting,
                             wifiOnlyDownloads = state.wifiOnlyDownloads,
                             postSessionsToFeed = state.postSessionsToFeed,
                             nonEInkMode = state.nonEInkMode,
                             onBack = viewModel::navigateBack,
-                            onSetNightMode = viewModel::setNightMode,
+                            onSetNightModeSetting = viewModel::setNightModeSetting,
                             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
                             onSetPostSessionsToFeed = viewModel::setPostSessionsToFeed,
                             onSetNonEInkMode = viewModel::setNonEInkMode,

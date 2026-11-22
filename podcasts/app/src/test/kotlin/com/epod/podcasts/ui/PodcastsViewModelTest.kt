@@ -2,6 +2,7 @@ package com.epod.podcasts.ui
 
 import android.graphics.Bitmap
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.InMemoryAuthStore
 import com.epod.podcasts.api.PodcastIndexChapterDto
@@ -335,21 +336,29 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.uiState.value.route is AppRoute.Settings)
 
-        assertFalse(vm.uiState.value.nightMode)
+        assertEquals(NightModeSetting.AUTO, vm.uiState.value.nightModeSetting)
         assertFalse(vm.uiState.value.darkAppIcon)
         assertFalse(vm.uiState.value.nonEInkMode)
         assertTrue(vm.uiState.value.wifiOnlyDownloads)
 
-        vm.setNightMode(true)
+        vm.setNightModeSetting(NightModeSetting.ON)
         vm.setDarkAppIcon(true)
         vm.setNonEInkMode(true)
         vm.setWifiOnlyDownloads(false)
         advanceUntilIdle()
 
-        assertTrue(vm.uiState.value.nightMode)
+        assertEquals(NightModeSetting.ON, vm.uiState.value.nightModeSetting)
         assertTrue(vm.uiState.value.darkAppIcon)
         assertTrue(vm.uiState.value.nonEInkMode)
         assertFalse(vm.uiState.value.wifiOnlyDownloads)
+
+        vm.setNightModeSetting(NightModeSetting.OFF)
+        advanceUntilIdle()
+        assertEquals(NightModeSetting.OFF, vm.uiState.value.nightModeSetting)
+
+        vm.setNightModeSetting(NightModeSetting.AUTO)
+        advanceUntilIdle()
+        assertEquals(NightModeSetting.AUTO, vm.uiState.value.nightModeSetting)
 
         // Back from Settings returns to Queue
         assertTrue(vm.navigateBack())

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.AppContainer
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.TokenStorage
@@ -111,7 +112,7 @@ data class ReaderUiState(
     val isLoadingMoreFeed: Boolean = false,
     val syncProgress: SyncProgress = SyncProgress(),
     val syncError: String? = null,
-    val nightMode: Boolean = false,
+    val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     val darkAppIcon: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val postSessionsToFeed: Boolean = false,
@@ -171,7 +172,7 @@ class ReaderViewModel(
             isLoggedIn = initialLoggedIn,
             route = if (initialLoggedIn) AppRoute.Home else AppRoute.Login,
             selectedTab = initialTab,
-            nightMode = preferences.nightModeFlow.value,
+            nightModeSetting = preferences.nightModeSettingFlow.value,
             darkAppIcon = preferences.darkAppIconFlow.value,
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
@@ -367,17 +368,17 @@ class ReaderViewModel(
     private fun observePreferences() {
         viewModelScope.launch {
             combine(
-                preferences.nightModeFlow,
+                preferences.nightModeSettingFlow,
                 preferences.wifiOnlyDownloadsFlow,
                 preferences.postSessionsToFeedFlow,
                 preferences.kompaktPreviewModeFlow,
                 preferences.formattingFlow,
-            ) { night, wifi, postFeed, preview, formatting ->
-                PrefSnapshot(night, wifi, postFeed, preview, formatting)
+            ) { nightSetting, wifi, postFeed, preview, formatting ->
+                PrefSnapshot(nightSetting, wifi, postFeed, preview, formatting)
             }.collect { prefs ->
                 _uiState.update { cur ->
                     cur.copy(
-                        nightMode = prefs.nightMode,
+                        nightModeSetting = prefs.nightModeSetting,
                         wifiOnlyDownloads = prefs.wifiOnlyDownloads,
                         postSessionsToFeed = prefs.postSessionsToFeed,
                         kompaktPreviewMode = prefs.kompaktPreviewMode,
@@ -1479,7 +1480,7 @@ class ReaderViewModel(
         }
     }
 
-    fun setNightMode(enabled: Boolean) = preferences.setNightMode(enabled)
+    fun setNightModeSetting(setting: NightModeSetting) = preferences.setNightModeSetting(setting)
     fun setDarkAppIcon(darkIcon: Boolean) = preferences.setDarkAppIcon(darkIcon)
     fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
     fun setPostSessionsToFeed(postToFeed: Boolean) = preferences.setPostSessionsToFeed(postToFeed)
@@ -1572,7 +1573,7 @@ class ReaderViewModel(
                     isLoggedIn = false,
                     route = AppRoute.Login,
                     selectedTab = tab,
-                    nightMode = preferences.nightModeFlow.value,
+                    nightModeSetting = preferences.nightModeSettingFlow.value,
                     darkAppIcon = preferences.darkAppIconFlow.value,
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
                     postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
@@ -1767,7 +1768,7 @@ class ReaderViewModel(
     )
 
     private data class PrefSnapshot(
-        val nightMode: Boolean,
+        val nightModeSetting: NightModeSetting,
         val wifiOnlyDownloads: Boolean,
         val postSessionsToFeed: Boolean,
         val kompaktPreviewMode: KompaktPreviewMode,
