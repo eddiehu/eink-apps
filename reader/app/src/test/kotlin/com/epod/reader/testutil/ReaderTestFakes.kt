@@ -106,6 +106,7 @@ class InMemoryAppPreferences(
     readerPaginationEnabled: Map<HomeTabKey, Boolean> = emptyMap(),
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     lastSyncEpochMs: Long? = null,
+    readingCharsPerMinuteByTab: Map<HomeTabKey, Float> = emptyMap(),
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     lastReaderSyncIso: String? = null,
     lastFullSyncEpochMs: Long = 0L,
@@ -170,9 +171,12 @@ class InMemoryAppPreferences(
     )
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
-    private val _readingCharsPerMinuteFlow = MutableStateFlow(
-        (readingCharsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
-            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE),
+    private val _readingCharsPerMinuteByTabFlow = MutableStateFlow(
+        HomeTabKey.entries.associateWith { tab ->
+            val raw = readingCharsPerMinuteByTab[tab] ?: readingCharsPerMinute
+            (raw.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+                .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
+        },
     )
     private val _canLoadMoreArchiveFlow = MutableStateFlow(
         (
@@ -198,7 +202,8 @@ class InMemoryAppPreferences(
         _readerPaginationEnabledFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
-    override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
+    override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> =
+        _readingCharsPerMinuteByTabFlow.asStateFlow()
     override val canLoadMoreArchiveFlow: StateFlow<Boolean> = _canLoadMoreArchiveFlow.asStateFlow()
     override val canLoadMoreFeedFlow: StateFlow<Boolean> = _canLoadMoreFeedFlow.asStateFlow()
 
@@ -341,10 +346,10 @@ class InMemoryAppPreferences(
         _lastSyncEpochMsFlow.value = epochMs
     }
 
-    override fun setReadingCharsPerMinute(charsPerMinute: Float) {
-        _readingCharsPerMinuteFlow.value =
-            (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
-                .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
+    override fun setReadingCharsPerMinute(itemType: HomeTabKey, charsPerMinute: Float) {
+        val clamped = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
+        _readingCharsPerMinuteByTabFlow.value = _readingCharsPerMinuteByTabFlow.value + (itemType to clamped)
     }
 
     override fun resetSyncState() {

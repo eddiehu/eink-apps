@@ -42,7 +42,7 @@ interface AppPreferences {
     val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val lastSyncEpochMsFlow: StateFlow<Long?>
-    val readingCharsPerMinuteFlow: StateFlow<Float>
+    val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>>
     val canLoadMoreArchiveFlow: StateFlow<Boolean>
     val canLoadMoreFeedFlow: StateFlow<Boolean>
 
@@ -103,7 +103,9 @@ interface AppPreferences {
     fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setLastSyncEpochMs(epochMs: Long?)
-    fun setReadingCharsPerMinute(charsPerMinute: Float)
+    fun readingCharsPerMinute(itemType: HomeTabKey): Float =
+        readingCharsPerMinuteByTabFlow.value[itemType] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+    fun setReadingCharsPerMinute(itemType: HomeTabKey, charsPerMinute: Float)
     fun resetSyncState()
 
     companion object {
@@ -151,11 +153,7 @@ class SharedPrefsAppPreferences internal constructor(
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
-    private val _readingCharsPerMinuteFlow = MutableStateFlow(
-        (prefs.getFloat(KEY_READING_CHARS_PER_MINUTE, ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
-            .takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
-            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE),
-    )
+    private val _readingCharsPerMinuteByTabFlow = MutableStateFlow(loadReadingCharsPerMinuteByTab())
     private val _canLoadMoreArchiveFlow = MutableStateFlow(
         (
             prefs.getBoolean(KEY_ARCHIVE_PAGINATION_INITIALIZED, false) ||
@@ -182,7 +180,8 @@ class SharedPrefsAppPreferences internal constructor(
         _readerPaginationEnabledFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
-    override val readingCharsPerMinuteFlow: StateFlow<Float> = _readingCharsPerMinuteFlow.asStateFlow()
+    override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> =
+        _readingCharsPerMinuteByTabFlow.asStateFlow()
     override val canLoadMoreArchiveFlow: StateFlow<Boolean> = _canLoadMoreArchiveFlow.asStateFlow()
     override val canLoadMoreFeedFlow: StateFlow<Boolean> = _canLoadMoreFeedFlow.asStateFlow()
 
@@ -438,11 +437,10 @@ class SharedPrefsAppPreferences internal constructor(
         _lastSyncEpochMsFlow.value = epochMs
     }
 
-    override fun setReadingCharsPerMinute(charsPerMinute: Float) {
-        val clamped = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
-            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
-        prefs.edit().putFloat(KEY_READING_CHARS_PER_MINUTE, clamped).apply()
-        _readingCharsPerMinuteFlow.value = clamped
+    override fun setReadingCharsPerMinute(itemType: HomeTabKey, charsPerMinute: Float) {
+        val clamped = sanitizeReadingCharsPerMinute(charsPerMinute)
+        prefs.edit().putFloat(readingCharsPerMinutePrefKey(itemType), clamped).apply()
+        _readingCharsPerMinuteByTabFlow.value = _readingCharsPerMinuteByTabFlow.value + (itemType to clamped)
     }
 
     override fun resetSyncState() {
@@ -499,6 +497,36 @@ class SharedPrefsAppPreferences internal constructor(
         HomeTabKey.LATER -> KEY_READER_PAGINATION_LATER
         HomeTabKey.BOOKS -> KEY_READER_PAGINATION_BOOKS
     }
+
+    private fun loadReadingCharsPerMinuteByTab(): Map<HomeTabKey, Float> {
+        val legacyRate = if (prefs.contains(KEY_READING_CHARS_PER_MINUTE)) {
+            sanitizeReadingCharsPerMinute(
+                prefs.getFloat(KEY_READING_CHARS_PER_MINUTE, ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE),
+            )
+        } else {
+            ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+        }
+        return HomeTabKey.entries.associateWith { tab ->
+            val key = readingCharsPerMinutePrefKey(tab)
+            if (prefs.contains(key)) {
+                sanitizeReadingCharsPerMinute(
+                    prefs.getFloat(key, ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE),
+                )
+            } else {
+                legacyRate
+            }
+        }
+    }
+
+    private fun readingCharsPerMinutePrefKey(itemType: HomeTabKey): String = when (itemType) {
+        HomeTabKey.FEED -> KEY_READING_CHARS_PER_MINUTE_FEED
+        HomeTabKey.LATER -> KEY_READING_CHARS_PER_MINUTE_LATER
+        HomeTabKey.BOOKS -> KEY_READING_CHARS_PER_MINUTE_BOOKS
+    }
+
+    private fun sanitizeReadingCharsPerMinute(value: Float): Float =
+        (value.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+            .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
 
     private fun loadFormattingByBucket(
         globalFontFamily: ReaderFontFamily,
@@ -636,6 +664,9 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_FEED_BACKFILL_V3 = "feed_backfill_v3_done"
         private const val KEY_TAGS_BACKFILL_V6 = "tags_backfill_v6_done"
         private const val KEY_READING_CHARS_PER_MINUTE = "reading_chars_per_minute"
+        private const val KEY_READING_CHARS_PER_MINUTE_FEED = "reading_chars_per_minute_feed"
+        private const val KEY_READING_CHARS_PER_MINUTE_LATER = "reading_chars_per_minute_later"
+        private const val KEY_READING_CHARS_PER_MINUTE_BOOKS = "reading_chars_per_minute_books"
         private const val KEY_PERSISTED_BOOK_SESSION_JSON = "persisted_active_book_session_json"
         private const val KEY_ARCHIVE_NEXT_PAGE_CURSOR = "archive_next_page_cursor"
         private const val KEY_ARCHIVE_PAGINATION_INITIALIZED = "archive_pagination_initialized"

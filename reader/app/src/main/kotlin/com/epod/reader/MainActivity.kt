@@ -302,7 +302,7 @@ private fun ReaderAppShell(
                             nonEInkMode = state.nonEInkMode,
                             isScreenInteractive = state.isScreenInteractive,
                             activeDownloads = state.activeDownloads,
-                            readingCharsPerMinute = state.readingCharsPerMinute,
+                            readingCharsPerMinuteByTab = state.readingCharsPerMinuteByTab,
                             isSyncing = state.isSyncing,
                             syncProgressFlow = viewModel.syncProgressFlow,
                             syncError = state.syncError,

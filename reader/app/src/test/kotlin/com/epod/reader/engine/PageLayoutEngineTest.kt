@@ -540,13 +540,19 @@ class PageLayoutEngineTest {
         val morningMs = Instant.parse("2026-11-22T09:05:42Z").toEpochMilli()
         val noonMs = Instant.parse("2026-11-22T12:00:00Z").toEpochMilli()
         val afternoonMs = Instant.parse("2026-11-22T13:05:09Z").toEpochMilli()
+        val twoThirtyPmMs = Instant.parse("2026-11-22T14:30:00Z").toEpochMilli()
+        val midnightExactMs = Instant.parse("2026-11-22T00:00:00Z").toEpochMilli()
         val midnightMs = Instant.parse("2026-11-22T00:07:00Z").toEpochMilli()
 
-        assertEquals("9:05", EInkFormatters.formatStatusClockAndBattery(morningMs, batteryPercent = null, zoneId = utc))
-        assertEquals("12:00 · 50%", EInkFormatters.formatStatusClockAndBattery(noonMs, batteryPercent = 50, zoneId = utc))
-        assertEquals("1:05 · 84%", EInkFormatters.formatStatusClockAndBattery(afternoonMs, batteryPercent = 84, zoneId = utc))
-        assertEquals("12:07 · 0%", EInkFormatters.formatStatusClockAndBattery(midnightMs, batteryPercent = -5, zoneId = utc))
-        assertEquals("9:05 · 100%", EInkFormatters.formatStatusClockAndBattery(morningMs, batteryPercent = 140, zoneId = utc))
+        assertEquals("9:05 AM", EInkFormatters.formatStatusClockAndBattery(morningMs, batteryPercent = null, zoneId = utc))
+        assertEquals("9:05 AM · 84%", EInkFormatters.formatStatusClockAndBattery(morningMs, batteryPercent = 84, zoneId = utc))
+        assertEquals("12:00 PM", EInkFormatters.formatStatusClockAndBattery(noonMs, batteryPercent = null, zoneId = utc))
+        assertEquals("12:00 PM · 50%", EInkFormatters.formatStatusClockAndBattery(noonMs, batteryPercent = 50, zoneId = utc))
+        assertEquals("1:05 PM · 84%", EInkFormatters.formatStatusClockAndBattery(afternoonMs, batteryPercent = 84, zoneId = utc))
+        assertEquals("2:30 PM · 50%", EInkFormatters.formatStatusClockAndBattery(twoThirtyPmMs, batteryPercent = 50, zoneId = utc))
+        assertEquals("12:00 AM", EInkFormatters.formatStatusClockAndBattery(midnightExactMs, batteryPercent = null, zoneId = utc))
+        assertEquals("12:07 AM · 0%", EInkFormatters.formatStatusClockAndBattery(midnightMs, batteryPercent = -5, zoneId = utc))
+        assertEquals("9:05 AM · 100%", EInkFormatters.formatStatusClockAndBattery(morningMs, batteryPercent = 140, zoneId = utc))
     }
 
     @Test

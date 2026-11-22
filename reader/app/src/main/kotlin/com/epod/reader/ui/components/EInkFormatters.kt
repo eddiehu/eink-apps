@@ -20,7 +20,7 @@ object EInkFormatters {
 
     private val FEED_DATE_SAME_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MMM d", Locale.US)
     private val FEED_DATE_FULL_FORMATTER = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
-    private val STATUS_CLOCK_FORMATTER = DateTimeFormatter.ofPattern("h:mm", Locale.US)
+    private val STATUS_CLOCK_FORMATTER = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
     fun formatStatusClockAndBattery(
         nowEpochMs: Long,
