@@ -468,29 +468,30 @@ class AudioPlayerControllerTest {
     fun `cold start defers ExoPlayer prepare until play, and seekTo plus play-pause during async prepare preserve pending state`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
+            val pendingIo = ArrayDeque<Runnable>()
+            var gateEnabled = false
+            val gatedIo = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    if (gateEnabled) {
+                        pendingIo.addLast(block)
+                    } else {
+                        dispatcher.dispatch(context, block)
+                    }
+                }
+            }
             val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
             val localStore = InMemoryPodcastLocalStore()
             val ep = makeQueuedEpisode("ep-race", 0, durationSec = 1800L, playedUpToMs = 30_000L)
             localStore.replaceQueue(listOf(ep))
             val prefs = InMemoryAppPreferences()
             val api = FakePocketCastsApi(authStore)
-            val fileLookupGate = CompletableDeferred<File?>()
-            var gateEnabled = false
             val baseDownloads = FakeEpisodeDownloadController()
-            val gatedDownloads = object : com.epod.podcasts.data.EpisodeDownloadController by baseDownloads {
-                override fun getLocalAudioFileIfReady(episodeUuid: String): File? {
-                    if (gateEnabled) {
-                        kotlinx.coroutines.runBlocking { fileLookupGate.await() }
-                    }
-                    return baseDownloads.getLocalAudioFileIfReady(episodeUuid)
-                }
-            }
             val syncCoordinator = SyncCoordinator(
                 api = api,
                 authStore = authStore,
                 localStore = localStore,
                 appPreferences = prefs,
-                downloadController = gatedDownloads,
+                downloadController = baseDownloads,
                 networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
                 scope = backgroundScope,
                 ioDispatcher = dispatcher,
@@ -540,7 +541,7 @@ class AudioPlayerControllerTest {
                 syncCoordinator = syncCoordinator,
                 appScope = backgroundScope,
                 mainDispatcher = dispatcher,
-                ioDispatcher = dispatcher,
+                ioDispatcher = gatedIo,
                 playerFactory = { adapter },
                 serviceStarter = {},
                 isLoggedInProvider = { isLoggedIn },
@@ -550,32 +551,46 @@ class AudioPlayerControllerTest {
             assertEquals(0, adapter.prepareCallCount)
             assertEquals(30_000L, controller.playbackStateFlow.value.positionMs)
 
-            // 3. Async prepare race (#1): start switching to ep2 while finishPrepareEpisodeOnMain hasn't run yet
+            // 3. Async prepare race (#1): suspend IO file lookup via gatedIo while queueing seekTo/play/togglePlayPause
             val ep2 = makeQueuedEpisode("ep-race-2", 0, durationSec = 2400L, playedUpToMs = 10_000L)
             localStore.replaceQueue(listOf(ep2))
+            gateEnabled = true
             controller.onActiveEpisodeChanged(ep2, autoPlay = false)
-            // Before dispatcher drains finishPrepareEpisodeOnMain, issue seekTo + play + togglePlayPause (pause) + play!
+            runCurrent()
+            assertTrue(pendingIo.isNotEmpty())
+            // Before finishPrepareEpisodeOnMain finishes (suspended on gatedIo), issue seekTo + play + togglePlayPause
             controller.seekTo(540_000L)
             controller.play()
             runCurrent()
-            // togglePlayPause while pendingAutoPlay == true cancels autoPlay; second togglePlayPause re-enables it
+            // togglePlayPause while pendingAutoPlay == true cancels autoPlay
             controller.togglePlayPause()
+            runCurrent()
+            gateEnabled = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
             drainTasks()
             assertFalse(controller.playbackStateFlow.value.isPlaying)
             assertEquals(540_000L, controller.playbackStateFlow.value.positionMs)
             assertEquals(540_000L, adapter.currentPositionMs)
 
+            gateEnabled = true
             controller.onActiveEpisodeChanged(ep2, autoPlay = false)
+            runCurrent()
+            assertTrue(pendingIo.isNotEmpty())
             controller.seekTo(720_000L)
             controller.play()
+            runCurrent()
+            gateEnabled = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
             drainTasks()
             assertTrue(controller.playbackStateFlow.value.isPlaying)
             assertEquals(720_000L, controller.playbackStateFlow.value.positionMs)
             assertEquals(720_000L, adapter.currentPositionMs)
             assertTrue(adapter.prepareCallCount >= 1)
 
-            gateEnabled = false
-            fileLookupGate.complete(null)
             controller.pause()
             drainTasks()
         }

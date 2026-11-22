@@ -94,7 +94,7 @@ class EInkFormattersTest {
             playedUpToMs = 18 * 60_000L,
             downloadStatus = DownloadStatus.DOWNLOADED,
         )
-        assertEquals("22m left · ✓", EInkFormatters.formatQueueEpisodeMeta(nowPlaying))
+        assertEquals("22m left", EInkFormatters.formatQueueEpisodeMeta(nowPlaying))
 
         val downloading = QueuedEpisodeEntity(
             uuid = "ep-2",
@@ -105,7 +105,10 @@ class EInkFormattersTest {
             downloadStatus = DownloadStatus.DOWNLOADING,
             downloadProgressPct = 68,
         )
-        assertEquals("3h 12m · ↓ 68%", EInkFormatters.formatQueueEpisodeMeta(downloading))
+        assertEquals("3h 12m · 68%", EInkFormatters.formatQueueEpisodeMeta(downloading))
+
+        val pending = downloading.copy(downloadStatus = DownloadStatus.PENDING, downloadProgressPct = 0)
+        assertEquals("3h 12m", EInkFormatters.formatQueueEpisodeMeta(pending))
 
         val failed = downloading.copy(downloadStatus = DownloadStatus.FAILED, downloadProgressPct = 0)
         assertTrue(EInkFormatters.formatQueueEpisodeMeta(failed).endsWith("· !"))
@@ -142,7 +145,7 @@ class EInkFormattersTest {
             FakeRow(7, 75),
         )
 
-        val pages = EInkFormatters.paginateItemsByHeight(
+        val pages = com.epod.eink.ui.components.paginateItemsByHeight(
             items = rows,
             availableHeightPx = 415,
         ) { it.heightPx }
@@ -154,11 +157,11 @@ class EInkFormattersTest {
         // Empty list returns single empty page sentinel
         assertEquals(
             listOf(emptyList<FakeRow>()),
-            EInkFormatters.paginateItemsByHeight<FakeRow>(emptyList(), 415) { it.heightPx },
+            com.epod.eink.ui.components.paginateItemsByHeight<FakeRow>(emptyList(), 415) { it.heightPx },
         )
 
         // Oversized item exceeding availableHeightPx still lands 1-per-page without clipping or infinite loops
-        val tinyViewportPages = EInkFormatters.paginateItemsByHeight(
+        val tinyViewportPages = com.epod.eink.ui.components.paginateItemsByHeight(
             items = listOf(FakeRow(1, 120), FakeRow(2, 120)),
             availableHeightPx = 60,
         ) { it.heightPx }

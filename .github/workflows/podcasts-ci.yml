@@ -12,6 +12,7 @@ on:
     paths:
       - 'podcasts/**'
       - 'core-eink/**'
+      - '.github/workflows/podcasts-ci.yml'
 
 jobs:
   verify:

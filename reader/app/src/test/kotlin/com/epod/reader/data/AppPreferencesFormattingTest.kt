@@ -1,6 +1,6 @@
 package com.epod.reader.data
 
-import android.content.SharedPreferences
+import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
@@ -14,7 +14,7 @@ class AppPreferencesFormattingTest {
 
     @Test
     fun freshInstall_usesBucketDefaultsAndGlobalFontFamily() {
-        val rawPrefs = MapSharedPreferences()
+        val rawPrefs = EphemeralMemorySharedPreferences()
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         assertEquals(ReaderFontFamily.SERIF, prefs.fontFamilyFlow.value)
@@ -32,7 +32,7 @@ class AppPreferencesFormattingTest {
 
     @Test
     fun perBucketSettingsPersistIndependently_andFontFamilyIsGlobal() {
-        val rawPrefs = MapSharedPreferences()
+        val rawPrefs = EphemeralMemorySharedPreferences()
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         prefs.setFontFamily(ReaderFontFamily.MONO)
@@ -78,15 +78,15 @@ class AppPreferencesFormattingTest {
 
     @Test
     fun legacyFormattingKeys_migrateIntoCompactPortraitOnly() {
-        val rawPrefs = MapSharedPreferences(
-            mutableMapOf(
-                "font_family" to ReaderFontFamily.SANS.name,
-                "font_size_sp" to 20,
-                "line_height_multiplier" to 1.5f,
-                "margin_preset" to MarginPreset.LARGE.name,
-                "justified" to true,
-            ),
-        )
+        val rawPrefs = EphemeralMemorySharedPreferences().apply {
+            edit()
+                .putString("font_family", ReaderFontFamily.SANS.name)
+                .putInt("font_size_sp", 20)
+                .putFloat("line_height_multiplier", 1.5f)
+                .putString("margin_preset", MarginPreset.LARGE.name)
+                .putBoolean("justified", true)
+                .apply()
+        }
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         val compact = prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT)
@@ -120,11 +120,9 @@ class AppPreferencesFormattingTest {
 
     @Test
     fun legacyFontFamilyOnly_appliesGlobalFontFamilyWithoutTriggeringCompactPortraitMigration() {
-        val rawPrefs = MapSharedPreferences(
-            mutableMapOf(
-                "font_family" to ReaderFontFamily.MONO.name,
-            ),
-        )
+        val rawPrefs = EphemeralMemorySharedPreferences().apply {
+            edit().putString("font_family", ReaderFontFamily.MONO.name).apply()
+        }
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         assertEquals(ReaderFontFamily.MONO, prefs.fontFamilyFlow.value)
@@ -139,13 +137,13 @@ class AppPreferencesFormattingTest {
 
     @Test
     fun legacyNaNAndOutOfRangeValues_clampAndNormalizeSafely() {
-        val highRawPrefs = MapSharedPreferences(
-            mutableMapOf(
-                "font_size_sp" to 99,
-                "line_height_multiplier" to Float.NaN,
-                "margin_preset" to "UNKNOWN",
-            ),
-        )
+        val highRawPrefs = EphemeralMemorySharedPreferences().apply {
+            edit()
+                .putInt("font_size_sp", 99)
+                .putFloat("line_height_multiplier", Float.NaN)
+                .putString("margin_preset", "UNKNOWN")
+                .apply()
+        }
         val highPrefs = SharedPrefsAppPreferences(highRawPrefs)
         val highCompact = highPrefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT)
         assertEquals(ReaderFormatting.MAX_FONT_SIZE_SP, highCompact.fontSizeSp)
@@ -153,12 +151,12 @@ class AppPreferencesFormattingTest {
         assertEquals(MarginPreset.SMALL.horizontalDp, highCompact.horizontalMarginDp)
         assertEquals(MarginPreset.SMALL.verticalDp, highCompact.verticalMarginDp)
 
-        val lowRawPrefs = MapSharedPreferences(
-            mutableMapOf(
-                "font_size_sp" to 2,
-                "line_height_multiplier" to 5.0f,
-            ),
-        )
+        val lowRawPrefs = EphemeralMemorySharedPreferences().apply {
+            edit()
+                .putInt("font_size_sp", 2)
+                .putFloat("line_height_multiplier", 5.0f)
+                .apply()
+        }
         val lowPrefs = SharedPrefsAppPreferences(lowRawPrefs)
         val lowCompact = lowPrefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT)
         assertEquals(ReaderFormatting.MIN_FONT_SIZE_SP, lowCompact.fontSizeSp)
@@ -167,89 +165,19 @@ class AppPreferencesFormattingTest {
 
     @Test
     fun persistedDualPaneTrueOnNonExpandedLandscapeBuckets_isForcedFalse() {
-        val rawPrefs = MapSharedPreferences(
-            mutableMapOf(
-                "fmt_compact_portrait_dual_pane" to true,
-                "fmt_compact_landscape_dual_pane" to true,
-                "fmt_expanded_portrait_dual_pane" to true,
-                "fmt_expanded_landscape_dual_pane" to true,
-            ),
-        )
+        val rawPrefs = EphemeralMemorySharedPreferences().apply {
+            edit()
+                .putBoolean("fmt_compact_portrait_dual_pane", true)
+                .putBoolean("fmt_compact_landscape_dual_pane", true)
+                .putBoolean("fmt_expanded_portrait_dual_pane", true)
+                .putBoolean("fmt_expanded_landscape_dual_pane", true)
+                .apply()
+        }
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         assertFalse(prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).dualPane)
         assertFalse(prefs.formattingFor(DisplayConfigBucket.COMPACT_LANDSCAPE).dualPane)
         assertFalse(prefs.formattingFor(DisplayConfigBucket.EXPANDED_PORTRAIT).dualPane)
         assertTrue(prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).dualPane)
-    }
-
-    private class MapSharedPreferences(
-        private val data: MutableMap<String, Any?> = LinkedHashMap(),
-    ) : SharedPreferences {
-        override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
-        override fun getString(key: String, defValue: String?): String? = (data[key] as? String) ?: defValue
-        @Suppress("UNCHECKED_CAST")
-        override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
-            (data[key] as? Set<String>)?.toMutableSet() ?: defValues
-        override fun getInt(key: String, defValue: Int): Int = (data[key] as? Int) ?: defValue
-        override fun getLong(key: String, defValue: Long): Long = (data[key] as? Long) ?: defValue
-        override fun getFloat(key: String, defValue: Float): Float = (data[key] as? Float) ?: defValue
-        override fun getBoolean(key: String, defValue: Boolean): Boolean = (data[key] as? Boolean) ?: defValue
-        override fun contains(key: String): Boolean = data.containsKey(key)
-        override fun registerOnSharedPreferenceChangeListener(
-            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
-        ) = Unit
-        override fun unregisterOnSharedPreferenceChangeListener(
-            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
-        ) = Unit
-
-        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
-            private val pending = LinkedHashMap<String, Any?>()
-            private val removed = LinkedHashSet<String>()
-            private var clearAll = false
-
-            override fun putString(key: String, value: String?): SharedPreferences.Editor = apply {
-                pending[key] = value
-                removed.remove(key)
-            }
-            override fun putStringSet(key: String, values: MutableSet<String>?): SharedPreferences.Editor = apply {
-                pending[key] = values?.toSet()
-                removed.remove(key)
-            }
-            override fun putInt(key: String, value: Int): SharedPreferences.Editor = apply {
-                pending[key] = value
-                removed.remove(key)
-            }
-            override fun putLong(key: String, value: Long): SharedPreferences.Editor = apply {
-                pending[key] = value
-                removed.remove(key)
-            }
-            override fun putFloat(key: String, value: Float): SharedPreferences.Editor = apply {
-                pending[key] = value
-                removed.remove(key)
-            }
-            override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor = apply {
-                pending[key] = value
-                removed.remove(key)
-            }
-            override fun remove(key: String): SharedPreferences.Editor = apply {
-                pending.remove(key)
-                removed.add(key)
-            }
-            override fun clear(): SharedPreferences.Editor = apply {
-                clearAll = true
-                pending.clear()
-                removed.clear()
-            }
-            override fun commit(): Boolean {
-                apply()
-                return true
-            }
-            override fun apply() {
-                if (clearAll) data.clear()
-                for (key in removed) data.remove(key)
-                data.putAll(pending)
-            }
-        }
     }
 }

@@ -14,7 +14,6 @@ import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
-import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.ParsedShowNotes
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.StorageStats

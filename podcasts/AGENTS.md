@@ -1,13 +1,13 @@
 # Podcasts (`com.epod.podcasts`) Agent Instructions
 
 ## Module Map (`podcasts/app/src/`)
-- Shared dependency: `include(":core-eink")` -> `implementation(project(":core-eink"))` (`EInkTheme`, `EInkPrimitives`, `EInkScrollable`, `EInkIcons`, `KompaktPreview`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`, `PerformanceDiagnostics`, `ColdStartTracker`, `NetworkMonitor`, `LauncherIconManager`, `SafeKey`, `BoundedMemoryCache`, `MonochromeLuminanceConverter`, `MonochromeArtworkCache`, `ImageHeaderSniffer`, `EncryptedSharedPreferencesFactory`).
+- Shared dependency: `include(":core-eink")` -> `implementation(project(":core-eink"))` (`EInkTheme`, `EInkPrimitives`, `EInkTextField`, `EInkPagination`, `EInkScrollable`, `EInkIcons`, `KompaktPreview`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`, `PerformanceDiagnostics`, `ColdStartTracker`, `NetworkMonitor`, `LauncherIconManager`, `SafeKey`, `BoundedMemoryCache`, `MonochromeLuminanceConverter`, `MonochromeArtworkCache`, `ImageHeaderSniffer`, `EncryptedSharedPreferencesFactory`).
 - Root (`main/`): `baseline-prof.txt`; `main/kotlin/com/epod/podcasts/`: `PodcastsApplication.kt`, `AppContainer.kt`, `MainActivity.kt`.
 - `api/`: `AuthStore.kt`, `AuthInterceptorAndAuthenticator.kt`, `PocketCastsApiClient.kt`, `PocketCastsModels.kt`.
 - `data/`: `PodcastsDatabase.kt`, `PodcastsEntities.kt`, `PodcastLocalStore.kt`, `SyncCoordinator.kt`, `EpisodeDownloadManager.kt`, `ChapterExtractor.kt`, `BinaryMediaChapterParser.kt`, `ShowNotesParser.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`.
 - `playback/`: `PlaybackService.kt`, `PlayerController.kt` (`AudioPlayerController`), `BatteryOptimizationHelper.kt`.
 - `ui/`: `PodcastsViewModel.kt`, `components/` (`EInkFormatters`), `screens/` (`LoginScreen`, `QueueScreen`, `NowPlayingScreen`, `ChaptersScreen`, `DescriptionScreen`, `SettingsScreen`).
-- `test/kotlin/com/epod/podcasts/`: `PocketCastsApiClientTest`, `ChapterExtractorAndShowNotesTest`, `EpisodeDownloadManagerTest`, `MonochromeArtworkRepositoryTest`, `SyncCoordinatorTest`, `AudioPlayerControllerTest`, `PlaybackServiceTest`, `EInkFormattersTest`, `PodcastsViewModelTest`, `testutil/TestFakes`.
+- `test/kotlin/com/epod/podcasts/`: `PocketCastsApiClientTest`, `ChapterExtractorAndShowNotesTest`, `data/AppPreferencesTest`, `EpisodeDownloadManagerTest`, `MonochromeArtworkRepositoryTest`, `data/PodcastsDatabaseSqliteTest`, `SyncCoordinatorTest`, `AudioPlayerControllerTest`, `PlaybackServiceTest`, `EInkFormattersTest`, `PodcastsViewModelTest`, `testutil/TestFakes`, `testutil/JdbcSupportSQLiteOpenHelper`.
 
 ## Pocket Casts Auth, Cold Start & Sync Invariants
 - **Cold Start (`AppContainer`, `MainActivity`)**: Render lightweight themed Frame 1 `Box` from `appPreferences.nightModeSettingFlow` until `isCoreReadyFlow` completes background Keystore/Room/HTTP warm on `Dispatchers.IO`, then instantiate `PodcastsViewModel` and call `reportFullyDrawn()`.

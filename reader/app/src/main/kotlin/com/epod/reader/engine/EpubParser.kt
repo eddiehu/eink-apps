@@ -26,6 +26,7 @@ object EpubParser {
     private const val MAX_TOTAL_SPINE_XHTML_BYTES = 48L * 1024L * 1024L
     internal const val MAX_ZIP_ENTRIES = 25_000
     internal const val MAX_ZIP_ENTRY_NAME_CHARS = 1_024
+    internal const val MAX_TOC_ENTRIES = 4_096
     private const val MONOCHROME_PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
 
     fun parse(
@@ -207,6 +208,7 @@ object EpubParser {
                     chapterAnchorMap["${chapterPath.lowercase()}#$anchorId"] = globalPos
                 }
                 for (h in parsedChapter.headingsToc) {
+                    if (fallbackHeadingToc.size >= MAX_TOC_ENTRIES) break
                     fallbackHeadingToc.add(
                         h.copy(blockIndex = baseBlockIdx + h.blockIndex),
                     )
@@ -526,7 +528,9 @@ object EpubParser {
 
         val out = ArrayList<TocEntry>()
         fun walkList(node: XmlNode, depth: Int) {
+            if (out.size >= MAX_TOC_ENTRIES) return
             for (child in node.children) {
+                if (out.size >= MAX_TOC_ENTRIES) return
                 when (child.localName) {
                     "ol", "ul" -> walkList(child, depth)
                     "li" -> {
@@ -583,6 +587,7 @@ object EpubParser {
 
         val out = ArrayList<TocEntry>()
         fun walkNavPoint(point: XmlNode, depth: Int) {
+            if (out.size >= MAX_TOC_ENTRIES) return
             val labelNode = point.children.firstOrNull { it.localName == "navlabel" }
             val labelText = (
                 labelNode?.findFirstDescendant { it.localName == "text" }?.textContent()

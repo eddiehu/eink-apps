@@ -33,6 +33,7 @@ import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.ChapterEntity
@@ -121,12 +122,15 @@ private fun ChaptersContent(
     }
 
     val density = LocalDensity.current
-    val fontScale = density.fontScale
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
+    val heightCache = remember(chapters, density.density, density.fontScale) {
+        HashMap<Int, IntArray>()
+    }
 
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
+        contentKey = chapters,
         swipeFlipsPages = false,
         onSwipePastEnd = onSwipeToNowPlaying,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
@@ -141,43 +145,45 @@ private fun ChaptersContent(
 
             val activeIconReservePx = with(density) { (10.dp + 4.dp).roundToPx() }
             val timeStyle = EInkTypography.caption.copy(fontFeatureSettings = "tnum")
-
-            val itemHeightsPx = remember(chapters, activeChapterIndex, widthPx, fontScale) {
-                chapters.mapIndexed { index, chapter ->
-                    val isActive = index == activeChapterIndex
-                    val timeLabel = EInkFormatters.formatClockTime(chapter.startTimeMs)
-                    val timeSize = textMeasurer.measure(
-                        text = AnnotatedString(timeLabel),
-                        style = timeStyle,
-                        maxLines = 1,
-                    ).size
-                    val timeWidthWithIconPx = timeSize.width + if (isActive) activeIconReservePx else 0
-                    val titleWidthPx = (widthPx - horizPaddingPx - gapPx - timeWidthWithIconPx)
-                        .coerceAtLeast(minTitleWidthPx)
-                    val titleHeight = textMeasurer.measure(
-                        text = AnnotatedString(chapter.title),
-                        style = EInkTypography.rowTitle,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        constraints = Constraints(maxWidth = titleWidthPx),
-                    ).size.height
-
-                    val rowBoxPx = maxOf(
-                        minRowHeightPx,
-                        verticalPaddingPx + maxOf(timeSize.height, titleHeight),
-                    )
-                    rowBoxPx + dividerPx
-                }
+            val cachedHeights = synchronized(heightCache) {
+                heightCache.getOrPut(widthPx) { IntArray(chapters.size) { -1 } }
             }
 
-            remember(chapters, itemHeightsPx, heightPx, stopAfterPages) {
-                EInkFormatters.paginateItemsByHeight(
-                    items = chapters.withIndex().toList(),
-                    availableHeightPx = heightPx,
-                    stopAfterPages = stopAfterPages,
-                ) { indexedChapter ->
-                    itemHeightsPx[indexedChapter.index]
-                }
+            paginateItemsByHeight(
+                items = chapters.withIndex().toList(),
+                availableHeightPx = heightPx,
+                stopAfterPages = stopAfterPages,
+            ) { indexedChapter ->
+                val idx = indexedChapter.index
+                val existing = cachedHeights[idx]
+                if (existing > 0) return@paginateItemsByHeight existing
+
+                val chapter = indexedChapter.value
+                val timeLabel = EInkFormatters.formatClockTime(chapter.startTimeMs)
+                val timeSize = textMeasurer.measure(
+                    text = AnnotatedString(timeLabel),
+                    style = timeStyle,
+                    maxLines = 1,
+                ).size
+                // Always reserve active icon gutter so chapter heights stay invariant to activeChapterIndex
+                val timeWidthWithIconPx = timeSize.width + activeIconReservePx
+                val titleWidthPx = (widthPx - horizPaddingPx - gapPx - timeWidthWithIconPx)
+                    .coerceAtLeast(minTitleWidthPx)
+                val titleHeight = textMeasurer.measure(
+                    text = AnnotatedString(chapter.title),
+                    style = EInkTypography.rowTitle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    constraints = Constraints(maxWidth = titleWidthPx),
+                ).size.height
+
+                val rowBoxPx = maxOf(
+                    minRowHeightPx,
+                    verticalPaddingPx + maxOf(timeSize.height, titleHeight),
+                )
+                val totalHeight = rowBoxPx + dividerPx
+                cachedHeights[idx] = totalHeight
+                totalHeight
             }
         },
         modifier = modifier,

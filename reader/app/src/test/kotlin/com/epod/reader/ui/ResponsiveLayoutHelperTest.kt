@@ -1,11 +1,13 @@
 package com.epod.reader.ui
 
+import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EmbedKind
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
@@ -19,7 +21,11 @@ import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveDualPaneTapTarget
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
+import com.epod.reader.ui.screens.shouldStackFormattingRow
+import com.epod.reader.ui.screens.shouldUseCompactLandscapeBookRow
+import com.epod.reader.ui.screens.shouldUseEqualHomeToggleWeights
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -278,5 +284,46 @@ class ResponsiveLayoutHelperTest {
         // 1.5x oversized (previously missed by > 2x check) is now downscaled proportionally
         assertEquals(400 to 200, computeAspectPreservingGifTargetSize(srcWidth = 600, srcHeight = 300, maxWidth = 400, maxHeight = 400))
         assertEquals(150 to 300, computeAspectPreservingGifTargetSize(srcWidth = 300, srcHeight = 600, maxWidth = 300, maxHeight = 300))
+    }
+
+    @Test
+    fun `compact landscape books grid, home toggle weights, and formatting stacking respond to tight dimensions`() {
+        assertTrue(shouldUseCompactLandscapeBookRow(maxWidthDp = 533f, maxHeightDp = 240f))
+        assertFalse(shouldUseCompactLandscapeBookRow(maxWidthDp = 320f, maxHeightDp = 420f))
+        assertFalse(shouldUseCompactLandscapeBookRow(maxWidthDp = 800f, maxHeightDp = 480f))
+
+        assertFalse(shouldUseEqualHomeToggleWeights(maxWidthDp = 320f, fontScale = 1.0f))
+        assertTrue(shouldUseEqualHomeToggleWeights(maxWidthDp = 320f, fontScale = 1.5f))
+        assertFalse(shouldUseEqualHomeToggleWeights(maxWidthDp = 412f, fontScale = 2.0f))
+
+        assertTrue(shouldStackFormattingRow(availableControlWidthDp = 140f))
+        assertFalse(shouldStackFormattingRow(availableControlWidthDp = 210f))
+    }
+
+    @Test
+    fun `displayConfigBucket classifies Kompakt, phones, and foldables`() {
+        assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, DisplayConfigBucket.fromDp(320f, 533f))
+        assertEquals(DisplayConfigBucket.COMPACT_LANDSCAPE, DisplayConfigBucket.fromDp(533f, 320f))
+
+        assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, DisplayConfigBucket.fromDp(390f, 844f))
+        assertEquals(DisplayConfigBucket.COMPACT_LANDSCAPE, DisplayConfigBucket.fromDp(844f, 390f))
+
+        assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, DisplayConfigBucket.fromDp(370f, 820f))
+        assertEquals(DisplayConfigBucket.COMPACT_LANDSCAPE, DisplayConfigBucket.fromDp(820f, 370f))
+
+        assertEquals(DisplayConfigBucket.EXPANDED_PORTRAIT, DisplayConfigBucket.fromDp(670f, 840f))
+        assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, DisplayConfigBucket.fromDp(840f, 670f))
+
+        assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, DisplayConfigBucket.fromDp(600f, 600f))
+
+        assertFalse(DisplayConfigBucket.COMPACT_PORTRAIT.supportsDualPane)
+        assertFalse(DisplayConfigBucket.COMPACT_LANDSCAPE.supportsDualPane)
+        assertFalse(DisplayConfigBucket.EXPANDED_PORTRAIT.supportsDualPane)
+        assertTrue(DisplayConfigBucket.EXPANDED_LANDSCAPE.supportsDualPane)
+
+        assertEquals(8, ReaderFormatting.stepHorizontalMarginDp(10, -1))
+        assertEquals(140, ReaderFormatting.stepHorizontalMarginDp(138, 1))
+        assertEquals(8, ReaderFormatting.stepVerticalMarginDp(10, -1))
+        assertEquals(72, ReaderFormatting.stepVerticalMarginDp(70, 1))
     }
 }

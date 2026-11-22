@@ -91,6 +91,15 @@ fun formatPerformanceSummary(
     return "$startupPart · $ramPart · $cpuPart"
 }
 
+fun shouldStackAppearanceRow(
+    maxWidthDp: Float,
+    fontScale: Float,
+): Boolean {
+    val safeWidth = maxWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    return safeWidth < 360f && safeScale >= 1.35f
+}
+
 @Composable
 fun EInkSettingSection(
     title: String,
@@ -162,6 +171,7 @@ fun EInkSettingsScaffold(
                     text = "Settings",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             },
         )
@@ -190,26 +200,52 @@ fun EInkSettingsScaffold(
             }
 
             if (twoColumnAppearanceRow && nonEInkMode != null && onSetNonEInkMode != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AppIconSettingSection(
-                        darkAppIcon = darkAppIcon,
-                        onSetDarkAppIcon = onSetDarkAppIcon,
-                        labelGap = labelGap,
-                        controlMinHeight = controlMinHeight,
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val stackAppearance = shouldStackAppearanceRow(
+                        maxWidthDp = maxWidth.value,
+                        fontScale = LocalDensity.current.fontScale,
                     )
-                    NonEInkModeSettingSection(
-                        nonEInkMode = nonEInkMode,
-                        onSetNonEInkMode = onSetNonEInkMode,
-                        labelGap = labelGap,
-                        controlMinHeight = controlMinHeight,
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (stackAppearance) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AppIconSettingSection(
+                                darkAppIcon = darkAppIcon,
+                                onSetDarkAppIcon = onSetDarkAppIcon,
+                                labelGap = labelGap,
+                                controlMinHeight = controlMinHeight,
+                            )
+                            NonEInkModeSettingSection(
+                                nonEInkMode = nonEInkMode,
+                                onSetNonEInkMode = onSetNonEInkMode,
+                                labelGap = labelGap,
+                                controlMinHeight = controlMinHeight,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AppIconSettingSection(
+                                darkAppIcon = darkAppIcon,
+                                onSetDarkAppIcon = onSetDarkAppIcon,
+                                labelGap = labelGap,
+                                controlMinHeight = controlMinHeight,
+                                horizontalPadding = 4.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            NonEInkModeSettingSection(
+                                nonEInkMode = nonEInkMode,
+                                onSetNonEInkMode = onSetNonEInkMode,
+                                labelGap = labelGap,
+                                controlMinHeight = controlMinHeight,
+                                horizontalPadding = 4.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             } else {
                 AppIconSettingSection(
@@ -456,6 +492,7 @@ fun EInkDevSettingsScreen(
                     text = "Dev Settings",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             },
         )

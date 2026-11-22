@@ -36,10 +36,17 @@ interface AppPreferences {
     }
 }
 
-class SharedPrefsAppPreferences(context: Context) : AppPreferences {
-    private val appContext = context.applicationContext
-    private val prefs: SharedPreferences =
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class SharedPrefsAppPreferences internal constructor(
+    private val prefs: SharedPreferences,
+    private val onDarkAppIconChanged: (Boolean) -> Unit = {},
+) : AppPreferences {
+
+    constructor(context: Context) : this(
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        onDarkAppIconChanged = { darkIcon ->
+            LauncherIconManager.apply(context.applicationContext, darkIcon)
+        },
+    )
 
     private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
     private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
@@ -90,7 +97,7 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferences {
     override fun setDarkAppIcon(darkIcon: Boolean) {
         prefs.edit().putBoolean(KEY_DARK_APP_ICON, darkIcon).apply()
         _darkAppIconFlow.value = darkIcon
-        LauncherIconManager.apply(appContext, darkIcon)
+        onDarkAppIconChanged(darkIcon)
     }
 
     override fun setNonEInkMode(enabled: Boolean) {

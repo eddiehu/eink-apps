@@ -1,14 +1,14 @@
 # Reader (`com.epod.reader`) Agent Instructions
 
 ## Module Map (`reader/app/src/`)
-- Shared dep: `:core-eink` (`EInkTheme`, `EInkPrimitives`, `EInkScrollable`, `EInkSettingsScaffold`, `KompaktPreview`, `SafeKey`, `MonochromeLuminanceConverter`, `MonochromeArtworkCache`, `NetworkMonitor`, `ColdStartTracker`, `EncryptedSharedPreferencesFactory`; see `core-eink/AGENTS.md`).
-- Root (`main/kotlin/com/epod/reader/`): `ReaderApplication.kt`, `AppContainer.kt`, `MainActivity.kt`.
+- Shared dep: `:core-eink` (`EInkTheme`, `EInkPrimitives`, `EInkTextField`, `EInkPagination`, `EInkScrollable`, `EInkSettingsScaffold`, `KompaktPreview`, `SafeKey`, `MonochromeLuminanceConverter`, `MonochromeArtworkCache`, `NetworkMonitor`, `ColdStartTracker`, `EncryptedSharedPreferencesFactory`; see `core-eink/AGENTS.md`).
+- Root (`main/`): `baseline-prof.txt`; `main/kotlin/com/epod/reader/`: `ReaderApplication.kt`, `AppContainer.kt`, `MainActivity.kt`.
 - `api/`: `AuthStore.kt`, `ReadwiseReaderApiClient.kt`, `ReadwiseMcpClient.kt`, `ReadwiseModels.kt`.
 - `data/`: `ReaderDatabase.kt` (v6 `isFavorite`/`tagsJson`, `+ sync_outbox`), `SyncCoordinator.kt`, `CatalogReconciler.kt`, `SyncOutboxProcessor.kt`, `ContentDownloadManager.kt`, `ReadingPaceTracker.kt`, `ReadingSessionTracker.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`, `FeedSyncJobService.kt`.
 - `engine/`: `MarkupTokenizer.kt`, `HtmlBlockParser.kt`, `EmbedClassifier.kt`, `GifFirstFrameExtractor.kt`, `EpubParser.kt`, `PageLayoutEngine.kt`, `AndroidStaticLayoutMeasurer.kt`, `ReaderFormatting.kt`, `DocModels.kt`.
-- `ui/`: `ReaderViewModel.kt`, `FeedSeenController.kt`, `FavoriteMutationQueue.kt`, `ReaderSessionController.kt`, `HomePaginationHelper.kt`, `components/` (`ReaderIcons`, `EInkFormatters`, `ReaderPageCanvas`), `screens/` (`LoginScreen`, `HomeScreen`, `ReaderScreen`, `TocScreen`, `FormattingSheet`, `SettingsScreen`).
+- `ui/`: `ReaderViewModel.kt`, `FeedSeenController.kt`, `FavoriteMutationQueue.kt`, `ReaderSessionController.kt`, `HomePaginationHelper.kt`, `components/` (`ReaderIcons`, `EInkFormatters`, `ReaderPageCanvas`), `screens/` (`LoginScreen`, `HomeScreen`, `HomeLayoutMetrics`, `HomeArticleRows`, `HomeBooksGrid`, `ReaderScreen`, `ReaderOverlayAndStatusBars`, `TocScreen`, `FormattingSheet`, `SettingsScreen`).
 - `res/font/`: Bundled `reader_serif_*` (Noto Serif), `reader_sans_*` (Noto Sans), `reader_mono_*` (Hack).
-- `test/kotlin/com/epod/reader/`: `ReadwiseApiAndMcpTest`, `ReadingPaceTrackerTest`, `ReadingSessionAndSyncTest`, `data/AppPreferencesFormattingTest`, `data/FeedSyncSchedulerTest`, `EmbedClassifierTest`, `HtmlAndEpubParserTest`, `PageLayoutEngineTest`, `ReaderViewModelTest`, `ResponsiveLayoutHelperTest`, `testutil/ReaderTestFakes`.
+- `test/kotlin/com/epod/reader/`: `ReadwiseApiAndMcpTest`, `ReadingPaceTrackerTest`, `ReadingSessionAndSyncTest`, `data/AppPreferencesFormattingTest`, `data/CatalogReconcilerAndOutboxTest`, `data/FeedSyncSchedulerTest`, `data/ReaderDatabaseSqliteTest`, `EmbedClassifierTest`, `HtmlAndEpubParserTest`, `PageLayoutEngineTest`, `ReaderViewModelTest`, `ResponsiveLayoutHelperTest`, `ui/components/EInkFormattersTest`, `ui/components/ReaderPageCanvasTapTest`, `testutil/ReaderTestFakes`, `testutil/JdbcSupportSQLiteOpenHelper`.
 
 - **Sync & Auth Isolation (`ReadwiseReaderApiClient`, `ReadwiseMcpClient`, `SyncCoordinator`, `ContentDownloadManager`, `FeedSyncJobService`)**:
   - `"Token <token>"` only to Readwise/same-origin; honor `429 Retry-After`; batch `MARK_SEEN`/`UNSEEN` via `bulkUpdateDocuments`. MCP (`mcp2.readwise.io/mcp`, SSE, `2025-03-26`) caches `Mcp-Session-Id`, clears on sign-out, retries 400/404 once; `books_update_books`/`books_create_sessions` take `Long` `book_id`.

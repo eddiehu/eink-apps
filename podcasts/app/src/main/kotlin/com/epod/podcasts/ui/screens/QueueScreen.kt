@@ -32,6 +32,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.epod.eink.ui.components.CheckmarkGlyph
+import com.epod.eink.ui.components.DownloadArrowGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
@@ -39,6 +41,7 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.InstantPageFlipContainer
+import com.epod.eink.ui.components.PendingCircleGlyph
 import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.VerticalChevronGlyph
@@ -46,6 +49,7 @@ import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.components.EInkFormatters
 import kotlinx.coroutines.delay
@@ -372,14 +376,34 @@ private fun QueueEpisodeRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                BasicText(
-                    text = EInkFormatters.formatQueueEpisodeMeta(episode),
-                    style = EInkTypography.caption.copy(
-                        color = colors.ink,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    maxLines = 1,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    BasicText(
+                        text = EInkFormatters.formatQueueEpisodeMeta(episode),
+                        style = EInkTypography.caption.copy(
+                            color = colors.ink,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                    )
+                    when (episode.downloadStatus) {
+                        DownloadStatus.DOWNLOADED -> CheckmarkGlyph(
+                            color = colors.ink,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        DownloadStatus.DOWNLOADING -> DownloadArrowGlyph(
+                            color = colors.ink,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        DownloadStatus.PENDING -> PendingCircleGlyph(
+                            color = colors.ink,
+                            modifier = Modifier.size(10.dp),
+                        )
+                        DownloadStatus.FAILED -> Unit
+                    }
+                }
             }
         }
     }

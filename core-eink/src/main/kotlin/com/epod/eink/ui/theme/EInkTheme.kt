@@ -118,8 +118,6 @@ object EInkTypography {
         platformStyle = noFontPadding,
     )
 
-    val podcastLabel = sectionLabel
-
     val episodeTitle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,

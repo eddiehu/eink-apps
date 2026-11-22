@@ -6,11 +6,9 @@ import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseTimestamps
-import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
-import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.eink.system.NetworkState
 import com.epod.reader.data.MutationTypes
 import com.epod.reader.data.ReaderDocumentEntity
@@ -4166,6 +4164,154 @@ class ReaderViewModelTest {
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(listOf("later_1", "later_0"), harness.viewModel.uiState.value.laterArticles.map { it.id })
+    }
+
+    @Test
+    fun nonEInkMode_preservesHomeScrollPositionAcrossArticleOpenAndBack() = runTest(testDispatcher) {
+        val feedDocs = (1..20).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Article $idx",
+                isSeen = false,
+                feedPublishedAtMs = 100_000L - idx * 1_000L,
+                sortTimestampMs = 100_000L - idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(
+            validToken = "tok",
+            docById = mutableMapOf(
+                "feed_13" to ReaderApiDocument(
+                    id = "feed_13",
+                    title = "Feed Article 13",
+                    category = "article",
+                    location = "feed",
+                    htmlContent = "<p>Article body</p>",
+                ),
+            ),
+        )
+        val preferences = InMemoryAppPreferences().apply { setNonEInkMode(true) }
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = feedDocs,
+            preferences = preferences,
+        )
+        advanceUntilIdle()
+
+        val initialGen = harness.viewModel.getHomeScrollGeneration(HomeSlice.FEED_UNSEEN)
+        harness.viewModel.markFeedArticlesSeenOnScroll(feedDocs.take(12).map { it.id })
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.FEED_UNSEEN,
+            firstVisibleItemIndex = 12,
+            firstVisibleItemScrollOffset = 48,
+            generation = initialGen,
+        )
+        assertEquals(
+            HomeScrollPosition(12, 48),
+            harness.viewModel.getHomeScrollPosition(HomeSlice.FEED_UNSEEN),
+        )
+
+        // Open article 13 and return to Home -> scroll position is retained
+        harness.viewModel.openDocument(feedDocs[12])
+        advanceUntilIdle()
+        assertEquals(AppRoute.Reader("feed_13"), harness.viewModel.uiState.value.route)
+
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals(
+            HomeScrollPosition(12, 48),
+            harness.viewModel.getHomeScrollPosition(HomeSlice.FEED_UNSEEN),
+        )
+        assertEquals(initialGen, harness.viewModel.getHomeScrollGeneration(HomeSlice.FEED_UNSEEN))
+
+        // Open Settings and go back -> scroll position is still retained
+        harness.viewModel.openSettings()
+        harness.viewModel.navigateBack()
+        assertEquals(
+            HomeScrollPosition(12, 48),
+            harness.viewModel.getHomeScrollPosition(HomeSlice.FEED_UNSEEN),
+        )
+
+        // Switching Feed filter clears sessionSeenIds and resets FEED_UNSEEN scroll; stale dispose write is ignored
+        harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        val newGen = harness.viewModel.getHomeScrollGeneration(HomeSlice.FEED_UNSEEN)
+        assertTrue(newGen > initialGen)
+        assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.FEED_UNSEEN))
+
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.FEED_UNSEEN,
+            firstVisibleItemIndex = 12,
+            firstVisibleItemScrollOffset = 48,
+            generation = initialGen,
+        )
+        assertEquals(
+            "Stale DisposableEffect onDispose write must not overwrite reset scroll position",
+            HomeScrollPosition.ZERO,
+            harness.viewModel.getHomeScrollPosition(HomeSlice.FEED_UNSEEN),
+        )
+
+        // Clamp helper protects against list shrinkage
+        assertEquals(
+            HomeScrollPosition(4, 0),
+            HomeScrollPosition(12, 48).clampForItemCount(5),
+        )
+        assertEquals(
+            HomeScrollPosition.ZERO,
+            HomeScrollPosition(12, 48).clampForItemCount(0),
+        )
+    }
+
+    @Test
+    fun eInkMode_preservesFeedAndLaterPagesAcrossArticleOpenAndBack() = runTest(testDispatcher) {
+        val feedDocs = (1..12).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Article $idx",
+                isSeen = false,
+                feedPublishedAtMs = 100_000L - idx * 1_000L,
+                sortTimestampMs = 100_000L - idx * 1_000L,
+            )
+        }
+        val api = FakeReaderApi(
+            validToken = "tok",
+            docById = mutableMapOf(
+                "feed_9" to ReaderApiDocument(
+                    id = "feed_9",
+                    title = "Feed Article 9",
+                    category = "article",
+                    location = "feed",
+                    htmlContent = "<p>E-Ink article body</p>",
+                ),
+            ),
+        )
+        val preferences = InMemoryAppPreferences().apply { setNonEInkMode(false) }
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = feedDocs,
+            preferences = preferences,
+        )
+        advanceUntilIdle()
+
+        // Turn to page 2 (items 9..12 at 4 items/page)
+        harness.viewModel.setFeedUnseenPage(1)
+        harness.viewModel.setFeedUnseenPage(2)
+        assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage)
+
+        // Open article on page 2 and go back -> stays on page 2
+        harness.viewModel.openDocument(feedDocs[8])
+        advanceUntilIdle()
+        assertEquals(AppRoute.Reader("feed_9"), harness.viewModel.uiState.value.route)
+
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage)
     }
 
     private fun buildMinimalEpubBytes(): ByteArray =

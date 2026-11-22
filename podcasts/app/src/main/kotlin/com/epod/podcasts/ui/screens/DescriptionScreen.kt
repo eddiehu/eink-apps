@@ -159,79 +159,61 @@ private fun DescriptionContent(
         currentPage = currentPage,
         onPageChange = onPageChange,
         swipeFlipsPages = false,
+        contentKey = Triple(blocks, podcastTitle, episodeTitle),
         onSwipePastStart = onSwipeToNowPlaying,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
             val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
             val heightPx = with(density) { (availableHeight - 20.dp).coerceAtLeast(1.dp).roundToPx() }
             val blockSpacingPx = with(density) { 10.dp.roundToPx() }
 
-            val firstPageHeaderHeightPx = remember(
-                hasEpisodeHeader,
-                podcastTitle,
-                episodeTitle,
-                widthPx,
-                density.density,
-                density.fontScale,
-            ) {
-                if (hasEpisodeHeader) {
-                    val measureConstraints = Constraints(maxWidth = widthPx)
-                    val podcastH = if (podcastTitle.isNotEmpty()) {
-                        textMeasurer.measure(
-                            text = AnnotatedString(podcastTitle.uppercase()),
-                            style = EInkTypography.podcastLabel,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            constraints = measureConstraints,
-                        ).size.height
-                    } else {
-                        0
-                    }
-                    val titleGapPx = if (podcastTitle.isNotEmpty() && episodeTitle.isNotEmpty()) {
-                        with(density) { 4.dp.roundToPx() }
-                    } else {
-                        0
-                    }
-                    val episodeH = if (episodeTitle.isNotEmpty()) {
-                        textMeasurer.measure(
-                            text = AnnotatedString(episodeTitle),
-                            style = EInkTypography.episodeTitle,
-                            maxLines = DESCRIPTION_EPISODE_TITLE_MAX_LINES,
-                            overflow = TextOverflow.Ellipsis,
-                            constraints = measureConstraints,
-                        ).size.height
-                    } else {
-                        0
-                    }
-                    val dividerAndGapPx = with(density) {
-                        10.dp.roundToPx() + 1.dp.roundToPx().coerceAtLeast(1)
-                    }
-                    podcastH + titleGapPx + episodeH + dividerAndGapPx
+            val firstPageHeaderHeightPx = if (hasEpisodeHeader) {
+                val measureConstraints = Constraints(maxWidth = widthPx)
+                val podcastH = if (podcastTitle.isNotEmpty()) {
+                    textMeasurer.measure(
+                        text = AnnotatedString(podcastTitle.uppercase()),
+                        style = EInkTypography.sectionLabel,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        constraints = measureConstraints,
+                    ).size.height
                 } else {
                     0
                 }
+                val titleGapPx = if (podcastTitle.isNotEmpty() && episodeTitle.isNotEmpty()) {
+                    with(density) { 4.dp.roundToPx() }
+                } else {
+                    0
+                }
+                val episodeH = if (episodeTitle.isNotEmpty()) {
+                    textMeasurer.measure(
+                        text = AnnotatedString(episodeTitle),
+                        style = EInkTypography.episodeTitle,
+                        maxLines = DESCRIPTION_EPISODE_TITLE_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
+                        constraints = measureConstraints,
+                    ).size.height
+                } else {
+                    0
+                }
+                val dividerAndGapPx = with(density) {
+                    10.dp.roundToPx() + 1.dp.roundToPx().coerceAtLeast(1)
+                }
+                podcastH + titleGapPx + episodeH + dividerAndGapPx
+            } else {
+                0
             }
 
-            remember(
-                blocks,
-                firstPageHeaderHeightPx,
-                widthPx,
-                heightPx,
-                density.fontScale,
-                colors.ink,
-                stopAfterPages,
-            ) {
-                paginateShowNotesBlocks(
-                    blocks = blocks,
-                    textMeasurer = textMeasurer,
-                    maxWidthPx = widthPx,
-                    maxHeightPx = heightPx,
-                    blockSpacingPx = blockSpacingPx,
-                    headingStyle = headingStyle,
-                    bodyStyle = bodyStyle,
-                    firstPageHeaderHeightPx = firstPageHeaderHeightPx,
-                    stopAfterPages = stopAfterPages,
-                )
-            }
+            paginateShowNotesBlocks(
+                blocks = blocks,
+                textMeasurer = textMeasurer,
+                maxWidthPx = widthPx,
+                maxHeightPx = heightPx,
+                blockSpacingPx = blockSpacingPx,
+                headingStyle = headingStyle,
+                bodyStyle = bodyStyle,
+                firstPageHeaderHeightPx = firstPageHeaderHeightPx,
+                stopAfterPages = stopAfterPages,
+            )
         },
         modifier = modifier,
     ) { pageBlocks, pageIndex, _ ->
@@ -269,7 +251,7 @@ private fun DescriptionEpisodeHeader(
         if (podcastTitle.isNotEmpty()) {
             BasicText(
                 text = podcastTitle.uppercase(),
-                style = EInkTypography.podcastLabel.copy(color = colors.ink),
+                style = EInkTypography.sectionLabel.copy(color = colors.ink),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),

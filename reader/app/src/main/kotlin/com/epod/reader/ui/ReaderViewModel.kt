@@ -97,6 +97,7 @@ data class ReaderUiState(
     val articleFilter: ArticleFilter = ArticleFilter.LATER,
     val feedUnseenPage: Int = 0,
     val feedSeenPage: Int = 0,
+    val feedUnseenScrollResetGeneration: Int = 0,
     val feedItemsPerPage: Int = HomePaginationHelper.FEED_ITEMS_PER_PAGE,
     val laterPage: Int = 0,
     val archivePage: Int = 0,
@@ -232,6 +233,8 @@ class ReaderViewModel(
 
     @Volatile
     private var deferredLibrarySnapshot: LibrarySnapshot? = null
+    private val homeScrollPositions = mutableMapOf<HomeSlice, HomeScrollPosition>()
+    private val homeScrollGenerations = mutableMapOf<HomeSlice, Int>()
     private var loadDocumentJob: Job? = null
     private var reloadImagesJob: Job? = null
     private var paginateJob: Job? = null
@@ -717,11 +720,13 @@ class ReaderViewModel(
             prevFeedUnseen = prevState.feedUnseenArticles,
             prevFeedUnseenPage = prevState.feedUnseenPage,
             onOptimisticClear = { remainingUnseen ->
+                val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
                 _uiState.update {
                     it.copy(
                         feedUnseenArticles = remainingUnseen,
                         feedUnseenPage = 0,
                         sessionSeenIds = emptySet(),
+                        feedUnseenScrollResetGeneration = nextGen,
                     )
                 }
             },
@@ -897,7 +902,14 @@ class ReaderViewModel(
     fun syncNow(forceFull: Boolean = false) {
         if (!authStore.isLoggedIn) return
         feedSeenController.resetForSyncNow {
-            _uiState.update { it.copy(feedUnseenPage = 0, sessionSeenIds = emptySet()) }
+            val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
+            _uiState.update {
+                it.copy(
+                    feedUnseenPage = 0,
+                    sessionSeenIds = emptySet(),
+                    feedUnseenScrollResetGeneration = nextGen,
+                )
+            }
         }
         lastForegroundSyncAttemptMs = nowMs()
         viewModelScope.launch {
@@ -1667,6 +1679,10 @@ class ReaderViewModel(
         anchoredCharOffset = null
         deferredLibrarySnapshot = null
         feedSeenController.cancelAndClearOnSignOut()
+        homeScrollPositions.clear()
+        HomeSlice.entries.forEach { slice ->
+            homeScrollGenerations[slice] = (homeScrollGenerations[slice] ?: 0) + 1
+        }
         archiveLoadMoreJob?.cancel()
         archiveLoadMoreJob = null
         feedLoadMoreJob?.cancel()
@@ -1682,6 +1698,7 @@ class ReaderViewModel(
                     isLoggedIn = false,
                     route = AppRoute.Login,
                     selectedTab = tab,
+                    feedUnseenScrollResetGeneration = homeScrollGenerations[HomeSlice.FEED_UNSEEN] ?: 0,
                     nightModeSetting = preferences.nightModeSettingFlow.value,
                     darkAppIcon = preferences.darkAppIconFlow.value,
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
@@ -1805,9 +1822,43 @@ class ReaderViewModel(
         else -> ConfirmAction.ARCHIVE_ARTICLE
     }
 
+    fun getHomeScrollPosition(slice: HomeSlice): HomeScrollPosition =
+        homeScrollPositions[slice] ?: HomeScrollPosition.ZERO
+
+    fun getHomeScrollGeneration(slice: HomeSlice): Int =
+        homeScrollGenerations[slice] ?: 0
+
+    fun saveHomeScrollPosition(
+        slice: HomeSlice,
+        firstVisibleItemIndex: Int,
+        firstVisibleItemScrollOffset: Int,
+        generation: Int,
+    ) {
+        val currentGen = homeScrollGenerations[slice] ?: 0
+        if (generation != currentGen) return
+        homeScrollPositions[slice] = HomeScrollPosition(
+            firstVisibleItemIndex = firstVisibleItemIndex.coerceAtLeast(0),
+            firstVisibleItemScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0),
+        )
+    }
+
+    private fun resetHomeScrollPosition(slice: HomeSlice): Int {
+        homeScrollPositions.remove(slice)
+        val nextGen = (homeScrollGenerations[slice] ?: 0) + 1
+        homeScrollGenerations[slice] = nextGen
+        return nextGen
+    }
+
     private fun clearFeedSessionSeenAndFlush(flushOutbox: Boolean = true) {
         feedSeenController.clearSessionSeenAndFlush(flushOutbox = flushOutbox) {
-            _uiState.update { it.copy(feedUnseenPage = 0, sessionSeenIds = emptySet()) }
+            val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
+            _uiState.update {
+                it.copy(
+                    feedUnseenPage = 0,
+                    sessionSeenIds = emptySet(),
+                    feedUnseenScrollResetGeneration = nextGen,
+                )
+            }
         }
     }
 

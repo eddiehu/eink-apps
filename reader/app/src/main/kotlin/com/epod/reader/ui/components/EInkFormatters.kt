@@ -208,32 +208,4 @@ object EInkFormatters {
             coversMb,
         )
     }
-
-    fun <T> paginateItemsByHeight(
-        items: List<T>,
-        availableHeightPx: Int,
-        measureItemHeightPx: (T) -> Int,
-    ): List<List<T>> {
-        if (items.isEmpty()) return listOf(emptyList())
-        val maxPx = availableHeightPx.coerceAtLeast(1)
-        val pages = mutableListOf<List<T>>()
-        var currentPage = mutableListOf<T>()
-        var usedPx = 0
-
-        for (item in items) {
-            val itemHeightPx = measureItemHeightPx(item).coerceAtLeast(1)
-            if (currentPage.isNotEmpty() && usedPx + itemHeightPx > maxPx) {
-                pages.add(currentPage)
-                currentPage = mutableListOf(item)
-                usedPx = itemHeightPx
-            } else {
-                currentPage.add(item)
-                usedPx += itemHeightPx
-            }
-        }
-        if (currentPage.isNotEmpty()) {
-            pages.add(currentPage)
-        }
-        return pages
-    }
 }

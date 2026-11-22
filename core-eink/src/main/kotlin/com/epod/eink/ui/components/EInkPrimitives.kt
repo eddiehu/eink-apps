@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -39,6 +40,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -72,6 +75,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Shared 8.dp rounded corner shape for interactive buttons, toggles, and input boxes,
@@ -81,9 +87,14 @@ val EInkButtonShape = RoundedCornerShape(8.dp)
 
 const val EINK_PAGER_BAR_RESERVE_DP = 47f
 
+fun computePagerBarReserveDp(fontScale: Float): Float {
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    return maxOf(EINK_PAGER_BAR_RESERVE_DP, ceil(24f + 18f * safeScale))
+}
+
 /**
- * Tracks whether the physical E-Ink display is interactive (`ACTION_SCREEN_ON` / `ACTION_SCREEN_OFF`
- * + `Lifecycle.Event.ON_RESUME` re-check) so UI polling loops drop to `0 Hz` when the screen sleeps.
+ * Tracks whether the physical E-Ink display is interactive (`ACTION_SCREEN_ON`, `ACTION_USER_PRESENT`,
+ * `ACTION_SCREEN_OFF` + `Lifecycle.Event.ON_RESUME` re-check) so UI polling loops drop to `0 Hz` when sleeping.
  */
 @Composable
 fun rememberIsScreenInteractive(): Boolean {
@@ -109,7 +120,7 @@ fun rememberIsScreenInteractive(): Boolean {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 isScreenInteractive = when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> false
-                    Intent.ACTION_SCREEN_ON -> true
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> true
                     else -> queryPowerInteractive(context)
                 }
             }
@@ -117,6 +128,7 @@ fun rememberIsScreenInteractive(): Boolean {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
         }
         runCatching {
             ContextCompat.registerReceiver(
@@ -489,29 +501,38 @@ fun EInkTopBar(
     rightContent: @Composable RowScope.() -> Unit,
 ) {
     val colors = EInkTheme.colors
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 46.dp)
-            .background(colors.background)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .background(colors.background),
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .padding(end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = leftContent,
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            content = rightContent,
-        )
+        val rightMaxWidth = ((maxWidth - 28.dp).coerceAtLeast(120.dp)) * 0.56f
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 46.dp)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = leftContent,
+                )
+                Row(
+                    modifier = Modifier.widthIn(max = rightMaxWidth),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    content = rightContent,
+                )
+            }
+            EInkDivider(thickness = 2.dp)
+        }
     }
-    EInkDivider(thickness = 2.dp)
 }
 
 @Composable
@@ -649,12 +670,14 @@ fun EInkPagerBar(
     val hasPrev = safePage > 0
     val hasNext = safePage < safeTotal - 1
 
-    Box(
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
             .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (hasPrev) {
             EInkButton(
@@ -665,7 +688,6 @@ fun EInkPagerBar(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 textStyle = EInkTypography.caption,
                 leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true, modifier = Modifier.size(12.dp)) },
-                modifier = Modifier.align(Alignment.CenterStart),
             )
         }
         BasicText(
@@ -673,9 +695,11 @@ fun EInkPagerBar(
             style = EInkTypography.button.copy(
                 color = colors.ink,
                 fontFeatureSettings = "tnum",
+                textAlign = TextAlign.Center,
             ),
             maxLines = 1,
-            modifier = Modifier.align(Alignment.Center),
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
         if (hasNext) {
             EInkButton(
@@ -686,7 +710,6 @@ fun EInkPagerBar(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 textStyle = EInkTypography.caption,
                 trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false, modifier = Modifier.size(12.dp)) },
-                modifier = Modifier.align(Alignment.CenterEnd),
             )
         }
     }
@@ -851,42 +874,68 @@ fun InstantPageFlipContainer(
 
 /**
  * Shared two-pass E-Ink pagination container with `BoxWithConstraints` as its outer root.
- * Checks whether content fits on 1 page in full `maxHeight`; if multiple pages are needed,
- * recomputes page slicing with `47.dp` reserved for `1.dp` `EInkDivider` + `46.dp` `EInkPagerBar`
- * so page items never clip at the bottom.
+ * Runs pagination off `Dispatchers.Main` via `produceState` + `Dispatchers.Default` (keyed on
+ * viewport constraints, density/fontScale, and [contentKey]). Checks whether content fits on 1 page
+ * in full `maxHeight`; if multiple pages are needed, recomputes page slicing with a dynamic
+ * font-scaled reserve for `1.dp` `EInkDivider` + `EInkPagerBar` so page items never clip at the bottom.
  */
 @Composable
 fun <P> EInkPagedContainer(
     currentPage: Int,
     onPageChange: (Int) -> Unit,
-    paginate: (@Composable (availableWidth: Dp, availableHeight: Dp) -> List<P>)? = null,
+    paginate: ((availableWidth: Dp, availableHeight: Dp) -> List<P>)? = null,
     modifier: Modifier = Modifier,
+    contentKey: Any? = Unit,
     showPagerBar: Boolean = true,
     swipeFlipsPages: Boolean = true,
-    pagerReserveHeight: Dp = EINK_PAGER_BAR_RESERVE_DP.dp,
+    pagerReserveHeight: Dp? = null,
     onTotalPagesChanged: ((Int) -> Unit)? = null,
     onSwipePastStart: (() -> Unit)? = null,
     onSwipePastEnd: (() -> Unit)? = null,
-    paginateWithLimit: (@Composable (availableWidth: Dp, availableHeight: Dp, stopAfterPages: Int) -> List<P>)? = null,
+    paginateWithLimit: ((availableWidth: Dp, availableHeight: Dp, stopAfterPages: Int) -> List<P>)? = null,
     pageContent: @Composable (page: P, pageIndex: Int, totalPages: Int) -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier) {
-        val runPaginate: @Composable (Dp, Dp, Int) -> List<P> = { w, h, limit ->
-            when {
-                paginateWithLimit != null -> paginateWithLimit(w, h, limit)
-                paginate != null -> paginate(w, h)
-                else -> emptyList()
+        val density = LocalDensity.current
+        val effectivePagerReserveHeight = pagerReserveHeight
+            ?: computePagerBarReserveDp(density.fontScale).dp
+        val latestPaginate by rememberUpdatedState(paginate)
+        val latestPaginateWithLimit by rememberUpdatedState(paginateWithLimit)
+
+        val pages by produceState<List<P>?>(
+            initialValue = null,
+            maxWidth,
+            maxHeight,
+            density.density,
+            density.fontScale,
+            showPagerBar,
+            effectivePagerReserveHeight,
+            contentKey,
+        ) {
+            value = withContext(Dispatchers.Default) {
+                fun runPaginate(w: Dp, h: Dp, limit: Int): List<P> = when {
+                    latestPaginateWithLimit != null -> latestPaginateWithLimit!!.invoke(w, h, limit)
+                    latestPaginate != null -> latestPaginate!!.invoke(w, h)
+                    else -> emptyList()
+                }
+                val pass1Limit = if (showPagerBar) 2 else Int.MAX_VALUE
+                val fullPages = runPaginate(maxWidth, maxHeight, pass1Limit)
+                if (showPagerBar && fullPages.size > 1) {
+                    val availableContentHeight = (maxHeight - effectivePagerReserveHeight).coerceAtLeast(80.dp)
+                    runPaginate(maxWidth, availableContentHeight, Int.MAX_VALUE)
+                } else {
+                    fullPages
+                }
             }
         }
-        val pass1Limit = if (showPagerBar) 2 else Int.MAX_VALUE
-        val fullPages = runPaginate(maxWidth, maxHeight, pass1Limit)
-        val pages = if (showPagerBar && fullPages.size > 1) {
-            val availableContentHeight = (maxHeight - pagerReserveHeight).coerceAtLeast(80.dp)
-            runPaginate(maxWidth, availableContentHeight, Int.MAX_VALUE)
-        } else {
-            fullPages
+
+        val resolvedPages = pages
+        if (resolvedPages == null) {
+            Box(modifier = Modifier.fillMaxSize())
+            return@BoxWithConstraints
         }
-        val totalPages = pages.size.coerceAtLeast(1)
+
+        val totalPages = resolvedPages.size.coerceAtLeast(1)
 
         LaunchedEffect(totalPages) {
             onTotalPagesChanged?.invoke(totalPages)
@@ -913,7 +962,7 @@ fun <P> EInkPagedContainer(
                         .fillMaxWidth()
                         .weight(1f),
                 ) {
-                    val pageData = pages.getOrNull(clampedPage)
+                    val pageData = resolvedPages.getOrNull(clampedPage)
                     if (pageData != null) {
                         pageContent(pageData, clampedPage, totalPages)
                     }
@@ -929,7 +978,7 @@ fun <P> EInkPagedContainer(
                             onSwipeRight = onSwipePastStart,
                         ),
                 ) {
-                    val pageData = pages.getOrNull(clampedPage)
+                    val pageData = resolvedPages.getOrNull(clampedPage)
                     if (pageData != null) {
                         pageContent(pageData, clampedPage, totalPages)
                     }
