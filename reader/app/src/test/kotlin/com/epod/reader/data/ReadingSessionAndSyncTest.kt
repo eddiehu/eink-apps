@@ -3109,6 +3109,41 @@ class ReadingSessionAndSyncTest {
             assertEquals(emptyList<String>(), api.updatedTags["solo_fav"])
             assertFalse(docDao.getById("solo_fav")!!.isFavorite)
             assertEquals("[]", docDao.getById("solo_fav")!!.tagsJson)
+
+            // 6. Transient fetchDocumentById failure retries safely without calling updateDocument
+            api.tagUpdateCalls.clear()
+            api.updatedTags.remove("later_plain")
+            api.docById["later_plain"] = ReaderApiDocument(
+                id = "later_plain",
+                title = "Plain Later",
+                category = "article",
+                location = "later",
+                tags = com.epod.reader.api.ReadwiseJson.parseToJsonElement("""["reading","other-device-tag","favorites"]"""),
+            )
+            api.failFetchIds.add("later_plain")
+            harness.syncCoordinator.setDocumentFavorite("later_plain", false)
+            assertTrue("updateDocument must NOT be called when fetchDocumentById fails transiently", api.tagUpdateCalls.isEmpty())
+            val queuedAfter503 = outboxDao.getAllOrdered().single { it.docId == "later_plain" && it.mutationType == MutationTypes.SET_FAVORITE }
+            assertEquals(1, queuedAfter503.attemptCount)
+
+            // IOException on fetchDocumentById also retries without calling updateDocument
+            api.failFetchIds.remove("later_plain")
+            api.onFetchDocumentHook = { docId ->
+                if (docId == "later_plain") throw java.io.IOException("Timeout")
+            }
+            assertFalse(harness.syncCoordinator.flushOutbox())
+            assertTrue("updateDocument must NOT be called on IOException", api.tagUpdateCalls.isEmpty())
+            val queuedAfterIo = outboxDao.getAllOrdered().single { it.docId == "later_plain" && it.mutationType == MutationTypes.SET_FAVORITE }
+            assertEquals(2, queuedAfterIo.attemptCount)
+
+            // Once fetchDocumentById recovers, flush merges remote tags and updates Room
+            api.onFetchDocumentHook = null
+            assertTrue(harness.syncCoordinator.flushOutbox())
+            assertEquals(listOf("reading", "other-device-tag"), api.updatedTags["later_plain"])
+            assertEquals(0, outboxDao.getAllOrdered().size)
+            val recoveredDoc = docDao.getById("later_plain")!!
+            assertFalse(recoveredDoc.isFavorite)
+            assertEquals(listOf("reading", "other-device-tag"), com.epod.reader.api.ReadwiseTags.decodeTagsJson(recoveredDoc.tagsJson))
         } finally {
             tempDir.deleteRecursively()
         }

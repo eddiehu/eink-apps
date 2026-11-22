@@ -198,6 +198,10 @@ class ReaderViewModel(
     private var suppressFeedUnseenUntilCleared: Boolean = false
     @Volatile
     private var pendingFavoriteOverride: FavoriteOverride? = null
+    private val favoriteWriteLock = Any()
+    private val pendingFavoriteWrites = LinkedHashMap<String, Pair<Boolean, Long>>()
+    private var nextFavoriteSeq: Long = 0L
+    private var favoritePersistJob: Job? = null
     private var loadDocumentJob: Job? = null
     private var reloadImagesJob: Job? = null
     private var paginateJob: Job? = null
@@ -812,22 +816,23 @@ class ReaderViewModel(
             }
         }
 
+        val initialActiveDoc = mergeLoadedActiveDoc(null, doc)
         _uiState.update {
             it.copy(
                 route = AppRoute.Reader(doc.id),
-                activeDoc = doc,
+                activeDoc = initialActiveDoc,
                 footerMetricMode = resolveFooterMetricMode(
-                    activeDoc = doc,
+                    activeDoc = initialActiveDoc,
                     selectedTab = it.selectedTab,
                     modes = preferences.footerMetricModesFlow.value,
                 ),
-                isDownloadingDocument = !doc.isDownloaded,
+                isDownloadingDocument = !initialActiveDoc.isDownloaded,
                 isLoadingDocument = true,
                 documentLoadError = null,
                 parsedDocument = null,
                 paginatedDocument = null,
                 currentReaderPage = 0,
-                anchoredProgress = doc.readingProgress.coerceIn(0f, 1f),
+                anchoredProgress = initialActiveDoc.readingProgress.coerceIn(0f, 1f),
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
@@ -1175,11 +1180,21 @@ class ReaderViewModel(
                 nextFavorite,
             ),
         )
-        pendingFavoriteOverride = FavoriteOverride(
-            docId = doc.id,
-            isFavorite = nextFavorite,
-            tagsJson = nextTagsJson,
-        )
+        synchronized(favoriteWriteLock) {
+            val seq = ++nextFavoriteSeq
+            pendingFavoriteOverride = FavoriteOverride(
+                docId = doc.id,
+                isFavorite = nextFavorite,
+                tagsJson = nextTagsJson,
+                seq = seq,
+            )
+            pendingFavoriteWrites[doc.id] = nextFavorite to seq
+            if (favoritePersistJob?.isActive != true) {
+                favoritePersistJob = viewModelScope.launch {
+                    drainPendingFavoriteWrites()
+                }
+            }
+        }
         _uiState.update { cur ->
             val active = cur.activeDoc
             if (active == null || active.id != doc.id) {
@@ -1193,8 +1208,50 @@ class ReaderViewModel(
                 )
             }
         }
-        viewModelScope.launch {
-            syncCoordinator.setDocumentFavorite(doc.id, nextFavorite)
+    }
+
+    private suspend fun drainPendingFavoriteWrites() {
+        while (true) {
+            val next = synchronized(favoriteWriteLock) {
+                val entry = pendingFavoriteWrites.entries.firstOrNull()
+                if (entry == null) {
+                    favoritePersistJob = null
+                    null
+                } else {
+                    val key = entry.key
+                    val value = entry.value
+                    pendingFavoriteWrites.remove(key)
+                    Triple(key, value.first, value.second)
+                }
+            } ?: return
+            val (docId, isFavorite, seq) = next
+            syncCoordinator.setDocumentFavorite(docId, isFavorite)
+            val latestDoc = withContext(ioDispatcher) { documentDao.getById(docId) }
+            val clearedOrReady = synchronized(favoriteWriteLock) {
+                val hasQueuedForDoc = docId in pendingFavoriteWrites
+                val curOverride = pendingFavoriteOverride
+                if (!hasQueuedForDoc && curOverride != null && curOverride.docId == docId && curOverride.seq == seq) {
+                    if (latestDoc != null && latestDoc.isFavorite == isFavorite) {
+                        pendingFavoriteOverride = null
+                        true
+                    } else {
+                        pendingFavoriteOverride = curOverride.copy(writeCompleted = true)
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            if (clearedOrReady && latestDoc != null) {
+                _uiState.update { cur ->
+                    val active = cur.activeDoc
+                    if (active == null || active.id != docId) {
+                        cur
+                    } else {
+                        cur.copy(activeDoc = mergeLoadedActiveDoc(active, latestDoc))
+                    }
+                }
+            }
         }
     }
 
@@ -1597,7 +1654,12 @@ class ReaderViewModel(
         feedLoadMoreJob?.cancel()
         feedLoadMoreJob = null
         _sessionSeenIds.value = emptySet()
-        pendingFavoriteOverride = null
+        synchronized(favoriteWriteLock) {
+            favoritePersistJob?.cancel()
+            favoritePersistJob = null
+            pendingFavoriteWrites.clear()
+            pendingFavoriteOverride = null
+        }
         readingPaceTracker.clearSession()
         lastForegroundSyncAttemptMs = 0L
         viewModelScope.launch {
@@ -1733,15 +1795,28 @@ class ReaderViewModel(
         }
         val favOverride = pendingFavoriteOverride
         if (favOverride != null && favOverride.docId == resolved.id) {
-            if (resolved.isFavorite == favOverride.isFavorite && resolved.tagsJson == favOverride.tagsJson) {
-                if (pendingFavoriteOverride === favOverride) {
+            val isCompletedAndMatched = synchronized(favoriteWriteLock) {
+                val cur = pendingFavoriteOverride
+                if (cur === favOverride && cur.writeCompleted && resolved.isFavorite == cur.isFavorite) {
                     pendingFavoriteOverride = null
+                    true
+                } else {
+                    false
                 }
-            } else {
-                resolved = resolved.copy(
-                    isFavorite = favOverride.isFavorite,
-                    tagsJson = favOverride.tagsJson,
-                )
+            }
+            if (!isCompletedAndMatched) {
+                resolved = if (favOverride.writeCompleted && resolved.isFavorite == favOverride.isFavorite) {
+                    resolved
+                } else {
+                    resolved.copy(
+                        isFavorite = favOverride.isFavorite,
+                        tagsJson = if (resolved.isFavorite == favOverride.isFavorite) {
+                            resolved.tagsJson
+                        } else {
+                            favOverride.tagsJson
+                        },
+                    )
+                }
             }
         }
         return resolved
@@ -1751,6 +1826,8 @@ class ReaderViewModel(
         val docId: String,
         val isFavorite: Boolean,
         val tagsJson: String,
+        val seq: Long,
+        val writeCompleted: Boolean = false,
     )
 
     private fun isOnlyProgressTimestampChange(

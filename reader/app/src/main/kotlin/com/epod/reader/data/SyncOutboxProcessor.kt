@@ -348,17 +348,11 @@ internal class SyncOutboxProcessor(
                             SetFavoriteMutationPayload.serializer(),
                             item.payloadJson,
                         )
-                        val remoteDoc = try {
-                            readerApi.fetchDocumentById(
-                                docId = item.docId,
-                                withHtmlContent = false,
-                                withRawSourceUrl = false,
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
-                        }
+                        val remoteDoc = readerApi.fetchDocumentById(
+                            docId = item.docId,
+                            withHtmlContent = false,
+                            withRawSourceUrl = false,
+                        )
                         val baseTags = if (remoteDoc?.tags != null) {
                             remoteDoc.parsedTagNames()
                         } else {
