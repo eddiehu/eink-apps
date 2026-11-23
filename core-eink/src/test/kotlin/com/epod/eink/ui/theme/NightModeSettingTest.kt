@@ -108,6 +108,7 @@ class NightModeSettingTest {
         assertEquals(DarkColorTheme.BLACK, DarkColorTheme.fromStorageKey("unknown"))
         assertEquals(DarkColorTheme.BLACK, DarkColorTheme.fromStorageKey(" black "))
         assertEquals(DarkColorTheme.DARK_GRAY, DarkColorTheme.fromStorageKey("DARK_GRAY"))
+        assertEquals("Dark", DarkColorTheme.DARK_GRAY.label)
         assertEquals(DarkColorTheme.NAVY, DarkColorTheme.fromStorageKey(" navy "))
 
         val prefs = EphemeralMemorySharedPreferences()

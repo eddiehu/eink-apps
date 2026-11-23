@@ -132,7 +132,7 @@ enum class DarkColorTheme(
     val colors: EInkColors,
 ) {
     BLACK("black", "Black", NightEInkColors),
-    DARK_GRAY("dark_gray", "Gray", EInkColors(Color(0xFF161618), Color(0xFFE3E1DC), isNightMode = true)),
+    DARK_GRAY("dark_gray", "Dark", EInkColors(Color(0xFF161618), Color(0xFFE3E1DC), isNightMode = true)),
     NAVY("navy", "Navy", EInkColors(Color(0xFF0F1726), Color(0xFFDDE5F2), isNightMode = true));
 
     companion object {
