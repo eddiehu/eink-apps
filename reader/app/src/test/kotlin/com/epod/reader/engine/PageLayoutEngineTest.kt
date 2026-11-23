@@ -1392,13 +1392,60 @@ class PageLayoutEngineTest {
             density = density,
             cutoutInsets = cutout,
         )
-        // Expected symmetric floor: 60 + 4*2 = 68px H, 50 + 4*2 = 58px V
+        // Expected floor: symmetric H = 60 + 4*2 = 68px; per-edge V = top 50 + 4*2 = 58px, bottom user 20px
         assertEquals(68, withCutout.layoutMetrics.outerHorizontalMarginPx)
         assertEquals(58, withCutout.layoutMetrics.outerVerticalMarginPx)
+        assertEquals(20, withCutout.layoutMetrics.outerBottomMarginPx)
         val slice = withCutout.pages[0].items.filterIsInstance<PageSlice.TextSlice>().first()
         assertEquals(68, slice.xPx)
         assertEquals(58, slice.yPx)
         assertEquals(800 - 2 * 68, slice.widthPx)
+
+        // Multi-line page with top cutout reclaims bottom space down to viewportHeight - userBottomMargin
+        val longDoc = ParsedDocument.create(
+            docId = "cutout_long_doc",
+            title = "Cutout Long Test",
+            author = null,
+            blocks = List(40) { idx ->
+                DocBlock.Paragraph(
+                    RichText.plain("Line $idx alpha beta gamma delta epsilon zeta eta theta iota kappa."),
+                )
+            },
+        )
+        val topCutoutOnly = DisplayCutoutInsets(leftPx = 0, topPx = 100, rightPx = 0, bottomPx = 0)
+        val longPaginated = engine.paginate(
+            doc = longDoc,
+            viewportWidthPx = 800,
+            viewportHeightPx = 1200,
+            formatting = smallMargins,
+            density = density,
+            cutoutInsets = topCutoutOnly,
+        )
+        assertEquals(108, longPaginated.layoutMetrics.outerVerticalMarginPx)
+        assertEquals(20, longPaginated.layoutMetrics.outerBottomMarginPx)
+        assertTrue(longPaginated.pageCount >= 2)
+        // Content extends well past the old mirrored limit (1200 - 108 = 1092) while staying within 1200 - 20 = 1180
+        assertTrue(
+            "Expected first page contentBottomPx (${longPaginated.pages[0].contentBottomPx}) > 1092",
+            longPaginated.pages[0].contentBottomPx > 1200 - 108,
+        )
+        assertTrue(
+            "Expected first page contentBottomPx (${longPaginated.pages[0].contentBottomPx}) <= 1180",
+            longPaginated.pages[0].contentBottomPx <= 1200 - 20,
+        )
+
+        // Bottom cutout (e.g. upside-down portrait) pads only the bottom edge, not the top
+        val bottomCutoutOnly = DisplayCutoutInsets(leftPx = 0, topPx = 0, rightPx = 0, bottomPx = 44)
+        val withBottomCutout = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 800,
+            viewportHeightPx = 1200,
+            formatting = smallMargins,
+            density = density,
+            cutoutInsets = bottomCutoutOnly,
+        )
+        assertEquals(20, withBottomCutout.layoutMetrics.outerVerticalMarginPx)
+        assertEquals(52, withBottomCutout.layoutMetrics.outerBottomMarginPx)
 
         // When user margin ALREADY exceeds cutout floor, no double-padding occurs
         val largeMargins = ReaderFormatting(
@@ -1415,6 +1462,7 @@ class PageLayoutEngineTest {
         )
         assertEquals(120, absorbed.layoutMetrics.outerHorizontalMarginPx)
         assertEquals(80, absorbed.layoutMetrics.outerVerticalMarginPx)
+        assertEquals(80, absorbed.layoutMetrics.outerBottomMarginPx)
         val absorbedSlice = absorbed.pages[0].items.filterIsInstance<PageSlice.TextSlice>().first()
         assertEquals(120, absorbedSlice.xPx)
         assertEquals(80, absorbedSlice.yPx)
@@ -1584,7 +1632,7 @@ class PageLayoutEngineTest {
             cutoutInsets = cutout,
             dualPane = true,
         )
-        val contentBottomLimitPx = viewportH - unreserved.layoutMetrics.outerVerticalMarginPx
+        val contentBottomLimitPx = viewportH - unreserved.layoutMetrics.outerBottomMarginPx
         for (extraCount in 0..20) {
             val candidate = ParsedDocument.create(
                 "dual_footer_$extraCount",
@@ -1626,9 +1674,10 @@ class PageLayoutEngineTest {
         )
 
         assertTrue(reserved.layoutMetrics.dualPane)
-        // Symmetrical cutout floor includes 4dp * density = 8px buffer
+        // Horizontal cutout floor is symmetric (60 + 8 = 68px); vertical is per-edge (top 48 + 8 = 56px, bottom max(24, 12 + 8) = 24px)
         assertEquals(68, reserved.layoutMetrics.outerHorizontalMarginPx)
         assertEquals(56, reserved.layoutMetrics.outerVerticalMarginPx)
+        assertEquals(24, reserved.layoutMetrics.outerBottomMarginPx)
 
         val finalPage = reserved.pages.last()
         assertTrue(finalPage.isFinalPage)

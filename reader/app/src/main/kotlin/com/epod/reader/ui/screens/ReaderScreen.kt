@@ -468,7 +468,7 @@ fun ReaderScreen(
                         val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
                         val scrollBottomPadDp = maxOf(
                             16.dp,
-                            with(density) { activePaginated.layoutMetrics.outerVerticalMarginPx.toDp() },
+                            with(density) { activePaginated.layoutMetrics.outerBottomMarginPx.toDp() },
                         )
                         val scrollHorizPadDp = maxOf(
                             12.dp,

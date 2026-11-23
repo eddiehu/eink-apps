@@ -157,6 +157,7 @@ data class PageLayoutMetrics(
     val outerVerticalMarginPx: Int = 0,
     val centerGutterPx: Int = 0,
     val paneWidthPx: Int = 0,
+    val outerBottomMarginPx: Int = outerVerticalMarginPx,
 )
 
 data class PaginatedDocument(
@@ -405,10 +406,12 @@ class PageLayoutEngine(
         centerGutterDp: Float,
     ): PaginatedDocument {
         val symCutoutHPx = maxOf(cutoutInsets.leftPx.coerceAtLeast(0), cutoutInsets.rightPx.coerceAtLeast(0))
-        val symCutoutVPx = maxOf(cutoutInsets.topPx.coerceAtLeast(0), cutoutInsets.bottomPx.coerceAtLeast(0))
+        val cutoutTopPx = cutoutInsets.topPx.coerceAtLeast(0)
+        val cutoutBottomPx = cutoutInsets.bottomPx.coerceAtLeast(0)
         val cutoutBufferPx = (4f * density).roundToInt()
         val minCutoutHPx = if (symCutoutHPx > 0) symCutoutHPx + cutoutBufferPx else 0
-        val minCutoutVPx = if (symCutoutVPx > 0) symCutoutVPx + cutoutBufferPx else 0
+        val minCutoutTopPx = if (cutoutTopPx > 0) cutoutTopPx + cutoutBufferPx else 0
+        val minCutoutBottomPx = if (cutoutBottomPx > 0) cutoutBottomPx + cutoutBufferPx else 0
 
         val userHPx = (formatting.horizontalMarginDp * density).roundToInt()
         val userVPx = (formatting.verticalMarginDp * density).roundToInt()
@@ -417,9 +420,10 @@ class PageLayoutEngine(
         } else {
             (viewportWidthPx * 0.35f).roundToInt().coerceAtLeast(8)
         }
+        val maxVPx = (viewportHeightPx * 0.25f).roundToInt().coerceAtLeast(6)
         val hPadPx = maxOf(userHPx, minCutoutHPx).coerceIn(8, maxHPx)
-        val vPadPx = maxOf(userVPx, minCutoutVPx)
-            .coerceIn(6, (viewportHeightPx * 0.25f).roundToInt().coerceAtLeast(6))
+        val topPadPx = maxOf(userVPx, minCutoutTopPx).coerceIn(6, maxVPx)
+        val bottomPadPx = maxOf(userVPx, minCutoutBottomPx).coerceIn(6, maxVPx)
 
         val contentLeftPx: Int
         val contentWidthPx: Int
@@ -435,9 +439,10 @@ class PageLayoutEngine(
             layoutMetrics = PageLayoutMetrics(
                 dualPane = true,
                 outerHorizontalMarginPx = hPadPx,
-                outerVerticalMarginPx = vPadPx,
+                outerVerticalMarginPx = topPadPx,
                 centerGutterPx = gutterPx,
                 paneWidthPx = paneWidthPx,
+                outerBottomMarginPx = bottomPadPx,
             )
         } else {
             contentLeftPx = hPadPx
@@ -445,13 +450,14 @@ class PageLayoutEngine(
             layoutMetrics = PageLayoutMetrics(
                 dualPane = false,
                 outerHorizontalMarginPx = hPadPx,
-                outerVerticalMarginPx = vPadPx,
+                outerVerticalMarginPx = topPadPx,
                 centerGutterPx = 0,
                 paneWidthPx = viewportWidthPx,
+                outerBottomMarginPx = bottomPadPx,
             )
         }
-        val contentTopPx = vPadPx
-        val contentBottomLimitPx = (viewportHeightPx - vPadPx).coerceAtLeast(contentTopPx + 64)
+        val contentTopPx = topPadPx
+        val contentBottomLimitPx = (viewportHeightPx - bottomPadPx).coerceAtLeast(contentTopPx + 64)
         val fullPageBudgetPx = contentBottomLimitPx - contentTopPx
 
         val bodyTextSizePx = (formatting.fontSizeSp * scaledDensity).coerceAtLeast(10f)
