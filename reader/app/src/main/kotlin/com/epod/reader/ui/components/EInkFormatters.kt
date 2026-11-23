@@ -5,6 +5,7 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
+import com.epod.reader.ui.FeedFilter
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -190,6 +191,30 @@ object EInkFormatters {
         val hours = totalMinutes / 60
         val mins = totalMinutes % 60
         return if (mins == 0) "${hours}h" else "${hours}h ${mins}m"
+    }
+
+    fun countFeedUnseenRemaining(
+        feedUnseenArticles: List<ReaderDocumentEntity>,
+        sessionSeenIds: Set<String>,
+    ): Int = feedUnseenArticles.count { !it.isSeen && it.id !in sessionSeenIds }
+
+    fun formatFeedItemCounter(
+        feedFilter: FeedFilter,
+        feedUnseenArticles: List<ReaderDocumentEntity>,
+        feedSeenArticles: List<ReaderDocumentEntity>,
+        sessionSeenIds: Set<String>,
+    ): Pair<String, String> = when (feedFilter) {
+        FeedFilter.UNSEEN -> {
+            val count = countFeedUnseenRemaining(feedUnseenArticles, sessionSeenIds)
+            val noun = if (count == 1) "item" else "items"
+            "$count unread" to "$count unread feed $noun"
+        }
+
+        FeedFilter.SEEN -> {
+            val count = feedSeenArticles.size
+            val noun = if (count == 1) "item" else "items"
+            "$count seen" to "$count seen feed $noun"
+        }
     }
 
     fun formatStorageSummary(stats: StorageStats): String {

@@ -14,6 +14,7 @@ import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.ui.FeedFilter
 import java.time.Instant
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -420,6 +421,84 @@ class EInkFormattersTest {
                 doc = baseDoc.copy(sourceName = "", author = "", feedPublishedAtMs = 0L, addedAtMs = 0L),
                 charsPerMinute = 1_280f,
                 nowEpochMs = nov18_2026Ms,
+            ),
+        )
+    }
+
+    @Test
+    fun formatFeedItemCounter_countsRemainingUnreadExcludingSessionSeenAndCountsSeenFilter() {
+        fun feedDoc(id: String, isSeen: Boolean) = ReaderDocumentEntity(
+            id = id,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Item $id",
+            isSeen = isSeen,
+        )
+
+        val unseenList = listOf(
+            feedDoc("u1", isSeen = false),
+            feedDoc("u2", isSeen = false),
+            feedDoc("u3", isSeen = true), // retained via sessionSeenIds
+        )
+        val seenList = listOf(
+            feedDoc("s1", isSeen = true),
+            feedDoc("s2", isSeen = true),
+            feedDoc("s3", isSeen = true),
+            feedDoc("s4", isSeen = true),
+        )
+
+        assertEquals(
+            "2 unread" to "2 unread feed items",
+            EInkFormatters.formatFeedItemCounter(
+                feedFilter = FeedFilter.UNSEEN,
+                feedUnseenArticles = unseenList,
+                feedSeenArticles = seenList,
+                sessionSeenIds = emptySet(),
+            ),
+        )
+        assertEquals(
+            "1 unread" to "1 unread feed item",
+            EInkFormatters.formatFeedItemCounter(
+                feedFilter = FeedFilter.UNSEEN,
+                feedUnseenArticles = unseenList,
+                feedSeenArticles = seenList,
+                sessionSeenIds = setOf("u1"),
+            ),
+        )
+        assertEquals(
+            "0 unread" to "0 unread feed items",
+            EInkFormatters.formatFeedItemCounter(
+                feedFilter = FeedFilter.UNSEEN,
+                feedUnseenArticles = unseenList,
+                feedSeenArticles = seenList,
+                sessionSeenIds = setOf("u1", "u2"),
+            ),
+        )
+        assertEquals(
+            "0 unread" to "0 unread feed items",
+            EInkFormatters.formatFeedItemCounter(
+                feedFilter = FeedFilter.UNSEEN,
+                feedUnseenArticles = emptyList(),
+                feedSeenArticles = seenList,
+                sessionSeenIds = emptySet(),
+            ),
+        )
+        assertEquals(
+            "4 seen" to "4 seen feed items",
+            EInkFormatters.formatFeedItemCounter(
+                feedFilter = FeedFilter.SEEN,
+                feedUnseenArticles = unseenList,
+                feedSeenArticles = seenList,
+                sessionSeenIds = setOf("u1"),
+            ),
+        )
+        assertEquals(
+            "1 seen" to "1 seen feed item",
+            EInkFormatters.formatFeedItemCounter(
+                feedFilter = FeedFilter.SEEN,
+                feedUnseenArticles = unseenList,
+                feedSeenArticles = listOf(feedDoc("s1", isSeen = true)),
+                sessionSeenIds = emptySet(),
             ),
         )
     }

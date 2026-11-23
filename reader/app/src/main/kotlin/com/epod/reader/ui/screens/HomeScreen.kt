@@ -2,12 +2,14 @@ package com.epod.reader.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +73,7 @@ import com.epod.reader.ui.HomeScrollPosition
 import com.epod.reader.ui.HomeSlice
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.components.EInkFormatters
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -272,6 +276,35 @@ fun HomeScreen(
                                 fontFeatureSettings = "tnum",
                             ),
                         )
+                    } else if (nonEInkMode && selectedTab == HomeTab.FEED) {
+                        val (counterLabel, counterDescription) = EInkFormatters.formatFeedItemCounter(
+                            feedFilter = feedFilter,
+                            feedUnseenArticles = feedUnseenArticles,
+                            feedSeenArticles = feedSeenArticles,
+                            sessionSeenIds = sessionSeenIds,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 32.dp)
+                                .background(colors.background, EInkButtonShape)
+                                .border(2.dp, colors.ink, EInkButtonShape)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = counterDescription
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = counterLabel,
+                                style = EInkTypography.caption.copy(
+                                    color = colors.ink,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     EInkIconButton(
                         contentDescription = "Settings",
