@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 interface AppPreferences {
     val nightModeSettingFlow: StateFlow<NightModeSetting>
     val darkAppIconFlow: StateFlow<Boolean>
+    val launcherIconStyleFlow: StateFlow<LauncherIconStyle>
     val nonEInkModeFlow: StateFlow<Boolean>
     val lightColorThemeFlow: StateFlow<LightColorTheme>
     val darkColorThemeFlow: StateFlow<DarkColorTheme>
@@ -28,6 +30,7 @@ interface AppPreferences {
     fun setSessionOwnerUserUuid(uuid: String?)
     fun setNightModeSetting(setting: NightModeSetting)
     fun setDarkAppIcon(darkIcon: Boolean)
+    fun setLauncherIconStyle(style: LauncherIconStyle)
     fun setNonEInkMode(enabled: Boolean)
     fun setLightColorTheme(theme: LightColorTheme)
     fun setDarkColorTheme(theme: DarkColorTheme)
@@ -44,18 +47,19 @@ interface AppPreferences {
 
 class SharedPrefsAppPreferences internal constructor(
     private val prefs: SharedPreferences,
-    private val onDarkAppIconChanged: (Boolean) -> Unit = {},
+    private val onLauncherIconStyleChanged: (LauncherIconStyle) -> Unit = {},
 ) : AppPreferences {
 
     constructor(context: Context) : this(
         prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
-        onDarkAppIconChanged = { darkIcon ->
-            LauncherIconManager.apply(context.applicationContext, darkIcon)
+        onLauncherIconStyleChanged = { style ->
+            LauncherIconManager.apply(context.applicationContext, style)
         },
     )
 
     private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
-    private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
+    private val _launcherIconStyleFlow = MutableStateFlow(LauncherIconStyle.readFromPrefs(prefs))
+    private val _darkAppIconFlow = MutableStateFlow(_launcherIconStyleFlow.value == LauncherIconStyle.BLACK)
     private val _nonEInkModeFlow = MutableStateFlow(prefs.getBoolean(KEY_NON_EINK_MODE, false))
     private val _lightColorThemeFlow = MutableStateFlow(LightColorTheme.readFromPrefs(prefs))
     private val _darkColorThemeFlow = MutableStateFlow(DarkColorTheme.readFromPrefs(prefs))
@@ -72,6 +76,7 @@ class SharedPrefsAppPreferences internal constructor(
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
+    override val launcherIconStyleFlow: StateFlow<LauncherIconStyle> = _launcherIconStyleFlow.asStateFlow()
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
     override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
@@ -105,9 +110,14 @@ class SharedPrefsAppPreferences internal constructor(
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {
-        prefs.edit().putBoolean(KEY_DARK_APP_ICON, darkIcon).apply()
-        _darkAppIconFlow.value = darkIcon
-        onDarkAppIconChanged(darkIcon)
+        setLauncherIconStyle(if (darkIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
+    }
+
+    override fun setLauncherIconStyle(style: LauncherIconStyle) {
+        LauncherIconStyle.writeToPrefs(prefs, style)
+        _launcherIconStyleFlow.value = style
+        _darkAppIconFlow.value = style == LauncherIconStyle.BLACK
+        onLauncherIconStyleChanged(style)
     }
 
     override fun setNonEInkMode(enabled: Boolean) {
@@ -156,7 +166,6 @@ class SharedPrefsAppPreferences internal constructor(
 
     companion object {
         private const val PREFS_NAME = "epod_podcasts_preferences"
-        private const val KEY_DARK_APP_ICON = "dark_app_icon"
         private const val KEY_NON_EINK_MODE = "non_eink_mode"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_PLAYBACK_SPEED = "playback_speed"

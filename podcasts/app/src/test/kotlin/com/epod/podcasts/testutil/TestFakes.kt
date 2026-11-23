@@ -3,6 +3,7 @@ package com.epod.podcasts.testutil
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -399,6 +400,7 @@ class FakeNetworkMonitor(
 class InMemoryAppPreferences(
     nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     darkAppIcon: Boolean = false,
+    launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
     nonEInkMode: Boolean = false,
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
@@ -413,7 +415,8 @@ class InMemoryAppPreferences(
     private var sessionOwnerUuid: String? = sessionOwnerUserUuid?.takeIf { it.isNotBlank() }
 
     private val _nightModeSettingFlow = MutableStateFlow(nightModeSetting)
-    private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
+    private val _launcherIconStyleFlow = MutableStateFlow(launcherIconStyle)
+    private val _darkAppIconFlow = MutableStateFlow(launcherIconStyle == LauncherIconStyle.BLACK)
     private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
     private val _lightColorThemeFlow = MutableStateFlow(lightColorTheme)
     private val _darkColorThemeFlow = MutableStateFlow(darkColorTheme)
@@ -424,6 +427,7 @@ class InMemoryAppPreferences(
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
+    override val launcherIconStyleFlow: StateFlow<LauncherIconStyle> = _launcherIconStyleFlow.asStateFlow()
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
     override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
@@ -444,7 +448,12 @@ class InMemoryAppPreferences(
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {
-        _darkAppIconFlow.value = darkIcon
+        setLauncherIconStyle(if (darkIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
+    }
+
+    override fun setLauncherIconStyle(style: LauncherIconStyle) {
+        _launcherIconStyleFlow.value = style
+        _darkAppIconFlow.value = style == LauncherIconStyle.BLACK
     }
 
     override fun setNonEInkMode(enabled: Boolean) {

@@ -97,8 +97,8 @@ enum class LightColorTheme(
     val colors: EInkColors,
 ) {
     WHITE("white", "White", DayEInkColors),
-    SEPIA("sepia", "Sepia", EInkColors(Color(0xFFF4ECD8), Color(0xFF3B2E22), isNightMode = false)),
-    LIGHT_GRAY("light_gray", "Gray", EInkColors(Color(0xFFE8E8E6), Color(0xFF1F2022), isNightMode = false));
+    LIGHT_GRAY("light_gray", "Light", EInkColors(Color(0xFFE8E8E6), Color(0xFF1F2022), isNightMode = false)),
+    SEPIA("sepia", "Sepia", EInkColors(Color(0xFFF4ECD8), Color(0xFF3B2E22), isNightMode = false));
 
     companion object {
         const val DEFAULT_PREF_KEY = "light_color_theme"
@@ -106,8 +106,8 @@ enum class LightColorTheme(
         fun fromStorageKey(value: String?): LightColorTheme =
             when (value?.trim()?.lowercase(Locale.US)) {
                 "white" -> WHITE
+                "light_gray", "light" -> LIGHT_GRAY
                 "sepia" -> SEPIA
-                "light_gray" -> LIGHT_GRAY
                 else -> WHITE
             }
 

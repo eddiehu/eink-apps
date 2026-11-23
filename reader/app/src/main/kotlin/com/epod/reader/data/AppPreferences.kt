@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -34,6 +35,7 @@ enum class HomeTabKey {
 interface AppPreferences {
     val nightModeSettingFlow: StateFlow<NightModeSetting>
     val darkAppIconFlow: StateFlow<Boolean>
+    val launcherIconStyleFlow: StateFlow<LauncherIconStyle>
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
     val postSessionsToFeedFlow: StateFlow<Boolean>
     val selectedHomeTabFlow: StateFlow<HomeTabKey>
@@ -86,6 +88,7 @@ interface AppPreferences {
 
     fun setNightModeSetting(setting: NightModeSetting)
     fun setDarkAppIcon(darkIcon: Boolean)
+    fun setLauncherIconStyle(style: LauncherIconStyle)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPostSessionsToFeed(postToFeed: Boolean)
     fun setSelectedHomeTab(tab: HomeTabKey)
@@ -129,17 +132,18 @@ interface AppPreferences {
 
 class SharedPrefsAppPreferences internal constructor(
     private val prefs: SharedPreferences,
-    private val onApplyDarkAppIcon: (Boolean) -> Unit = {},
+    private val onApplyLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
 ) : AppPreferences {
     constructor(context: Context) : this(
         prefs = createSharedPrefs(context.applicationContext),
-        onApplyDarkAppIcon = { darkIcon ->
-            LauncherIconManager.apply(context.applicationContext, darkIcon)
+        onApplyLauncherIconStyle = { style ->
+            LauncherIconManager.apply(context.applicationContext, style)
         },
     )
 
     private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
-    private val _darkAppIconFlow = MutableStateFlow(prefs.getBoolean(KEY_DARK_APP_ICON, false))
+    private val _launcherIconStyleFlow = MutableStateFlow(LauncherIconStyle.readFromPrefs(prefs))
+    private val _darkAppIconFlow = MutableStateFlow(_launcherIconStyleFlow.value == LauncherIconStyle.BLACK)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     private val _postSessionsToFeedFlow = MutableStateFlow(prefs.getBoolean(KEY_POST_SESSIONS_TO_FEED, false))
     private val _selectedHomeTabFlow = MutableStateFlow(
@@ -176,6 +180,7 @@ class SharedPrefsAppPreferences internal constructor(
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
+    override val launcherIconStyleFlow: StateFlow<LauncherIconStyle> = _launcherIconStyleFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
@@ -370,9 +375,14 @@ class SharedPrefsAppPreferences internal constructor(
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {
-        prefs.edit().putBoolean(KEY_DARK_APP_ICON, darkIcon).apply()
-        _darkAppIconFlow.value = darkIcon
-        onApplyDarkAppIcon(darkIcon)
+        setLauncherIconStyle(if (darkIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
+    }
+
+    override fun setLauncherIconStyle(style: LauncherIconStyle) {
+        LauncherIconStyle.writeToPrefs(prefs, style)
+        _launcherIconStyleFlow.value = style
+        _darkAppIconFlow.value = style == LauncherIconStyle.BLACK
+        onApplyLauncherIconStyle(style)
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
@@ -675,7 +685,6 @@ class SharedPrefsAppPreferences internal constructor(
 
     companion object {
         private const val PREFS_NAME = "epod_reader_preferences"
-        private const val KEY_DARK_APP_ICON = "dark_app_icon"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_POST_SESSIONS_TO_FEED = "post_sessions_to_feed"
         private const val KEY_SELECTED_HOME_TAB = "selected_home_tab"

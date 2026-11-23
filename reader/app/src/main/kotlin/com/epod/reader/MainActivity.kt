@@ -419,6 +419,8 @@ private fun ReaderAppShell(
                             onSignOut = viewModel::signOut,
                             darkAppIcon = state.darkAppIcon,
                             onSetDarkAppIcon = viewModel::setDarkAppIcon,
+                            launcherIconStyle = state.launcherIconStyle,
+                            onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
                         )
                     }
 

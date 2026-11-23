@@ -1,20 +1,24 @@
 package com.epod.eink.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
@@ -28,14 +32,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.preview.formatActiveKompaktViewportSummary
 import com.epod.eink.preview.formatKompaktPreviewSummary
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.PerformanceDiagnostics
 import com.epod.eink.system.PerformanceSnapshot
 import com.epod.eink.ui.theme.DarkColorTheme
@@ -112,6 +122,11 @@ fun shouldShowDarkThemeSetting(
     nightModeSetting: NightModeSetting,
 ): Boolean = nonEInkMode == true && nightModeSetting != NightModeSetting.OFF
 
+fun shouldShowExpandedAppIconPicker(
+    nonEInkMode: Boolean?,
+    hasStyleCallback: Boolean,
+): Boolean = nonEInkMode == true && hasStyleCallback
+
 @Composable
 fun EInkSettingSection(
     title: String,
@@ -140,6 +155,8 @@ fun EInkSettingsScaffold(
     onBack: () -> Unit,
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetDarkAppIcon: (Boolean) -> Unit,
+    launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
+    onSetLauncherIconStyle: ((LauncherIconStyle) -> Unit)? = null,
     nonEInkMode: Boolean? = null,
     onSetNonEInkMode: ((Boolean) -> Unit)? = null,
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
@@ -215,94 +232,156 @@ fun EInkSettingsScaffold(
                 )
             }
 
-            if (twoColumnAppearanceRow && nonEInkMode != null && onSetNonEInkMode != null) {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val stackAppearance = shouldStackAppearanceRow(
-                        maxWidthDp = maxWidth.value,
-                        fontScale = LocalDensity.current.fontScale,
-                    )
-                    if (stackAppearance) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            AppIconSettingSection(
-                                darkAppIcon = darkAppIcon,
-                                onSetDarkAppIcon = onSetDarkAppIcon,
-                                labelGap = labelGap,
-                                controlMinHeight = controlMinHeight,
-                            )
-                            NonEInkModeSettingSection(
-                                nonEInkMode = nonEInkMode,
-                                onSetNonEInkMode = onSetNonEInkMode,
-                                labelGap = labelGap,
-                                controlMinHeight = controlMinHeight,
-                            )
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            AppIconSettingSection(
-                                darkAppIcon = darkAppIcon,
-                                onSetDarkAppIcon = onSetDarkAppIcon,
-                                labelGap = labelGap,
-                                controlMinHeight = controlMinHeight,
-                                horizontalPadding = 4.dp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            NonEInkModeSettingSection(
-                                nonEInkMode = nonEInkMode,
-                                onSetNonEInkMode = onSetNonEInkMode,
-                                labelGap = labelGap,
-                                controlMinHeight = controlMinHeight,
-                                horizontalPadding = 4.dp,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
+            val showExpandedIconPicker = shouldShowExpandedAppIconPicker(
+                nonEInkMode = nonEInkMode,
+                hasStyleCallback = onSetLauncherIconStyle != null,
+            )
+            val compactSelectedIndex = if (onSetLauncherIconStyle != null) {
+                when (launcherIconStyle) {
+                    LauncherIconStyle.WHITE -> 0
+                    LauncherIconStyle.BLACK -> 1
+                    else -> -1
                 }
             } else {
-                AppIconSettingSection(
-                    darkAppIcon = darkAppIcon,
-                    onSetDarkAppIcon = onSetDarkAppIcon,
-                    labelGap = labelGap,
-                    controlMinHeight = controlMinHeight,
-                )
-                if (nonEInkMode != null && onSetNonEInkMode != null) {
+                if (darkAppIcon) 1 else 0
+            }
+            val effectiveSelectCompactIcon: (Boolean) -> Unit = { isBlack ->
+                if (onSetLauncherIconStyle != null) {
+                    onSetLauncherIconStyle(if (isBlack) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
+                } else {
+                    onSetDarkAppIcon(isBlack)
+                }
+            }
+
+            if (showExpandedIconPicker) {
+                if (onSetNonEInkMode != null) {
                     NonEInkModeSettingSection(
-                        nonEInkMode = nonEInkMode,
+                        nonEInkMode = true,
                         onSetNonEInkMode = onSetNonEInkMode,
                         labelGap = labelGap,
                         controlMinHeight = controlMinHeight,
                     )
                 }
-            }
-
-            if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) {
-                val lightThemes = LightColorTheme.entries
-                EInkSettingSection(title = "LIGHT THEME", labelGap = labelGap) {
-                    EInkSegmentedToggle(
-                        options = lightThemes.map { it.label },
-                        selectedIndex = lightThemes.indexOf(lightColorTheme).coerceAtLeast(0),
-                        onSelect = { idx -> onSetLightColorTheme(lightThemes[idx]) },
-                        minHeight = controlMinHeight,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) {
+                    val lightThemes = LightColorTheme.entries
+                    EInkSettingSection(title = "LIGHT THEME", labelGap = labelGap) {
+                        EInkSegmentedToggle(
+                            options = lightThemes.map { it.label },
+                            selectedIndex = lightThemes.indexOf(lightColorTheme).coerceAtLeast(0),
+                            onSelect = { idx -> onSetLightColorTheme(lightThemes[idx]) },
+                            minHeight = controlMinHeight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
-            }
-
-            if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) {
-                val darkThemes = DarkColorTheme.entries
-                EInkSettingSection(title = "DARK THEME", labelGap = labelGap) {
-                    EInkSegmentedToggle(
-                        options = darkThemes.map { it.label },
-                        selectedIndex = darkThemes.indexOf(darkColorTheme).coerceAtLeast(0),
-                        onSelect = { idx -> onSetDarkColorTheme(darkThemes[idx]) },
-                        minHeight = controlMinHeight,
-                        modifier = Modifier.fillMaxWidth(),
+                if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) {
+                    val darkThemes = DarkColorTheme.entries
+                    EInkSettingSection(title = "DARK THEME", labelGap = labelGap) {
+                        EInkSegmentedToggle(
+                            options = darkThemes.map { it.label },
+                            selectedIndex = darkThemes.indexOf(darkColorTheme).coerceAtLeast(0),
+                            onSelect = { idx -> onSetDarkColorTheme(darkThemes[idx]) },
+                            minHeight = controlMinHeight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                AppIconGridSettingSection(
+                    selectedStyle = launcherIconStyle,
+                    onSelectStyle = onSetLauncherIconStyle!!,
+                    labelGap = labelGap,
+                    controlMinHeight = controlMinHeight,
+                )
+            } else {
+                if (twoColumnAppearanceRow && nonEInkMode != null && onSetNonEInkMode != null) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stackAppearance = shouldStackAppearanceRow(
+                            maxWidthDp = maxWidth.value,
+                            fontScale = LocalDensity.current.fontScale,
+                        )
+                        if (stackAppearance) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AppIconSettingSection(
+                                    selectedIndex = compactSelectedIndex,
+                                    onSelectDarkIcon = effectiveSelectCompactIcon,
+                                    labelGap = labelGap,
+                                    controlMinHeight = controlMinHeight,
+                                )
+                                NonEInkModeSettingSection(
+                                    nonEInkMode = nonEInkMode,
+                                    onSetNonEInkMode = onSetNonEInkMode,
+                                    labelGap = labelGap,
+                                    controlMinHeight = controlMinHeight,
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AppIconSettingSection(
+                                    selectedIndex = compactSelectedIndex,
+                                    onSelectDarkIcon = effectiveSelectCompactIcon,
+                                    labelGap = labelGap,
+                                    controlMinHeight = controlMinHeight,
+                                    horizontalPadding = 4.dp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                NonEInkModeSettingSection(
+                                    nonEInkMode = nonEInkMode,
+                                    onSetNonEInkMode = onSetNonEInkMode,
+                                    labelGap = labelGap,
+                                    controlMinHeight = controlMinHeight,
+                                    horizontalPadding = 4.dp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    AppIconSettingSection(
+                        selectedIndex = compactSelectedIndex,
+                        onSelectDarkIcon = effectiveSelectCompactIcon,
+                        labelGap = labelGap,
+                        controlMinHeight = controlMinHeight,
                     )
+                    if (nonEInkMode != null && onSetNonEInkMode != null) {
+                        NonEInkModeSettingSection(
+                            nonEInkMode = nonEInkMode,
+                            onSetNonEInkMode = onSetNonEInkMode,
+                            labelGap = labelGap,
+                            controlMinHeight = controlMinHeight,
+                        )
+                    }
+                }
+
+                if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) {
+                    val lightThemes = LightColorTheme.entries
+                    EInkSettingSection(title = "LIGHT THEME", labelGap = labelGap) {
+                        EInkSegmentedToggle(
+                            options = lightThemes.map { it.label },
+                            selectedIndex = lightThemes.indexOf(lightColorTheme).coerceAtLeast(0),
+                            onSelect = { idx -> onSetLightColorTheme(lightThemes[idx]) },
+                            minHeight = controlMinHeight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) {
+                    val darkThemes = DarkColorTheme.entries
+                    EInkSettingSection(title = "DARK THEME", labelGap = labelGap) {
+                        EInkSegmentedToggle(
+                            options = darkThemes.map { it.label },
+                            selectedIndex = darkThemes.indexOf(darkColorTheme).coerceAtLeast(0),
+                            onSelect = { idx -> onSetDarkColorTheme(darkThemes[idx]) },
+                            minHeight = controlMinHeight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
@@ -432,8 +511,8 @@ fun EInkSettingsScaffold(
 
 @Composable
 private fun AppIconSettingSection(
-    darkAppIcon: Boolean,
-    onSetDarkAppIcon: (Boolean) -> Unit,
+    selectedIndex: Int,
+    onSelectDarkIcon: (Boolean) -> Unit,
     labelGap: Dp,
     controlMinHeight: Dp,
     horizontalPadding: Dp = 8.dp,
@@ -446,12 +525,89 @@ private fun AppIconSettingSection(
     ) {
         EInkSegmentedToggle(
             options = listOf("White", "Black"),
-            selectedIndex = if (darkAppIcon) 1 else 0,
-            onSelect = { idx -> onSetDarkAppIcon(idx == 1) },
+            selectedIndex = selectedIndex,
+            onSelect = { idx -> onSelectDarkIcon(idx == 1) },
             minHeight = controlMinHeight,
             horizontalPadding = horizontalPadding,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun AppIconGridSettingSection(
+    selectedStyle: LauncherIconStyle,
+    onSelectStyle: (LauncherIconStyle) -> Unit,
+    labelGap: Dp,
+    controlMinHeight: Dp,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    val colors = EInkTheme.colors
+    val rows = remember {
+        listOf(
+            listOf(LauncherIconStyle.WHITE, LauncherIconStyle.LIGHT, LauncherIconStyle.SEPIA),
+            listOf(LauncherIconStyle.BLACK, LauncherIconStyle.DARK, LauncherIconStyle.NAVY),
+        )
+    }
+    EInkSettingSection(
+        title = "APP ICON",
+        modifier = modifier,
+        labelGap = labelGap,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(EInkButtonShape)
+                .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape),
+        ) {
+            rows.forEachIndexed { rowIndex, rowStyles ->
+                if (rowIndex > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.5.dp)
+                            .background(colors.ink),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                ) {
+                    rowStyles.forEachIndexed { colIndex, style ->
+                        if (colIndex > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.5.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.ink),
+                            )
+                        }
+                        val isSelected = style == selectedStyle
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = controlMinHeight)
+                                .background(if (isSelected) colors.ink else colors.background)
+                                .semantics { selected = isSelected }
+                                .eInkClickable(role = Role.Tab) { onSelectStyle(style) }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = style.label,
+                                style = EInkTypography.button.copy(
+                                    color = if (isSelected) colors.background else colors.ink,
+                                    textAlign = TextAlign.Center,
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

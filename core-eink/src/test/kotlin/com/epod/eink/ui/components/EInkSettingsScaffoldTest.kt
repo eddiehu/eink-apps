@@ -87,4 +87,12 @@ class EInkSettingsScaffoldTest {
         assertFalse(shouldShowLightThemeSetting(true, NightModeSetting.ON))
         assertTrue(shouldShowDarkThemeSetting(true, NightModeSetting.ON))
     }
+
+    @Test
+    fun `shouldShowExpandedAppIconPicker requires nonEInkMode true and style callback`() {
+        assertFalse(shouldShowExpandedAppIconPicker(nonEInkMode = null, hasStyleCallback = true))
+        assertFalse(shouldShowExpandedAppIconPicker(nonEInkMode = false, hasStyleCallback = true))
+        assertFalse(shouldShowExpandedAppIconPicker(nonEInkMode = true, hasStyleCallback = false))
+        assertTrue(shouldShowExpandedAppIconPicker(nonEInkMode = true, hasStyleCallback = true))
+    }
 }

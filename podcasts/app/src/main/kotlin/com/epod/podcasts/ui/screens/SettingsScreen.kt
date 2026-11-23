@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkSettingSection
@@ -34,6 +35,7 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.playback.BatteryOptimizationHelper
 
 private const val PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP = 56f
+private const val PODCASTS_SETTINGS_EXPANDED_ICON_EXTRA_HEIGHT_DP = 96f
 
 @Composable
 fun SettingsScreen(
@@ -54,6 +56,8 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     darkAppIcon: Boolean = false,
     onSetDarkAppIcon: (Boolean) -> Unit = {},
+    launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
+    onSetLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -81,6 +85,8 @@ fun SettingsScreen(
         onBack = onBack,
         onSetNightModeSetting = onSetNightModeSetting,
         onSetDarkAppIcon = onSetDarkAppIcon,
+        launcherIconStyle = launcherIconStyle,
+        onSetLauncherIconStyle = onSetLauncherIconStyle,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,
         lightColorTheme = lightColorTheme,
@@ -97,8 +103,9 @@ fun SettingsScreen(
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
         estimatedContentHeightDp = (if (isUnrestrictedBattery) 340f else 382f) +
-            visibleThemeRows * PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP,
-        adaptiveGapCount = 5 + visibleThemeRows,
+            visibleThemeRows * PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP +
+            (if (nonEInkMode) PODCASTS_SETTINGS_EXPANDED_ICON_EXTRA_HEIGHT_DP else 0f),
+        adaptiveGapCount = 5 + visibleThemeRows + (if (nonEInkMode) 1 else 0),
         accountSubtitle = accountEmail.ifBlank { "Signed in" },
         appSpecificSections = {
             EInkSettingSection(title = "BACKGROUND ACTIVITY", labelGap = 4.dp) {

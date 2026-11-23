@@ -175,7 +175,7 @@ class AppContainer(context: Context) {
                 }
                 val httpWarm = launch { okHttpClient }
                 appPreferences
-                LauncherIconManager.apply(appContext, appPreferences.darkAppIconFlow.value)
+                LauncherIconManager.apply(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
                 authWarm.join()
                 launch {

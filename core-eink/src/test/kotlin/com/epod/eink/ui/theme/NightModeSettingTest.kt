@@ -96,12 +96,19 @@ class NightModeSettingTest {
 
     @Test
     fun `LightColorTheme and DarkColorTheme parse storage keys and persist to prefs`() {
+        assertEquals(
+            listOf(LightColorTheme.WHITE, LightColorTheme.LIGHT_GRAY, LightColorTheme.SEPIA),
+            LightColorTheme.entries,
+        )
+        assertEquals("Light", LightColorTheme.LIGHT_GRAY.label)
+
         assertEquals(LightColorTheme.WHITE, LightColorTheme.fromStorageKey(null))
         assertEquals(LightColorTheme.WHITE, LightColorTheme.fromStorageKey(""))
         assertEquals(LightColorTheme.WHITE, LightColorTheme.fromStorageKey("unknown"))
         assertEquals(LightColorTheme.WHITE, LightColorTheme.fromStorageKey(" WHITE "))
         assertEquals(LightColorTheme.SEPIA, LightColorTheme.fromStorageKey("sepia"))
         assertEquals(LightColorTheme.LIGHT_GRAY, LightColorTheme.fromStorageKey("LIGHT_GRAY"))
+        assertEquals(LightColorTheme.LIGHT_GRAY, LightColorTheme.fromStorageKey(" light "))
 
         assertEquals(DarkColorTheme.BLACK, DarkColorTheme.fromStorageKey(null))
         assertEquals(DarkColorTheme.BLACK, DarkColorTheme.fromStorageKey(""))

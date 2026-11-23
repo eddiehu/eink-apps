@@ -62,6 +62,62 @@
             </intent-filter>
         </activity-alias>
 
+        <activity-alias
+            android:name=".LauncherIconLightGray"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_light_gray"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_light_gray_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconSepia"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_sepia"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_sepia_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconDarkGray"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_dark_gray"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_dark_gray_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconNavy"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_navy"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_navy_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Caller UID & trusted controller checks are enforced in PlaybackService.onGetSession / MediaSession.Callback.onConnect -->
         <service
             android:name=".playback.PlaybackService"

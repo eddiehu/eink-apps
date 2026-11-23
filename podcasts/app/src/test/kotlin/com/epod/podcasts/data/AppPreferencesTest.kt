@@ -2,6 +2,7 @@ package com.epod.podcasts.data
 
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -22,12 +23,13 @@ class AppPreferencesTest {
             .putString("session_owner_user_uuid", "   ")
             .apply()
 
-        val iconChanges = mutableListOf<Boolean>()
-        val prefs = SharedPrefsAppPreferences(raw) { dark -> iconChanges.add(dark) }
+        val iconChanges = mutableListOf<LauncherIconStyle>()
+        val prefs = SharedPrefsAppPreferences(raw) { style -> iconChanges.add(style) }
 
         assertEquals(NightModeSetting.ON, prefs.nightModeSettingFlow.value)
         assertEquals(3.0f, prefs.playbackSpeedFlow.value, 0.0001f)
         assertNull(prefs.getSessionOwnerUserUuid())
+        assertEquals(LauncherIconStyle.WHITE, prefs.launcherIconStyleFlow.value)
 
         // Writing new nightModeSetting removes legacy boolean key
         prefs.setNightModeSetting(NightModeSetting.AUTO)
@@ -47,10 +49,16 @@ class AppPreferencesTest {
         assertNull(prefs.getSessionOwnerUserUuid())
         assertFalse(raw.contains("session_owner_user_uuid"))
 
-        // Dark icon callback + other flags + resetSyncState
+        // Dark icon compat + multi-style app icon + other flags + resetSyncState
         prefs.setDarkAppIcon(true)
-        assertEquals(listOf(true), iconChanges)
+        assertEquals(listOf(LauncherIconStyle.BLACK), iconChanges)
         assertTrue(prefs.darkAppIconFlow.value)
+        assertEquals(LauncherIconStyle.BLACK, prefs.launcherIconStyleFlow.value)
+
+        prefs.setLauncherIconStyle(LauncherIconStyle.LIGHT)
+        assertEquals(listOf(LauncherIconStyle.BLACK, LauncherIconStyle.LIGHT), iconChanges)
+        assertEquals(LauncherIconStyle.LIGHT, prefs.launcherIconStyleFlow.value)
+        assertFalse(prefs.darkAppIconFlow.value)
 
         prefs.setNonEInkMode(true)
         prefs.setLightColorTheme(LightColorTheme.SEPIA)
@@ -61,6 +69,7 @@ class AppPreferencesTest {
         prefs.setLastSyncEpochMs(123456L)
 
         val reloaded = SharedPrefsAppPreferences(raw)
+        assertEquals(LauncherIconStyle.LIGHT, reloaded.launcherIconStyleFlow.value)
         assertTrue(reloaded.nonEInkModeFlow.value)
         assertEquals(LightColorTheme.SEPIA, reloaded.lightColorThemeFlow.value)
         assertEquals(DarkColorTheme.NAVY, reloaded.darkColorThemeFlow.value)
@@ -72,7 +81,19 @@ class AppPreferencesTest {
         reloaded.resetSyncState()
         assertEquals(0L, reloaded.upNextServerModified)
         assertNull(reloaded.lastSyncEpochMsFlow.value)
+        assertEquals(LauncherIconStyle.LIGHT, reloaded.launcherIconStyleFlow.value)
         assertEquals(LightColorTheme.SEPIA, reloaded.lightColorThemeFlow.value)
         assertEquals(DarkColorTheme.NAVY, reloaded.darkColorThemeFlow.value)
+
+        // Legacy dark_app_icon boolean migration
+        val legacyDarkPrefs = EphemeralMemorySharedPreferences().apply {
+            edit().putBoolean(LauncherIconStyle.LEGACY_BOOL_PREF_KEY, true).apply()
+        }
+        val migratedDark = SharedPrefsAppPreferences(legacyDarkPrefs)
+        assertEquals(LauncherIconStyle.BLACK, migratedDark.launcherIconStyleFlow.value)
+        assertTrue(migratedDark.darkAppIconFlow.value)
+        migratedDark.setLauncherIconStyle(LauncherIconStyle.SEPIA)
+        assertFalse(legacyDarkPrefs.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
+        assertEquals(LauncherIconStyle.SEPIA, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
     }
 }

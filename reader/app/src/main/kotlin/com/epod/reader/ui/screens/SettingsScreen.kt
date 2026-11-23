@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
@@ -16,6 +17,7 @@ import com.epod.eink.ui.theme.NightModeSetting
 internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 316f
 internal const val READER_SETTINGS_GAP_COUNT = 5
 private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 56f
+private const val READER_SETTINGS_EXPANDED_ICON_EXTRA_HEIGHT_DP = 96f
 
 @Composable
 fun SettingsScreen(
@@ -37,6 +39,8 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     darkAppIcon: Boolean = false,
     onSetDarkAppIcon: (Boolean) -> Unit = {},
+    launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
+    onSetLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
 ) {
     val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0) +
         (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0)
@@ -46,6 +50,8 @@ fun SettingsScreen(
         onBack = onBack,
         onSetNightModeSetting = onSetNightModeSetting,
         onSetDarkAppIcon = onSetDarkAppIcon,
+        launcherIconStyle = launcherIconStyle,
+        onSetLauncherIconStyle = onSetLauncherIconStyle,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,
         lightColorTheme = lightColorTheme,
@@ -62,8 +68,9 @@ fun SettingsScreen(
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
         estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP +
-            visibleThemeRows * READER_SETTINGS_THEME_ROW_HEIGHT_DP,
-        adaptiveGapCount = READER_SETTINGS_GAP_COUNT + visibleThemeRows,
+            visibleThemeRows * READER_SETTINGS_THEME_ROW_HEIGHT_DP +
+            (if (nonEInkMode) READER_SETTINGS_EXPANDED_ICON_EXTRA_HEIGHT_DP else 0f),
+        adaptiveGapCount = READER_SETTINGS_GAP_COUNT + visibleThemeRows + (if (nonEInkMode) 1 else 0),
         appSpecificSections = {
             EInkSettingSection(title = "READWISE BOOKS FEED", labelGap = 4.dp) {
                 EInkSegmentedToggle(

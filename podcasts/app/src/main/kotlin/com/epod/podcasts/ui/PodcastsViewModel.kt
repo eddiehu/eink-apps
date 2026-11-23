@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -82,6 +83,7 @@ data class PodcastsUiState(
     val route: AppRoute = AppRoute.Login,
     val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     val darkAppIcon: Boolean = false,
+    val launcherIconStyle: LauncherIconStyle = LauncherIconStyle.WHITE,
     val nonEInkMode: Boolean = false,
     val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
@@ -160,7 +162,8 @@ class PodcastsViewModel(
         val wifiOnly: Boolean,
         val playbackSpeed: Float,
         val darkAppIcon: Boolean,
-        val nonEInkMode: Boolean,
+        val launcherIconStyle: LauncherIconStyle = LauncherIconStyle.WHITE,
+        val nonEInkMode: Boolean = false,
         val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
         val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     )
@@ -195,13 +198,15 @@ class PodcastsViewModel(
             appPreferences.playbackSpeedFlow,
             appPreferences.darkAppIconFlow,
         ) { session, nightModeSetting, wifiOnly, speed, darkAppIcon ->
-            CoreSnapshot(session, nightModeSetting, wifiOnly, speed, darkAppIcon, false)
+            CoreSnapshot(session, nightModeSetting, wifiOnly, speed, darkAppIcon)
         },
+        appPreferences.launcherIconStyleFlow,
         appPreferences.nonEInkModeFlow,
         appPreferences.lightColorThemeFlow,
         appPreferences.darkColorThemeFlow,
-    ) { core, nonEInkMode, lightColorTheme, darkColorTheme ->
+    ) { core, launcherIconStyle, nonEInkMode, lightColorTheme, darkColorTheme ->
         core.copy(
+            launcherIconStyle = launcherIconStyle,
             nonEInkMode = nonEInkMode,
             lightColorTheme = lightColorTheme,
             darkColorTheme = darkColorTheme,
@@ -247,6 +252,7 @@ class PodcastsViewModel(
             route = effectiveRoute,
             nightModeSetting = core.nightModeSetting,
             darkAppIcon = core.darkAppIcon,
+            launcherIconStyle = core.launcherIconStyle,
             nonEInkMode = core.nonEInkMode,
             lightColorTheme = core.lightColorTheme,
             darkColorTheme = core.darkColorTheme,
@@ -270,6 +276,7 @@ class PodcastsViewModel(
             route = _route.value,
             nightModeSetting = appPreferences.nightModeSettingFlow.value,
             darkAppIcon = appPreferences.darkAppIconFlow.value,
+            launcherIconStyle = appPreferences.launcherIconStyleFlow.value,
             nonEInkMode = appPreferences.nonEInkModeFlow.value,
             lightColorTheme = appPreferences.lightColorThemeFlow.value,
             darkColorTheme = appPreferences.darkColorThemeFlow.value,
@@ -758,6 +765,10 @@ class PodcastsViewModel(
 
     fun setDarkAppIcon(darkIcon: Boolean) {
         appPreferences.setDarkAppIcon(darkIcon)
+    }
+
+    fun setLauncherIconStyle(style: LauncherIconStyle) {
+        appPreferences.setLauncherIconStyle(style)
     }
 
     fun setNonEInkMode(enabled: Boolean) {

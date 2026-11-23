@@ -1,7 +1,9 @@
 package com.epod.eink.system
 
 import android.content.pm.PackageManager
+import com.epod.eink.security.EphemeralMemorySharedPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,12 +13,15 @@ class LauncherIconManagerTest {
         packageName: String = "com.epod.app",
         initialLightState: Int = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
         initialDarkState: Int = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+        extraStates: Map<String, Int> = emptyMap(),
         private val atomicError: Throwable? = null,
     ) : LauncherIconManager.ComponentStateOps {
         val states = mutableMapOf(
             "$packageName.LauncherIconLight" to initialLightState,
             "$packageName.LauncherIconDark" to initialDarkState,
-        )
+        ).apply {
+            putAll(extraStates)
+        }
         val setCalls = mutableListOf<Triple<String, Int, Int>>()
         val atomicBatchCalls = mutableListOf<List<Triple<String, Int, Int>>>()
 
@@ -202,7 +207,16 @@ class LauncherIconManagerTest {
 
         LauncherIconManager.apply("com.epod.app", darkIcon = false, ops = ops, sdkInt = 31)
 
-        assertEquals(2, ops.setCalls.size)
+        assertEquals(
+            listOf(
+                Triple(
+                    "com.epod.app.LauncherIconLight",
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                ),
+            ),
+            ops.setCalls,
+        )
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconLight"])
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconDark"])
     }
@@ -229,6 +243,105 @@ class LauncherIconManagerTest {
             ),
             ops.setCalls,
         )
+    }
+
+    @Test
+    fun `LauncherIconStyle parses storage keys and migrates legacy dark_app_icon boolean`() {
+        assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey(null))
+        assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey("invalid"))
+        assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey(" white "))
+        assertEquals(LauncherIconStyle.LIGHT, LauncherIconStyle.fromStorageKey("light"))
+        assertEquals(LauncherIconStyle.LIGHT, LauncherIconStyle.fromStorageKey("LIGHT_GRAY"))
+        assertEquals(LauncherIconStyle.SEPIA, LauncherIconStyle.fromStorageKey("sepia"))
+        assertEquals(LauncherIconStyle.BLACK, LauncherIconStyle.fromStorageKey("black"))
+        assertEquals(LauncherIconStyle.DARK, LauncherIconStyle.fromStorageKey("dark"))
+        assertEquals(LauncherIconStyle.DARK, LauncherIconStyle.fromStorageKey("dark_gray"))
+        assertEquals(LauncherIconStyle.NAVY, LauncherIconStyle.fromStorageKey(" NAVY "))
+
+        val fresh = EphemeralMemorySharedPreferences()
+        assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.readFromPrefs(fresh))
+
+        val legacyTrue = EphemeralMemorySharedPreferences().apply {
+            edit().putBoolean(LauncherIconStyle.LEGACY_BOOL_PREF_KEY, true).commit()
+        }
+        assertEquals(LauncherIconStyle.BLACK, LauncherIconStyle.readFromPrefs(legacyTrue))
+
+        val legacyFalse = EphemeralMemorySharedPreferences().apply {
+            edit().putBoolean(LauncherIconStyle.LEGACY_BOOL_PREF_KEY, false).commit()
+        }
+        assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.readFromPrefs(legacyFalse))
+
+        LauncherIconStyle.writeToPrefs(legacyTrue, LauncherIconStyle.NAVY)
+        assertFalse(legacyTrue.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
+        assertEquals("navy", legacyTrue.getString(LauncherIconStyle.DEFAULT_PREF_KEY, null))
+        assertEquals(LauncherIconStyle.NAVY, LauncherIconStyle.readFromPrefs(legacyTrue))
+    }
+
+    @Test
+    fun `multi-style switching works across all 6 styles on API 31 and API 34`() {
+        for (target in LauncherIconStyle.entries) {
+            if (target == LauncherIconStyle.WHITE) continue
+            val ops34 = FakeComponentStateOps()
+            LauncherIconManager.apply("com.epod.app", target, ops = ops34, sdkInt = 34)
+            assertEquals(1, ops34.atomicBatchCalls.size)
+            assertEquals(
+                listOf(
+                    Triple(
+                        "com.epod.app.LauncherIconLight",
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                    Triple(
+                        "com.epod.app${target.aliasClassSuffix}",
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                ),
+                ops34.atomicBatchCalls.single(),
+            )
+            // Re-applying same active style is a no-op
+            LauncherIconManager.apply("com.epod.app", target, ops = ops34, sdkInt = 34)
+            assertEquals(1, ops34.atomicBatchCalls.size)
+
+            val ops31 = FakeComponentStateOps()
+            LauncherIconManager.apply("com.epod.app", target, ops = ops31, sdkInt = 31)
+            assertEquals(
+                listOf(
+                    Triple(
+                        "com.epod.app${target.aliasClassSuffix}",
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                    Triple(
+                        "com.epod.app.LauncherIconLight",
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                ),
+                ops31.setCalls,
+            )
+            LauncherIconManager.apply("com.epod.app", target, ops = ops31, sdkInt = 31)
+            assertEquals(2, ops31.setCalls.size)
+        }
+    }
+
+    @Test
+    fun `switching between non-default styles disables active alias and repairs multiple enabled aliases`() {
+        val ops = FakeComponentStateOps(
+            initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            extraStates = mapOf(
+                "com.epod.app.LauncherIconSepia" to PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                "com.epod.app.LauncherIconNavy" to PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            ),
+        )
+
+        LauncherIconManager.apply("com.epod.app", LauncherIconStyle.DARK, ops = ops, sdkInt = 31)
+
+        assertEquals("com.epod.app.LauncherIconDarkGray", ops.setCalls.first().first)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.setCalls.first().second)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconSepia"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconNavy"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconDarkGray"])
     }
 
     @Test

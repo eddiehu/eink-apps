@@ -1136,6 +1136,17 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.darkAppIcon)
         assertFalse(harness.preferences.darkAppIconFlow.value)
+        assertEquals(com.epod.eink.system.LauncherIconStyle.WHITE, harness.viewModel.uiState.value.launcherIconStyle)
+
+        harness.viewModel.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.SEPIA)
+        advanceUntilIdle()
+        assertEquals(com.epod.eink.system.LauncherIconStyle.SEPIA, harness.viewModel.uiState.value.launcherIconStyle)
+        assertEquals(com.epod.eink.system.LauncherIconStyle.SEPIA, harness.preferences.launcherIconStyleFlow.value)
+        assertFalse(harness.viewModel.uiState.value.darkAppIcon)
+
+        harness.viewModel.signOut()
+        advanceUntilIdle()
+        assertEquals(com.epod.eink.system.LauncherIconStyle.SEPIA, harness.viewModel.uiState.value.launcherIconStyle)
     }
 
     @Test

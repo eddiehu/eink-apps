@@ -309,6 +309,8 @@ private fun PodcastsAppShell(
                             onSignOut = viewModel::signOut,
                             darkAppIcon = state.darkAppIcon,
                             onSetDarkAppIcon = viewModel::setDarkAppIcon,
+                            launcherIconStyle = state.launcherIconStyle,
+                            onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
                         )
                     }
 

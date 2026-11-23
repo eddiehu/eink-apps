@@ -384,6 +384,13 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
         assertFalse(vm.uiState.value.darkAppIcon)
         assertFalse(vm.uiState.value.nonEInkMode)
+
+        vm.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.NAVY)
+        advanceUntilIdle()
+        assertEquals(com.epod.eink.system.LauncherIconStyle.NAVY, vm.uiState.value.launcherIconStyle)
+        vm.signOut()
+        advanceUntilIdle()
+        assertEquals(com.epod.eink.system.LauncherIconStyle.NAVY, vm.uiState.value.launcherIconStyle)
     }
 
     @Test

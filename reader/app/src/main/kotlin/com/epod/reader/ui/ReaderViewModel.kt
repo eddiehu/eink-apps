@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -117,6 +118,7 @@ data class ReaderUiState(
     val syncError: String? = null,
     val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     val darkAppIcon: Boolean = false,
+    val launcherIconStyle: LauncherIconStyle = LauncherIconStyle.WHITE,
     val wifiOnlyDownloads: Boolean = true,
     val postSessionsToFeed: Boolean = false,
     val nonEInkMode: Boolean = false,
@@ -218,6 +220,7 @@ class ReaderViewModel(
             selectedTab = initialTab,
             nightModeSetting = preferences.nightModeSettingFlow.value,
             darkAppIcon = preferences.darkAppIconFlow.value,
+            launcherIconStyle = preferences.launcherIconStyleFlow.value,
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
             nonEInkMode = preferences.nonEInkModeFlow.value,
@@ -548,13 +551,16 @@ class ReaderViewModel(
             combine(
                 preferences.lightColorThemeFlow,
                 preferences.darkColorThemeFlow,
-            ) { lightTheme, darkTheme ->
-                lightTheme to darkTheme
-            }.collect { (lightTheme, darkTheme) ->
+                preferences.launcherIconStyleFlow,
+            ) { lightTheme, darkTheme, iconStyle ->
+                Triple(lightTheme, darkTheme, iconStyle)
+            }.collect { (lightTheme, darkTheme, iconStyle) ->
                 _uiState.update { cur ->
                     cur.copy(
                         lightColorTheme = lightTheme,
                         darkColorTheme = darkTheme,
+                        launcherIconStyle = iconStyle,
+                        darkAppIcon = iconStyle == LauncherIconStyle.BLACK,
                     )
                 }
             }
@@ -1625,6 +1631,7 @@ class ReaderViewModel(
 
     fun setNightModeSetting(setting: NightModeSetting) = preferences.setNightModeSetting(setting)
     fun setDarkAppIcon(darkIcon: Boolean) = preferences.setDarkAppIcon(darkIcon)
+    fun setLauncherIconStyle(style: LauncherIconStyle) = preferences.setLauncherIconStyle(style)
     fun setLightColorTheme(theme: LightColorTheme) = preferences.setLightColorTheme(theme)
     fun setDarkColorTheme(theme: DarkColorTheme) = preferences.setDarkColorTheme(theme)
     fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
@@ -1736,6 +1743,7 @@ class ReaderViewModel(
                     feedUnseenScrollResetGeneration = homeScrollGenerations[HomeSlice.FEED_UNSEEN] ?: 0,
                     nightModeSetting = preferences.nightModeSettingFlow.value,
                     darkAppIcon = preferences.darkAppIconFlow.value,
+                    launcherIconStyle = preferences.launcherIconStyleFlow.value,
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
                     postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
                     nonEInkMode = preferences.nonEInkModeFlow.value,

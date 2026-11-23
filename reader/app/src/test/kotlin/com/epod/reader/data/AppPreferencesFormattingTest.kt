@@ -1,6 +1,7 @@
 package com.epod.reader.data
 
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.reader.engine.DisplayConfigBucket
@@ -285,5 +286,30 @@ class AppPreferencesFormattingTest {
         assertEquals(DarkColorTheme.NAVY, reloaded.darkColorThemeFlow.value)
         assertEquals(LightColorTheme.SEPIA, SharedPrefsAppPreferences(rawPrefs).lightColorThemeFlow.value)
         assertEquals(DarkColorTheme.NAVY, SharedPrefsAppPreferences(rawPrefs).darkColorThemeFlow.value)
+    }
+
+    @Test
+    fun launcherIconStyle_migratesLegacyDarkBoolPersistsAndSurvivesResetSyncState() {
+        val legacyTruePrefs = EphemeralMemorySharedPreferences().apply {
+            edit().putBoolean(LauncherIconStyle.LEGACY_BOOL_PREF_KEY, true).commit()
+        }
+        val migrated = SharedPrefsAppPreferences(legacyTruePrefs)
+        assertEquals(LauncherIconStyle.BLACK, migrated.launcherIconStyleFlow.value)
+        assertTrue(migrated.darkAppIconFlow.value)
+
+        val callbackStyles = mutableListOf<LauncherIconStyle>()
+        val prefs = SharedPrefsAppPreferences(legacyTruePrefs) { style -> callbackStyles += style }
+        prefs.setLauncherIconStyle(LauncherIconStyle.NAVY)
+        assertEquals(listOf(LauncherIconStyle.NAVY), callbackStyles)
+        assertEquals(LauncherIconStyle.NAVY, prefs.launcherIconStyleFlow.value)
+        assertFalse(prefs.darkAppIconFlow.value)
+        assertFalse(legacyTruePrefs.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
+
+        val reloaded = SharedPrefsAppPreferences(legacyTruePrefs)
+        assertEquals(LauncherIconStyle.NAVY, reloaded.launcherIconStyleFlow.value)
+
+        reloaded.resetSyncState()
+        assertEquals(LauncherIconStyle.NAVY, reloaded.launcherIconStyleFlow.value)
+        assertEquals(LauncherIconStyle.NAVY, SharedPrefsAppPreferences(legacyTruePrefs).launcherIconStyleFlow.value)
     }
 }
