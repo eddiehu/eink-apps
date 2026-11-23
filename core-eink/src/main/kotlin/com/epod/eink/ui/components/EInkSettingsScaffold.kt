@@ -38,8 +38,10 @@ import com.epod.eink.preview.formatActiveKompaktViewportSummary
 import com.epod.eink.preview.formatKompaktPreviewSummary
 import com.epod.eink.system.PerformanceDiagnostics
 import com.epod.eink.system.PerformanceSnapshot
+import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +102,16 @@ fun shouldStackAppearanceRow(
     return safeWidth < 360f && safeScale >= 1.35f
 }
 
+fun shouldShowLightThemeSetting(
+    nonEInkMode: Boolean?,
+    nightModeSetting: NightModeSetting,
+): Boolean = nonEInkMode == true && nightModeSetting != NightModeSetting.ON
+
+fun shouldShowDarkThemeSetting(
+    nonEInkMode: Boolean?,
+    nightModeSetting: NightModeSetting,
+): Boolean = nonEInkMode == true && nightModeSetting != NightModeSetting.OFF
+
 @Composable
 fun EInkSettingSection(
     title: String,
@@ -130,6 +142,10 @@ fun EInkSettingsScaffold(
     onSetDarkAppIcon: (Boolean) -> Unit,
     nonEInkMode: Boolean? = null,
     onSetNonEInkMode: ((Boolean) -> Unit)? = null,
+    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    onSetLightColorTheme: ((LightColorTheme) -> Unit)? = null,
+    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+    onSetDarkColorTheme: ((DarkColorTheme) -> Unit)? = null,
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -260,6 +276,32 @@ fun EInkSettingsScaffold(
                         onSetNonEInkMode = onSetNonEInkMode,
                         labelGap = labelGap,
                         controlMinHeight = controlMinHeight,
+                    )
+                }
+            }
+
+            if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) {
+                val lightThemes = LightColorTheme.entries
+                EInkSettingSection(title = "LIGHT THEME", labelGap = labelGap) {
+                    EInkSegmentedToggle(
+                        options = lightThemes.map { it.label },
+                        selectedIndex = lightThemes.indexOf(lightColorTheme).coerceAtLeast(0),
+                        onSelect = { idx -> onSetLightColorTheme(lightThemes[idx]) },
+                        minHeight = controlMinHeight,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) {
+                val darkThemes = DarkColorTheme.entries
+                EInkSettingSection(title = "DARK THEME", labelGap = labelGap) {
+                    EInkSegmentedToggle(
+                        options = darkThemes.map { it.label },
+                        selectedIndex = darkThemes.indexOf(darkColorTheme).coerceAtLeast(0),
+                        onSelect = { idx -> onSetDarkColorTheme(darkThemes[idx]) },
+                        minHeight = controlMinHeight,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

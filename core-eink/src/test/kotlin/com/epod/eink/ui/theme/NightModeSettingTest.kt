@@ -1,6 +1,7 @@
 package com.epod.eink.ui.theme
 
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -91,5 +92,95 @@ class NightModeSettingTest {
         NightModeSetting.writeToPrefs(keepLegacyPrefs, NightModeSetting.ON, legacyBoolKey = null)
         assertEquals("on", keepLegacyPrefs.getString(NightModeSetting.DEFAULT_PREF_KEY, null))
         assertTrue(keepLegacyPrefs.contains(NightModeSetting.LEGACY_PREF_KEY))
+    }
+
+    @Test
+    fun `LightColorTheme and DarkColorTheme parse storage keys and persist to prefs`() {
+        assertEquals(LightColorTheme.WHITE, LightColorTheme.fromStorageKey(null))
+        assertEquals(LightColorTheme.WHITE, LightColorTheme.fromStorageKey(""))
+        assertEquals(LightColorTheme.WHITE, LightColorTheme.fromStorageKey("unknown"))
+        assertEquals(LightColorTheme.WHITE, LightColorTheme.fromStorageKey(" WHITE "))
+        assertEquals(LightColorTheme.SEPIA, LightColorTheme.fromStorageKey("sepia"))
+        assertEquals(LightColorTheme.LIGHT_GRAY, LightColorTheme.fromStorageKey("LIGHT_GRAY"))
+
+        assertEquals(DarkColorTheme.BLACK, DarkColorTheme.fromStorageKey(null))
+        assertEquals(DarkColorTheme.BLACK, DarkColorTheme.fromStorageKey(""))
+        assertEquals(DarkColorTheme.BLACK, DarkColorTheme.fromStorageKey("unknown"))
+        assertEquals(DarkColorTheme.BLACK, DarkColorTheme.fromStorageKey(" black "))
+        assertEquals(DarkColorTheme.DARK_GRAY, DarkColorTheme.fromStorageKey("DARK_GRAY"))
+        assertEquals(DarkColorTheme.NAVY, DarkColorTheme.fromStorageKey(" navy "))
+
+        val prefs = EphemeralMemorySharedPreferences()
+        assertEquals(LightColorTheme.WHITE, LightColorTheme.readFromPrefs(prefs))
+        assertEquals(DarkColorTheme.BLACK, DarkColorTheme.readFromPrefs(prefs))
+
+        LightColorTheme.writeToPrefs(prefs, LightColorTheme.SEPIA)
+        DarkColorTheme.writeToPrefs(prefs, DarkColorTheme.NAVY)
+        assertEquals("sepia", prefs.getString(LightColorTheme.DEFAULT_PREF_KEY, null))
+        assertEquals("navy", prefs.getString(DarkColorTheme.DEFAULT_PREF_KEY, null))
+        assertEquals(LightColorTheme.SEPIA, LightColorTheme.readFromPrefs(prefs))
+        assertEquals(DarkColorTheme.NAVY, DarkColorTheme.readFromPrefs(prefs))
+
+        prefs.edit()
+            .putString(LightColorTheme.DEFAULT_PREF_KEY, "invalid_light")
+            .putString(DarkColorTheme.DEFAULT_PREF_KEY, "invalid_dark")
+            .apply()
+        assertEquals(LightColorTheme.WHITE, LightColorTheme.readFromPrefs(prefs))
+        assertEquals(DarkColorTheme.BLACK, DarkColorTheme.readFromPrefs(prefs))
+    }
+
+    @Test
+    fun `resolveEInkColors enforces pure B&W when nonEInkMode is false and applies themes when true`() {
+        // E-Ink mode (nonEInkMode = false): custom themes must be ignored
+        assertEquals(
+            DayEInkColors,
+            resolveEInkColors(
+                nightMode = false,
+                nonEInkMode = false,
+                lightTheme = LightColorTheme.SEPIA,
+                darkTheme = DarkColorTheme.NAVY,
+            ),
+        )
+        assertEquals(
+            NightEInkColors,
+            resolveEInkColors(
+                nightMode = true,
+                nonEInkMode = false,
+                lightTheme = LightColorTheme.LIGHT_GRAY,
+                darkTheme = DarkColorTheme.DARK_GRAY,
+            ),
+        )
+
+        // Non E-Ink mode (nonEInkMode = true): resolves active light/dark theme
+        for (lightTheme in LightColorTheme.entries) {
+            val resolved = resolveEInkColors(
+                nightMode = false,
+                nonEInkMode = true,
+                lightTheme = lightTheme,
+                darkTheme = DarkColorTheme.NAVY,
+            )
+            assertEquals(lightTheme.colors, resolved)
+            assertFalse(resolved.isNightMode)
+        }
+        for (darkTheme in DarkColorTheme.entries) {
+            val resolved = resolveEInkColors(
+                nightMode = true,
+                nonEInkMode = true,
+                lightTheme = LightColorTheme.SEPIA,
+                darkTheme = darkTheme,
+            )
+            assertEquals(darkTheme.colors, resolved)
+            assertTrue(resolved.isNightMode)
+        }
+
+        // Exact palette hex verification
+        assertEquals(Color(0xFFF4ECD8), LightColorTheme.SEPIA.colors.background)
+        assertEquals(Color(0xFF3B2E22), LightColorTheme.SEPIA.colors.ink)
+        assertEquals(Color(0xFFE8E8E6), LightColorTheme.LIGHT_GRAY.colors.background)
+        assertEquals(Color(0xFF1F2022), LightColorTheme.LIGHT_GRAY.colors.ink)
+        assertEquals(Color(0xFF161618), DarkColorTheme.DARK_GRAY.colors.background)
+        assertEquals(Color(0xFFE3E1DC), DarkColorTheme.DARK_GRAY.colors.ink)
+        assertEquals(Color(0xFF0F1726), DarkColorTheme.NAVY.colors.background)
+        assertEquals(Color(0xFFDDE5F2), DarkColorTheme.NAVY.colors.ink)
     }
 }

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.AppContainer
 import com.epod.podcasts.api.AuthSession
@@ -81,6 +83,8 @@ data class PodcastsUiState(
     val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     val darkAppIcon: Boolean = false,
     val nonEInkMode: Boolean = false,
+    val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     val wifiOnlyDownloads: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
@@ -157,6 +161,8 @@ class PodcastsViewModel(
         val playbackSpeed: Float,
         val darkAppIcon: Boolean,
         val nonEInkMode: Boolean,
+        val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+        val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     )
 
     private data class MediaSnapshot(
@@ -192,8 +198,14 @@ class PodcastsViewModel(
             CoreSnapshot(session, nightModeSetting, wifiOnly, speed, darkAppIcon, false)
         },
         appPreferences.nonEInkModeFlow,
-    ) { core, nonEInkMode ->
-        core.copy(nonEInkMode = nonEInkMode)
+        appPreferences.lightColorThemeFlow,
+        appPreferences.darkColorThemeFlow,
+    ) { core, nonEInkMode, lightColorTheme, darkColorTheme ->
+        core.copy(
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = lightColorTheme,
+            darkColorTheme = darkColorTheme,
+        )
     }.distinctUntilChanged()
 
     private val mediaFlow = combine(
@@ -236,6 +248,8 @@ class PodcastsViewModel(
             nightModeSetting = core.nightModeSetting,
             darkAppIcon = core.darkAppIcon,
             nonEInkMode = core.nonEInkMode,
+            lightColorTheme = core.lightColorTheme,
+            darkColorTheme = core.darkColorTheme,
             wifiOnlyDownloads = core.wifiOnly,
             playbackSpeed = core.playbackSpeed,
             kompaktPreviewMode = kompaktPreviewMode,
@@ -257,6 +271,8 @@ class PodcastsViewModel(
             nightModeSetting = appPreferences.nightModeSettingFlow.value,
             darkAppIcon = appPreferences.darkAppIconFlow.value,
             nonEInkMode = appPreferences.nonEInkModeFlow.value,
+            lightColorTheme = appPreferences.lightColorThemeFlow.value,
+            darkColorTheme = appPreferences.darkColorThemeFlow.value,
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
@@ -746,6 +762,14 @@ class PodcastsViewModel(
 
     fun setNonEInkMode(enabled: Boolean) {
         appPreferences.setNonEInkMode(enabled)
+    }
+
+    fun setLightColorTheme(theme: LightColorTheme) {
+        appPreferences.setLightColorTheme(theme)
+    }
+
+    fun setDarkColorTheme(theme: DarkColorTheme) {
+        appPreferences.setDarkColorTheme(theme)
     }
 
     fun setWifiOnlyDownloads(wifiOnly: Boolean) {

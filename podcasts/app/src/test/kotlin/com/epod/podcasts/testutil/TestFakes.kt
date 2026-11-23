@@ -3,6 +3,8 @@ package com.epod.podcasts.testutil
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
@@ -398,6 +400,8 @@ class InMemoryAppPreferences(
     nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     darkAppIcon: Boolean = false,
     nonEInkMode: Boolean = false,
+    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     wifiOnlyDownloads: Boolean = true,
     playbackSpeed: Float = 1.0f,
     override var upNextServerModified: Long = 0L,
@@ -411,6 +415,8 @@ class InMemoryAppPreferences(
     private val _nightModeSettingFlow = MutableStateFlow(nightModeSetting)
     private val _darkAppIconFlow = MutableStateFlow(darkAppIcon)
     private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
+    private val _lightColorThemeFlow = MutableStateFlow(lightColorTheme)
+    private val _darkColorThemeFlow = MutableStateFlow(darkColorTheme)
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
@@ -419,6 +425,8 @@ class InMemoryAppPreferences(
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
+    override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
+    override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
@@ -441,6 +449,14 @@ class InMemoryAppPreferences(
 
     override fun setNonEInkMode(enabled: Boolean) {
         _nonEInkModeFlow.value = enabled
+    }
+
+    override fun setLightColorTheme(theme: LightColorTheme) {
+        _lightColorThemeFlow.value = theme
+    }
+
+    override fun setDarkColorTheme(theme: DarkColorTheme) {
+        _darkColorThemeFlow.value = theme
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
@@ -36,6 +38,8 @@ interface AppPreferences {
     val postSessionsToFeedFlow: StateFlow<Boolean>
     val selectedHomeTabFlow: StateFlow<HomeTabKey>
     val nonEInkModeFlow: StateFlow<Boolean>
+    val lightColorThemeFlow: StateFlow<LightColorTheme>
+    val darkColorThemeFlow: StateFlow<DarkColorTheme>
     val fontFamilyFlow: StateFlow<ReaderFontFamily>
     val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>>
     val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>>
@@ -86,6 +90,8 @@ interface AppPreferences {
     fun setPostSessionsToFeed(postToFeed: Boolean)
     fun setSelectedHomeTab(tab: HomeTabKey)
     fun setNonEInkMode(enabled: Boolean)
+    fun setLightColorTheme(theme: LightColorTheme)
+    fun setDarkColorTheme(theme: DarkColorTheme)
     fun formattingFor(bucket: DisplayConfigBucket): ReaderFormatting =
         formattingByBucketFlow.value[bucket] ?: ReaderFormatting.defaultsFor(bucket, fontFamilyFlow.value)
     fun setFontFamily(family: ReaderFontFamily)
@@ -142,6 +148,8 @@ class SharedPrefsAppPreferences internal constructor(
     private val _nonEInkModeFlow = MutableStateFlow(
         prefs.getBoolean(KEY_NON_EINK_MODE, false),
     )
+    private val _lightColorThemeFlow = MutableStateFlow(LightColorTheme.readFromPrefs(prefs))
+    private val _darkColorThemeFlow = MutableStateFlow(DarkColorTheme.readFromPrefs(prefs))
     private val _fontFamilyFlow = MutableStateFlow(
         ReaderFontFamily.fromStorageKey(prefs.getString(KEY_FONT_FAMILY, null)),
     )
@@ -172,6 +180,8 @@ class SharedPrefsAppPreferences internal constructor(
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
+    override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
+    override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
     override val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>> =
         _formattingByBucketFlow.asStateFlow()
@@ -383,6 +393,16 @@ class SharedPrefsAppPreferences internal constructor(
     override fun setNonEInkMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NON_EINK_MODE, enabled).apply()
         _nonEInkModeFlow.value = enabled
+    }
+
+    override fun setLightColorTheme(theme: LightColorTheme) {
+        LightColorTheme.writeToPrefs(prefs, theme)
+        _lightColorThemeFlow.value = theme
+    }
+
+    override fun setDarkColorTheme(theme: DarkColorTheme) {
+        DarkColorTheme.writeToPrefs(prefs, theme)
+        _darkColorThemeFlow.value = theme
     }
 
     override fun setFontFamily(family: ReaderFontFamily) {

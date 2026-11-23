@@ -339,17 +339,23 @@ class PodcastsViewModelTest {
         assertEquals(NightModeSetting.AUTO, vm.uiState.value.nightModeSetting)
         assertFalse(vm.uiState.value.darkAppIcon)
         assertFalse(vm.uiState.value.nonEInkMode)
+        assertEquals(com.epod.eink.ui.theme.LightColorTheme.WHITE, vm.uiState.value.lightColorTheme)
+        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.BLACK, vm.uiState.value.darkColorTheme)
         assertTrue(vm.uiState.value.wifiOnlyDownloads)
 
         vm.setNightModeSetting(NightModeSetting.ON)
         vm.setDarkAppIcon(true)
         vm.setNonEInkMode(true)
+        vm.setLightColorTheme(com.epod.eink.ui.theme.LightColorTheme.SEPIA)
+        vm.setDarkColorTheme(com.epod.eink.ui.theme.DarkColorTheme.NAVY)
         vm.setWifiOnlyDownloads(false)
         advanceUntilIdle()
 
         assertEquals(NightModeSetting.ON, vm.uiState.value.nightModeSetting)
         assertTrue(vm.uiState.value.darkAppIcon)
         assertTrue(vm.uiState.value.nonEInkMode)
+        assertEquals(com.epod.eink.ui.theme.LightColorTheme.SEPIA, vm.uiState.value.lightColorTheme)
+        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.NAVY, vm.uiState.value.darkColorTheme)
         assertFalse(vm.uiState.value.wifiOnlyDownloads)
 
         vm.setNightModeSetting(NightModeSetting.OFF)
@@ -365,11 +371,13 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.Queue, vm.uiState.value.route)
 
-        // Dark app icon and Non E-Ink mode survive signOut and can be toggled back
+        // Dark app icon, Non E-Ink mode, and color themes survive signOut and can be toggled back
         vm.signOut()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.darkAppIcon)
         assertTrue(vm.uiState.value.nonEInkMode)
+        assertEquals(com.epod.eink.ui.theme.LightColorTheme.SEPIA, vm.uiState.value.lightColorTheme)
+        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.NAVY, vm.uiState.value.darkColorTheme)
 
         vm.setDarkAppIcon(false)
         vm.setNonEInkMode(false)

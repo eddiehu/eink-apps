@@ -68,7 +68,15 @@ class MainActivity : ComponentActivity() {
             val isCoreReady by container.isCoreReadyFlow.collectAsStateWithLifecycle()
             if (!isCoreReady) {
                 val bootstrapNightMode by container.appPreferences.nightModeSettingFlow.collectAsStateWithLifecycle()
-                EInkTheme(nightModeSetting = bootstrapNightMode) {
+                val bootstrapNonEInkMode by container.appPreferences.nonEInkModeFlow.collectAsStateWithLifecycle()
+                val bootstrapLightTheme by container.appPreferences.lightColorThemeFlow.collectAsStateWithLifecycle()
+                val bootstrapDarkTheme by container.appPreferences.darkColorThemeFlow.collectAsStateWithLifecycle()
+                EInkTheme(
+                    nightModeSetting = bootstrapNightMode,
+                    nonEInkMode = bootstrapNonEInkMode,
+                    lightColorTheme = bootstrapLightTheme,
+                    darkColorTheme = bootstrapDarkTheme,
+                ) {
                     val colors = EInkTheme.colors
                     val bgArgb = colors.background.toArgb()
                     LaunchedEffect(colors.isNightMode, bgArgb) {
@@ -168,7 +176,12 @@ private fun PodcastsAppShell(
         }
     }
 
-    EInkTheme(nightModeSetting = state.nightModeSetting) {
+    EInkTheme(
+        nightModeSetting = state.nightModeSetting,
+        nonEInkMode = state.nonEInkMode,
+        lightColorTheme = state.lightColorTheme,
+        darkColorTheme = state.darkColorTheme,
+    ) {
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
 
@@ -284,10 +297,14 @@ private fun PodcastsAppShell(
                             wifiOnlyDownloads = state.wifiOnlyDownloads,
                             accountEmail = state.session?.email.orEmpty(),
                             nonEInkMode = state.nonEInkMode,
+                            lightColorTheme = state.lightColorTheme,
+                            darkColorTheme = state.darkColorTheme,
                             onBack = { viewModel.navigateBack() },
                             onSetNightModeSetting = viewModel::setNightModeSetting,
                             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
                             onSetNonEInkMode = viewModel::setNonEInkMode,
+                            onSetLightColorTheme = viewModel::setLightColorTheme,
+                            onSetDarkColorTheme = viewModel::setDarkColorTheme,
                             onOpenDevSettings = viewModel::openDevSettings,
                             onSignOut = viewModel::signOut,
                             darkAppIcon = state.darkAppIcon,

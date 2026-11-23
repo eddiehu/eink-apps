@@ -2978,6 +2978,30 @@ class ReaderViewModelTest {
     }
 
     @Test
+    fun colorThemes_defaultUpdateUiStateAndSurviveSignOut() = runTest(testDispatcher) {
+        val harness = createHarness()
+        advanceUntilIdle()
+
+        assertEquals(com.epod.eink.ui.theme.LightColorTheme.WHITE, harness.viewModel.uiState.value.lightColorTheme)
+        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.BLACK, harness.viewModel.uiState.value.darkColorTheme)
+
+        harness.viewModel.setLightColorTheme(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY)
+        harness.viewModel.setDarkColorTheme(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY)
+        advanceUntilIdle()
+
+        assertEquals(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY, harness.viewModel.uiState.value.lightColorTheme)
+        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY, harness.viewModel.uiState.value.darkColorTheme)
+        assertEquals(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY, harness.preferences.lightColorThemeFlow.value)
+        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY, harness.preferences.darkColorThemeFlow.value)
+
+        harness.viewModel.signOut()
+        advanceUntilIdle()
+
+        assertEquals(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY, harness.viewModel.uiState.value.lightColorTheme)
+        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY, harness.viewModel.uiState.value.darkColorTheme)
+    }
+
+    @Test
     fun toggleActiveDocumentFavorite_updatesStateImmediatelyWithoutConfirmAndPersistsTags() = runTest(testDispatcher) {
         val articleHtml = File(tempDir, "fav_article.html").apply {
             writeText("<html><body><p>Favorite test article.</p></body></html>")

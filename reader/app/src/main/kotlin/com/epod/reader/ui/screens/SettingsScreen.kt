@@ -7,10 +7,15 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
+import com.epod.eink.ui.components.shouldShowDarkThemeSetting
+import com.epod.eink.ui.components.shouldShowLightThemeSetting
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
 internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 316f
 internal const val READER_SETTINGS_GAP_COUNT = 5
+private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 56f
 
 @Composable
 fun SettingsScreen(
@@ -18,17 +23,23 @@ fun SettingsScreen(
     wifiOnlyDownloads: Boolean,
     postSessionsToFeed: Boolean,
     nonEInkMode: Boolean = false,
+    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     onBack: () -> Unit,
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetPostSessionsToFeed: (Boolean) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit = {},
+    onSetLightColorTheme: (LightColorTheme) -> Unit = {},
+    onSetDarkColorTheme: (DarkColorTheme) -> Unit = {},
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
     darkAppIcon: Boolean = false,
     onSetDarkAppIcon: (Boolean) -> Unit = {},
 ) {
+    val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0) +
+        (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0)
     EInkSettingsScaffold(
         nightModeSetting = nightModeSetting,
         darkAppIcon = darkAppIcon,
@@ -37,6 +48,10 @@ fun SettingsScreen(
         onSetDarkAppIcon = onSetDarkAppIcon,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,
+        lightColorTheme = lightColorTheme,
+        onSetLightColorTheme = onSetLightColorTheme,
+        darkColorTheme = darkColorTheme,
+        onSetDarkColorTheme = onSetDarkColorTheme,
         onOpenDevSettings = onOpenDevSettings,
         onSignOut = onSignOut,
         modifier = modifier,
@@ -46,8 +61,9 @@ fun SettingsScreen(
         controlMinHeight = 36.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
-        estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
-        adaptiveGapCount = READER_SETTINGS_GAP_COUNT,
+        estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP +
+            visibleThemeRows * READER_SETTINGS_THEME_ROW_HEIGHT_DP,
+        adaptiveGapCount = READER_SETTINGS_GAP_COUNT + visibleThemeRows,
         appSpecificSections = {
             EInkSettingSection(title = "READWISE BOOKS FEED", labelGap = 4.dp) {
                 EInkSegmentedToggle(

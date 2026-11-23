@@ -2,6 +2,8 @@ package com.epod.podcasts.data
 
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,6 +53,8 @@ class AppPreferencesTest {
         assertTrue(prefs.darkAppIconFlow.value)
 
         prefs.setNonEInkMode(true)
+        prefs.setLightColorTheme(LightColorTheme.SEPIA)
+        prefs.setDarkColorTheme(DarkColorTheme.NAVY)
         prefs.setWifiOnlyDownloads(false)
         prefs.setKompaktPreviewMode(KompaktPreviewMode.FIT_SCREEN)
         prefs.upNextServerModified = 987654L
@@ -58,6 +62,8 @@ class AppPreferencesTest {
 
         val reloaded = SharedPrefsAppPreferences(raw)
         assertTrue(reloaded.nonEInkModeFlow.value)
+        assertEquals(LightColorTheme.SEPIA, reloaded.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, reloaded.darkColorThemeFlow.value)
         assertFalse(reloaded.wifiOnlyDownloadsFlow.value)
         assertEquals(KompaktPreviewMode.FIT_SCREEN, reloaded.kompaktPreviewModeFlow.value)
         assertEquals(987654L, reloaded.upNextServerModified)
@@ -66,5 +72,7 @@ class AppPreferencesTest {
         reloaded.resetSyncState()
         assertEquals(0L, reloaded.upNextServerModified)
         assertNull(reloaded.lastSyncEpochMsFlow.value)
+        assertEquals(LightColorTheme.SEPIA, reloaded.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, reloaded.darkColorThemeFlow.value)
     }
 }

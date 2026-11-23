@@ -91,6 +91,87 @@ val NightEInkColors = EInkColors(
     isNightMode = true,
 )
 
+enum class LightColorTheme(
+    val storageKey: String,
+    val label: String,
+    val colors: EInkColors,
+) {
+    WHITE("white", "White", DayEInkColors),
+    SEPIA("sepia", "Sepia", EInkColors(Color(0xFFF4ECD8), Color(0xFF3B2E22), isNightMode = false)),
+    LIGHT_GRAY("light_gray", "Gray", EInkColors(Color(0xFFE8E8E6), Color(0xFF1F2022), isNightMode = false));
+
+    companion object {
+        const val DEFAULT_PREF_KEY = "light_color_theme"
+
+        fun fromStorageKey(value: String?): LightColorTheme =
+            when (value?.trim()?.lowercase(Locale.US)) {
+                "white" -> WHITE
+                "sepia" -> SEPIA
+                "light_gray" -> LIGHT_GRAY
+                else -> WHITE
+            }
+
+        fun readFromPrefs(
+            prefs: SharedPreferences,
+            key: String = DEFAULT_PREF_KEY,
+        ): LightColorTheme = fromStorageKey(prefs.getString(key, null))
+
+        fun writeToPrefs(
+            prefs: SharedPreferences,
+            theme: LightColorTheme,
+            key: String = DEFAULT_PREF_KEY,
+        ) {
+            prefs.edit().putString(key, theme.storageKey).apply()
+        }
+    }
+}
+
+enum class DarkColorTheme(
+    val storageKey: String,
+    val label: String,
+    val colors: EInkColors,
+) {
+    BLACK("black", "Black", NightEInkColors),
+    DARK_GRAY("dark_gray", "Gray", EInkColors(Color(0xFF161618), Color(0xFFE3E1DC), isNightMode = true)),
+    NAVY("navy", "Navy", EInkColors(Color(0xFF0F1726), Color(0xFFDDE5F2), isNightMode = true));
+
+    companion object {
+        const val DEFAULT_PREF_KEY = "dark_color_theme"
+
+        fun fromStorageKey(value: String?): DarkColorTheme =
+            when (value?.trim()?.lowercase(Locale.US)) {
+                "black" -> BLACK
+                "dark_gray" -> DARK_GRAY
+                "navy" -> NAVY
+                else -> BLACK
+            }
+
+        fun readFromPrefs(
+            prefs: SharedPreferences,
+            key: String = DEFAULT_PREF_KEY,
+        ): DarkColorTheme = fromStorageKey(prefs.getString(key, null))
+
+        fun writeToPrefs(
+            prefs: SharedPreferences,
+            theme: DarkColorTheme,
+            key: String = DEFAULT_PREF_KEY,
+        ) {
+            prefs.edit().putString(key, theme.storageKey).apply()
+        }
+    }
+}
+
+fun resolveEInkColors(
+    nightMode: Boolean,
+    nonEInkMode: Boolean = false,
+    lightTheme: LightColorTheme = LightColorTheme.WHITE,
+    darkTheme: DarkColorTheme = DarkColorTheme.BLACK,
+): EInkColors = if (!nonEInkMode) {
+    if (nightMode) NightEInkColors else DayEInkColors
+} else {
+    if (nightMode) darkTheme.colors else lightTheme.colors
+}
+
 val LocalEInkColors = staticCompositionLocalOf { DayEInkColors }
 
 /**
@@ -188,10 +269,16 @@ fun rememberIsNightMode(setting: NightModeSetting): Boolean =
 @Composable
 fun EInkTheme(
     nightModeSetting: NightModeSetting,
+    nonEInkMode: Boolean = false,
+    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     content: @Composable () -> Unit,
 ) {
     EInkTheme(
         nightMode = rememberIsNightMode(nightModeSetting),
+        nonEInkMode = nonEInkMode,
+        lightColorTheme = lightColorTheme,
+        darkColorTheme = darkColorTheme,
         content = content,
     )
 }
@@ -200,9 +287,17 @@ fun EInkTheme(
 @Composable
 fun EInkTheme(
     nightMode: Boolean,
+    nonEInkMode: Boolean = false,
+    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     content: @Composable () -> Unit,
 ) {
-    val palette = if (nightMode) NightEInkColors else DayEInkColors
+    val palette = resolveEInkColors(
+        nightMode = nightMode,
+        nonEInkMode = nonEInkMode,
+        lightTheme = lightColorTheme,
+        darkTheme = darkColorTheme,
+    )
     val selectionColors = remember(palette.ink) {
         TextSelectionColors(
             handleColor = palette.ink,

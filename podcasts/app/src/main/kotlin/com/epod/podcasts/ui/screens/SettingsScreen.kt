@@ -24,10 +24,16 @@ import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
+import com.epod.eink.ui.components.shouldShowDarkThemeSetting
+import com.epod.eink.ui.components.shouldShowLightThemeSetting
+import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.playback.BatteryOptimizationHelper
+
+private const val PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP = 56f
 
 @Composable
 fun SettingsScreen(
@@ -35,10 +41,14 @@ fun SettingsScreen(
     wifiOnlyDownloads: Boolean,
     accountEmail: String,
     nonEInkMode: Boolean = false,
+    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     onBack: () -> Unit,
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit = {},
+    onSetLightColorTheme: (LightColorTheme) -> Unit = {},
+    onSetDarkColorTheme: (DarkColorTheme) -> Unit = {},
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -48,6 +58,8 @@ fun SettingsScreen(
     val colors = EInkTheme.colors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0) +
+        (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0)
 
     var isUnrestrictedBattery by remember {
         mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
@@ -71,6 +83,10 @@ fun SettingsScreen(
         onSetDarkAppIcon = onSetDarkAppIcon,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,
+        lightColorTheme = lightColorTheme,
+        onSetLightColorTheme = onSetLightColorTheme,
+        darkColorTheme = darkColorTheme,
+        onSetDarkColorTheme = onSetDarkColorTheme,
         onOpenDevSettings = onOpenDevSettings,
         onSignOut = onSignOut,
         modifier = modifier,
@@ -80,8 +96,9 @@ fun SettingsScreen(
         controlMinHeight = 36.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
-        estimatedContentHeightDp = if (isUnrestrictedBattery) 340f else 382f,
-        adaptiveGapCount = 5,
+        estimatedContentHeightDp = (if (isUnrestrictedBattery) 340f else 382f) +
+            visibleThemeRows * PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP,
+        adaptiveGapCount = 5 + visibleThemeRows,
         accountSubtitle = accountEmail.ifBlank { "Signed in" },
         appSpecificSections = {
             EInkSettingSection(title = "BACKGROUND ACTIVITY", labelGap = 4.dp) {

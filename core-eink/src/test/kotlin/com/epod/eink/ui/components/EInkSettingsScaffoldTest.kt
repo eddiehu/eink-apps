@@ -1,5 +1,6 @@
 package com.epod.eink.ui.components
 
+import com.epod.eink.ui.theme.NightModeSetting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,5 +67,24 @@ class EInkSettingsScaffoldTest {
         assertEquals(EINK_PAGER_BAR_RESERVE_DP, computePagerBarReserveDp(1.0f), 0.001f)
         assertEquals(EINK_PAGER_BAR_RESERVE_DP, computePagerBarReserveDp(Float.NaN), 0.001f)
         assertEquals(60f, computePagerBarReserveDp(2.0f), 0.001f)
+    }
+
+    @Test
+    fun `shouldShowLightThemeSetting and shouldShowDarkThemeSetting follow adaptive rules`() {
+        for (mode in listOf(null, false)) {
+            for (night in NightModeSetting.entries) {
+                assertFalse(shouldShowLightThemeSetting(mode, night))
+                assertFalse(shouldShowDarkThemeSetting(mode, night))
+            }
+        }
+
+        assertTrue(shouldShowLightThemeSetting(true, NightModeSetting.AUTO))
+        assertTrue(shouldShowDarkThemeSetting(true, NightModeSetting.AUTO))
+
+        assertTrue(shouldShowLightThemeSetting(true, NightModeSetting.OFF))
+        assertFalse(shouldShowDarkThemeSetting(true, NightModeSetting.OFF))
+
+        assertFalse(shouldShowLightThemeSetting(true, NightModeSetting.ON))
+        assertTrue(shouldShowDarkThemeSetting(true, NightModeSetting.ON))
     }
 }

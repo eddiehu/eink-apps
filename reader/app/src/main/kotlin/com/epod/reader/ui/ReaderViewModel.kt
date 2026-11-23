@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.AppContainer
 import com.epod.reader.api.ReaderApi
@@ -118,6 +120,8 @@ data class ReaderUiState(
     val wifiOnlyDownloads: Boolean = true,
     val postSessionsToFeed: Boolean = false,
     val nonEInkMode: Boolean = false,
+    val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     val isScreenInteractive: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val activeConfigBucket: DisplayConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
@@ -217,6 +221,8 @@ class ReaderViewModel(
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
             nonEInkMode = preferences.nonEInkModeFlow.value,
+            lightColorTheme = preferences.lightColorThemeFlow.value,
+            darkColorTheme = preferences.darkColorThemeFlow.value,
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
             formatting = preferences.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT),
@@ -534,6 +540,21 @@ class ReaderViewModel(
                         footerModes = prefs.footerMetricModes,
                         paginationModes = prefs.readerPaginationModes,
                         readingRates = prefs.readingCharsPerMinuteByTab,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                preferences.lightColorThemeFlow,
+                preferences.darkColorThemeFlow,
+            ) { lightTheme, darkTheme ->
+                lightTheme to darkTheme
+            }.collect { (lightTheme, darkTheme) ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        lightColorTheme = lightTheme,
+                        darkColorTheme = darkTheme,
                     )
                 }
             }
@@ -1604,6 +1625,8 @@ class ReaderViewModel(
 
     fun setNightModeSetting(setting: NightModeSetting) = preferences.setNightModeSetting(setting)
     fun setDarkAppIcon(darkIcon: Boolean) = preferences.setDarkAppIcon(darkIcon)
+    fun setLightColorTheme(theme: LightColorTheme) = preferences.setLightColorTheme(theme)
+    fun setDarkColorTheme(theme: DarkColorTheme) = preferences.setDarkColorTheme(theme)
     fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
     fun setPostSessionsToFeed(postToFeed: Boolean) = preferences.setPostSessionsToFeed(postToFeed)
     fun setFontFamily(family: ReaderFontFamily) = preferences.setFontFamily(family)
@@ -1716,6 +1739,8 @@ class ReaderViewModel(
                     wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
                     postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
                     nonEInkMode = preferences.nonEInkModeFlow.value,
+                    lightColorTheme = preferences.lightColorThemeFlow.value,
+                    darkColorTheme = preferences.darkColorThemeFlow.value,
                     isScreenInteractive = sessionController.isScreenInteractive,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,

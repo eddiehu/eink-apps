@@ -1,6 +1,8 @@
 package com.epod.reader.testutil
 
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.api.BookSessionPayload
 import com.epod.reader.api.BooksMcpApi
@@ -95,6 +97,8 @@ class InMemoryAppPreferences(
     postSessionsToFeed: Boolean = false,
     selectedHomeTab: HomeTabKey = HomeTabKey.FEED,
     nonEInkMode: Boolean = false,
+    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
     lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
@@ -143,6 +147,8 @@ class InMemoryAppPreferences(
     private val _postSessionsToFeedFlow = MutableStateFlow(postSessionsToFeed)
     private val _selectedHomeTabFlow = MutableStateFlow(selectedHomeTab)
     private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
+    private val _lightColorThemeFlow = MutableStateFlow(lightColorTheme)
+    private val _darkColorThemeFlow = MutableStateFlow(darkColorTheme)
     private val _fontFamilyFlow = MutableStateFlow(fontFamily)
     private val _formattingByBucketFlow = MutableStateFlow(
         DisplayConfigBucket.entries.associateWith { bucket ->
@@ -195,6 +201,8 @@ class InMemoryAppPreferences(
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
+    override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
+    override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
     override val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>> =
         _formattingByBucketFlow.asStateFlow()
@@ -299,6 +307,14 @@ class InMemoryAppPreferences(
 
     override fun setNonEInkMode(enabled: Boolean) {
         _nonEInkModeFlow.value = enabled
+    }
+
+    override fun setLightColorTheme(theme: LightColorTheme) {
+        _lightColorThemeFlow.value = theme
+    }
+
+    override fun setDarkColorTheme(theme: DarkColorTheme) {
+        _darkColorThemeFlow.value = theme
     }
 
     override fun setFontFamily(family: ReaderFontFamily) {

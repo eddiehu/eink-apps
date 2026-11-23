@@ -1,6 +1,8 @@
 package com.epod.reader.data
 
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
@@ -259,5 +261,29 @@ class AppPreferencesFormattingTest {
         assertEquals(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.001f)
         prefs.setReadingCharsPerMinute(HomeTabKey.BOOKS, 10_000f)
         assertEquals(ReadingPaceTracker.MAX_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.001f)
+    }
+
+    @Test
+    fun colorThemes_defaultPersistReloadAndSurviveResetSyncState() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertEquals(LightColorTheme.WHITE, prefs.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.BLACK, prefs.darkColorThemeFlow.value)
+
+        prefs.setLightColorTheme(LightColorTheme.SEPIA)
+        prefs.setDarkColorTheme(DarkColorTheme.NAVY)
+        assertEquals(LightColorTheme.SEPIA, prefs.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, prefs.darkColorThemeFlow.value)
+
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(LightColorTheme.SEPIA, reloaded.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, reloaded.darkColorThemeFlow.value)
+
+        reloaded.resetSyncState()
+        assertEquals(LightColorTheme.SEPIA, reloaded.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, reloaded.darkColorThemeFlow.value)
+        assertEquals(LightColorTheme.SEPIA, SharedPrefsAppPreferences(rawPrefs).lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, SharedPrefsAppPreferences(rawPrefs).darkColorThemeFlow.value)
     }
 }
