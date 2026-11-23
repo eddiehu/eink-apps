@@ -15,7 +15,9 @@ import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
 import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
+import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
 import com.epod.reader.ui.screens.computeScrollableBookColumns
+import com.epod.reader.ui.screens.computeStatusStripSideMaxWidthsPx
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveDualPaneTapTarget
@@ -325,5 +327,66 @@ class ResponsiveLayoutHelperTest {
         assertEquals(140, ReaderFormatting.stepHorizontalMarginDp(138, 1))
         assertEquals(8, ReaderFormatting.stepVerticalMarginDp(10, -1))
         assertEquals(72, ReaderFormatting.stepVerticalMarginDp(70, 1))
+    }
+
+    @Test
+    fun `bottom status strip center slot stays symmetric and non-overlapping across right-label widths`() {
+        val totalWidthPx = 444 // 296 dp @ 1.5x (Kompakt inner strip width)
+        val gapPx = 12 // 8 dp @ 1.5x
+        val leftWidthPx = 114
+
+        // Short right label (e.g. "5m in book") is narrower than left label -> bounded by left
+        val slotShortRight = computeCenteredStatusStripSlotWidthPx(
+            totalWidthPx = totalWidthPx,
+            leftWidthPx = leftWidthPx,
+            rightWidthPx = 80,
+            gapPx = gapPx,
+        )
+        assertEquals(192, slotShortRight)
+
+        // Wide right label (e.g. "123/456 in chapter") is wider than left label -> bounded by right
+        val slotWideRight = computeCenteredStatusStripSlotWidthPx(
+            totalWidthPx = totalWidthPx,
+            leftWidthPx = leftWidthPx,
+            rightWidthPx = 140,
+            gapPx = gapPx,
+        )
+        assertEquals(140, slotWideRight)
+
+        // Centered placement leaves >= gapPx clearance on both sides for any width <= slot
+        val centerStart = (totalWidthPx - slotWideRight) / 2
+        val centerEnd = centerStart + slotWideRight
+        assertTrue(centerStart >= leftWidthPx + gapPx)
+        assertTrue(totalWidthPx - 140 - centerEnd >= gapPx)
+
+        // Ultra-narrow viewport clamps cleanly to 0 instead of going negative
+        assertEquals(
+            0,
+            computeCenteredStatusStripSlotWidthPx(
+                totalWidthPx = 200,
+                leftWidthPx = 100,
+                rightWidthPx = 110,
+                gapPx = gapPx,
+            ),
+        )
+
+        // Side max widths respect minimum bounds and clamp to total width
+        val (bookLeftMax, bookRightMax) = computeStatusStripSideMaxWidthsPx(
+            totalWidthPx = totalWidthPx,
+            isBook = true,
+            minLeftPx = 108,
+            minRightPx = 144,
+        )
+        assertEquals(151, bookLeftMax)
+        assertEquals(195, bookRightMax)
+
+        val (narrowLeftMax, narrowRightMax) = computeStatusStripSideMaxWidthsPx(
+            totalWidthPx = 90,
+            isBook = false,
+            minLeftPx = 108,
+            minRightPx = 180,
+        )
+        assertEquals(90, narrowLeftMax)
+        assertEquals(90, narrowRightMax)
     }
 }
