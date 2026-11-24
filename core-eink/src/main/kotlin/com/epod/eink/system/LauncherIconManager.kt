@@ -168,9 +168,6 @@ internal class DeferredLauncherIconCoordinator(
  * app or dropping pinned shortcuts.
  */
 object LauncherIconManager {
-    const val LIGHT_ALIAS_CLASS_SUFFIX = ".LauncherIconLight"
-    const val DARK_ALIAS_CLASS_SUFFIX = ".LauncherIconDark"
-
     private val pmLock = Any()
     private val callbacksRegistered = AtomicBoolean(false)
 

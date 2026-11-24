@@ -40,6 +40,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
 const val SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 260f
+const val SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP = 32f
 const val SETTINGS_MIN_SECTION_SPACING_DP = 8f
 const val SETTINGS_MAX_SECTION_SPACING_DP = 16f
 
@@ -69,15 +70,6 @@ fun computeSettingsVerticalRhythm(
     )
 }
 
-fun shouldStackAppearanceRow(
-    maxWidthDp: Float,
-    fontScale: Float,
-): Boolean {
-    val safeWidth = maxWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
-    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
-    return safeWidth < 360f && safeScale >= 1.35f
-}
-
 fun shouldShowLightThemeSetting(
     nonEInkMode: Boolean?,
     nightModeSetting: NightModeSetting,
@@ -87,6 +79,12 @@ fun shouldShowDarkThemeSetting(
     nonEInkMode: Boolean?,
     nightModeSetting: NightModeSetting,
 ): Boolean = nonEInkMode == true && nightModeSetting != NightModeSetting.OFF
+
+fun computeVisibleNonEInkThemeRows(
+    nonEInkMode: Boolean?,
+    nightModeSetting: NightModeSetting,
+): Int = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0) +
+    (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0)
 
 fun shouldShowExpandedAppIconPicker(
     nonEInkMode: Boolean?,
@@ -145,7 +143,6 @@ fun EInkSettingsScaffold(
     modifier: Modifier = Modifier,
     wifiOnlyDownloads: Boolean? = null,
     onSetWifiOnlyDownloads: ((Boolean) -> Unit)? = null,
-    twoColumnAppearanceRow: Boolean = true,
     controlMinHeight: Dp = 40.dp,
     labelGap: Dp = 6.dp,
     useAdaptiveVerticalRhythm: Boolean = false,
@@ -510,11 +507,14 @@ fun EInkSettingsScaffold(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
+                    val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) 1 else 0) +
+                        (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) 1 else 0)
                     val rhythm = computeSettingsVerticalRhythm(
                         availableHeightDp = maxHeight.value,
                         fontScale = LocalDensity.current.fontScale,
-                        estimatedContentHeightDp = estimatedContentHeightDp,
-                        gapCount = adaptiveGapCount,
+                        estimatedContentHeightDp = estimatedContentHeightDp +
+                            visibleThemeRows * SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP,
+                        gapCount = adaptiveGapCount + visibleThemeRows,
                     )
                     renderScrollColumn(rhythm.verticalPaddingDp.dp, rhythm.sectionSpacingDp.dp)
                 }

@@ -10,7 +10,7 @@
 - `test/kotlin/com/epod/podcasts/`: `PocketCastsApiClientTest`, `ChapterExtractorAndShowNotesTest`, `data/AppPreferencesTest`, `EpisodeDownloadManagerTest`, `MonochromeArtworkRepositoryTest`, `data/PodcastsDatabaseSqliteTest`, `SyncCoordinatorTest`, `AudioPlayerControllerTest`, `PlaybackServiceTest`, `EInkFormattersTest`, `PodcastsViewModelTest`, `testutil/TestFakes`, `testutil/JdbcSupportSQLiteOpenHelper`.
 
 ## Pocket Casts Auth, Cold Start & Sync Invariants
-- **Cold Start (`AppContainer`, `MainActivity`)**: Render lightweight themed Frame 1 `Box` from `appPreferences.nightModeSettingFlow` until `isCoreReadyFlow` completes background Keystore/Room/HTTP warm on `Dispatchers.IO`, then instantiate `PodcastsViewModel` and call `reportFullyDrawn()`.
+- **Cold Start (`AppContainer`, `MainActivity`)**: Render `EInkBootstrapSplash` from `appPreferences` until `isCoreReadyFlow` completes background Keystore/Room/HTTP warm on `Dispatchers.IO`, then instantiate `PodcastsViewModel` and call `reportFullyDrawn()`.
 - **Token Refresh (`AuthInterceptorAndAuthenticator`)**: Synchronized `TokenRefreshAuthenticator` uses a double-checked lock on `POST /user/token`. Clear session **only** on HTTP 400/401/403; preserve tokens on transient `IOException`.
 - **Account Isolation & SQLite Chunking**: `SyncCoordinator` tracks `sessionOwnerUserUuid` (`AppPreferences`) and wipes all local Room tables, downloaded audio, and artwork on logout or account switch; `RoomPodcastLocalStore` chunks `deleteOutboxEntries` and `deleteByUuids` by `SQLITE_MAX_BIND_PARAMS`.
 - **Queue Index `0` Invariant**: Index `0` in `queued_episodes` is **always** the active Now Playing episode; `QueueScreen` renders `queue.drop(1)`.
@@ -29,4 +29,4 @@
 
 ## 2-Axis Navigation & Artwork
 - **Vertical / Horizontal**: `QueueScreen` ↕ `NowPlayingScreen`, and `ChaptersScreen` (left) ↔ `NowPlayingScreen` (center) ↔ `DescriptionScreen` (right).
-- **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses `EInkSettingsScaffold` (wiring `AppRoute.UiFontPicker` + `OpenDocumentTree` `FONT FOLDER` actions) and `MonochromeArtworkCache` (`.v2.png` / `.color.png`, `artworkGeneration` invalidation, offline sibling fallback).
+- **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses `EInkSettingsScaffold` (wiring `AppRoute.UiFontPicker` + `rememberCustomFontFolderLauncher` `FONT FOLDER` actions) and `MonochromeArtworkCache` (`.v2.png` / `.color.png`, `artworkGeneration` invalidation, offline sibling fallback).

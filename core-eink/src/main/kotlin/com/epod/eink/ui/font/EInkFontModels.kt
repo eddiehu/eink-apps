@@ -177,7 +177,7 @@ data class EInkFontFamily(
     )
 }
 
-fun formatSelectionSummary(
+fun formatFontSelectionSummary(
     selection: EInkFontSelection,
     userFonts: List<EInkFontFamily> = emptyList(),
     fallbackId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID,

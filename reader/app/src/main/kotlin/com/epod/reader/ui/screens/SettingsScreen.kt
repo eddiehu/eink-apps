@@ -6,15 +6,12 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.components.EInkSwitchSettingRow
-import com.epod.eink.ui.components.shouldShowDarkThemeSetting
-import com.epod.eink.ui.components.shouldShowLightThemeSetting
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
 internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 310f
 internal const val READER_SETTINGS_GAP_COUNT = 10
-private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 32f
 
 @Composable
 fun SettingsScreen(
@@ -46,8 +43,6 @@ fun SettingsScreen(
     launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
     onSetLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
 ) {
-    val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0) +
-        (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0)
     EInkSettingsScaffold(
         nightModeSetting = nightModeSetting,
         darkAppIcon = darkAppIcon,
@@ -74,13 +69,11 @@ fun SettingsScreen(
         modifier = modifier,
         wifiOnlyDownloads = wifiOnlyDownloads,
         onSetWifiOnlyDownloads = onSetWifiOnlyDownloads,
-        twoColumnAppearanceRow = true,
         controlMinHeight = 32.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
-        estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP +
-            visibleThemeRows * READER_SETTINGS_THEME_ROW_HEIGHT_DP,
-        adaptiveGapCount = READER_SETTINGS_GAP_COUNT + visibleThemeRows,
+        estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
+        adaptiveGapCount = READER_SETTINGS_GAP_COUNT,
         appSpecificSections = {
             EInkSwitchSettingRow(
                 title = "POST TO FEED",

@@ -409,15 +409,17 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(1, loaded.size)
         assertEquals("Kept Sans", loaded.single().familyName)
 
-        // Also validate all bundled font assets in src/main/res/font if accessible from test CWD
-        val resFontDir = File("src/main/res/font")
-        if (resFontDir.isDirectory) {
-            val ttfFiles = resFontDir.listFiles { f -> f.extension == "ttf" }.orEmpty()
-            assertEquals(51, ttfFiles.size)
-            for (ttf in ttfFiles) {
-                val sniffed = OpenTypeTableSniffer.sniff(ttf)
-                assertNotNull("Bundled font failed sniffer: ${ttf.name}", sniffed)
-            }
+        // Validate all 51 bundled font assets in src/main/res/font regardless of module vs repo-root CWD
+        val resFontDir = listOf(
+            File("src/main/res/font"),
+            File("core-eink/src/main/res/font"),
+        ).firstOrNull { it.isDirectory }
+        assertNotNull("Expected core-eink/src/main/res/font directory to exist", resFontDir)
+        val ttfFiles = resFontDir!!.listFiles { f -> f.extension == "ttf" }.orEmpty()
+        assertEquals(51, ttfFiles.size)
+        for (ttf in ttfFiles) {
+            val sniffed = OpenTypeTableSniffer.sniff(ttf)
+            assertNotNull("Bundled font failed sniffer: ${ttf.name}", sniffed)
         }
     }
 
@@ -628,6 +630,203 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertNull(peekCachedComposeFontFamily(families[1]))
         assertNotNull(peekCachedComposeFontFamily(overflowFamily))
         assertNotSame(first, overflowFamily.toComposeFontFamily())
+    }
+
+    @Test
+    fun sniffer_handlesBoundsFallbacksPlatformPriorityBookSubfamilyAndGroupingEdgeCases() {
+        // 1. Directory table bounds rejection
+        val truncatedDir = ByteArrayOutputStream().apply {
+            writeInt32(this, 0x00010000)
+            writeUInt16(this, 4) // 12 + 4*16 = 76 bytes required, only 20 supplied
+            writeUInt16(this, 16)
+            writeUInt16(this, 0)
+            writeUInt16(this, 0)
+            write(ByteArray(8))
+        }.toByteArray()
+        assertNull(OpenTypeTableSniffer.sniffBytes(truncatedDir))
+
+        val outOfBoundsTableOffset = ByteArrayOutputStream().apply {
+            writeInt32(this, 0x00010000)
+            writeUInt16(this, 1)
+            writeUInt16(this, 16)
+            writeUInt16(this, 0)
+            writeUInt16(this, 0)
+            write("name".toByteArray(StandardCharsets.ISO_8859_1))
+            writeInt32(this, 0)
+            writeInt32(this, 10) // < 12 invalid
+            writeInt32(this, 6)
+        }.toByteArray()
+        assertNull(OpenTypeTableSniffer.sniffBytes(outOfBoundsTableOffset))
+
+        val zeroLenTable = ByteArrayOutputStream().apply {
+            writeInt32(this, 0x00010000)
+            writeUInt16(this, 1)
+            writeUInt16(this, 16)
+            writeUInt16(this, 0)
+            writeUInt16(this, 0)
+            write("name".toByteArray(StandardCharsets.ISO_8859_1))
+            writeInt32(this, 0)
+            writeInt32(this, 28)
+            writeInt32(this, 0) // <= 0 invalid
+        }.toByteArray()
+        assertNull(OpenTypeTableSniffer.sniffBytes(zeroLenTable))
+
+        // 2. Missing name & OS/2 tables -> filename fallback + Regular + 400
+        val noNameNoOs2 = buildSfntWithTables(mapOf("post" to buildPostTable(0L)))
+        val fallbackParsed = OpenTypeTableSniffer.sniffBytes(
+            noNameNoOs2,
+            File("my_custom-serif_bold.ttf"),
+        )!!
+        assertEquals("my custom serif", fallbackParsed.familyName)
+        assertEquals("Regular", fallbackParsed.subfamilyName)
+        assertEquals(400, fallbackParsed.usWeightClass)
+
+        // 3. Missing OS/2 infers usWeightClass from subfamily
+        val expectedWeights = listOf(
+            "Thin" to 100,
+            "Light" to 300,
+            "Regular" to 400,
+            "Medium" to 500,
+            "SemiBold" to 600,
+            "DemiBold" to 600,
+            "Bold" to 700,
+            "ExtraBold" to 800,
+            "UltraBold" to 800,
+        )
+        for ((subfamily, expectedWeight) in expectedWeights) {
+            val sfnt = buildSfntWithTables(
+                mapOf("name" to buildNameTable(family1 = "NoOs2", subfamily2 = subfamily, family16 = null, subfamily17 = null)),
+            )
+            val sniffed = OpenTypeTableSniffer.sniffBytes(sfnt)!!
+            assertEquals("Expected $expectedWeight for subfamily=$subfamily", expectedWeight, sniffed.usWeightClass)
+        }
+
+        // 4. Platform 1 (ISO_8859_1) vs Platform 3 (UTF_16BE) priority & decoding
+        val plat1Only = buildSfntWithTables(
+            mapOf(
+                "name" to buildRawNameTable(
+                    listOf(
+                        RawNameRecord(platformId = 1, encodingId = 0, languageId = 0, nameId = 1, bytes = "Café Serif".toByteArray(StandardCharsets.ISO_8859_1)),
+                        RawNameRecord(platformId = 1, encodingId = 0, languageId = 0, nameId = 2, bytes = "Regular".toByteArray(StandardCharsets.ISO_8859_1)),
+                    ),
+                ),
+            ),
+        )
+        assertEquals("Café Serif", OpenTypeTableSniffer.sniffBytes(plat1Only)!!.familyName)
+
+        val multiPlatform = buildSfntWithTables(
+            mapOf(
+                "name" to buildRawNameTable(
+                    listOf(
+                        RawNameRecord(platformId = 1, encodingId = 0, languageId = 0, nameId = 1, bytes = "Mac Name".toByteArray(StandardCharsets.ISO_8859_1)),
+                        RawNameRecord(platformId = 0, encodingId = 3, languageId = 0, nameId = 1, bytes = "Unicode Name".toByteArray(StandardCharsets.UTF_16BE)),
+                        RawNameRecord(platformId = 3, encodingId = 1, languageId = 0x0407, nameId = 1, bytes = "Win DE Name".toByteArray(StandardCharsets.UTF_16BE)),
+                        RawNameRecord(platformId = 3, encodingId = 1, languageId = 0x0409, nameId = 1, bytes = "Win EN Name".toByteArray(StandardCharsets.UTF_16BE)),
+                    ),
+                ),
+            ),
+        )
+        assertEquals("Win EN Name", OpenTypeTableSniffer.sniffBytes(multiPlatform)!!.familyName)
+
+        // 5. "Book" subfamily stripping
+        val bookSubfamily = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(family1 = "Charter Book", subfamily2 = "Book"),
+        )!!
+        assertEquals("Charter", bookSubfamily.familyName)
+        val bookFamilyNonBookSub = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(family1 = "Some Book", subfamily2 = "Regular"),
+        )!!
+        assertEquals("Some Book", bookFamilyNonBookSub.familyName)
+
+        // 6. groupFontFilesIntoFamilies(emptyList()) & italic-only family
+        assertTrue(OpenTypeTableSniffer.groupFontFilesIntoFamilies(emptyList()).isEmpty())
+        val italicOnlyFile = File("Slanted-Italic.ttf")
+        val italicOnlyParsed = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(family1 = "Slanted", subfamily2 = "Italic", fsSelection = 0x01),
+            italicOnlyFile,
+        )!!
+        val italicOnlyFamily = OpenTypeTableSniffer.groupFontFilesIntoFamilies(listOf(italicOnlyParsed)).single()
+        val italicOnlySrc = italicOnlyFamily.source as EInkFontSource.CustomFiles
+        assertEquals(italicOnlyFile, italicOnlySrc.regularFile)
+        assertEquals(italicOnlyFile, italicOnlySrc.italicFile)
+
+        // 7. resolveGroupCategory tie-breaking
+        val tieWithRegularSans = OpenTypeTableSniffer.groupFontFilesIntoFamilies(
+            listOf(
+                SniffedFontFile(File("t1.ttf"), "TieFont", "Regular", EInkFontCategory.SANS, 400, false, false, null, null),
+                SniffedFontFile(File("t2.ttf"), "TieFont", "Bold", EInkFontCategory.SERIF, 700, false, false, null, null),
+            ),
+        ).single()
+        assertEquals(EInkFontCategory.SANS, tieWithRegularSans.category)
+
+        val tieNoRegularUpright = OpenTypeTableSniffer.groupFontFilesIntoFamilies(
+            listOf(
+                SniffedFontFile(File("m1.ttf"), "TieNoReg", "Bold", EInkFontCategory.MONO, 700, false, false, null, null),
+                SniffedFontFile(File("m2.ttf"), "TieNoReg", "Bold Italic", EInkFontCategory.SANS, 700, true, false, null, null),
+            ),
+        ).single()
+        // EInkFontCategory.entries order is SERIF, SANS, MONO -> SANS beats MONO
+        assertEquals(EInkFontCategory.SANS, tieNoRegularUpright.category)
+    }
+
+    private data class RawNameRecord(
+        val platformId: Int,
+        val encodingId: Int,
+        val languageId: Int,
+        val nameId: Int,
+        val bytes: ByteArray,
+    )
+
+    private fun buildRawNameTable(records: List<RawNameRecord>): ByteArray {
+        val stringBuf = ByteArrayOutputStream()
+        val offsets = records.map { rec ->
+            val off = stringBuf.size()
+            stringBuf.write(rec.bytes)
+            off to rec.bytes.size
+        }
+        val headerSize = 6 + records.size * 12
+        val out = ByteArrayOutputStream()
+        writeUInt16(out, 0)
+        writeUInt16(out, records.size)
+        writeUInt16(out, headerSize)
+        records.forEachIndexed { idx, rec ->
+            val (off, len) = offsets[idx]
+            writeUInt16(out, rec.platformId)
+            writeUInt16(out, rec.encodingId)
+            writeUInt16(out, rec.languageId)
+            writeUInt16(out, rec.nameId)
+            writeUInt16(out, len)
+            writeUInt16(out, off)
+        }
+        out.write(stringBuf.toByteArray())
+        return out.toByteArray()
+    }
+
+    private fun buildSfntWithTables(
+        tables: Map<String, ByteArray>,
+        sfntVersion: Int = 0x00010000,
+    ): ByteArray {
+        val numTables = tables.size
+        val headerSize = 12 + numTables * 16
+        val out = ByteArrayOutputStream()
+        writeInt32(out, sfntVersion)
+        writeUInt16(out, numTables)
+        writeUInt16(out, 16)
+        writeUInt16(out, 0)
+        writeUInt16(out, 0)
+
+        var currentOffset = headerSize
+        for ((tag, data) in tables) {
+            out.write(tag.toByteArray(StandardCharsets.ISO_8859_1))
+            writeInt32(out, 0)
+            writeInt32(out, currentOffset)
+            writeInt32(out, data.size)
+            currentOffset += data.size
+        }
+        for ((_, data) in tables) {
+            out.write(data)
+        }
+        return out.toByteArray()
     }
 
     private fun buildMinimalSfnt(

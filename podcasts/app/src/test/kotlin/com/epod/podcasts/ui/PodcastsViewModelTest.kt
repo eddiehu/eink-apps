@@ -6,6 +6,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
+import com.epod.eink.ui.components.SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontSelection
@@ -14,7 +15,6 @@ import com.epod.eink.ui.font.OpenTypeTableSniffer
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_GAP_COUNT
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
-import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.PodcastIndexChapterDto
@@ -413,11 +413,15 @@ class PodcastsViewModelTest {
         assertFalse(vm.uiState.value.nonEInkMode)
 
         vm.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.NAVY)
+        val customUiFont = EInkFontSelection("inter", EInkFontWeight.REGULAR)
+        vm.setUiFontSelection(customUiFont)
         advanceUntilIdle()
         assertEquals(com.epod.eink.system.LauncherIconStyle.NAVY, vm.uiState.value.launcherIconStyle)
+        assertEquals(customUiFont, vm.uiState.value.uiFontSelection)
         vm.signOut()
         advanceUntilIdle()
         assertEquals(com.epod.eink.system.LauncherIconStyle.NAVY, vm.uiState.value.launcherIconStyle)
+        assertEquals(customUiFont, vm.uiState.value.uiFontSelection)
     }
 
     @Test
@@ -1239,7 +1243,7 @@ class PodcastsViewModelTest {
             unrestrictedGestureTotalDp <= 461.01f,
         )
 
-        val themeHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP + PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP
+        val themeHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP + SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP
         val themeGapCount = PODCASTS_SETTINGS_GAP_COUNT + 1
         val kompaktThemeGestureNav = computeSettingsVerticalRhythm(
             availableHeightDp = 461f,

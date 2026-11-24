@@ -4,15 +4,21 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -331,6 +337,36 @@ object EInkTheme {
 @Composable
 fun rememberIsNightMode(setting: NightModeSetting): Boolean =
     setting.resolveNightMode(isSystemInDarkTheme())
+
+/**
+ * Lightweight pre-ready splash surface that resolves palette colors directly without reading
+ * `CustomFontStore` or building `EInkTypography` on the Main thread during Frame 1.
+ */
+@Composable
+fun EInkBootstrapSplash(
+    nightModeSetting: NightModeSetting,
+    nonEInkMode: Boolean,
+    lightColorTheme: LightColorTheme,
+    darkColorTheme: DarkColorTheme,
+    onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier,
+) {
+    val colors = resolveEInkColors(
+        nightMode = rememberIsNightMode(nightModeSetting),
+        nonEInkMode = nonEInkMode,
+        lightTheme = lightColorTheme,
+        darkTheme = darkColorTheme,
+    )
+    val bgArgb = colors.background.toArgb()
+    LaunchedEffect(colors.isNightMode, bgArgb) {
+        onApplySystemBars(colors.isNightMode, bgArgb)
+    }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    )
+}
 
 @Composable
 fun EInkTheme(

@@ -57,16 +57,20 @@ class EInkSettingsScaffoldTest {
     }
 
     @Test
-    fun `shouldStackAppearanceRow and computePagerBarReserveDp handle large fontScale on 320dp`() {
-        assertFalse(shouldStackAppearanceRow(maxWidthDp = 320f, fontScale = 1.0f))
-        assertFalse(shouldStackAppearanceRow(maxWidthDp = 320f, fontScale = 1.3f))
-        assertTrue(shouldStackAppearanceRow(maxWidthDp = 320f, fontScale = 1.35f))
-        assertTrue(shouldStackAppearanceRow(maxWidthDp = 320f, fontScale = 2.0f))
-        assertFalse(shouldStackAppearanceRow(maxWidthDp = 412f, fontScale = 2.0f))
-
+    fun `computePagerBarReserveDp scales with large fontScale`() {
         assertEquals(EINK_PAGER_BAR_RESERVE_DP, computePagerBarReserveDp(1.0f), 0.001f)
         assertEquals(EINK_PAGER_BAR_RESERVE_DP, computePagerBarReserveDp(Float.NaN), 0.001f)
         assertEquals(60f, computePagerBarReserveDp(2.0f), 0.001f)
+    }
+
+    @Test
+    fun `computeVisibleNonEInkThemeRows counts visible theme dropdowns across modes`() {
+        assertEquals(32f, SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP, 0.001f)
+        assertEquals(0, computeVisibleNonEInkThemeRows(nonEInkMode = null, nightModeSetting = NightModeSetting.AUTO))
+        assertEquals(0, computeVisibleNonEInkThemeRows(nonEInkMode = false, nightModeSetting = NightModeSetting.AUTO))
+        assertEquals(2, computeVisibleNonEInkThemeRows(nonEInkMode = true, nightModeSetting = NightModeSetting.AUTO))
+        assertEquals(1, computeVisibleNonEInkThemeRows(nonEInkMode = true, nightModeSetting = NightModeSetting.OFF))
+        assertEquals(1, computeVisibleNonEInkThemeRows(nonEInkMode = true, nightModeSetting = NightModeSetting.ON))
     }
 
     @Test

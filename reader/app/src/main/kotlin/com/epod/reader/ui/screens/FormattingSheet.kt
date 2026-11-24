@@ -40,11 +40,11 @@ import com.epod.eink.ui.components.EInkIconSegmentedToggle
 import com.epod.eink.ui.components.EInkSelectButton
 import com.epod.eink.ui.components.EInkSwitch
 import com.epod.eink.ui.components.LocalEInkPickerState
-import com.epod.eink.ui.components.formatFontSelectionSummary
 import com.epod.eink.ui.components.formatReaderFontTitle
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.formatFontSelectionSummary
 import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography

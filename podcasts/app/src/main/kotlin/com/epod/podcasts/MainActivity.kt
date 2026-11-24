@@ -4,9 +4,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,13 +30,13 @@ import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
-import com.epod.eink.ui.components.formatFontSelectionSummary
+import com.epod.eink.ui.components.rememberCustomFontFolderLauncher
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.formatFontSelectionSummary
+import com.epod.eink.ui.theme.EInkBootstrapSplash
 import com.epod.eink.ui.theme.EInkTheme
-import com.epod.eink.ui.theme.rememberIsNightMode
-import com.epod.eink.ui.theme.resolveEInkColors
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.NotesChaptersUiState
@@ -80,20 +78,12 @@ class MainActivity : ComponentActivity() {
                 val bootstrapNonEInkMode by container.appPreferences.nonEInkModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.appPreferences.lightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.appPreferences.darkColorThemeFlow.collectAsStateWithLifecycle()
-                val colors = resolveEInkColors(
-                    nightMode = rememberIsNightMode(bootstrapNightMode),
+                EInkBootstrapSplash(
+                    nightModeSetting = bootstrapNightMode,
                     nonEInkMode = bootstrapNonEInkMode,
-                    lightTheme = bootstrapLightTheme,
-                    darkTheme = bootstrapDarkTheme,
-                )
-                val bgArgb = colors.background.toArgb()
-                LaunchedEffect(colors.isNightMode, bgArgb) {
-                    applySystemBars(colors.isNightMode, bgArgb)
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(colors.background),
+                    lightColorTheme = bootstrapLightTheme,
+                    darkColorTheme = bootstrapDarkTheme,
+                    onApplySystemBars = applySystemBars,
                 )
             } else {
                 val viewModel: PodcastsViewModel = viewModel(factory = viewModelFactory)
@@ -120,13 +110,7 @@ private fun PodcastsAppShell(
     val artworkBitmap by viewModel.artworkBitmapFlow.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val isScreenInteractive = rememberIsScreenInteractive()
-    val fontFolderLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { uri ->
-        if (uri != null) {
-            viewModel.selectCustomFontFolder(uri)
-        }
-    }
+    val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
 
     // Report exact Time-To-Full-Display once the first UI frame completes layout & composition
     LaunchedEffect(Unit) {
@@ -327,7 +311,7 @@ private fun PodcastsAppShell(
                                 importedFamilyCount = state.userFonts.size,
                             ),
                             isScanningCustomFonts = state.isScanningCustomFonts,
-                            onPickFontFolder = { fontFolderLauncher.launch(null) },
+                            onPickFontFolder = pickCustomFontFolder,
                             onRescanFontFolder = viewModel::rescanCustomFontFolder,
                             onClearFontFolder = viewModel::clearCustomFontFolder,
                             onBack = { viewModel.navigateBack() },

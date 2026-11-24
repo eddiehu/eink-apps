@@ -4766,6 +4766,68 @@ class ReaderViewModelTest {
         assertFalse(afterClear.paginatedDocument === initialPaginated)
     }
 
+    @Test
+    fun setReadingFontSelection_updatesFormattingClamps400OnlyWeightRoutesTabsAndRepaginates() = runTest(testDispatcher) {
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_font_setter",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Font Setter",
+            isDownloaded = true,
+            localContentPath = File(tempDir, "feed_font_setter.html").apply {
+                writeText("<p>Testing direct ViewModel reading font setter.</p>")
+            }.absolutePath,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(feedDoc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 56)
+        advanceUntilIdle()
+
+        val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
+        assertNotNull(initialPaginated)
+
+        // 1-arg active-tab overload with Medium-supporting font ("bitter")
+        val bitterMed = EInkFontSelection("bitter", EInkFontWeight.MEDIUM)
+        harness.viewModel.setReadingFontSelection(bitterMed)
+        advanceUntilIdle()
+
+        val afterBitter = harness.viewModel.uiState.value
+        assertEquals(bitterMed, afterBitter.activeReadingFontSelection)
+        assertEquals("bitter", afterBitter.formatting.fontId)
+        assertEquals(EInkFontWeight.MEDIUM, afterBitter.formatting.fontWeight)
+        assertEquals(bitterMed, harness.preferences.readingFontSelectionsFlow.value[HomeTabKey.FEED])
+        assertNotNull(afterBitter.paginatedDocument)
+        assertFalse(afterBitter.paginatedDocument === initialPaginated)
+
+        // 400-only font ("noto_serif") with MEDIUM clamps formatting.fontWeight to REGULAR and repaginates
+        val afterBitterPaginated = afterBitter.paginatedDocument
+        val notoMed = EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM)
+        harness.viewModel.setReadingFontSelection(notoMed)
+        advanceUntilIdle()
+
+        val afterNoto = harness.viewModel.uiState.value
+        assertEquals(notoMed, afterNoto.activeReadingFontSelection)
+        assertEquals("noto_serif", afterNoto.formatting.fontId)
+        assertEquals(EInkFontWeight.REGULAR, afterNoto.formatting.fontWeight)
+        assertEquals(notoMed, harness.preferences.readingFontSelectionsFlow.value[HomeTabKey.FEED])
+        assertNotNull(afterNoto.paginatedDocument)
+        assertFalse(afterNoto.paginatedDocument === afterBitterPaginated)
+
+        // 2-arg explicit-tab overload updates BOOKS without altering active FEED formatting
+        val literataMed = EInkFontSelection("literata", EInkFontWeight.MEDIUM)
+        harness.viewModel.setReadingFontSelection(HomeTabKey.BOOKS, literataMed)
+        advanceUntilIdle()
+
+        assertEquals(literataMed, harness.preferences.readingFontSelectionsFlow.value[HomeTabKey.BOOKS])
+        assertEquals("noto_serif", harness.viewModel.uiState.value.formatting.fontId)
+    }
+
     private fun buildMinimalSfntBytes(familyName: String): ByteArray {
         val nameRecords = listOf(1 to familyName, 2 to "Regular")
         val strBuf = java.io.ByteArrayOutputStream()

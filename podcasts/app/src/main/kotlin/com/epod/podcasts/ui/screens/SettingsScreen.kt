@@ -25,8 +25,6 @@ import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
-import com.epod.eink.ui.components.shouldShowDarkThemeSetting
-import com.epod.eink.ui.components.shouldShowLightThemeSetting
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -37,7 +35,6 @@ import com.epod.podcasts.playback.BatteryOptimizationHelper
 internal const val PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP = 348f
 internal const val PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP = 386f
 internal const val PODCASTS_SETTINGS_GAP_COUNT = 10
-internal const val PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP = 32f
 
 @Composable
 fun SettingsScreen(
@@ -71,8 +68,6 @@ fun SettingsScreen(
     val colors = EInkTheme.colors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0) +
-        (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0)
 
     var isUnrestrictedBattery by remember {
         mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
@@ -114,16 +109,15 @@ fun SettingsScreen(
         modifier = modifier,
         wifiOnlyDownloads = wifiOnlyDownloads,
         onSetWifiOnlyDownloads = onSetWifiOnlyDownloads,
-        twoColumnAppearanceRow = true,
         controlMinHeight = 32.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
-        estimatedContentHeightDp = (if (isUnrestrictedBattery) {
+        estimatedContentHeightDp = if (isUnrestrictedBattery) {
             PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
         } else {
             PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
-        }) + visibleThemeRows * PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP,
-        adaptiveGapCount = PODCASTS_SETTINGS_GAP_COUNT + visibleThemeRows,
+        },
+        adaptiveGapCount = PODCASTS_SETTINGS_GAP_COUNT,
         accountSubtitle = accountEmail.ifBlank { "Signed in" },
         appSpecificSections = {
             EInkSettingSection(title = "BACKGROUND ACTIVITY", labelGap = 4.dp) {

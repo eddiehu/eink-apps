@@ -6,6 +6,7 @@ import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.formatFontSelectionSummary
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -145,7 +146,7 @@ class EInkFontPickerTest {
         assertTrue(rowsAt600 > 7)
         assertEquals(1, computePickerPageCount(itemCount = 12, pageSize = rowsAt600))
 
-        // Non-finite / tiny heights clamp safely to >= 3
+        // Non-finite / tiny heights clamp safely to >= 3 by default
         assertEquals(
             3,
             computeFontPickerRowsPerPage(
@@ -154,5 +155,65 @@ class EInkFontPickerTest {
                 itemCount = 9,
             ),
         )
+    }
+
+    @Test
+    fun `compact picker layout fits tight 67 to 115dp across fontScale 1_0 to 2_0 without clipping`() {
+        for (fontScale in listOf(1.0f, 1.5f, 2.0f)) {
+            val pagerReserveDp = computePagerBarReserveDp(fontScale)
+            val scaledCompactTarget = computeScaledFontPickerRowHeightDp(34f, fontScale)
+            for (availableHeightDp in listOf(67f, 82f, 95f, 115f)) {
+                val rowsPerPage = computeFontPickerRowsPerPage(
+                    availableHeightDp = availableHeightDp,
+                    pagerReserveDp = pagerReserveDp,
+                    itemCount = 9,
+                    targetRowHeightDp = scaledCompactTarget,
+                    minRowsPerPage = 1,
+                )
+                assertTrue("rowsPerPage must be >= 1", rowsPerPage >= 1)
+                val totalPages = computePickerPageCount(itemCount = 9, pageSize = rowsPerPage)
+                val useScrollFallback = shouldUseFontPickerScrollFallback(
+                    availableHeightDp = availableHeightDp,
+                    pagerReserveDp = pagerReserveDp,
+                    totalPages = totalPages,
+                    targetRowHeightDp = scaledCompactTarget,
+                    minRowsPerPage = 1,
+                )
+                val usableAbovePager = availableHeightDp - pagerReserveDp
+                if (usableAbovePager < scaledCompactTarget) {
+                    assertTrue(
+                        "Expected scroll fallback when available=$availableHeightDp pager=$pagerReserveDp target=$scaledCompactTarget",
+                        useScrollFallback,
+                    )
+                } else {
+                    val rowHeight = computeFontPickerRowHeightDp(
+                        availableHeightDp = availableHeightDp,
+                        pagerReserveDp = pagerReserveDp,
+                        totalPages = totalPages,
+                        rowsPerPage = rowsPerPage,
+                        targetRowHeightDp = scaledCompactTarget,
+                        hasDividerOnPage = true,
+                    )
+                    assertTrue(
+                        "Rows ($rowsPerPage * $rowHeight + 1) must fit within $usableAbovePager at scale=$fontScale, h=$availableHeightDp",
+                        rowsPerPage * rowHeight + 1f <= usableAbovePager + 0.01f,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `scaled row heights and weight toggle width scale cleanly with fontScale`() {
+        assertEquals(32f, computeScaledFontPickerRowHeightDp(32f, 1.0f), 0.001f)
+        assertEquals(38f, computeScaledFontPickerRowHeightDp(38f, 1.0f), 0.001f)
+        assertEquals(41f, computeScaledFontPickerRowHeightDp(34f, 1.5f), 0.001f)
+        assertEquals(52f, computeScaledFontPickerRowHeightDp(34f, 2.0f), 0.001f)
+        assertEquals(34f, computeScaledFontPickerRowHeightDp(34f, Float.NaN), 0.001f)
+
+        assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(1.0f), 0.001f)
+        assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(1.5f), 0.001f)
+        assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(2.0f), 0.001f)
+        assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(Float.NaN), 0.001f)
     }
 }
