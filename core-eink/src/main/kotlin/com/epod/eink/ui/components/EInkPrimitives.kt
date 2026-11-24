@@ -615,6 +615,72 @@ fun EInkSegmentedToggle(
     textStyle: TextStyle = EInkTypography.button,
     shape: Shape = EInkButtonShape,
 ) {
+    EInkSegmentedToggleFrame(
+        options = options,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        modifier = modifier,
+        minHeight = minHeight,
+        horizontalPadding = horizontalPadding,
+        useEqualWeights = useEqualWeights,
+        shape = shape,
+    ) { label, fgColor ->
+        BasicText(
+            text = label,
+            style = textStyle.copy(
+                color = fgColor,
+                textAlign = TextAlign.Center,
+            ),
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+data class EInkIconSegmentedOption(
+    val contentDescription: String,
+    val icon: @Composable (Color) -> Unit,
+)
+
+@Composable
+fun EInkIconSegmentedToggle(
+    options: List<EInkIconSegmentedOption>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    minHeight: Dp = 48.dp,
+    horizontalPadding: Dp = 4.dp,
+    useEqualWeights: Boolean = true,
+    shape: Shape = EInkButtonShape,
+) {
+    EInkSegmentedToggleFrame(
+        options = options,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        modifier = modifier,
+        minHeight = minHeight,
+        horizontalPadding = horizontalPadding,
+        useEqualWeights = useEqualWeights,
+        shape = shape,
+        contentDescriptionFor = { it.contentDescription },
+    ) { option, fgColor ->
+        option.icon(fgColor)
+    }
+}
+
+@Composable
+private fun <T> EInkSegmentedToggleFrame(
+    options: List<T>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier,
+    minHeight: Dp,
+    horizontalPadding: Dp,
+    useEqualWeights: Boolean,
+    shape: Shape,
+    contentDescriptionFor: (T) -> String? = { null },
+    segmentContent: @Composable (option: T, fgColor: Color) -> Unit,
+) {
     val colors = EInkTheme.colors
     Row(
         modifier = modifier
@@ -622,7 +688,7 @@ fun EInkSegmentedToggle(
             .clip(shape)
             .border(width = 2.dp, color = colors.ink, shape = shape),
     ) {
-        options.forEachIndexed { index, label ->
+        options.forEachIndexed { index, option ->
             if (index > 0) {
                 Box(
                     modifier = Modifier
@@ -638,19 +704,14 @@ fun EInkSegmentedToggle(
                     .defaultMinSize(minHeight = minHeight)
                     .background(if (isSelected) colors.ink else colors.background)
                     .semantics { selected = isSelected }
-                    .eInkClickable(role = Role.Tab) { onSelect(index) }
+                    .eInkClickable(
+                        role = Role.Tab,
+                        contentDescription = contentDescriptionFor(option),
+                    ) { onSelect(index) }
                     .padding(horizontal = horizontalPadding, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                BasicText(
-                    text = label,
-                    style = textStyle.copy(
-                        color = if (isSelected) colors.background else colors.ink,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = maxLines,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                segmentContent(option, if (isSelected) colors.background else colors.ink)
             }
         }
     }

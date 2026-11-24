@@ -15,6 +15,10 @@ import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
+import com.epod.reader.ui.screens.FORMATTING_FONT_DROPDOWN_MAX_WIDTH_DP
+import com.epod.reader.ui.screens.FORMATTING_STEPPER_MAX_WIDTH_DP
+import com.epod.reader.ui.screens.FORMATTING_THREE_GLYPH_TOGGLE_MAX_WIDTH_DP
+import com.epod.reader.ui.screens.FORMATTING_TWO_GLYPH_TOGGLE_MAX_WIDTH_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_PROGRESS_BUCKETS
@@ -22,6 +26,7 @@ import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
+import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
 import com.epod.reader.ui.screens.computeScrollableBookColumns
 import com.epod.reader.ui.screens.computeStatusStripSideMaxWidthsPx
 import com.epod.reader.ui.screens.quantizeReaderProgressFraction
@@ -308,6 +313,34 @@ class ResponsiveLayoutHelperTest {
 
         assertTrue(shouldStackFormattingRow(availableControlWidthDp = 140f))
         assertFalse(shouldStackFormattingRow(availableControlWidthDp = 210f))
+    }
+
+    @Test
+    fun `computeFormattingControlMaxWidthDp scales font and steppers while keeping glyph toggles fixed`() {
+        // 1.0x scale preserves base max widths
+        assertEquals(96f, computeFormattingControlMaxWidthDp(FORMATTING_FONT_DROPDOWN_MAX_WIDTH_DP, 1.0f, scaleWithFont = true), 0.01f)
+        assertEquals(120f, computeFormattingControlMaxWidthDp(FORMATTING_STEPPER_MAX_WIDTH_DP, 1.0f, scaleWithFont = true), 0.01f)
+        assertEquals(80f, computeFormattingControlMaxWidthDp(FORMATTING_TWO_GLYPH_TOGGLE_MAX_WIDTH_DP, 1.0f, scaleWithFont = false), 0.01f)
+        assertEquals(120f, computeFormattingControlMaxWidthDp(FORMATTING_THREE_GLYPH_TOGGLE_MAX_WIDTH_DP, 1.0f, scaleWithFont = false), 0.01f)
+
+        // 1.25x scale widens text controls proportionally while glyph toggles stay fixed
+        assertEquals(120f, computeFormattingControlMaxWidthDp(FORMATTING_FONT_DROPDOWN_MAX_WIDTH_DP, 1.25f, scaleWithFont = true), 0.01f)
+        assertEquals(150f, computeFormattingControlMaxWidthDp(FORMATTING_STEPPER_MAX_WIDTH_DP, 1.25f, scaleWithFont = true), 0.01f)
+        assertEquals(80f, computeFormattingControlMaxWidthDp(FORMATTING_TWO_GLYPH_TOGGLE_MAX_WIDTH_DP, 1.25f, scaleWithFont = false), 0.01f)
+        assertEquals(120f, computeFormattingControlMaxWidthDp(FORMATTING_THREE_GLYPH_TOGGLE_MAX_WIDTH_DP, 1.25f, scaleWithFont = false), 0.01f)
+
+        // > 1.35x scale clamps at 1.35f; < 1.0f clamps at 1.0f
+        assertEquals(96f * 1.35f, computeFormattingControlMaxWidthDp(FORMATTING_FONT_DROPDOWN_MAX_WIDTH_DP, 2.0f, scaleWithFont = true), 0.01f)
+        assertEquals(120f * 1.35f, computeFormattingControlMaxWidthDp(FORMATTING_STEPPER_MAX_WIDTH_DP, 1.6f, scaleWithFont = true), 0.01f)
+        assertEquals(96f, computeFormattingControlMaxWidthDp(FORMATTING_FONT_DROPDOWN_MAX_WIDTH_DP, 0.8f, scaleWithFont = true), 0.01f)
+
+        // Non-finite / non-positive inputs safely fall back
+        assertEquals(FORMATTING_STEPPER_MAX_WIDTH_DP * 1.2f, computeFormattingControlMaxWidthDp(Float.NaN, 1.2f, scaleWithFont = true), 0.01f)
+        assertEquals(FORMATTING_STEPPER_MAX_WIDTH_DP, computeFormattingControlMaxWidthDp(Float.POSITIVE_INFINITY, 1.2f, scaleWithFont = false), 0.01f)
+        assertEquals(FORMATTING_STEPPER_MAX_WIDTH_DP * 1.2f, computeFormattingControlMaxWidthDp(-10f, 1.2f, scaleWithFont = true), 0.01f)
+        assertEquals(96f, computeFormattingControlMaxWidthDp(96f, Float.NaN, scaleWithFont = true), 0.01f)
+        assertEquals(96f, computeFormattingControlMaxWidthDp(96f, Float.POSITIVE_INFINITY, scaleWithFont = true), 0.01f)
+        assertEquals(96f, computeFormattingControlMaxWidthDp(96f, -10f, scaleWithFont = true), 0.01f)
     }
 
     @Test
