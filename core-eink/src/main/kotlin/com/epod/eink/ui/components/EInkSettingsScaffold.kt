@@ -554,6 +554,8 @@ fun EInkDevSettingsScreen(
                             },
                             onSelectOption = onSetKompaktPreviewMode,
                             minHeight = 36.dp,
+                            minControlWidth = 108.dp,
+                            maxControlWidth = 124.dp,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         val activeViewportSpec = LocalKompaktViewportSpec.current

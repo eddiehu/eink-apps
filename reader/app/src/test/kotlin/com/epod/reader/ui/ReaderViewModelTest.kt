@@ -1068,7 +1068,7 @@ class ReaderViewModelTest {
 
     @Test
     fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
-        val estimatedRenderedItemsDp = 256f
+        val estimatedRenderedItemsDp = 272f
 
         val tallPhone = computeSettingsVerticalRhythm(
             availableHeightDp = 820f,
@@ -1087,7 +1087,22 @@ class ReaderViewModelTest {
         val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
             kompaktGestureNav.sectionSpacingDp * READER_SETTINGS_GAP_COUNT.toFloat() +
             estimatedRenderedItemsDp
-        assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461f)
+        assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461.01f)
+
+        val nonEInkHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP + 2 * 36f
+        val nonEInkGapCount = READER_SETTINGS_GAP_COUNT + 2
+        val kompaktNonEInkGestureNav = computeSettingsVerticalRhythm(
+            availableHeightDp = 461f,
+            estimatedContentHeightDp = nonEInkHeightDp,
+            gapCount = nonEInkGapCount,
+        )
+        val nonEInkGestureTotalDp = kompaktNonEInkGestureNav.verticalPaddingDp * 2f +
+            kompaktNonEInkGestureNav.sectionSpacingDp * nonEInkGapCount.toFloat() +
+            nonEInkHeightDp
+        assertTrue(
+            "Expected Non E-Ink gesture nav total ($nonEInkGestureTotalDp) <= 461f",
+            nonEInkGestureTotalDp <= 461.01f,
+        )
 
         for (tightHeight in listOf(413f, 385f)) {
             val kompaktNav = computeSettingsVerticalRhythm(

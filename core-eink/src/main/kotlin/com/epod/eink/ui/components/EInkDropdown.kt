@@ -294,7 +294,7 @@ fun EInkSettingRow(
     title: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
     minControlWidth: Dp = 124.dp,
-    maxControlWidth: Dp = 176.dp,
+    maxControlWidth: Dp = 144.dp,
     control: @Composable (isStacked: Boolean) -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -355,7 +355,7 @@ fun <T> EInkDropdownSettingRow(
     modifier: Modifier = Modifier.fillMaxWidth(),
     minHeight: Dp = 36.dp,
     minControlWidth: Dp = 124.dp,
-    maxControlWidth: Dp = 176.dp,
+    maxControlWidth: Dp = 144.dp,
     columns: Int = 1,
     pageSize: Int = if (columns > 1) DEFAULT_GRID_PICKER_PAGE_SIZE else DEFAULT_PICKER_PAGE_SIZE,
     optionKey: (T) -> String = { optionLabel(it) },

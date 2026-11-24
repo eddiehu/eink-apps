@@ -2,7 +2,14 @@ package com.epod.podcasts.ui
 
 import android.graphics.Bitmap
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
+import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
+import com.epod.eink.ui.components.computeSettingsVerticalRhythm
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_GAP_COUNT
+import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
+import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP
+import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesEpisodeDto
@@ -1187,6 +1194,60 @@ class PodcastsViewModelTest {
                 ),
             )
         }
+
+    @Test
+    fun settingsVerticalRhythm_fits480x800SingleScreen() {
+        val tallPhone = computeSettingsVerticalRhythm(
+            availableHeightDp = 820f,
+            estimatedContentHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP,
+            gapCount = PODCASTS_SETTINGS_GAP_COUNT,
+        )
+        assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
+        assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
+
+        val kompaktGestureNav = computeSettingsVerticalRhythm(
+            availableHeightDp = 461f,
+            estimatedContentHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP,
+            gapCount = PODCASTS_SETTINGS_GAP_COUNT,
+        )
+        assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
+        val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
+            kompaktGestureNav.sectionSpacingDp * PODCASTS_SETTINGS_GAP_COUNT.toFloat() +
+            PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
+        assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461.01f)
+
+        val themeHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP + PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP
+        val themeGapCount = PODCASTS_SETTINGS_GAP_COUNT + 1
+        val kompaktThemeGestureNav = computeSettingsVerticalRhythm(
+            availableHeightDp = 461f,
+            estimatedContentHeightDp = themeHeightDp,
+            gapCount = themeGapCount,
+        )
+        val themeGestureTotalDp = kompaktThemeGestureNav.verticalPaddingDp * 2f +
+            kompaktThemeGestureNav.sectionSpacingDp * themeGapCount.toFloat() +
+            themeHeightDp
+        assertTrue(
+            "Expected gesture nav total with 1 visible theme row ($themeGestureTotalDp) <= 461f",
+            themeGestureTotalDp <= 461.01f,
+        )
+
+        for (baseHeight in listOf(PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP, PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP)) {
+            val kompaktNav = computeSettingsVerticalRhythm(
+                availableHeightDp = 413f,
+                estimatedContentHeightDp = baseHeight,
+                gapCount = PODCASTS_SETTINGS_GAP_COUNT,
+            )
+            assertEquals(8f, kompaktNav.verticalPaddingDp, 0.001f)
+            assertTrue(
+                "Expected spacing (${kompaktNav.sectionSpacingDp}) in 8..16 for $baseHeight",
+                kompaktNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
+            )
+            val totalDp = kompaktNav.verticalPaddingDp * 2f +
+                kompaktNav.sectionSpacingDp * PODCASTS_SETTINGS_GAP_COUNT.toFloat() +
+                baseHeight
+            assertTrue("Expected total ($totalDp) <= 413f for $baseHeight", totalDp <= 413.01f)
+        }
+    }
 
     private fun allocateTestBitmap(): Bitmap {
         val unsafeClass = Class.forName("sun.misc.Unsafe")

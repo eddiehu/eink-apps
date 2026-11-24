@@ -12,9 +12,9 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
-internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 256f
+internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 272f
 internal const val READER_SETTINGS_GAP_COUNT = 6
-private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 40f
+internal const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 36f
 
 @Composable
 fun SettingsScreen(
