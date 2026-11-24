@@ -1199,7 +1199,7 @@ class PageLayoutEngine(
                         centerAlign = false,
                         fontId = EInkFontCatalog.DEFAULT_READING_SANS_ID,
                         fontWeight = EInkFontWeight.REGULAR,
-                        customFontGeneration = 0L,
+                        customFontGeneration = formatting.customFontGeneration,
                     ),
                     textLeftPx = contentLeftPx,
                     textWidthPx = contentWidthPx,

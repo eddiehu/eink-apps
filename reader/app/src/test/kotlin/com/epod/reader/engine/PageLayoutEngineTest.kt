@@ -1785,7 +1785,7 @@ class PageLayoutEngineTest {
         val metaReq = recorder.capturedRequests.first { it.text.plainText.contains("Source") }
         assertEquals("noto_sans", metaReq.style.fontId)
         assertEquals(EInkFontWeight.REGULAR, metaReq.style.fontWeight)
-        assertEquals(0L, metaReq.style.customFontGeneration)
+        assertEquals(1L, metaReq.style.customFontGeneration)
 
         val bodyReq1 = recorder.capturedRequests.first { it.text.plainText == "Body paragraph text." }
         assertEquals("literata", bodyReq1.style.fontId)
@@ -1823,11 +1823,12 @@ class PageLayoutEngineTest {
             recorder.capturedRequests.last { it.text.plainText == "Body paragraph text." }.style.customFontGeneration,
         )
 
-        // AndroidStaticLayoutMeasurer purges stale typeface cache entries when customFontGeneration advances
+        // AndroidStaticLayoutMeasurer keeps uniform customFontGeneration entries across Heading/ArticleMeta/Paragraph without thrashing, and purges on generation bump
         val measurer = AndroidStaticLayoutMeasurer(context = null)
-        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.NORMAL, 1L)
-        measurer.resolveTypefaceOrNull("bitter", EInkFontWeight.MEDIUM, android.graphics.Typeface.BOLD, 1L)
-        assertEquals(2, measurer.cachedTypefaceCountForTest())
+        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.BOLD, metaReq.style.customFontGeneration)
+        measurer.resolveTypefaceOrNull("noto_sans", EInkFontWeight.REGULAR, android.graphics.Typeface.NORMAL, metaReq.style.customFontGeneration)
+        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.ITALIC, metaReq.style.customFontGeneration)
+        assertEquals(3, measurer.cachedTypefaceCountForTest())
         measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.NORMAL, 2L)
         assertEquals(1, measurer.cachedTypefaceCountForTest())
     }

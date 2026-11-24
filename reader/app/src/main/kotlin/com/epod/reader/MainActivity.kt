@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
                     darkColorTheme = bootstrapDarkTheme,
                     uiFontSelection = bootstrapUiFont,
                     userFonts = bootstrapFontState.userFonts,
+                    customFontGeneration = bootstrapFontState.generation,
                 ) {
                     val colors = EInkTheme.colors
                     val bgArgb = colors.background.toArgb()
@@ -223,6 +224,7 @@ private fun ReaderAppShell(
         darkColorTheme = state.darkColorTheme,
         uiFontSelection = state.uiFontSelection,
         userFonts = state.userFonts,
+        customFontGeneration = state.customFontGeneration,
     ) {
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()

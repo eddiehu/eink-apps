@@ -74,21 +74,28 @@ class CustomFontStore(
             )
         }
         val displayName = queryFolderDisplayName(treeUri)
-        val uriString = treeUri.toString()
-        prefs.edit()
-            .putString(KEY_FOLDER_URI, uriString)
-            .putString(KEY_FOLDER_NAME, displayName)
-            .apply()
-        rescanInternal(treeUri = treeUri, folderName = displayName)
+        scanMutex.withLock {
+            executeScanLocked(
+                treeUri = treeUri,
+                folderName = displayName,
+                persistFolderSelection = true,
+            )
+        }
     }
 
     suspend fun rescanFolder(): CustomFontState = withContext(ioDispatcher) {
-        val savedUri = prefs.getString(KEY_FOLDER_URI, null)?.takeIf { it.isNotBlank() }
-            ?: return@withContext _state.value
-        val savedName = prefs.getString(KEY_FOLDER_NAME, null)?.takeIf { it.isNotBlank() }
-        val treeUri = runCatching { Uri.parse(savedUri) }.getOrNull()
-            ?: return@withContext _state.value
-        rescanInternal(treeUri = treeUri, folderName = savedName)
+        scanMutex.withLock {
+            val savedUri = prefs.getString(KEY_FOLDER_URI, null)?.takeIf { it.isNotBlank() }
+                ?: return@withLock _state.value
+            val savedName = prefs.getString(KEY_FOLDER_NAME, null)?.takeIf { it.isNotBlank() }
+            val treeUri = runCatching { Uri.parse(savedUri) }.getOrNull()
+                ?: return@withLock _state.value
+            executeScanLocked(
+                treeUri = treeUri,
+                folderName = savedName,
+                persistFolderSelection = false,
+            )
+        }
     }
 
     suspend fun clearFolder(): CustomFontState = withContext(ioDispatcher) {
@@ -122,13 +129,21 @@ class CustomFontStore(
         }
     }
 
-    private suspend fun rescanInternal(
+    private fun executeScanLocked(
         treeUri: Uri,
         folderName: String?,
-    ): CustomFontState = scanMutex.withLock {
+        persistFolderSelection: Boolean,
+    ): CustomFontState {
         val resolvedName = folderName ?: queryFolderDisplayName(treeUri)
+        val uriString = treeUri.toString()
+        if (persistFolderSelection) {
+            prefs.edit()
+                .putString(KEY_FOLDER_URI, uriString)
+                .putString(KEY_FOLDER_NAME, resolvedName)
+                .apply()
+        }
         _state.value = _state.value.copy(
-            folderUri = treeUri.toString(),
+            folderUri = uriString,
             folderName = resolvedName,
             isScanning = true,
             lastError = null,
@@ -146,7 +161,7 @@ class CustomFontStore(
                 .putLong(KEY_GENERATION, nextGen)
                 .apply()
             val updated = CustomFontState(
-                folderUri = treeUri.toString(),
+                folderUri = uriString,
                 folderName = resolvedName,
                 userFonts = families,
                 generation = nextGen,

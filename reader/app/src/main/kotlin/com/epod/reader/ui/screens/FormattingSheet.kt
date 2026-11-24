@@ -370,7 +370,7 @@ fun FormattingSheet(
                 val textMeasurer = rememberTextMeasurer()
                 val labelStyle = EInkTypography.sectionLabel
                 val visibleLabels = activeItems.map { it.first }
-                val measuredMaxLabelWidth = remember(visibleLabels, density.density, density.fontScale) {
+                val measuredMaxLabelWidth = remember(visibleLabels, labelStyle, density.density, density.fontScale) {
                     val maxPx = visibleLabels.maxOfOrNull { label ->
                         textMeasurer.measure(
                             text = label,

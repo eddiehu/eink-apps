@@ -354,6 +354,36 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertTrue(FontWeight.SemiBold in weights)
         assertTrue(FontWeight.Bold in weights)
 
+        // Custom variable regularFile + distinct static mediumFile (boldFile=null) keeps Bold weights in MEDIUM mode
+        val customVarDir = tempFolder.newFolder("custom_vf_med_bold")
+        val customRegVf = File(customVarDir, "Hybrid-VF.ttf").apply {
+            writeBytes(buildMinimalSfnt(family1 = "Hybrid Font", fvarWghtRange = 300f to 800f))
+        }
+        val customMedStatic = File(customVarDir, "Hybrid-Medium.ttf").apply {
+            writeBytes(buildMinimalSfnt(family1 = "Hybrid Font", subfamily2 = "Medium", usWeightClass = 500))
+        }
+        val hybridFamily = EInkFontFamily(
+            id = "user_hybrid_font",
+            displayName = "Hybrid Font",
+            category = EInkFontCategory.SERIF,
+            isUserFont = true,
+            supportsMedium = true,
+            source = EInkFontSource.CustomFiles(
+                regularFile = customRegVf,
+                mediumFile = customMedStatic,
+                boldFile = null,
+                isVariableUpright = true,
+                uprightMinWeight = 300,
+                uprightMaxWeight = 800,
+            ),
+        )
+        val hybridMedCompose = hybridFamily.toComposeFontFamily(EInkFontWeight.MEDIUM) as FontListFontFamily
+        val hybridMedWeights = hybridMedCompose.fonts.map { it.weight }.toSet()
+        assertTrue(FontWeight.Normal in hybridMedWeights)
+        assertTrue(FontWeight.Medium in hybridMedWeights)
+        assertTrue(FontWeight.SemiBold in hybridMedWeights)
+        assertTrue(FontWeight.Bold in hybridMedWeights)
+
         // Manifest write + warm read skips deleted files
         val cacheDir = tempFolder.newFolder("custom_cache")
         val f1 = File(cacheDir, "kept.ttf").apply { writeBytes(buildMinimalSfnt(family1 = "Kept Sans")) }

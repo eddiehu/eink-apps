@@ -336,6 +336,7 @@ fun EInkTheme(
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     uiFontSelection: EInkFontSelection = EInkFontSelection(),
     userFonts: List<EInkFontFamily> = emptyList(),
+    customFontGeneration: Long = 0L,
     content: @Composable () -> Unit,
 ) {
     EInkTheme(
@@ -345,6 +346,7 @@ fun EInkTheme(
         darkColorTheme = darkColorTheme,
         uiFontSelection = uiFontSelection,
         userFonts = userFonts,
+        customFontGeneration = customFontGeneration,
         content = content,
     )
 }
@@ -358,6 +360,7 @@ fun EInkTheme(
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     uiFontSelection: EInkFontSelection = EInkFontSelection(),
     userFonts: List<EInkFontFamily> = emptyList(),
+    customFontGeneration: Long = 0L,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -367,7 +370,7 @@ fun EInkTheme(
         lightTheme = lightColorTheme,
         darkTheme = darkColorTheme,
     )
-    val typographySpec = remember(uiFontSelection, userFonts, context) {
+    val typographySpec = remember(uiFontSelection, userFonts, customFontGeneration, context) {
         buildEInkTypography(
             selection = uiFontSelection,
             userFonts = userFonts,
