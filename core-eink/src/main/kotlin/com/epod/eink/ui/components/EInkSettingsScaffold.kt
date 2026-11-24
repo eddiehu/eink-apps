@@ -118,6 +118,9 @@ fun shouldShowExpandedAppIconPicker(
     hasStyleCallback: Boolean,
 ): Boolean = nonEInkMode == true && hasStyleCallback
 
+internal fun formatAutoDownloadOptionLabel(wifiOnly: Boolean): String =
+    if (wifiOnly) "Wi-Fi" else "Any"
+
 @Composable
 fun EInkSettingSection(
     title: String,
@@ -268,8 +271,6 @@ fun EInkSettingsScaffold(
                         optionLabel = { it.label },
                         onSelectOption = onSetLightColorTheme,
                         minHeight = controlMinHeight,
-                        selectedLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
-                        optionLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
                     )
                 }
 
@@ -283,8 +284,6 @@ fun EInkSettingsScaffold(
                         optionLabel = { it.label },
                         onSelectOption = onSetDarkColorTheme,
                         minHeight = controlMinHeight,
-                        selectedLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
-                        optionLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
                     )
                 }
 
@@ -315,7 +314,6 @@ fun EInkSettingsScaffold(
                         onSelectOption = onSetLauncherIconStyle!!,
                         minHeight = controlMinHeight,
                         columns = 2,
-                        selectedLeadingContent = { style, _ -> LauncherIconStyleSwatch(style) },
                         optionLeadingContent = { style, _ -> LauncherIconStyleSwatch(style) },
                     )
                 } else {
@@ -352,7 +350,7 @@ fun EInkSettingsScaffold(
                         pickerTitle = "AUTO-DOWNLOAD",
                         options = listOf(true, false),
                         selectedOption = wifiOnlyDownloads,
-                        optionLabel = { if (it) "Wi-Fi Only" else "Any Network" },
+                        optionLabel = ::formatAutoDownloadOptionLabel,
                         onSelectOption = onSetWifiOnlyDownloads,
                         minHeight = controlMinHeight,
                     )

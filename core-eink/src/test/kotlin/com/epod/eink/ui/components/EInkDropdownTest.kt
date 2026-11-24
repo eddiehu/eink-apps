@@ -126,4 +126,26 @@ class EInkDropdownTest {
         assertFalse(shouldStackSwitchSettingRow(availableWidthDp = Float.NaN))
         assertFalse(shouldStackSwitchSettingRow(availableWidthDp = -1f))
     }
+
+    @Test
+    fun `computeSettingControlWidthDp preserves base at 1x, scales text portion up to 1_35x, and handles edge cases`() {
+        assertEquals(76f, computeSettingControlWidthDp(baseWidthDp = 76f, fontScale = 1.0f), 0.001f)
+        assertEquals(84f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = 1.0f), 0.001f)
+        assertEquals(84f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = 0.85f), 0.001f)
+
+        assertEquals(32f + 52f * 1.3f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = 1.3f), 0.001f)
+        assertEquals(32f + 52f * 1.35f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = 1.35f), 0.001f)
+        assertEquals(32f + 52f * 1.35f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = 2.0f), 0.001f)
+
+        assertEquals(32f + 92f * 1.25f, computeSettingControlWidthDp(baseWidthDp = 124f, fontScale = 1.25f), 0.001f)
+
+        assertEquals(32f, computeSettingControlWidthDp(baseWidthDp = 32f, fontScale = 1.3f), 0.001f)
+        assertEquals(24f, computeSettingControlWidthDp(baseWidthDp = 24f, fontScale = 1.3f), 0.001f)
+
+        assertEquals(DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP, computeSettingControlWidthDp(baseWidthDp = Float.NaN, fontScale = 1.0f), 0.001f)
+        assertEquals(DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP, computeSettingControlWidthDp(baseWidthDp = Float.POSITIVE_INFINITY, fontScale = 1.0f), 0.001f)
+        assertEquals(DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP, computeSettingControlWidthDp(baseWidthDp = -10f, fontScale = 1.0f), 0.001f)
+        assertEquals(84f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = Float.NaN), 0.001f)
+        assertEquals(84f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = Float.POSITIVE_INFINITY), 0.001f)
+    }
 }

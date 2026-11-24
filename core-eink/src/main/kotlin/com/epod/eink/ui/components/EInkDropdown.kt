@@ -64,6 +64,9 @@ import com.epod.eink.ui.theme.NightEInkColors
 
 const val DEFAULT_PICKER_PAGE_SIZE = 5
 const val DEFAULT_GRID_PICKER_PAGE_SIZE = 6
+internal const val DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP = 76f
+internal const val DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP = 84f
+private const val SELECT_BUTTON_CHROME_WIDTH_DP = 32f
 
 fun computePickerPageCount(
     itemCount: Int,
@@ -93,6 +96,16 @@ fun shouldStackSettingRow(
     val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
     return safeWidth < 276f || (safeWidth < 360f && safeScale >= 1.35f)
+}
+
+fun computeSettingControlWidthDp(
+    baseWidthDp: Float,
+    fontScale: Float = 1f,
+): Float {
+    val safeBase = baseWidthDp.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 1.35f)
+    if (safeScale <= 1f || safeBase <= SELECT_BUTTON_CHROME_WIDTH_DP) return safeBase
+    return SELECT_BUTTON_CHROME_WIDTH_DP + (safeBase - SELECT_BUTTON_CHROME_WIDTH_DP) * safeScale
 }
 
 data class EInkSwitchMetrics(
@@ -408,7 +421,7 @@ fun EInkSelectButton(
                 contentDescription = contentDescription,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Row(
@@ -419,9 +432,9 @@ fun EInkSelectButton(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 6.dp),
+                    .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 leadingContent?.invoke(colors.ink)
                 BasicText(
@@ -434,7 +447,7 @@ fun EInkSelectButton(
             VerticalChevronGlyph(
                 color = colors.ink,
                 directionDown = !isOpen,
-                modifier = Modifier.size(13.dp),
+                modifier = Modifier.size(12.dp),
             )
         }
     }
@@ -444,8 +457,8 @@ fun EInkSelectButton(
 fun EInkSettingRow(
     title: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
-    minControlWidth: Dp = 124.dp,
-    maxControlWidth: Dp = 144.dp,
+    minControlWidth: Dp = DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP.dp,
+    maxControlWidth: Dp = DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP.dp,
     control: @Composable (isStacked: Boolean) -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -456,6 +469,9 @@ fun EInkSettingRow(
             fontScale = fontScale,
         )
         if (!isStacked) {
+            val effectiveMinWidth = computeSettingControlWidthDp(minControlWidth.value, fontScale).dp
+            val effectiveMaxWidth = computeSettingControlWidthDp(maxControlWidth.value, fontScale).dp
+                .coerceAtLeast(effectiveMinWidth)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -469,7 +485,7 @@ fun EInkSettingRow(
                     modifier = Modifier.weight(1f),
                 )
                 Box(
-                    modifier = Modifier.widthIn(min = minControlWidth, max = maxControlWidth),
+                    modifier = Modifier.widthIn(min = effectiveMinWidth, max = effectiveMaxWidth),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     control(false)
@@ -505,8 +521,8 @@ fun <T> EInkDropdownSettingRow(
     onSelectOption: (T) -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
     minHeight: Dp = 36.dp,
-    minControlWidth: Dp = 124.dp,
-    maxControlWidth: Dp = 144.dp,
+    minControlWidth: Dp = DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP.dp,
+    maxControlWidth: Dp = DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP.dp,
     columns: Int = 1,
     pageSize: Int = if (columns > 1) DEFAULT_GRID_PICKER_PAGE_SIZE else DEFAULT_PICKER_PAGE_SIZE,
     optionKey: (T) -> String = { optionLabel(it) },

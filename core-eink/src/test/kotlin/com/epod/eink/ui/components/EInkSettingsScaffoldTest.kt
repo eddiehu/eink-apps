@@ -95,4 +95,10 @@ class EInkSettingsScaffoldTest {
         assertFalse(shouldShowExpandedAppIconPicker(nonEInkMode = true, hasStyleCallback = false))
         assertTrue(shouldShowExpandedAppIconPicker(nonEInkMode = true, hasStyleCallback = true))
     }
+
+    @Test
+    fun `formatAutoDownloadOptionLabel formats compact Wi-Fi and Any labels`() {
+        assertEquals("Wi-Fi", formatAutoDownloadOptionLabel(wifiOnly = true))
+        assertEquals("Any", formatAutoDownloadOptionLabel(wifiOnly = false))
+    }
 }
