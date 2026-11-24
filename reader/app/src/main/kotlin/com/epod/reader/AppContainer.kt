@@ -181,7 +181,7 @@ class AppContainer(context: Context) {
                 }
                 val httpWarm = launch { okHttpClient }
                 appPreferences
-                LauncherIconManager.apply(appContext, appPreferences.launcherIconStyleFlow.value)
+                LauncherIconManager.reconcileOnStartup(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
                 authWarm.join()
                 fontsWarm.join()

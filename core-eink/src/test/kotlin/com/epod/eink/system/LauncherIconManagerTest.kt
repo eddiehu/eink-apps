@@ -2,6 +2,7 @@ package com.epod.eink.system
 
 import android.content.pm.PackageManager
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -342,6 +343,170 @@ class LauncherIconManagerTest {
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconSepia"])
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconNavy"])
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconDarkGray"])
+    }
+
+    private class ManualQueueExecutor : Executor {
+        private val queue = ArrayDeque<Runnable>()
+
+        override fun execute(command: Runnable) {
+            queue.addLast(command)
+        }
+
+        fun runAll(): Int {
+            var count = 0
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().run()
+                count++
+            }
+            return count
+        }
+    }
+
+    @Test
+    fun `deferred coordinator coalesces rapid foreground style changes into one atomic swap on stop`() {
+        val ops = FakeComponentStateOps()
+        val executor = ManualQueueExecutor()
+        val coordinator = DeferredLauncherIconCoordinator(executor) { style ->
+            LauncherIconManager.apply("com.epod.app", style, ops = ops, sdkInt = 34)
+        }
+        val activity = Any()
+
+        coordinator.onHostInstalled()
+        coordinator.onActivityStarted(activity)
+
+        coordinator.scheduleApply(LauncherIconStyle.LIGHT)
+        coordinator.scheduleApply(LauncherIconStyle.SEPIA)
+        coordinator.scheduleApply(LauncherIconStyle.NAVY)
+
+        assertEquals(0, executor.runAll())
+        assertTrue(ops.atomicBatchCalls.isEmpty())
+        assertTrue(ops.setCalls.isEmpty())
+
+        coordinator.onActivityStopped(activity, isChangingConfigurations = false)
+        assertEquals(1, executor.runAll())
+        assertEquals(1, ops.atomicBatchCalls.size)
+        assertEquals(
+            listOf(
+                Triple(
+                    "com.epod.app.LauncherIconLight",
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                ),
+                Triple(
+                    "com.epod.app.LauncherIconNavy",
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                ),
+            ),
+            ops.atomicBatchCalls.single(),
+        )
+    }
+
+    @Test
+    fun `deferred coordinator makes foreground round-trip back to active style a no-op`() {
+        val ops = FakeComponentStateOps()
+        val executor = ManualQueueExecutor()
+        val coordinator = DeferredLauncherIconCoordinator(executor) { style ->
+            LauncherIconManager.apply("com.epod.app", style, ops = ops, sdkInt = 34)
+        }
+        val activity = Any()
+
+        coordinator.onHostInstalled()
+        coordinator.onActivityStarted(activity)
+        coordinator.scheduleApply(LauncherIconStyle.NAVY)
+        coordinator.scheduleApply(LauncherIconStyle.WHITE)
+        assertEquals(0, executor.runAll())
+
+        coordinator.onActivityStopped(activity, isChangingConfigurations = false)
+        assertEquals(1, executor.runAll())
+        assertTrue(ops.atomicBatchCalls.isEmpty())
+        assertTrue(ops.setCalls.isEmpty())
+    }
+
+    @Test
+    fun `deferred coordinator ignores configuration changes and waits until final activity stops`() {
+        val ops = FakeComponentStateOps()
+        val executor = ManualQueueExecutor()
+        val coordinator = DeferredLauncherIconCoordinator(executor) { style ->
+            LauncherIconManager.apply("com.epod.app", style, ops = ops, sdkInt = 34)
+        }
+        val act1 = Any()
+        val act2 = Any()
+
+        coordinator.onHostInstalled()
+        coordinator.onActivityStarted(act1)
+        coordinator.scheduleApply(LauncherIconStyle.SEPIA)
+
+        // Rotation stops act1 with isChangingConfigurations=true and starts act2 -> must not flush yet
+        coordinator.onActivityStopped(act1, isChangingConfigurations = true)
+        assertEquals(0, executor.runAll())
+        assertTrue(ops.atomicBatchCalls.isEmpty())
+
+        coordinator.onActivityStarted(act2)
+        // Second activity in foreground keeps pending change deferred
+        coordinator.onActivityStopped(act1, isChangingConfigurations = false)
+        assertEquals(0, executor.runAll())
+
+        // Backgrounding last activity triggers single flush
+        coordinator.onActivityStopped(act2, isChangingConfigurations = false)
+        assertEquals(1, executor.runAll())
+        assertEquals(1, ops.atomicBatchCalls.size)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconSepia"])
+    }
+
+    @Test
+    fun `deferred coordinator consumePendingOrDefault clears pending state and returns fallback otherwise`() {
+        val ops = FakeComponentStateOps()
+        val executor = ManualQueueExecutor()
+        val coordinator = DeferredLauncherIconCoordinator(executor) { style ->
+            LauncherIconManager.apply("com.epod.app", style, ops = ops, sdkInt = 34)
+        }
+        val activity = Any()
+
+        assertEquals(LauncherIconStyle.DARK, coordinator.consumePendingOrDefault(LauncherIconStyle.DARK))
+
+        coordinator.onHostInstalled()
+        coordinator.onActivityStarted(activity)
+        coordinator.scheduleApply(LauncherIconStyle.LIGHT)
+
+        assertEquals(LauncherIconStyle.LIGHT, coordinator.consumePendingOrDefault(LauncherIconStyle.WHITE))
+        assertEquals(LauncherIconStyle.WHITE, coordinator.consumePendingOrDefault(LauncherIconStyle.WHITE))
+
+        // Stopping after startup consumed the pending style does not schedule a redundant flush
+        coordinator.onActivityStopped(activity, isChangingConfigurations = false)
+        assertEquals(0, executor.runAll())
+
+        // Background scheduleApply after host install flushes immediately via executor
+        coordinator.scheduleApply(LauncherIconStyle.BLACK)
+        assertEquals(1, executor.runAll())
+        assertEquals(1, ops.atomicBatchCalls.size)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconDark"])
+    }
+
+    @Test
+    fun `deferred coordinator skips queued drain if activity restarts before executor runs`() {
+        val ops = FakeComponentStateOps()
+        val executor = ManualQueueExecutor()
+        val coordinator = DeferredLauncherIconCoordinator(executor) { style ->
+            LauncherIconManager.apply("com.epod.app", style, ops = ops, sdkInt = 34)
+        }
+        val activity = Any()
+
+        coordinator.onHostInstalled()
+        coordinator.onActivityStarted(activity)
+        coordinator.scheduleApply(LauncherIconStyle.NAVY)
+        coordinator.onActivityStopped(activity, isChangingConfigurations = false)
+
+        // Activity re-enters foreground before executor drains the queued runnable
+        coordinator.onActivityStarted(activity)
+        assertEquals(1, executor.runAll())
+        assertTrue(ops.atomicBatchCalls.isEmpty())
+
+        // Stopping again flushes the still-pending style once
+        coordinator.onActivityStopped(activity, isChangingConfigurations = false)
+        assertEquals(1, executor.runAll())
+        assertEquals(1, ops.atomicBatchCalls.size)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconNavy"])
     }
 
     @Test

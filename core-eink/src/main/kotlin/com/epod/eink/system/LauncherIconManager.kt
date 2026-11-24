@@ -1,12 +1,21 @@
 package com.epod.eink.system
 
+import android.app.Activity
+import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
+import java.util.Collections
 import java.util.Locale
+import java.util.WeakHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class LauncherIconStyle(
     val storageKey: String,
@@ -66,6 +75,78 @@ enum class LauncherIconStyle(
     }
 }
 
+internal class DeferredLauncherIconCoordinator(
+    private val executor: Executor,
+    private val onApplyStyle: (LauncherIconStyle) -> Unit,
+) {
+    private val lock = Any()
+    private val startedActivities: MutableSet<Any> = Collections.newSetFromMap(WeakHashMap())
+    private var lifecycleInstalled = false
+    private var pendingStyle: LauncherIconStyle? = null
+
+    fun onHostInstalled() {
+        synchronized(lock) {
+            lifecycleInstalled = true
+        }
+    }
+
+    fun onActivityStarted(activityToken: Any) {
+        synchronized(lock) {
+            startedActivities.add(activityToken)
+        }
+    }
+
+    fun onActivityStopped(activityToken: Any, isChangingConfigurations: Boolean) {
+        var shouldFlush = false
+        synchronized(lock) {
+            startedActivities.remove(activityToken)
+            if (!isChangingConfigurations && startedActivities.isEmpty() && pendingStyle != null) {
+                shouldFlush = true
+            }
+        }
+        if (shouldFlush) {
+            executor.execute { drainPending() }
+        }
+    }
+
+    fun scheduleApply(
+        style: LauncherIconStyle,
+        callerActivityToken: Any? = null,
+        callerIsChangingConfigurations: Boolean = false,
+    ) {
+        var shouldDispatchNow = false
+        synchronized(lock) {
+            pendingStyle = style
+            if (callerActivityToken != null && !callerIsChangingConfigurations) {
+                startedActivities.add(callerActivityToken)
+            }
+            if (lifecycleInstalled && startedActivities.isEmpty()) {
+                shouldDispatchNow = true
+            }
+        }
+        if (shouldDispatchNow) {
+            executor.execute { drainPending() }
+        }
+    }
+
+    fun consumePendingOrDefault(fallback: LauncherIconStyle): LauncherIconStyle =
+        synchronized(lock) {
+            val target = pendingStyle ?: fallback
+            pendingStyle = null
+            target
+        }
+
+    internal fun drainPending() {
+        val style = synchronized(lock) {
+            if (startedActivities.isNotEmpty()) return
+            val next = pendingStyle ?: return
+            pendingStyle = null
+            next
+        }
+        onApplyStyle(style)
+    }
+}
+
 /**
  * Switches between the themed launcher `<activity-alias>` components without killing the running
  * app or dropping pinned shortcuts.
@@ -73,6 +154,20 @@ enum class LauncherIconStyle(
 object LauncherIconManager {
     const val LIGHT_ALIAS_CLASS_SUFFIX = ".LauncherIconLight"
     const val DARK_ALIAS_CLASS_SUFFIX = ".LauncherIconDark"
+
+    private val pmLock = Any()
+    private val callbacksRegistered = AtomicBoolean(false)
+
+    @Volatile
+    private var hostAppContext: Context? = null
+
+    private val iconExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "epod-launcher-icon").apply { isDaemon = true }
+    }
+
+    private val coordinator = DeferredLauncherIconCoordinator(iconExecutor) { style ->
+        hostAppContext?.let { apply(it, style) }
+    }
 
     internal interface ComponentStateOps {
         fun getComponentEnabledSetting(className: String): Int
@@ -82,6 +177,7 @@ object LauncherIconManager {
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private object Api33Impl {
+        @DoNotInline
         fun setComponentEnabledSettings(
             pm: PackageManager,
             packageName: String,
@@ -98,6 +194,56 @@ object LauncherIconManager {
         }
     }
 
+    fun install(application: Application) {
+        hostAppContext = application.applicationContext ?: application
+        coordinator.onHostInstalled()
+        registerCallbacksIfNeeded(application)
+    }
+
+    fun scheduleApply(context: Context, style: LauncherIconStyle) {
+        val appContext = context.applicationContext ?: context
+        hostAppContext = appContext
+        (appContext as? Application)?.let(::registerCallbacksIfNeeded)
+        val callerActivity = context as? Activity
+        coordinator.scheduleApply(
+            style = style,
+            callerActivityToken = callerActivity,
+            callerIsChangingConfigurations = callerActivity?.isChangingConfigurations == true,
+        )
+    }
+
+    fun reconcileOnStartup(context: Context, storedStyle: LauncherIconStyle) {
+        val appContext = context.applicationContext ?: context
+        hostAppContext = appContext
+        val targetStyle = coordinator.consumePendingOrDefault(storedStyle)
+        apply(appContext, targetStyle)
+    }
+
+    private fun registerCallbacksIfNeeded(application: Application) {
+        if (!callbacksRegistered.compareAndSet(false, true)) return
+        application.registerActivityLifecycleCallbacks(
+            object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+                override fun onActivityStarted(activity: Activity) {
+                    coordinator.onActivityStarted(activity)
+                }
+
+                override fun onActivityResumed(activity: Activity) = Unit
+
+                override fun onActivityPaused(activity: Activity) = Unit
+
+                override fun onActivityStopped(activity: Activity) {
+                    coordinator.onActivityStopped(activity, activity.isChangingConfigurations)
+                }
+
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
+    }
+
     fun apply(context: Context, darkIcon: Boolean) {
         apply(context, if (darkIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
     }
@@ -105,26 +251,28 @@ object LauncherIconManager {
     fun apply(context: Context, style: LauncherIconStyle) {
         val packageName = context.packageName
         val pm = context.packageManager
-        apply(
-            packageName = packageName,
-            style = style,
-            ops = object : ComponentStateOps {
-                override fun getComponentEnabledSetting(className: String): Int =
-                    pm.getComponentEnabledSetting(ComponentName(packageName, className))
+        synchronized(pmLock) {
+            apply(
+                packageName = packageName,
+                style = style,
+                ops = object : ComponentStateOps {
+                    override fun getComponentEnabledSetting(className: String): Int =
+                        pm.getComponentEnabledSetting(ComponentName(packageName, className))
 
-                override fun setComponentEnabledSetting(className: String, newState: Int, flags: Int) {
-                    pm.setComponentEnabledSetting(ComponentName(packageName, className), newState, flags)
-                }
-
-                override fun setComponentEnabledSettingsAtomic(changes: List<Triple<String, Int, Int>>) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        Api33Impl.setComponentEnabledSettings(pm, packageName, changes)
-                    } else {
-                        throw UnsupportedOperationException("setComponentEnabledSettings requires API 33+")
+                    override fun setComponentEnabledSetting(className: String, newState: Int, flags: Int) {
+                        pm.setComponentEnabledSetting(ComponentName(packageName, className), newState, flags)
                     }
-                }
-            },
-        )
+
+                    override fun setComponentEnabledSettingsAtomic(changes: List<Triple<String, Int, Int>>) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            Api33Impl.setComponentEnabledSettings(pm, packageName, changes)
+                        } else {
+                            throw UnsupportedOperationException("setComponentEnabledSettings requires API 33+")
+                        }
+                    }
+                },
+            )
+        }
     }
 
     internal fun apply(

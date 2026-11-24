@@ -3,6 +3,7 @@ package com.epod.reader
 import android.app.Application
 import android.os.SystemClock
 import com.epod.eink.system.ColdStartTracker
+import com.epod.eink.system.LauncherIconManager
 
 class ReaderApplication : Application() {
     lateinit var container: AppContainer
@@ -11,6 +12,7 @@ class ReaderApplication : Application() {
     override fun onCreate() {
         coldStartTracker.ensureProcessStartRecorded()
         super.onCreate()
+        LauncherIconManager.install(this)
         container = AppContainer(this).also { it.prewarmAsync() }
     }
 

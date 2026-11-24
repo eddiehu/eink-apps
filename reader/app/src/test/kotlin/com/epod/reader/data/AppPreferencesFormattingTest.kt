@@ -14,10 +14,13 @@ import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFormatting
 import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.w3c.dom.Element
 
 class AppPreferencesFormattingTest {
 
@@ -392,5 +395,65 @@ class AppPreferencesFormattingTest {
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.FEED))
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.LATER))
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.BOOKS))
+    }
+
+    @Test
+    fun manifestAliasesAnd5DensityMipmaps_coverAllLauncherIconStyles() {
+        val manifestFile = listOf(
+            File("src/main/AndroidManifest.xml"),
+            File("app/src/main/AndroidManifest.xml"),
+            File("reader/app/src/main/AndroidManifest.xml"),
+        ).firstOrNull { it.isFile }
+        assertNotNull("Could not locate reader AndroidManifest.xml from ${File(".").absolutePath}", manifestFile)
+
+        val resDir = manifestFile!!.parentFile!!.resolve("res")
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+            .parse(manifestFile)
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        val aliases = doc.getElementsByTagName("activity-alias")
+        val aliasByName = mutableMapOf<String, Element>()
+        for (i in 0 until aliases.length) {
+            val el = aliases.item(i) as Element
+            aliasByName[el.getAttributeNS(androidNs, "name")] = el
+        }
+
+        val densities = listOf("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")
+        val pngMagic = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        for (style in LauncherIconStyle.entries) {
+            val alias = aliasByName[style.aliasClassSuffix]
+            assertNotNull("Missing <activity-alias> for ${style.aliasClassSuffix}", alias)
+            alias!!
+            assertEquals(".MainActivity", alias.getAttributeNS(androidNs, "targetActivity"))
+            assertEquals("true", alias.getAttributeNS(androidNs, "exported"))
+            assertEquals(style.isDefaultEnabled.toString(), alias.getAttributeNS(androidNs, "enabled"))
+
+            val actions = alias.getElementsByTagName("action")
+            val categories = alias.getElementsByTagName("category")
+            val hasMain = (0 until actions.length).any {
+                (actions.item(it) as Element).getAttributeNS(androidNs, "name") == "android.intent.action.MAIN"
+            }
+            val hasLauncher = (0 until categories.length).any {
+                (categories.item(it) as Element).getAttributeNS(androidNs, "name") == "android.intent.category.LAUNCHER"
+            }
+            assertTrue("Missing MAIN action on ${style.aliasClassSuffix}", hasMain)
+            assertTrue("Missing LAUNCHER category on ${style.aliasClassSuffix}", hasLauncher)
+
+            for (attr in listOf("icon", "roundIcon")) {
+                val ref = alias.getAttributeNS(androidNs, attr)
+                assertTrue("Expected @mipmap/ $attr on ${style.aliasClassSuffix}, got $ref", ref.startsWith("@mipmap/"))
+                val resName = ref.removePrefix("@mipmap/")
+                assertTrue(
+                    "Missing mipmap-anydpi-v26/$resName.xml for ${style.aliasClassSuffix}",
+                    resDir.resolve("mipmap-anydpi-v26/$resName.xml").isFile,
+                )
+                for (density in densities) {
+                    val png = resDir.resolve("mipmap-$density/$resName.png")
+                    assertTrue("Missing mipmap-$density/$resName.png for ${style.aliasClassSuffix}", png.isFile)
+                    val header = png.inputStream().use { it.readNBytes(4) }
+                    assertTrue("Invalid PNG header in $png", header.contentEquals(pngMagic))
+                }
+            }
+        }
     }
 }

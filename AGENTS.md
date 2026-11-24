@@ -1,7 +1,7 @@
 # epod-apps Agent Instructions
 
 ## Toolchain & Fast Verification
-- `java` is **not** on default `$PATH` in local CLI sessions, and fresh git worktrees lack gitignored `local.properties` (`sdk.dir=/tmp/android-toolchain/android-sdk`). Always pass `JAVA_HOME`, `ANDROID_HOME`, and `PATH`:
+- **Toolchain**: `java` is **not** on default `$PATH` and fresh git worktrees lack `local.properties` (`sdk.dir=/tmp/android-toolchain/android-sdk`). Always pass `JAVA_HOME`, `ANDROID_HOME`, and `PATH`:
   ```bash
   cd core-eink && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   cd reader && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
@@ -29,7 +29,7 @@
 - **Cold Start**: Keep `Application.onCreate()` non-blocking (`AppContainer.prewarmAsync()` on `Dispatchers.IO`) and preserve `reportFullyDrawn()` after first frame in `MainActivity`.
 - **Auth Token Safety**: `AuthStore` uses `EncryptedSharedPreferences` with Keystore corruption recovery (`delete` + recreate) and `EphemeralMemorySharedPreferences` fallback—**never** fall back to plaintext disk prefs.
 - **Unified Signing**: Both `debug` and `release` builds use the shared `epod` signing config (`keystore.properties` or `EPOD_KEYSTORE_*`) so local `adb` builds and Obtainium releases upgrade seamlessly.
-- **Launcher Icon Switching (`LauncherIconManager`)**: Toggles `.LauncherIconLight` / `.LauncherIconDark` `<activity-alias>` components with `DONT_KILL_APP`, using atomic `PackageManager.setComponentEnabledSettings` on API 33+ and enable-before-disable sequential calls on API 28–32 so the package never transiently lacks a `LAUNCHER` activity.
+- **Launcher Icon Switching (`LauncherIconManager`)**: Call `install(app)` in `Application.onCreate()`, `scheduleApply` on tap (defers `DONT_KILL_APP` `setComponentEnabledSettings` API 33+ / enable-first API 28–32 until foreground stop), and `reconcileOnStartup`; ship `anydpi-v26` + 5-density PNGs for all 6 aliases.
 
 ## Unit-Test Patterns
 - Constructor-inject `CoroutineDispatcher`, clock lambdas (`nowMs`/`clockMs`), and `OkHttpClient`/`Call.Factory`. Never call `runBlocking` inside a single-threaded `StandardTestDispatcher` test (use a manually queued `CoroutineDispatcher` gate); `Test` tasks enforce a 2-minute timeout, and headless `--no-daemon` runs should pass `-Dkotlin.compiler.execution.strategy=in-process`.

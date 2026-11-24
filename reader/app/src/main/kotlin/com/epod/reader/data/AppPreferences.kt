@@ -170,7 +170,7 @@ class SharedPrefsAppPreferences internal constructor(
     constructor(context: Context) : this(
         prefs = createSharedPrefs(context.applicationContext),
         onApplyLauncherIconStyle = { style ->
-            LauncherIconManager.apply(context.applicationContext, style)
+            LauncherIconManager.scheduleApply(context.applicationContext, style)
         },
     )
 

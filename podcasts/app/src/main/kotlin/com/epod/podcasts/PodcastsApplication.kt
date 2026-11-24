@@ -3,6 +3,7 @@ package com.epod.podcasts
 import android.app.Application
 import android.os.SystemClock
 import com.epod.eink.system.ColdStartTracker
+import com.epod.eink.system.LauncherIconManager
 
 class PodcastsApplication : Application() {
     lateinit var container: AppContainer
@@ -11,6 +12,7 @@ class PodcastsApplication : Application() {
     override fun onCreate() {
         coldStartTracker.ensureProcessStartRecorded()
         super.onCreate()
+        LauncherIconManager.install(this)
         container = AppContainer(this).also { it.prewarmAsync() }
     }
 
