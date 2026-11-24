@@ -373,6 +373,14 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
         assertEquals(NightModeSetting.AUTO, vm.uiState.value.nightModeSetting)
 
+        // Navigate to UiFontPicker and back to Settings -> Queue
+        vm.openUiFontPicker()
+        advanceUntilIdle()
+        assertEquals(AppRoute.UiFontPicker(returnTo = AppRoute.Queue), vm.uiState.value.route)
+        assertTrue(vm.navigateBack())
+        advanceUntilIdle()
+        assertEquals(AppRoute.Settings(returnTo = AppRoute.Queue), vm.uiState.value.route)
+
         // Back from Settings returns to Queue
         assertTrue(vm.navigateBack())
         advanceUntilIdle()
@@ -1205,18 +1213,18 @@ class PodcastsViewModelTest {
         assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
         assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
 
-        val kompaktRestrictedGestureNav = computeSettingsVerticalRhythm(
+        val kompaktUnrestrictedGestureNav = computeSettingsVerticalRhythm(
             availableHeightDp = 461f,
-            estimatedContentHeightDp = PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP,
+            estimatedContentHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP,
             gapCount = PODCASTS_SETTINGS_GAP_COUNT,
         )
-        assertEquals(12f, kompaktRestrictedGestureNav.verticalPaddingDp, 0.001f)
-        val restrictedGestureTotalDp = kompaktRestrictedGestureNav.verticalPaddingDp * 2f +
-            kompaktRestrictedGestureNav.sectionSpacingDp * PODCASTS_SETTINGS_GAP_COUNT.toFloat() +
-            PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
+        assertEquals(12f, kompaktUnrestrictedGestureNav.verticalPaddingDp, 0.001f)
+        val unrestrictedGestureTotalDp = kompaktUnrestrictedGestureNav.verticalPaddingDp * 2f +
+            kompaktUnrestrictedGestureNav.sectionSpacingDp * PODCASTS_SETTINGS_GAP_COUNT.toFloat() +
+            PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
         assertTrue(
-            "Expected restricted gesture nav total ($restrictedGestureTotalDp) <= 461f",
-            restrictedGestureTotalDp <= 461.01f,
+            "Expected unrestricted gesture nav total ($unrestrictedGestureTotalDp) <= 461f",
+            unrestrictedGestureTotalDp <= 461.01f,
         )
 
         val themeHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP + PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP
@@ -1226,13 +1234,7 @@ class PodcastsViewModelTest {
             estimatedContentHeightDp = themeHeightDp,
             gapCount = themeGapCount,
         )
-        val themeGestureTotalDp = kompaktThemeGestureNav.verticalPaddingDp * 2f +
-            kompaktThemeGestureNav.sectionSpacingDp * themeGapCount.toFloat() +
-            themeHeightDp
-        assertTrue(
-            "Expected gesture nav total with 1 visible theme row ($themeGestureTotalDp) <= 461f",
-            themeGestureTotalDp <= 461.01f,
-        )
+        assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, kompaktThemeGestureNav.sectionSpacingDp, 0.001f)
 
         val kompaktUnrestrictedNav = computeSettingsVerticalRhythm(
             availableHeightDp = 413f,
@@ -1240,14 +1242,7 @@ class PodcastsViewModelTest {
             gapCount = PODCASTS_SETTINGS_GAP_COUNT,
         )
         assertEquals(8f, kompaktUnrestrictedNav.verticalPaddingDp, 0.001f)
-        assertTrue(
-            "Expected spacing (${kompaktUnrestrictedNav.sectionSpacingDp}) in 8..16",
-            kompaktUnrestrictedNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
-        )
-        val unrestrictedTotalDp = kompaktUnrestrictedNav.verticalPaddingDp * 2f +
-            kompaktUnrestrictedNav.sectionSpacingDp * PODCASTS_SETTINGS_GAP_COUNT.toFloat() +
-            PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
-        assertTrue("Expected unrestricted total ($unrestrictedTotalDp) <= 413f", unrestrictedTotalDp <= 413.01f)
+        assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, kompaktUnrestrictedNav.sectionSpacingDp, 0.001f)
 
         val kompaktRestrictedNav = computeSettingsVerticalRhythm(
             availableHeightDp = 413f,

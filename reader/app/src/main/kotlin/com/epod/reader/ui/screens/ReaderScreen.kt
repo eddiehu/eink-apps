@@ -51,6 +51,8 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.ReaderDocumentEntity
@@ -59,7 +61,6 @@ import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
@@ -120,7 +121,13 @@ fun ReaderScreen(
     onMarkFeedUnseen: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
     onRetryLoad: () -> Unit,
-    onSetFontFamily: (ReaderFontFamily) -> Unit,
+    readingFontSelection: EInkFontSelection = EInkFontSelection(
+        fontId = formatting.fontId,
+        weight = formatting.fontWeight,
+    ),
+    userFonts: List<EInkFontFamily> = emptyList(),
+    readingTabDisplayName: String = "Feed",
+    onSetReadingFontSelection: (EInkFontSelection) -> Unit = {},
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
     onSetHorizontalMarginDp: (Int) -> Unit,
@@ -706,7 +713,10 @@ fun ReaderScreen(
                                 paginationEnabled = paginationEnabled,
                                 supportsDualPane = supportsDualPane,
                                 horizontalCutoutInset = symHorizontalCutoutDp,
-                                onSetFontFamily = onSetFontFamily,
+                                readingFontSelection = readingFontSelection,
+                                userFonts = userFonts,
+                                readingTabDisplayName = readingTabDisplayName,
+                                onSetReadingFontSelection = onSetReadingFontSelection,
                                 onSetFontSizeSp = onSetFontSizeSp,
                                 onSetLineHeightMultiplier = onSetLineHeightMultiplier,
                                 onSetHorizontalMarginDp = onSetHorizontalMarginDp,

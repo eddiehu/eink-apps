@@ -1,0 +1,593 @@
+package com.epod.eink.ui.font
+
+import com.epod.eink.storage.SafeKey
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+data class SniffedFontFile(
+    val file: File,
+    val familyName: String,
+    val subfamilyName: String,
+    val category: EInkFontCategory,
+    val usWeightClass: Int,
+    val isItalic: Boolean,
+    val isVariableWght: Boolean,
+    val wghtMin: Float?,
+    val wghtMax: Float?,
+)
+
+object OpenTypeTableSniffer {
+    private const val SFNT_TTF = 0x00010000
+    private const val SFNT_TRUE = 0x74727565 // "true"
+    private const val SFNT_OTTO = 0x4F54544F // "OTTO"
+
+    private const val MAX_TABLES = 256
+    private const val MAX_NAME_TABLE_BYTES = 256 * 1024
+    private const val MAX_OS2_TABLE_BYTES = 256
+    private const val MAX_POST_TABLE_BYTES = 64
+    private const val MAX_HEAD_TABLE_BYTES = 64
+    private const val MAX_FVAR_TABLE_BYTES = 16 * 1024
+
+    private val MONO_TOKENS = setOf("mono", "monospace", "code", "console", "typewriter", "courier")
+    private val SANS_TOKENS = setOf("sans", "grotesk", "grotesque", "gothic", "ui")
+    private val SERIF_TOKENS = setOf(
+        "serif",
+        "slab",
+        "roman",
+        "antiqua",
+        "book",
+        "bookerly",
+        "garamond",
+        "caslon",
+        "charter",
+    )
+    private val STRIP_STYLE_TOKENS = setOf(
+        "regular",
+        "reg",
+        "normal",
+        "roman",
+        "medium",
+        "med",
+        "semibold",
+        "semi-bold",
+        "demibold",
+        "demi-bold",
+        "bold",
+        "extrabold",
+        "extra-bold",
+        "ultrabold",
+        "ultra-bold",
+        "black",
+        "heavy",
+        "light",
+        "extralight",
+        "extra-light",
+        "ultralight",
+        "ultra-light",
+        "thin",
+        "hairline",
+        "italic",
+        "ital",
+        "oblique",
+        "bolditalic",
+        "boldoblique",
+        "vf",
+        "variable",
+    )
+
+    private interface BinarySource {
+        val length: Long
+        fun readRange(offset: Long, size: Int): ByteArray?
+    }
+
+    private class ByteArraySource(private val data: ByteArray) : BinarySource {
+        override val length: Long get() = data.size.toLong()
+
+        override fun readRange(offset: Long, size: Int): ByteArray? {
+            if (offset < 0L || size < 0 || offset + size > data.size.toLong()) return null
+            val start = offset.toInt()
+            return data.copyOfRange(start, start + size)
+        }
+    }
+
+    private class RandomAccessSource(private val raf: RandomAccessFile, override val length: Long) : BinarySource {
+        override fun readRange(offset: Long, size: Int): ByteArray? {
+            if (offset < 0L || size < 0 || offset + size > length) return null
+            val out = ByteArray(size)
+            raf.seek(offset)
+            raf.readFully(out)
+            return out
+        }
+    }
+
+    private data class TableEntry(val offset: Long, val length: Long)
+
+    fun sniff(file: File, fallbackFileName: String = file.name): SniffedFontFile? {
+        if (!file.isFile) return null
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val fileLen = raf.length()
+                sniffSource(RandomAccessSource(raf, fileLen), file, fallbackFileName)
+            }
+        }.getOrNull()
+    }
+
+    fun sniffBytes(
+        bytes: ByteArray,
+        file: File = File("font.ttf"),
+        fallbackFileName: String = file.name,
+    ): SniffedFontFile? = runCatching {
+        sniffSource(ByteArraySource(bytes), file, fallbackFileName)
+    }.getOrNull()
+
+    private fun sniffSource(
+        source: BinarySource,
+        file: File,
+        fallbackFileName: String,
+    ): SniffedFontFile? {
+        val totalLen = source.length
+        if (totalLen < 12L) return null
+        val header = source.readRange(0L, 12) ?: return null
+        val sfntVersion = readInt32(header, 0)
+        if (sfntVersion != SFNT_TTF && sfntVersion != SFNT_TRUE && sfntVersion != SFNT_OTTO) {
+            return null
+        }
+        val numTables = readUInt16(header, 4)
+        if (numTables <= 0 || numTables > MAX_TABLES) return null
+
+        val dirBytesLen = numTables * 16
+        if (12L + dirBytesLen > totalLen) return null
+        val dirBytes = source.readRange(12L, dirBytesLen) ?: return null
+
+        val wantedTags = setOf("name", "OS/2", "post", "head", "fvar")
+        val tables = HashMap<String, TableEntry>(5)
+        for (i in 0 until numTables) {
+            val pos = i * 16
+            val tag = String(dirBytes, pos, 4, StandardCharsets.ISO_8859_1)
+            if (tag !in wantedTags) continue
+            val tableOffset = readUInt32(dirBytes, pos + 8)
+            val tableLength = readUInt32(dirBytes, pos + 12)
+            if (tableOffset < 12L || tableLength <= 0L || tableOffset + tableLength > totalLen) {
+                return null
+            }
+            tables[tag] = TableEntry(tableOffset, tableLength)
+        }
+
+        val nameBytes = tables["name"]?.let {
+            source.readRange(it.offset, minOf(it.length, MAX_NAME_TABLE_BYTES.toLong()).toInt())
+        }
+        val os2Bytes = tables["OS/2"]?.let {
+            source.readRange(it.offset, minOf(it.length, MAX_OS2_TABLE_BYTES.toLong()).toInt())
+        }
+        val postBytes = tables["post"]?.let {
+            source.readRange(it.offset, minOf(it.length, MAX_POST_TABLE_BYTES.toLong()).toInt())
+        }
+        val headBytes = tables["head"]?.let {
+            source.readRange(it.offset, minOf(it.length, MAX_HEAD_TABLE_BYTES.toLong()).toInt())
+        }
+        val fvarBytes = tables["fvar"]?.let {
+            source.readRange(it.offset, minOf(it.length, MAX_FVAR_TABLE_BYTES.toLong()).toInt())
+        }
+
+        val parsedNames = parseNameTable(nameBytes)
+        val subfamily = parsedNames.subfamily17
+            ?.takeIf { it.isNotBlank() }
+            ?: parsedNames.subfamily2?.takeIf { it.isNotBlank() }
+            ?: "Regular"
+
+        val familyName = resolveCleanFamilyName(
+            typographic16 = parsedNames.family16,
+            legacy1 = parsedNames.family1,
+            subfamily = subfamily,
+            fallbackFileName = fallbackFileName,
+        )
+
+        val usWeightClass = if (os2Bytes != null && os2Bytes.size >= 6) {
+            readUInt16(os2Bytes, 4).takeIf { it in 1..1000 } ?: 400
+        } else {
+            inferWeightFromSubfamily(subfamily)
+        }
+        val sFamilyClass = if (os2Bytes != null && os2Bytes.size >= 32) {
+            readInt16(os2Bytes, 30)
+        } else {
+            0
+        }
+        val panose = if (os2Bytes != null && os2Bytes.size >= 42) {
+            IntArray(10) { idx -> os2Bytes[32 + idx].toInt() and 0xFF }
+        } else {
+            null
+        }
+        val fsSelection = if (os2Bytes != null && os2Bytes.size >= 64) {
+            readUInt16(os2Bytes, 62)
+        } else {
+            0
+        }
+        val isFixedPitch = if (postBytes != null && postBytes.size >= 16) {
+            readUInt32(postBytes, 12) != 0L
+        } else {
+            false
+        }
+        val macStyle = if (headBytes != null && headBytes.size >= 46) {
+            readUInt16(headBytes, 44)
+        } else {
+            0
+        }
+
+        val subLower = subfamily.lowercase(Locale.ROOT)
+        val isItalic = (fsSelection and 0x01) != 0 ||
+            (fsSelection and 0x0200) != 0 ||
+            (macStyle and 0x02) != 0 ||
+            subLower.contains("italic") ||
+            subLower.contains("oblique")
+
+        val wghtRange = parseFvarWghtAxis(fvarBytes)
+        val isVariableWght = wghtRange != null && wghtRange.second > wghtRange.first
+
+        val category = classifyCategory(
+            familyName = familyName,
+            isFixedPitch = isFixedPitch,
+            sFamilyClass = sFamilyClass,
+            panose = panose,
+        )
+
+        return SniffedFontFile(
+            file = file,
+            familyName = familyName,
+            subfamilyName = subfamily,
+            category = category,
+            usWeightClass = usWeightClass,
+            isItalic = isItalic,
+            isVariableWght = isVariableWght,
+            wghtMin = wghtRange?.first,
+            wghtMax = wghtRange?.second,
+        )
+    }
+
+    internal fun classifyCategory(
+        familyName: String,
+        isFixedPitch: Boolean,
+        sFamilyClass: Int,
+        panose: IntArray?,
+    ): EInkFontCategory {
+        val tokens = tokenizeNameWords(familyName)
+        val bFamilyType = panose?.getOrNull(0) ?: -1
+        val bSerifStyle = panose?.getOrNull(1) ?: -1
+        val bProportion = panose?.getOrNull(3) ?: -1
+
+        // 1. Monospace signals
+        if (isFixedPitch ||
+            ((bFamilyType == 2 || bFamilyType == 0) && bProportion == 9) ||
+            tokens.any { it in MONO_TOKENS }
+        ) {
+            return EInkFontCategory.MONO
+        }
+
+        // 2. OS/2 sFamilyClass high byte
+        val classHigh = (sFamilyClass ushr 8) and 0xFF
+        if (classHigh in setOf(1, 2, 3, 4, 5, 7)) {
+            return EInkFontCategory.SERIF
+        }
+        if (classHigh == 8) {
+            return EInkFontCategory.SANS
+        }
+
+        // 3. OS/2 PANOSE Latin Text serif style
+        if (bFamilyType == 2 || bFamilyType == 0) {
+            if (bSerifStyle in 11..13) {
+                return EInkFontCategory.SANS
+            }
+            if (bSerifStyle in 2..10 || bSerifStyle in 14..15) {
+                return EInkFontCategory.SERIF
+            }
+        }
+
+        // 4. Name word-token fallback
+        if (tokens.any { it in SANS_TOKENS }) {
+            return EInkFontCategory.SANS
+        }
+        if (tokens.any { it in SERIF_TOKENS }) {
+            return EInkFontCategory.SERIF
+        }
+        return EInkFontCategory.SERIF
+    }
+
+    fun groupFontFilesIntoFamilies(parsedFiles: List<SniffedFontFile>): List<EInkFontFamily> {
+        if (parsedFiles.isEmpty()) return emptyList()
+
+        val grouped = LinkedHashMap<String, MutableList<SniffedFontFile>>()
+        for (item in parsedFiles) {
+            val normalizedKey = normalizeFamilyName(item.familyName).lowercase(Locale.ROOT)
+            grouped.getOrPut(normalizedKey) { ArrayList(4) }.add(item)
+        }
+
+        val families = ArrayList<EInkFontFamily>(grouped.size)
+        for ((normalizedKey, files) in grouped) {
+            val displayName = files
+                .map { normalizeFamilyName(it.familyName) }
+                .minWithOrNull(compareBy<String> { it.length }.thenBy { it })
+                ?: "Custom Font"
+
+            val id = "user_${SafeKey.toSafeFileStem(normalizedKey)}"
+            val category = resolveGroupCategory(files)
+
+            val uprights = files.filterNot { it.isItalic }
+            val italics = files.filter { it.isItalic }
+
+            val regularCandidate = pickRegularUpright(uprights) ?: files.first()
+            val boldCandidate = pickBoldCandidate(uprights, exclude = regularCandidate)
+            val mediumCandidate = pickMediumCandidate(uprights, regular = regularCandidate)
+
+            val italicCandidate = pickRegularItalic(italics)
+            val boldItalicCandidate = pickBoldCandidate(italics, exclude = italicCandidate)
+            val mediumItalicCandidate = pickMediumCandidate(italics, regular = italicCandidate)
+
+            val isVariableUpright = regularCandidate.isVariableWght
+            val isVariableItalic = italicCandidate?.isVariableWght == true
+
+            val uprightMinW = regularCandidate.wghtMin?.roundToInt()?.coerceIn(100, 900) ?: 400
+            val uprightMaxW = regularCandidate.wghtMax?.roundToInt()?.coerceIn(uprightMinW, 1000) ?: 700
+            val italicMinW = italicCandidate?.wghtMin?.roundToInt()?.coerceIn(100, 900) ?: 400
+            val italicMaxW = italicCandidate?.wghtMax?.roundToInt()?.coerceIn(italicMinW, 1000) ?: 700
+
+            val supportsMedium = files.any { f ->
+                val staticMedium = !f.isVariableWght && f.usWeightClass in 450..560
+                val variableMedium = f.isVariableWght &&
+                    (f.wghtMin ?: 1000f) <= 450f &&
+                    (f.wghtMax ?: 0f) >= 550f
+                staticMedium || variableMedium
+            }
+
+            val source = EInkFontSource.CustomFiles(
+                regularFile = regularCandidate.file,
+                italicFile = italicCandidate?.file,
+                mediumFile = mediumCandidate?.file,
+                mediumItalicFile = mediumItalicCandidate?.file,
+                boldFile = boldCandidate?.file,
+                boldItalicFile = boldItalicCandidate?.file,
+                isVariableUpright = isVariableUpright,
+                isVariableItalic = isVariableItalic,
+                uprightMinWeight = uprightMinW,
+                uprightMaxWeight = uprightMaxW,
+                italicMinWeight = italicMinW,
+                italicMaxWeight = italicMaxW,
+                supportsMedium = supportsMedium,
+            )
+
+            families += EInkFontFamily(
+                id = id,
+                displayName = displayName,
+                category = category,
+                isUserFont = true,
+                supportsMedium = supportsMedium,
+                source = source,
+            )
+        }
+
+        return families.sortedWith(
+            compareBy<EInkFontFamily> { it.displayName.lowercase(Locale.ROOT) }.thenBy { it.id },
+        )
+    }
+
+    private fun resolveGroupCategory(files: List<SniffedFontFile>): EInkFontCategory {
+        if (files.size == 1) return files[0].category
+        val counts = files.groupingBy { it.category }.eachCount()
+        val maxCount = counts.values.maxOrNull() ?: 1
+        val topCategories = counts.filterValues { it == maxCount }.keys
+        if (topCategories.size == 1) return topCategories.first()
+        val regularUpright = files.firstOrNull { !it.isItalic && it.usWeightClass in 350..450 }
+        if (regularUpright != null && regularUpright.category in topCategories) {
+            return regularUpright.category
+        }
+        return EInkFontCategory.entries.first { it in topCategories }
+    }
+
+    private fun pickRegularUpright(uprights: List<SniffedFontFile>): SniffedFontFile? {
+        if (uprights.isEmpty()) return null
+        uprights.firstOrNull { it.isVariableWght && (it.wghtMin ?: 1000f) <= 400f && (it.wghtMax ?: 0f) >= 400f }
+            ?.let { return it }
+        return uprights.minWithOrNull(
+            compareBy<SniffedFontFile> { it.usWeightClass >= 570 }
+                .thenBy { abs(it.usWeightClass - 400) }
+                .thenBy { it.file.name },
+        )
+    }
+
+    private fun pickRegularItalic(italics: List<SniffedFontFile>): SniffedFontFile? {
+        if (italics.isEmpty()) return null
+        italics.firstOrNull { it.isVariableWght && (it.wghtMin ?: 1000f) <= 400f && (it.wghtMax ?: 0f) >= 400f }
+            ?.let { return it }
+        return italics.minWithOrNull(
+            compareBy<SniffedFontFile> { it.usWeightClass >= 570 }
+                .thenBy { abs(it.usWeightClass - 400) }
+                .thenBy { it.file.name },
+        )
+    }
+
+    private fun pickMediumCandidate(
+        candidates: List<SniffedFontFile>,
+        regular: SniffedFontFile?,
+    ): SniffedFontFile? = candidates
+        .filter { !it.isVariableWght && it.usWeightClass in 450..560 && it != regular }
+        .minWithOrNull(compareBy<SniffedFontFile> { abs(it.usWeightClass - 500) }.thenBy { it.file.name })
+        ?: candidates.firstOrNull { !it.isVariableWght && it.usWeightClass in 450..560 }
+
+    private fun pickBoldCandidate(
+        candidates: List<SniffedFontFile>,
+        exclude: SniffedFontFile?,
+    ): SniffedFontFile? = candidates
+        .filter { it != exclude && !it.isVariableWght && it.usWeightClass >= 600 }
+        .minWithOrNull(compareBy<SniffedFontFile> { abs(it.usWeightClass - 700) }.thenBy { it.file.name })
+
+    private data class ParsedNameRecords(
+        val family1: String? = null,
+        val subfamily2: String? = null,
+        val family16: String? = null,
+        val subfamily17: String? = null,
+    )
+
+    private fun parseNameTable(nameBytes: ByteArray?): ParsedNameRecords {
+        if (nameBytes == null || nameBytes.size < 6) return ParsedNameRecords()
+        val count = readUInt16(nameBytes, 2)
+        val stringOffset = readUInt16(nameBytes, 4)
+        if (stringOffset >= nameBytes.size || 6 + count * 12 > nameBytes.size) {
+            return ParsedNameRecords()
+        }
+
+        val bestScore = IntArray(4) { -1 }
+        val bestValues = arrayOfNulls<String>(4)
+
+        for (i in 0 until count) {
+            val rec = 6 + i * 12
+            val platformId = readUInt16(nameBytes, rec)
+            val encodingId = readUInt16(nameBytes, rec + 2)
+            val languageId = readUInt16(nameBytes, rec + 4)
+            val nameId = readUInt16(nameBytes, rec + 6)
+            val len = readUInt16(nameBytes, rec + 8)
+            val off = readUInt16(nameBytes, rec + 10)
+
+            val slot = when (nameId) {
+                1 -> 0
+                2 -> 1
+                16 -> 2
+                17 -> 3
+                else -> continue
+            }
+            if (len <= 0 || stringOffset + off + len > nameBytes.size) continue
+
+            val priority = when {
+                platformId == 3 && (encodingId == 1 || encodingId == 10) && languageId == 0x0409 -> 4
+                platformId == 3 && (encodingId == 1 || encodingId == 10) -> 3
+                platformId == 0 -> 2
+                platformId == 1 && encodingId == 0 -> 1
+                else -> 0
+            }
+            if (priority <= bestScore[slot]) continue
+
+            val charset = if (platformId == 3 || platformId == 0) {
+                StandardCharsets.UTF_16BE
+            } else {
+                StandardCharsets.ISO_8859_1
+            }
+            val decoded = String(nameBytes, stringOffset + off, len, charset)
+                .replace("\u0000", "")
+                .trim()
+            if (decoded.isNotEmpty()) {
+                bestScore[slot] = priority
+                bestValues[slot] = decoded
+            }
+        }
+
+        return ParsedNameRecords(
+            family1 = bestValues[0],
+            subfamily2 = bestValues[1],
+            family16 = bestValues[2],
+            subfamily17 = bestValues[3],
+        )
+    }
+
+    private fun parseFvarWghtAxis(fvarBytes: ByteArray?): Pair<Float, Float>? {
+        if (fvarBytes == null || fvarBytes.size < 16) return null
+        val axesArrayOffset = readUInt16(fvarBytes, 4)
+        val axisCount = readUInt16(fvarBytes, 8)
+        val axisSize = readUInt16(fvarBytes, 10)
+        if (axisSize < 20 || axisCount <= 0) return null
+
+        val safeCount = minOf(axisCount, 32)
+        for (i in 0 until safeCount) {
+            val pos = axesArrayOffset + i * axisSize
+            if (pos + 20 > fvarBytes.size) break
+            val tag = String(fvarBytes, pos, 4, StandardCharsets.ISO_8859_1)
+            if (tag == "wght") {
+                val minVal = readInt32(fvarBytes, pos + 4) / 65536f
+                val maxVal = readInt32(fvarBytes, pos + 12) / 65536f
+                return minVal to maxVal
+            }
+        }
+        return null
+    }
+
+    private fun resolveCleanFamilyName(
+        typographic16: String?,
+        legacy1: String?,
+        subfamily: String,
+        fallbackFileName: String,
+    ): String {
+        val cleaned16 = typographic16?.let(::normalizeFamilyName)?.takeIf { it.isNotEmpty() }
+        if (cleaned16 != null) return cleaned16
+
+        val cleaned1 = legacy1?.let { stripTrailingStyleSuffix(it, subfamily) }
+            ?.let(::normalizeFamilyName)
+            ?.takeIf { it.isNotEmpty() }
+        if (cleaned1 != null) return cleaned1
+
+        val stem = fallbackFileName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .substringBeforeLast('.')
+            .replace('_', ' ')
+            .replace('-', ' ')
+        return stripTrailingStyleSuffix(stem, subfamily)
+            .let(::normalizeFamilyName)
+            .ifEmpty { "Custom Font" }
+    }
+
+    internal fun stripTrailingStyleSuffix(rawName: String, subfamily: String = ""): String {
+        val tokens = rawName.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+        val subLower = subfamily.trim().lowercase(Locale.ROOT)
+        while (tokens.size > 1) {
+            val last = tokens.last().lowercase(Locale.ROOT)
+            val isSubfamilyBook = last == "book" && subLower == "book"
+            if (last in STRIP_STYLE_TOKENS || isSubfamilyBook) {
+                tokens.removeAt(tokens.lastIndex)
+            } else {
+                break
+            }
+        }
+        return tokens.joinToString(" ")
+    }
+
+    internal fun tokenizeNameWords(name: String): List<String> {
+        val spaced = name
+            .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+            .replace(Regex("([A-Z]+)([A-Z][a-z])"), "$1 $2")
+        return spaced
+            .lowercase(Locale.ROOT)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun normalizeFamilyName(name: String): String =
+        name.trim().replace(Regex("\\s+"), " ")
+
+    private fun inferWeightFromSubfamily(subfamily: String): Int {
+        val lower = subfamily.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("semibold") || lower.contains("demibold") -> 600
+            lower.contains("extrabold") || lower.contains("ultrabold") -> 800
+            lower.contains("bold") -> 700
+            lower.contains("medium") -> 500
+            lower.contains("light") -> 300
+            lower.contains("thin") -> 100
+            else -> 400
+        }
+    }
+
+    private fun readUInt16(bytes: ByteArray, offset: Int): Int =
+        ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
+
+    private fun readInt16(bytes: ByteArray, offset: Int): Int =
+        readUInt16(bytes, offset).toShort().toInt()
+
+    private fun readInt32(bytes: ByteArray, offset: Int): Int =
+        ((bytes[offset].toInt() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+            (bytes[offset + 3].toInt() and 0xFF)
+
+    private fun readUInt32(bytes: ByteArray, offset: Int): Long =
+        readInt32(bytes, offset).toLong() and 0xFFFFFFFFL
+}

@@ -3,6 +3,8 @@ package com.epod.podcasts.data
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -95,5 +97,26 @@ class AppPreferencesTest {
         migratedDark.setLauncherIconStyle(LauncherIconStyle.SEPIA)
         assertFalse(legacyDarkPrefs.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
         assertEquals(LauncherIconStyle.SEPIA, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
+    }
+
+    @Test
+    fun `uiFontSelection defaults to system_sans regular, persists across reload, and survives resetSyncState`() {
+        val raw = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(raw)
+
+        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.REGULAR), prefs.uiFontSelectionFlow.value)
+
+        prefs.setUiFontSelection(EInkFontSelection("literata", EInkFontWeight.MEDIUM))
+        assertEquals(EInkFontSelection("literata", EInkFontWeight.MEDIUM), prefs.uiFontSelectionFlow.value)
+
+        val reloaded = SharedPrefsAppPreferences(raw)
+        assertEquals(EInkFontSelection("literata", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
+
+        reloaded.resetSyncState()
+        assertEquals(EInkFontSelection("literata", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
+
+        // Blank fontId normalizes to default system_sans while preserving weight
+        reloaded.setUiFontSelection(EInkFontSelection("   ", EInkFontWeight.MEDIUM))
+        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
     }
 }

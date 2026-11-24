@@ -2,6 +2,9 @@ package com.epod.reader.testutil
 
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -101,6 +104,8 @@ class InMemoryAppPreferences(
     nonEInkMode: Boolean = false,
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+    uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    readingFontSelections: Map<HomeTabKey, EInkFontSelection> = emptyMap(),
     fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
     lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
@@ -152,7 +157,13 @@ class InMemoryAppPreferences(
     private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
     private val _lightColorThemeFlow = MutableStateFlow(lightColorTheme)
     private val _darkColorThemeFlow = MutableStateFlow(darkColorTheme)
+    private val _uiFontSelectionFlow = MutableStateFlow(uiFontSelection)
     private val _fontFamilyFlow = MutableStateFlow(fontFamily)
+    private val _readingFontSelectionsFlow = MutableStateFlow(
+        HomeTabKey.entries.associateWith { tab ->
+            readingFontSelections[tab] ?: EInkFontSelection(fontFamily.defaultFontId, EInkFontWeight.REGULAR)
+        },
+    )
     private val _formattingByBucketFlow = MutableStateFlow(
         DisplayConfigBucket.entries.associateWith { bucket ->
             val explicit = formattingByBucket[bucket]
@@ -207,6 +218,9 @@ class InMemoryAppPreferences(
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
     override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
+    override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
+    override val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>> =
+        _readingFontSelectionsFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
     override val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>> =
         _formattingByBucketFlow.asStateFlow()
@@ -326,10 +340,21 @@ class InMemoryAppPreferences(
         _darkColorThemeFlow.value = theme
     }
 
+    override fun setUiFontSelection(selection: EInkFontSelection) {
+        _uiFontSelectionFlow.value = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
+    }
+
+    override fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection) {
+        val normalized = selection.normalized(EInkFontCatalog.DEFAULT_READING_FONT_ID)
+        _readingFontSelectionsFlow.value = _readingFontSelectionsFlow.value + (tabKey to normalized)
+    }
+
     override fun setFontFamily(family: ReaderFontFamily) {
         _fontFamilyFlow.value = family
+        val mapped = EInkFontSelection(family.defaultFontId, EInkFontWeight.REGULAR)
+        _readingFontSelectionsFlow.value = HomeTabKey.entries.associateWith { mapped }
         _formattingByBucketFlow.value = _formattingByBucketFlow.value.mapValues { (_, fmt) ->
-            fmt.copy(fontFamily = family)
+            fmt.copy(fontFamily = family, fontId = family.defaultFontId)
         }
     }
 

@@ -1,0 +1,495 @@
+package com.epod.eink.ui.font
+
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.theme.buildEInkTypography
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.charset.StandardCharsets
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class OpenTypeTableSnifferAndCatalogTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun sniffer_classifiesMonoViaFixedPitchPanoseAndNameTokens() {
+        val fixedPitchBytes = buildMinimalSfnt(
+            family1 = "Unnamed Font",
+            subfamily2 = "Regular",
+            isFixedPitch = 1L,
+        )
+        val fixedResult = OpenTypeTableSniffer.sniffBytes(fixedPitchBytes, File("a.ttf"))
+        assertNotNull(fixedResult)
+        assertEquals(EInkFontCategory.MONO, fixedResult!!.category)
+
+        val panoseMonoBytes = buildMinimalSfnt(
+            family1 = "Grid Type",
+            subfamily2 = "Regular",
+            panose = byteArrayOf(2, 0, 5, 9, 0, 0, 0, 0, 0, 0),
+        )
+        assertEquals(
+            EInkFontCategory.MONO,
+            OpenTypeTableSniffer.sniffBytes(panoseMonoBytes, File("b.ttf"))!!.category,
+        )
+
+        for (tokenName in listOf(
+            "My Mono",
+            "Simple Monospace",
+            "Dev Code",
+            "Term Console",
+            "Old Typewriter",
+            "Fake Courier",
+        )) {
+            val tokenBytes = buildMinimalSfnt(family1 = tokenName, subfamily2 = "Regular")
+            assertEquals(
+                "Expected MONO for '$tokenName'",
+                EInkFontCategory.MONO,
+                OpenTypeTableSniffer.sniffBytes(tokenBytes, File("t.ttf"))!!.category,
+            )
+        }
+    }
+
+    @Test
+    fun sniffer_classifiesSerifAndSansViaFamilyClassPanoseAndNameHeuristics() {
+        for (highClass in listOf(1, 2, 3, 4, 5, 7)) {
+            val bytes = buildMinimalSfnt(
+                family1 = "Neutral Specimen",
+                sFamilyClass = highClass shl 8,
+            )
+            assertEquals(
+                "Expected SERIF for sFamilyClass=$highClass",
+                EInkFontCategory.SERIF,
+                OpenTypeTableSniffer.sniffBytes(bytes)!!.category,
+            )
+        }
+
+        val familyClassSans = buildMinimalSfnt(
+            family1 = "Neutral Specimen",
+            sFamilyClass = 8 shl 8,
+        )
+        assertEquals(EInkFontCategory.SANS, OpenTypeTableSniffer.sniffBytes(familyClassSans)!!.category)
+
+        for (serifStyle in 11..13) {
+            val bytes = buildMinimalSfnt(
+                family1 = "Neutral Specimen",
+                panose = byteArrayOf(2, serifStyle.toByte(), 5, 3, 0, 0, 0, 0, 0, 0),
+            )
+            assertEquals(
+                "Expected SANS for PANOSE bSerifStyle=$serifStyle",
+                EInkFontCategory.SANS,
+                OpenTypeTableSniffer.sniffBytes(bytes)!!.category,
+            )
+        }
+
+        for (serifStyle in (2..10) + (14..15)) {
+            val bytes = buildMinimalSfnt(
+                family1 = "Neutral Specimen",
+                panose = byteArrayOf(0, serifStyle.toByte(), 5, 3, 0, 0, 0, 0, 0, 0),
+            )
+            assertEquals(
+                "Expected SERIF for PANOSE bSerifStyle=$serifStyle",
+                EInkFontCategory.SERIF,
+                OpenTypeTableSniffer.sniffBytes(bytes)!!.category,
+            )
+        }
+
+        for (sansName in listOf("Clean Sans", "Neue Grotesk", "Atlas Grotesque", "MS Gothic", "System UI")) {
+            assertEquals(
+                "Expected SANS for $sansName",
+                EInkFontCategory.SANS,
+                OpenTypeTableSniffer.sniffBytes(buildMinimalSfnt(family1 = sansName))!!.category,
+            )
+        }
+
+        for (serifName in listOf("Bookerly", "EB Garamond", "Adobe Caslon", "Charter", "Rockwell Slab")) {
+            assertEquals(
+                "Expected SERIF for $serifName",
+                EInkFontCategory.SERIF,
+                OpenTypeTableSniffer.sniffBytes(buildMinimalSfnt(family1 = serifName))!!.category,
+            )
+        }
+
+        // Neutral final fallback -> SERIF
+        assertEquals(
+            EInkFontCategory.SERIF,
+            OpenTypeTableSniffer.sniffBytes(buildMinimalSfnt(family1 = "Zeta Custom"))!!.category,
+        )
+    }
+
+    @Test
+    fun sniffer_supportsOtfOttoHeaderPrefersName16StripsSuffixesAndDetectsFvarMedium() {
+        val otfBytes = buildMinimalSfnt(
+            sfntVersion = 0x4F54544F, // OTTO
+            family1 = "Bitter Thin",
+            subfamily2 = "Regular",
+            family16 = "Bitter",
+            subfamily17 = "Thin",
+            usWeightClass = 100,
+            fvarWghtRange = 100f to 900f,
+        )
+        val otfParsed = OpenTypeTableSniffer.sniffBytes(otfBytes, File("bitter.otf"))!!
+        assertEquals("Bitter", otfParsed.familyName)
+        assertTrue(otfParsed.isVariableWght)
+        assertEquals(100f, otfParsed.wghtMin!!, 0.01f)
+        assertEquals(900f, otfParsed.wghtMax!!, 0.01f)
+
+        val stripped = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(
+                sfntVersion = 0x74727565, // "true"
+                family1 = "Bookerly Bold Italic",
+                subfamily2 = "Bold Italic",
+                usWeightClass = 700,
+                fsSelection = 0x21,
+                macStyle = 0x03,
+            ),
+            File("bookerly_bi.ttf"),
+        )!!
+        assertEquals("Bookerly", stripped.familyName)
+        assertTrue(stripped.isItalic)
+        assertEquals(700, stripped.usWeightClass)
+
+        // Variable font with narrow wght axis not covering 500 -> supportsMedium false
+        val narrowVf = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(
+                family1 = "Narrow VF",
+                fvarWghtRange = 400f to 450f,
+            ),
+            File("narrow_vf.ttf"),
+        )!!
+        val groupedNarrow = OpenTypeTableSniffer.groupFontFilesIntoFamilies(listOf(narrowVf)).single()
+        assertFalse(groupedNarrow.supportsMedium)
+    }
+
+    @Test
+    fun sniffer_groupsMultiStyleFamilyAndRejectsCorruptInputs() {
+        val dir = tempFolder.newFolder("fonts")
+        val regFile = File(dir, "Bookerly-Regular.ttf")
+        val medFile = File(dir, "Bookerly-Medium.ttf")
+        val boldFile = File(dir, "Bookerly-Bold.ttf")
+        val italFile = File(dir, "Bookerly-Italic.ttf")
+        val biFile = File(dir, "Bookerly-BoldItalic.ttf")
+
+        val parsed = listOf(
+            OpenTypeTableSniffer.sniffBytes(
+                buildMinimalSfnt(family1 = "Bookerly", subfamily2 = "Regular", usWeightClass = 400),
+                regFile,
+            )!!,
+            OpenTypeTableSniffer.sniffBytes(
+                buildMinimalSfnt(family1 = "Bookerly Medium", family16 = "Bookerly", subfamily17 = "Medium", usWeightClass = 500),
+                medFile,
+            )!!,
+            OpenTypeTableSniffer.sniffBytes(
+                buildMinimalSfnt(family1 = "Bookerly", subfamily2 = "Bold", usWeightClass = 700, fsSelection = 0x20),
+                boldFile,
+            )!!,
+            OpenTypeTableSniffer.sniffBytes(
+                buildMinimalSfnt(family1 = "Bookerly", subfamily2 = "Italic", usWeightClass = 400, fsSelection = 0x01),
+                italFile,
+            )!!,
+            OpenTypeTableSniffer.sniffBytes(
+                buildMinimalSfnt(family1 = "Bookerly", subfamily2 = "Bold Italic", usWeightClass = 700, fsSelection = 0x21),
+                biFile,
+            )!!,
+        )
+
+        val families = OpenTypeTableSniffer.groupFontFilesIntoFamilies(parsed)
+        assertEquals(1, families.size)
+        val family = families.single()
+        assertTrue(family.id.startsWith("user_"))
+        assertEquals("Bookerly", family.displayName)
+        assertEquals(EInkFontCategory.SERIF, family.category)
+        assertTrue(family.isUserFont)
+        assertTrue(family.supportsMedium)
+
+        val src = family.source as EInkFontSource.CustomFiles
+        assertEquals(regFile, src.regularFile)
+        assertEquals(medFile, src.mediumFile)
+        assertEquals(boldFile, src.boldFile)
+        assertEquals(italFile, src.italicFile)
+        assertEquals(biFile, src.boldItalicFile)
+
+        // Corrupt / truncated / wrong magic bytes return null safely
+        assertNull(OpenTypeTableSniffer.sniffBytes(ByteArray(0)))
+        assertNull(OpenTypeTableSniffer.sniffBytes(ByteArray(8)))
+        assertNull(OpenTypeTableSniffer.sniffBytes("GIF89a0123456789".toByteArray()))
+        assertNull(OpenTypeTableSniffer.sniffBytes("ttcf\u0000\u0001\u0000\u0000\u0000\u0000\u0000\u0001".toByteArray()))
+
+        val truncatedTable = buildMinimalSfnt(family1 = "Truncated").copyOf(20)
+        assertNull(OpenTypeTableSniffer.sniffBytes(truncatedTable))
+    }
+
+    @Test
+    fun catalog_registers20BundledFontsSortsUserAboveBundledAndResolvesFallbacks() {
+        val bundled = EInkFontCatalog.bundledFonts
+        assertEquals(20, bundled.size)
+        assertEquals(9, bundled.count { it.category == EInkFontCategory.SERIF })
+        assertEquals(8, bundled.count { it.category == EInkFontCategory.SANS })
+        assertEquals(3, bundled.count { it.category == EInkFontCategory.MONO })
+        assertEquals(20, bundled.map { it.id }.toSet().size)
+
+        // Verify static 400+700 fonts report supportsMedium = false
+        for (noMedId in listOf("chareink", "noto_serif", "lato", "noto_sans", "hack")) {
+            val font = EInkFontCatalog.findById(noMedId)!!
+            assertFalse("Expected supportsMedium=false for $noMedId", font.supportsMedium)
+            assertEquals(EInkFontWeight.REGULAR, font.effectiveWeight(EInkFontWeight.MEDIUM))
+        }
+        // Verify VFs + Fira Sans + System Sans support Medium
+        for (medId in listOf("alegreya", "bitter", "gelasio", "literata", "newsreader", "source_serif_4", "vollkorn", "atkinson_hyperlegible", "fira_sans", "inter", "lexend", "source_sans_3", "system_sans", "jetbrains_mono", "source_code_pro")) {
+            val font = EInkFontCatalog.findById(medId)!!
+            assertTrue("Expected supportsMedium=true for $medId", font.supportsMedium)
+            assertEquals(EInkFontWeight.MEDIUM, font.effectiveWeight(EInkFontWeight.MEDIUM))
+        }
+
+        // User fonts sort alphabetically ABOVE bundled fonts sorted alphabetically
+        val userZebra = EInkFontFamily(
+            id = "user_zebra",
+            displayName = "Zebra Serif",
+            category = EInkFontCategory.SERIF,
+            isUserFont = true,
+            supportsMedium = false,
+            source = EInkFontSource.CustomFiles(File("z.ttf")),
+        )
+        val userAlpha = EInkFontFamily(
+            id = "user_alpha",
+            displayName = "Alpha Serif",
+            category = EInkFontCategory.SERIF,
+            isUserFont = true,
+            supportsMedium = true,
+            source = EInkFontSource.CustomFiles(File("a.ttf")),
+        )
+        val userSans = EInkFontFamily(
+            id = "user_my_sans",
+            displayName = "My Sans",
+            category = EInkFontCategory.SANS,
+            isUserFont = true,
+            supportsMedium = false,
+            source = EInkFontSource.CustomFiles(File("s.ttf")),
+        )
+
+        val serifList = EInkFontCatalog.fontsForCategory(
+            category = EInkFontCategory.SERIF,
+            userFonts = listOf(userZebra, userAlpha, userSans),
+        )
+        assertEquals(listOf("Alpha Serif", "Zebra Serif"), serifList.take(2).map { it.displayName })
+        assertTrue(serifList.take(2).all { it.isUserFont })
+        val bundledSerifs = serifList.drop(2)
+        assertEquals(9, bundledSerifs.size)
+        assertTrue(bundledSerifs.none { it.isUserFont })
+        assertEquals(bundledSerifs.map { it.displayName }.sorted(), bundledSerifs.map { it.displayName })
+
+        // Missing user font falls back cleanly
+        val fallback = EInkFontCatalog.resolveOrFallback(
+            fontId = "user_deleted_font",
+            userFonts = emptyList(),
+            fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+        )
+        assertEquals("noto_serif", fallback.id)
+    }
+
+    @Test
+    fun preferencesAndTypography_preserveWeightsAndManifestRoundTrip() {
+        val prefs = EphemeralMemorySharedPreferences()
+        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.REGULAR), readUiFontFromPrefs(prefs))
+
+        val customSelection = EInkFontSelection("inter", EInkFontWeight.MEDIUM)
+        writeUiFontToPrefs(prefs, customSelection)
+        assertEquals(customSelection, readUiFontFromPrefs(prefs))
+
+        val defaultTypo = buildEInkTypography(EInkFontSelection("system_sans", EInkFontWeight.REGULAR))
+        assertEquals(FontFamily.SansSerif, defaultTypo.body.fontFamily)
+        assertEquals(FontWeight.Medium, defaultTypo.body.fontWeight)
+        assertEquals(FontWeight.Bold, defaultTypo.headerTitle.fontWeight)
+        assertEquals(false, defaultTypo.body.platformStyle?.paragraphStyle?.includeFontPadding)
+
+        val interTypo = buildEInkTypography(EInkFontSelection("inter", EInkFontWeight.MEDIUM))
+        assertTrue(interTypo.body.fontFamily != FontFamily.SansSerif)
+        assertEquals(FontWeight.Medium, interTypo.body.fontWeight)
+        assertEquals(FontWeight.Bold, interTypo.headerTitle.fontWeight)
+
+        // Manifest write + warm read skips deleted files
+        val cacheDir = tempFolder.newFolder("custom_cache")
+        val f1 = File(cacheDir, "kept.ttf").apply { writeBytes(buildMinimalSfnt(family1 = "Kept Sans")) }
+        val f2 = File(cacheDir, "deleted.ttf")
+        CustomFontStore.writeManifest(
+            cacheDir = cacheDir,
+            files = listOf(
+                SniffedFontFile(f1, "Kept Sans", "Regular", EInkFontCategory.SANS, 400, false, false, null, null),
+                SniffedFontFile(f2, "Deleted Font", "Regular", EInkFontCategory.SERIF, 400, false, false, null, null),
+            ),
+        )
+        val loaded = CustomFontStore.readCachedManifest(cacheDir)
+        assertEquals(1, loaded.size)
+        assertEquals("Kept Sans", loaded.single().familyName)
+
+        // Also validate all bundled font assets in src/main/res/font if accessible from test CWD
+        val resFontDir = File("src/main/res/font")
+        if (resFontDir.isDirectory) {
+            val ttfFiles = resFontDir.listFiles { f -> f.extension == "ttf" }.orEmpty()
+            assertEquals(51, ttfFiles.size)
+            for (ttf in ttfFiles) {
+                val sniffed = OpenTypeTableSniffer.sniff(ttf)
+                assertNotNull("Bundled font failed sniffer: ${ttf.name}", sniffed)
+            }
+        }
+    }
+
+    private fun buildMinimalSfnt(
+        sfntVersion: Int = 0x00010000,
+        family1: String = "Test Font",
+        subfamily2: String = "Regular",
+        family16: String? = null,
+        subfamily17: String? = null,
+        usWeightClass: Int = 400,
+        sFamilyClass: Int = 0,
+        panose: ByteArray = ByteArray(10),
+        fsSelection: Int = 0x40,
+        isFixedPitch: Long = 0L,
+        macStyle: Int = 0,
+        fvarWghtRange: Pair<Float, Float>? = null,
+    ): ByteArray {
+        val tables = LinkedHashMap<String, ByteArray>()
+        tables["name"] = buildNameTable(
+            family1 = family1,
+            subfamily2 = subfamily2,
+            family16 = family16,
+            subfamily17 = subfamily17,
+        )
+        tables["OS/2"] = buildOs2Table(usWeightClass, sFamilyClass, panose, fsSelection)
+        tables["post"] = buildPostTable(isFixedPitch)
+        tables["head"] = buildHeadTable(macStyle)
+        if (fvarWghtRange != null) {
+            tables["fvar"] = buildFvarTable(fvarWghtRange.first, fvarWghtRange.second)
+        }
+
+        val numTables = tables.size
+        val headerSize = 12 + numTables * 16
+        val out = ByteArrayOutputStream()
+        writeInt32(out, sfntVersion)
+        writeUInt16(out, numTables)
+        writeUInt16(out, 16)
+        writeUInt16(out, 0)
+        writeUInt16(out, 0)
+
+        var currentOffset = headerSize
+        for ((tag, data) in tables) {
+            out.write(tag.toByteArray(StandardCharsets.ISO_8859_1))
+            writeInt32(out, 0)
+            writeInt32(out, currentOffset)
+            writeInt32(out, data.size)
+            currentOffset += data.size
+        }
+        for ((_, data) in tables) {
+            out.write(data)
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildNameTable(
+        family1: String,
+        subfamily2: String,
+        family16: String?,
+        subfamily17: String?,
+    ): ByteArray {
+        val records = buildList {
+            add(1 to family1)
+            add(2 to subfamily2)
+            if (family16 != null) add(16 to family16)
+            if (subfamily17 != null) add(17 to subfamily17)
+        }
+        val stringBuf = ByteArrayOutputStream()
+        val encodedOffsets = ArrayList<Pair<Int, Int>>(records.size)
+        for ((_, value) in records) {
+            val bytes = value.toByteArray(StandardCharsets.UTF_16BE)
+            encodedOffsets += stringBuf.size() to bytes.size
+            stringBuf.write(bytes)
+        }
+        val headerSize = 6 + records.size * 12
+        val out = ByteArrayOutputStream()
+        writeUInt16(out, 0)
+        writeUInt16(out, records.size)
+        writeUInt16(out, headerSize)
+        records.forEachIndexed { idx, (nameId, _) ->
+            val (off, len) = encodedOffsets[idx]
+            writeUInt16(out, 3) // Windows
+            writeUInt16(out, 1) // Unicode BMP
+            writeUInt16(out, 0x0409) // en-US
+            writeUInt16(out, nameId)
+            writeUInt16(out, len)
+            writeUInt16(out, off)
+        }
+        out.write(stringBuf.toByteArray())
+        return out.toByteArray()
+    }
+
+    private fun buildOs2Table(
+        usWeightClass: Int,
+        sFamilyClass: Int,
+        panose: ByteArray,
+        fsSelection: Int,
+    ): ByteArray {
+        val bytes = ByteArray(78)
+        putUInt16(bytes, 4, usWeightClass)
+        putUInt16(bytes, 30, sFamilyClass)
+        panose.copyInto(bytes, destinationOffset = 32, startIndex = 0, endIndex = minOf(10, panose.size))
+        putUInt16(bytes, 62, fsSelection)
+        return bytes
+    }
+
+    private fun buildPostTable(isFixedPitch: Long): ByteArray {
+        val bytes = ByteArray(32)
+        putInt32(bytes, 12, isFixedPitch.toInt())
+        return bytes
+    }
+
+    private fun buildHeadTable(macStyle: Int): ByteArray {
+        val bytes = ByteArray(54)
+        putUInt16(bytes, 44, macStyle)
+        return bytes
+    }
+
+    private fun buildFvarTable(minWght: Float, maxWght: Float): ByteArray {
+        val bytes = ByteArray(16 + 20)
+        putUInt16(bytes, 4, 16) // axesArrayOffset
+        putUInt16(bytes, 8, 1) // axisCount
+        putUInt16(bytes, 10, 20) // axisSize
+        "wght".toByteArray(StandardCharsets.ISO_8859_1).copyInto(bytes, 16)
+        putInt32(bytes, 20, (minWght * 65536f).toInt())
+        putInt32(bytes, 24, (400f * 65536f).toInt())
+        putInt32(bytes, 28, (maxWght * 65536f).toInt())
+        return bytes
+    }
+
+    private fun writeUInt16(out: ByteArrayOutputStream, value: Int) {
+        out.write((value ushr 8) and 0xFF)
+        out.write(value and 0xFF)
+    }
+
+    private fun writeInt32(out: ByteArrayOutputStream, value: Int) {
+        out.write((value ushr 24) and 0xFF)
+        out.write((value ushr 16) and 0xFF)
+        out.write((value ushr 8) and 0xFF)
+        out.write(value and 0xFF)
+    }
+
+    private fun putUInt16(buf: ByteArray, offset: Int, value: Int) {
+        buf[offset] = ((value ushr 8) and 0xFF).toByte()
+        buf[offset + 1] = (value and 0xFF).toByte()
+    }
+
+    private fun putInt32(buf: ByteArray, offset: Int, value: Int) {
+        buf[offset] = ((value ushr 24) and 0xFF).toByte()
+        buf[offset + 1] = ((value ushr 16) and 0xFF).toByte()
+        buf[offset + 2] = ((value ushr 8) and 0xFF).toByte()
+        buf[offset + 3] = (value and 0xFF).toByte()
+    }
+}

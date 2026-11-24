@@ -2,12 +2,18 @@ package com.epod.reader.data
 
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.font.EInkFontCategory
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontSource
+import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFormatting
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -311,5 +317,80 @@ class AppPreferencesFormattingTest {
         reloaded.resetSyncState()
         assertEquals(LauncherIconStyle.NAVY, reloaded.launcherIconStyleFlow.value)
         assertEquals(LauncherIconStyle.NAVY, SharedPrefsAppPreferences(legacyTruePrefs).launcherIconStyleFlow.value)
+    }
+
+    @Test
+    fun uiFontAndPerTabReadingFonts_persistIndependentlyMigrateLegacyAndResolveFallback() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.REGULAR), prefs.uiFontSelectionFlow.value)
+        for (tab in HomeTabKey.entries) {
+            assertEquals(EInkFontSelection("noto_serif", EInkFontWeight.REGULAR), prefs.readingFontSelectionFor(tab))
+        }
+
+        prefs.setUiFontSelection(EInkFontSelection("inter", EInkFontWeight.MEDIUM))
+        prefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM))
+        prefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("literata", EInkFontWeight.MEDIUM))
+        prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("jetbrains_mono", EInkFontWeight.REGULAR))
+
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(EInkFontSelection("inter", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
+        assertEquals(
+            EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM),
+            reloaded.readingFontSelectionFor(HomeTabKey.FEED),
+        )
+        assertEquals(
+            EInkFontSelection("literata", EInkFontWeight.MEDIUM),
+            reloaded.readingFontSelectionFor(HomeTabKey.LATER),
+        )
+        assertEquals(
+            EInkFontSelection("jetbrains_mono", EInkFontWeight.REGULAR),
+            reloaded.readingFontSelectionFor(HomeTabKey.BOOKS),
+        )
+
+        // Non-supportsMedium font clamps MEDIUM to REGULAR; missing user font falls back to noto_serif
+        reloaded.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM))
+        val clampedLater = reloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.LATER)
+        assertEquals("noto_serif", clampedLater.fontId)
+        assertEquals(EInkFontWeight.REGULAR, clampedLater.fontWeight)
+
+        val userFont = EInkFontFamily(
+            id = "user_custom_book",
+            displayName = "Custom Book",
+            category = EInkFontCategory.SERIF,
+            isUserFont = true,
+            supportsMedium = true,
+            source = EInkFontSource.CustomFiles(File("cb.ttf"), supportsMedium = true),
+        )
+        reloaded.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("user_custom_book", EInkFontWeight.MEDIUM))
+        val resolvedUserBook = reloaded.formattingFor(
+            bucket = DisplayConfigBucket.COMPACT_PORTRAIT,
+            tabKey = HomeTabKey.BOOKS,
+            customFontGeneration = 3L,
+            userFonts = listOf(userFont),
+        )
+        assertEquals("user_custom_book", resolvedUserBook.fontId)
+        assertEquals(EInkFontWeight.MEDIUM, resolvedUserBook.fontWeight)
+        assertEquals(3L, resolvedUserBook.customFontGeneration)
+
+        val fallbackBook = reloaded.formattingFor(
+            bucket = DisplayConfigBucket.COMPACT_PORTRAIT,
+            tabKey = HomeTabKey.BOOKS,
+            customFontGeneration = 4L,
+            userFonts = emptyList(),
+        )
+        assertEquals("noto_serif", fallbackBook.fontId)
+        assertEquals(EInkFontWeight.REGULAR, fallbackBook.fontWeight)
+
+        // Legacy font_family migrates into reading tabs without affecting UI font
+        val legacyPrefs = EphemeralMemorySharedPreferences().apply {
+            edit().putString("font_family", ReaderFontFamily.SANS.name).apply()
+        }
+        val migrated = SharedPrefsAppPreferences(legacyPrefs)
+        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.REGULAR), migrated.uiFontSelectionFlow.value)
+        assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.FEED))
+        assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.LATER))
+        assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.BOOKS))
     }
 }

@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import com.epod.eink.system.AndroidNetworkMonitor
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.NetworkMonitor
+import com.epod.eink.ui.font.CustomFontStore
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.EncryptedPrefsAuthStore
 import com.epod.reader.api.ReaderApi
@@ -52,6 +53,7 @@ class AppContainer(context: Context) {
 
     val authStore: TokenStorage by lazy { EncryptedPrefsAuthStore(appContext) }
     val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
+    val customFontStore: CustomFontStore by lazy { CustomFontStore(appContext) }
     val networkMonitor: NetworkMonitor by lazy { AndroidNetworkMonitor(appContext) }
 
     val database: ReaderDatabase by lazy { ReaderDatabase.build(appContext) }
@@ -114,7 +116,10 @@ class AppContainer(context: Context) {
     }
 
     val layoutMeasurer: AndroidStaticLayoutMeasurer by lazy {
-        AndroidStaticLayoutMeasurer(appContext)
+        AndroidStaticLayoutMeasurer(
+            context = appContext,
+            userFontsProvider = { customFontStore.state.value.userFonts },
+        )
     }
 
     val pageLayoutEngine: PageLayoutEngine by lazy {
@@ -168,6 +173,7 @@ class AppContainer(context: Context) {
         appScope.launch(Dispatchers.IO) {
             try {
                 val authWarm = launch { authStore }
+                val fontsWarm = launch { customFontStore.warmFromCache() }
                 val dbWarm = launch {
                     runCatching { database.openHelper.writableDatabase }
                     documentDao
@@ -178,6 +184,7 @@ class AppContainer(context: Context) {
                 LauncherIconManager.apply(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
                 authWarm.join()
+                fontsWarm.join()
                 launch {
                     authStore.tokenFlow.collect { token ->
                         if (!token.isNullOrBlank()) {

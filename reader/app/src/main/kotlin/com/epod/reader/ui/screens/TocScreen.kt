@@ -114,13 +114,14 @@ fun TocScreen(
                     )
                 }
             } else {
-                val heightCache = remember(toc, density.density, density.fontScale) {
+                val rowTitleStyle = EInkTypography.rowTitle
+                val heightCache = remember(toc, density.density, density.fontScale, rowTitleStyle) {
                     HashMap<Int, IntArray>()
                 }
                 EInkPagedContainer(
                     currentPage = tocPage,
                     onPageChange = onTocPageChange,
-                    contentKey = toc,
+                    contentKey = toc to rowTitleStyle,
                     showPagerBar = false,
                     onTotalPagesChanged = onTocTotalPagesChange,
                     paginate = { availableWidth, availableHeight ->
@@ -147,7 +148,7 @@ fun TocScreen(
                             val textWidthPx = (widthPx - basePadPx - indentPx).coerceAtLeast(minTextWidthPx)
                             val titleHeight = textMeasurer.measure(
                                 text = AnnotatedString(entry.title.ifBlank { "Chapter" }),
-                                style = EInkTypography.rowTitle,
+                                style = rowTitleStyle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 constraints = Constraints(maxWidth = textWidthPx),

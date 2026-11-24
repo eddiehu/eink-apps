@@ -29,8 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -40,16 +38,20 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkCompactFontPickerSheet
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPickerBody
 import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkSelectButton
 import com.epod.eink.ui.components.EInkSwitch
+import com.epod.eink.ui.components.formatFontSelectionSummary
+import com.epod.eink.ui.components.formatReaderFontTitle
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.R
-import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFormatting
 
 @Composable
@@ -60,7 +62,13 @@ fun FormattingSheet(
     paginationEnabled: Boolean = true,
     supportsDualPane: Boolean = false,
     horizontalCutoutInset: Dp = 0.dp,
-    onSetFontFamily: (ReaderFontFamily) -> Unit,
+    readingFontSelection: EInkFontSelection = EInkFontSelection(
+        fontId = formatting.fontId,
+        weight = formatting.fontWeight,
+    ),
+    userFonts: List<EInkFontFamily> = emptyList(),
+    readingTabDisplayName: String = "Feed",
+    onSetReadingFontSelection: (EInkFontSelection) -> Unit = {},
     onSetFontSizeSp: (Int) -> Unit,
     onSetLineHeightMultiplier: (Float) -> Unit,
     onSetHorizontalMarginDp: (Int) -> Unit,
@@ -74,6 +82,7 @@ fun FormattingSheet(
     val colors = EInkTheme.colors
     val showLayoutToggle = supportsDualPane && (!nonEInkMode || paginationEnabled)
     var activePickerKey by remember { mutableStateOf<String?>(null) }
+    var showFontPicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(showLayoutToggle) {
         if (!showLayoutToggle && activePickerKey == "layout") {
@@ -81,55 +90,7 @@ fun FormattingSheet(
         }
     }
 
-    val serifFontFamily = remember {
-        FontFamily(
-            Font(R.font.reader_serif_regular, FontWeight.Normal),
-            Font(R.font.reader_serif_regular, FontWeight.Medium),
-            Font(R.font.reader_serif_bold, FontWeight.SemiBold),
-            Font(R.font.reader_serif_bold, FontWeight.Bold),
-        )
-    }
-    val sansFontFamily = remember {
-        FontFamily(
-            Font(R.font.reader_sans_regular, FontWeight.Normal),
-            Font(R.font.reader_sans_regular, FontWeight.Medium),
-            Font(R.font.reader_sans_bold, FontWeight.SemiBold),
-            Font(R.font.reader_sans_bold, FontWeight.Bold),
-        )
-    }
-    val monoFontFamily = remember {
-        FontFamily(
-            Font(R.font.reader_mono_regular, FontWeight.Normal),
-            Font(R.font.reader_mono_regular, FontWeight.Medium),
-            Font(R.font.reader_mono_bold, FontWeight.SemiBold),
-            Font(R.font.reader_mono_bold, FontWeight.Bold),
-        )
-    }
-    val fontFamilyFor: (ReaderFontFamily) -> FontFamily = { family ->
-        when (family) {
-            ReaderFontFamily.SERIF -> serifFontFamily
-            ReaderFontFamily.SANS -> sansFontFamily
-            ReaderFontFamily.MONO -> monoFontFamily
-        }
-    }
-
     val activePicker: EInkActivePicker? = when (activePickerKey) {
-        "font" -> EInkActivePicker(
-            id = "font",
-            title = "SELECT FONT",
-            items = ReaderFontFamily.entries.map { family ->
-                EInkPickerItem(
-                    key = family.name,
-                    label = family.displayName,
-                    textStyleOverride = EInkTypography.button.copy(fontFamily = fontFamilyFor(family)),
-                    trailingSampleText = "AaBb",
-                )
-            },
-            selectedIndex = ReaderFontFamily.entries.indexOf(formatting.fontFamily),
-            onSelectIndex = { idx ->
-                ReaderFontFamily.entries.getOrNull(idx)?.let(onSetFontFamily)
-            },
-        )
         "align" -> EInkActivePicker(
             id = "align",
             title = "TEXT ALIGNMENT",
@@ -180,7 +141,11 @@ fun FormattingSheet(
         else -> null
     }
 
-    BackHandler(enabled = activePicker != null) {
+    BackHandler(enabled = showFontPicker) {
+        showFontPicker = false
+    }
+
+    BackHandler(enabled = !showFontPicker && activePicker != null) {
         activePickerKey = null
     }
 
@@ -192,85 +157,111 @@ fun FormattingSheet(
                 detectTapGestures { /* Consume taps inside formatting sheet */ }
             },
     ) {
-        EInkDivider(thickness = 2.dp)
-        if (activePicker != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = horizontalCutoutInset),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+        if (showFontPicker) {
+            EInkCompactFontPickerSheet(
+                title = formatReaderFontTitle(readingTabDisplayName),
+                selection = readingFontSelection,
+                userFonts = userFonts,
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+                horizontalCutoutInset = horizontalCutoutInset,
+                onSelect = onSetReadingFontSelection,
+                onBack = { showFontPicker = false },
+            )
+        } else {
+            EInkDivider(thickness = 2.dp)
+            if (activePicker != null) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalCutoutInset),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 40.dp)
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .widthIn(max = 680.dp)
+                            .fillMaxWidth(),
                     ) {
-                        EInkBackButton(
-                            label = "Formatting",
-                            onClick = { activePickerKey = null },
-                            textStyle = EInkTypography.button,
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 40.dp)
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            EInkBackButton(
+                                label = "Formatting",
+                                onClick = { activePickerKey = null },
+                                textStyle = EInkTypography.button,
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            BasicText(
+                                text = activePicker.title,
+                                style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.5.dp)
+                                .background(colors.ink),
                         )
-                        Spacer(modifier = Modifier.weight(1f))
-                        BasicText(
-                            text = activePicker.title,
-                            style = EInkTypography.sectionLabel.copy(color = colors.ink),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        EInkPickerBody(
+                            items = activePicker.items,
+                            selectedIndex = activePicker.selectedIndex,
+                            onSelectIndex = { idx ->
+                                activePicker.onSelectIndex(idx)
+                                activePickerKey = null
+                            },
+                            rowMinHeight = 38.dp,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.5.dp)
-                            .background(colors.ink),
-                    )
-                    EInkPickerBody(
-                        items = activePicker.items,
-                        selectedIndex = activePicker.selectedIndex,
-                        onSelectIndex = { idx ->
-                            activePicker.onSelectIndex(idx)
-                            activePickerKey = null
-                        },
-                        rowMinHeight = 38.dp,
-                    )
                 }
-            }
-        } else {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = horizontalCutoutInset),
-                contentAlignment = Alignment.Center,
-            ) {
-                val sheetMaxWidth = maxWidth
-                val useTwoColumns = sheetMaxWidth >= 600.dp
-                val rowMinHeight = if (useTwoColumns) 32.dp else 30.dp
-                val labelMinWidth = if (useTwoColumns) 76.dp else 78.dp
-                val rowSpacing = if (useTwoColumns) 6.dp else 5.dp
-                val verticalPadding = 8.dp
+            } else {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = horizontalCutoutInset),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val sheetMaxWidth = maxWidth
+                    val useTwoColumns = sheetMaxWidth >= 600.dp
+                    val rowMinHeight = if (useTwoColumns) 32.dp else 30.dp
+                    val labelMinWidth = if (useTwoColumns) 76.dp else 78.dp
+                    val rowSpacing = if (useTwoColumns) 6.dp else 5.dp
+                    val verticalPadding = 8.dp
 
-                val fontControl: @Composable (Boolean) -> Unit = { _ ->
-                    EInkSelectButton(
-                        selectedLabel = formatting.fontFamily.displayName,
-                        onClick = { activePickerKey = "font" },
-                        minHeight = rowMinHeight,
-                        textStyle = EInkTypography.caption.copy(
-                            fontFamily = fontFamilyFor(formatting.fontFamily),
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        contentDescription = "Font family: ${formatting.fontFamily.displayName}",
-                        modifier = Modifier.fillMaxWidth(),
+                    val fontSummary = formatFontSelectionSummary(
+                        selection = readingFontSelection,
+                        userFonts = userFonts,
+                        fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
                     )
-                }
+                    val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
+                        EInkFontCatalog.resolveOrFallback(
+                            fontId = readingFontSelection.fontId,
+                            userFonts = userFonts,
+                            fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+                        )
+                    }
+                    val readingFontFamily = remember(resolvedReadingFont, readingFontSelection.weight) {
+                        resolvedReadingFont.toComposeFontFamily(readingFontSelection.weight)
+                    }
+                    val fontControl: @Composable (Boolean) -> Unit = { _ ->
+                        EInkSelectButton(
+                            selectedLabel = fontSummary,
+                            onClick = { showFontPicker = true },
+                            minHeight = rowMinHeight,
+                            textStyle = EInkTypography.caption.copy(
+                                fontFamily = readingFontFamily,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            contentDescription = "Font: $fontSummary",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
 
                 val sizeControl: @Composable (Boolean) -> Unit = { _ ->
                     FormattingStepper(
@@ -501,6 +492,7 @@ fun FormattingSheet(
                     }
                 }
             }
+        }
         }
     }
 }

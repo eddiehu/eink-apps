@@ -1,5 +1,8 @@
 package com.epod.reader.engine
 
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontCategory
+import com.epod.eink.ui.font.EInkFontWeight
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -45,14 +48,21 @@ data class DisplayCutoutInsets(
 
 enum class ReaderFontFamily(
     val displayName: String,
+    val defaultFontId: String,
 ) {
-    SERIF(displayName = "Serif"),
-    SANS(displayName = "Sans"),
-    MONO(displayName = "Mono");
+    SERIF(displayName = "Serif", defaultFontId = EInkFontCatalog.DEFAULT_READING_FONT_ID),
+    SANS(displayName = "Sans", defaultFontId = EInkFontCatalog.DEFAULT_READING_SANS_ID),
+    MONO(displayName = "Mono", defaultFontId = EInkFontCatalog.DEFAULT_READING_MONO_ID);
 
     companion object {
         fun fromStorageKey(value: String?): ReaderFontFamily =
             entries.firstOrNull { it.name == value } ?: SERIF
+
+        fun fromCategory(category: EInkFontCategory): ReaderFontFamily = when (category) {
+            EInkFontCategory.SERIF -> SERIF
+            EInkFontCategory.SANS -> SANS
+            EInkFontCategory.MONO -> MONO
+        }
     }
 }
 
@@ -115,6 +125,9 @@ data class ReaderFormatting(
     val verticalMarginDp: Int = DEFAULT_VERTICAL_MARGIN_DP,
     val justified: Boolean = DEFAULT_JUSTIFIED,
     val dualPane: Boolean = false,
+    val fontId: String = fontFamily.defaultFontId,
+    val fontWeight: EInkFontWeight = EInkFontWeight.REGULAR,
+    val customFontGeneration: Long = 0L,
 ) {
     companion object {
         const val MIN_FONT_SIZE_SP = 14
@@ -141,6 +154,9 @@ data class ReaderFormatting(
         fun defaultsFor(
             bucket: DisplayConfigBucket,
             fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
+            fontId: String = fontFamily.defaultFontId,
+            fontWeight: EInkFontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration: Long = 0L,
         ): ReaderFormatting = when (bucket) {
             DisplayConfigBucket.COMPACT_PORTRAIT -> ReaderFormatting(
                 fontFamily = fontFamily,
@@ -150,6 +166,9 @@ data class ReaderFormatting(
                 verticalMarginDp = 10,
                 justified = false,
                 dualPane = false,
+                fontId = fontId,
+                fontWeight = fontWeight,
+                customFontGeneration = customFontGeneration,
             )
             DisplayConfigBucket.COMPACT_LANDSCAPE -> ReaderFormatting(
                 fontFamily = fontFamily,
@@ -159,6 +178,9 @@ data class ReaderFormatting(
                 verticalMarginDp = 12,
                 justified = false,
                 dualPane = false,
+                fontId = fontId,
+                fontWeight = fontWeight,
+                customFontGeneration = customFontGeneration,
             )
             DisplayConfigBucket.EXPANDED_PORTRAIT -> ReaderFormatting(
                 fontFamily = fontFamily,
@@ -168,6 +190,9 @@ data class ReaderFormatting(
                 verticalMarginDp = 24,
                 justified = false,
                 dualPane = false,
+                fontId = fontId,
+                fontWeight = fontWeight,
+                customFontGeneration = customFontGeneration,
             )
             DisplayConfigBucket.EXPANDED_LANDSCAPE -> ReaderFormatting(
                 fontFamily = fontFamily,
@@ -177,6 +202,9 @@ data class ReaderFormatting(
                 verticalMarginDp = 24,
                 justified = false,
                 dualPane = true,
+                fontId = fontId,
+                fontWeight = fontWeight,
+                customFontGeneration = customFontGeneration,
             )
         }
 

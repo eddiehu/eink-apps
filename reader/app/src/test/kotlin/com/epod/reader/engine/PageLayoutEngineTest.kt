@@ -1,5 +1,6 @@
 package com.epod.reader.engine
 
+import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
@@ -1752,6 +1753,83 @@ class PageLayoutEngineTest {
             "Expected wide inline glyph to preserve wide aspect (${imageSlices[1].widthPx}x${imageSlices[1].heightPx})",
             imageSlices[1].widthPx > imageSlices[1].heightPx,
         )
+    }
+
+    @Test
+    fun paginate_invalidatesCacheOnFontIdWeightAndGenerationAndRoutesBlockFonts() {
+        val recorder = RecordingParagraphMeasurer()
+        val recordingEngine = PageLayoutEngine(recorder)
+        val doc = ParsedDocument.create(
+            docId = "font_routing_doc",
+            title = "Font Routing",
+            author = "Alice",
+            blocks = listOf(
+                DocBlock.Heading(level = 1, text = RichText.plain("Heading One")),
+                DocBlock.ArticleMeta(RichText.plain("Source · Alice · 3 min")),
+                DocBlock.Paragraph(RichText.plain("Body paragraph text.")),
+                DocBlock.CodeBlock("val x = 1"),
+            ),
+        )
+
+        val fmtLiterataReg = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontId = "literata",
+            fontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration = 1L,
+        )
+        val p1 = recordingEngine.paginate(doc, 480, 800, fmtLiterataReg)
+        val callsAfter1 = recorder.callCount
+        assertSame(p1, recordingEngine.paginate(doc, 480, 800, fmtLiterataReg))
+        assertEquals(callsAfter1, recorder.callCount)
+
+        val metaReq = recorder.capturedRequests.first { it.text.plainText.contains("Source") }
+        assertEquals("noto_sans", metaReq.style.fontId)
+        assertEquals(EInkFontWeight.REGULAR, metaReq.style.fontWeight)
+        assertEquals(0L, metaReq.style.customFontGeneration)
+
+        val bodyReq1 = recorder.capturedRequests.first { it.text.plainText == "Body paragraph text." }
+        assertEquals("literata", bodyReq1.style.fontId)
+        assertEquals(EInkFontWeight.REGULAR, bodyReq1.style.fontWeight)
+        assertEquals(1L, bodyReq1.style.customFontGeneration)
+
+        // Changing fontId misses cache
+        val p2 = recordingEngine.paginate(doc, 480, 800, fmtLiterataReg.copy(fontId = "bitter"))
+        assertFalse(p2 === p1)
+        assertEquals("bitter", recorder.capturedRequests.last { it.text.plainText == "Body paragraph text." }.style.fontId)
+
+        // Changing fontWeight misses cache
+        val p3 = recordingEngine.paginate(
+            doc,
+            480,
+            800,
+            fmtLiterataReg.copy(fontId = "bitter", fontWeight = EInkFontWeight.MEDIUM),
+        )
+        assertFalse(p3 === p2)
+        assertEquals(
+            EInkFontWeight.MEDIUM,
+            recorder.capturedRequests.last { it.text.plainText == "Body paragraph text." }.style.fontWeight,
+        )
+
+        // Advancing customFontGeneration misses cache
+        val p4 = recordingEngine.paginate(
+            doc,
+            480,
+            800,
+            fmtLiterataReg.copy(fontId = "bitter", fontWeight = EInkFontWeight.MEDIUM, customFontGeneration = 2L),
+        )
+        assertFalse(p4 === p3)
+        assertEquals(
+            2L,
+            recorder.capturedRequests.last { it.text.plainText == "Body paragraph text." }.style.customFontGeneration,
+        )
+
+        // AndroidStaticLayoutMeasurer purges stale typeface cache entries when customFontGeneration advances
+        val measurer = AndroidStaticLayoutMeasurer(context = null)
+        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.NORMAL, 1L)
+        measurer.resolveTypefaceOrNull("bitter", EInkFontWeight.MEDIUM, android.graphics.Typeface.BOLD, 1L)
+        assertEquals(2, measurer.cachedTypefaceCountForTest())
+        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.NORMAL, 2L)
+        assertEquals(1, measurer.cachedTypefaceCountForTest())
     }
 
     private fun assertNullOrEquals(expected: String?, actual: String?) {

@@ -12,9 +12,9 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
-internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 274f
-internal const val READER_SETTINGS_GAP_COUNT = 8
-private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 36f
+internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 310f
+internal const val READER_SETTINGS_GAP_COUNT = 10
+private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 32f
 
 @Composable
 fun SettingsScreen(
@@ -31,6 +31,13 @@ fun SettingsScreen(
     onSetNonEInkMode: (Boolean) -> Unit = {},
     onSetLightColorTheme: (LightColorTheme) -> Unit = {},
     onSetDarkColorTheme: (DarkColorTheme) -> Unit = {},
+    uiFontSummary: String? = null,
+    onOpenUiFontPicker: (() -> Unit)? = null,
+    customFontFolderLabel: String? = null,
+    isScanningCustomFonts: Boolean = false,
+    onPickFontFolder: (() -> Unit)? = null,
+    onRescanFontFolder: (() -> Unit)? = null,
+    onClearFontFolder: (() -> Unit)? = null,
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -55,13 +62,20 @@ fun SettingsScreen(
         onSetLightColorTheme = onSetLightColorTheme,
         darkColorTheme = darkColorTheme,
         onSetDarkColorTheme = onSetDarkColorTheme,
+        uiFontSummary = uiFontSummary,
+        onOpenUiFontPicker = onOpenUiFontPicker,
+        customFontFolderLabel = customFontFolderLabel,
+        isScanningCustomFonts = isScanningCustomFonts,
+        onPickFontFolder = onPickFontFolder,
+        onRescanFontFolder = onRescanFontFolder,
+        onClearFontFolder = onClearFontFolder,
         onOpenDevSettings = onOpenDevSettings,
         onSignOut = onSignOut,
         modifier = modifier,
         wifiOnlyDownloads = wifiOnlyDownloads,
         onSetWifiOnlyDownloads = onSetWifiOnlyDownloads,
         twoColumnAppearanceRow = true,
-        controlMinHeight = 36.dp,
+        controlMinHeight = 32.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
         estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP +
@@ -72,7 +86,7 @@ fun SettingsScreen(
                 title = "POST TO FEED",
                 checked = postSessionsToFeed,
                 onCheckedChange = onSetPostSessionsToFeed,
-                minHeight = 36.dp,
+                minHeight = 32.dp,
                 contentDescription = "Post to Feed",
             )
         },

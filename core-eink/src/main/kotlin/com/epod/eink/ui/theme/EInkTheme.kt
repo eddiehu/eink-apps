@@ -17,6 +17,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontSource
+import com.epod.eink.ui.font.EInkFontWeight
 import java.util.Locale
 
 enum class NightModeSetting(val storageKey: String) {
@@ -178,88 +183,145 @@ val LocalEInkColors = staticCompositionLocalOf { DayEInkColors }
  * High-legibility typography tuned for 217 PPI E Ink Carta 1300 panels.
  * Uses Medium / SemiBold / Bold weights so thin strokes never drop out.
  */
+@Immutable
+data class EInkTypographySpec(
+    val headerTitle: TextStyle,
+    val sectionLabel: TextStyle,
+    val episodeTitle: TextStyle,
+    val heading: TextStyle,
+    val rowTitle: TextStyle,
+    val body: TextStyle,
+    val button: TextStyle,
+    val caption: TextStyle,
+    val heroTitle: TextStyle,
+)
+
+fun buildEInkTypography(
+    selection: EInkFontSelection = EInkFontSelection(),
+    userFonts: List<EInkFontFamily> = emptyList(),
+): EInkTypographySpec {
+    val resolvedFamily = EInkFontCatalog.resolveOrFallback(
+        fontId = selection.fontId,
+        userFonts = userFonts,
+        fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+    )
+    val composeFontFamily = resolvedFamily.toComposeFontFamily(selection.weight)
+    val isSystemSansMedium = resolvedFamily.source is EInkFontSource.SystemSans &&
+        selection.weight == EInkFontWeight.MEDIUM
+    val noFontPadding = PlatformTextStyle(includeFontPadding = false)
+
+    fun resolveWeight(base: FontWeight): FontWeight =
+        if (isSystemSansMedium && base == FontWeight.Normal) FontWeight.Medium else base
+
+    return EInkTypographySpec(
+        headerTitle = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.Bold),
+            fontSize = 16.sp,
+            lineHeight = 20.sp,
+            letterSpacing = 0.sp,
+            platformStyle = noFontPadding,
+        ),
+        sectionLabel = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.Bold),
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            letterSpacing = 0.8.sp,
+            platformStyle = noFontPadding,
+        ),
+        episodeTitle = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.Bold),
+            fontSize = 18.sp,
+            lineHeight = 23.sp,
+            platformStyle = noFontPadding,
+        ),
+        heading = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.Bold),
+            fontSize = 17.sp,
+            lineHeight = 22.sp,
+            platformStyle = noFontPadding,
+        ),
+        rowTitle = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.Bold),
+            fontSize = 16.sp,
+            lineHeight = 20.sp,
+            platformStyle = noFontPadding,
+        ),
+        body = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.Medium),
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            platformStyle = noFontPadding,
+        ),
+        button = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.Bold),
+            fontSize = 15.sp,
+            lineHeight = 19.sp,
+            platformStyle = noFontPadding,
+        ),
+        caption = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.SemiBold),
+            fontSize = 13.sp,
+            lineHeight = 17.sp,
+            platformStyle = noFontPadding,
+        ),
+        heroTitle = TextStyle(
+            fontFamily = composeFontFamily,
+            fontWeight = resolveWeight(FontWeight.Bold),
+            fontSize = 26.sp,
+            lineHeight = 32.sp,
+            letterSpacing = 2.sp,
+            platformStyle = noFontPadding,
+        ),
+    )
+}
+
+val DefaultEInkTypography = buildEInkTypography(EInkFontSelection())
+
+val LocalEInkTypography = staticCompositionLocalOf { DefaultEInkTypography }
+
 object EInkTypography {
-    private val noFontPadding = PlatformTextStyle(includeFontPadding = false)
+    val headerTitle: TextStyle
+        @Composable get() = LocalEInkTypography.current.headerTitle
 
-    val headerTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 16.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.sp,
-        platformStyle = noFontPadding,
-    )
+    val sectionLabel: TextStyle
+        @Composable get() = LocalEInkTypography.current.sectionLabel
 
-    val sectionLabel = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.8.sp,
-        platformStyle = noFontPadding,
-    )
+    val episodeTitle: TextStyle
+        @Composable get() = LocalEInkTypography.current.episodeTitle
 
-    val episodeTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 18.sp,
-        lineHeight = 23.sp,
-        platformStyle = noFontPadding,
-    )
+    val heading: TextStyle
+        @Composable get() = LocalEInkTypography.current.heading
 
-    val heading = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 17.sp,
-        lineHeight = 22.sp,
-        platformStyle = noFontPadding,
-    )
+    val rowTitle: TextStyle
+        @Composable get() = LocalEInkTypography.current.rowTitle
 
-    val rowTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 16.sp,
-        lineHeight = 20.sp,
-        platformStyle = noFontPadding,
-    )
+    val body: TextStyle
+        @Composable get() = LocalEInkTypography.current.body
 
-    val body = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
-        platformStyle = noFontPadding,
-    )
+    val button: TextStyle
+        @Composable get() = LocalEInkTypography.current.button
 
-    val button = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 15.sp,
-        lineHeight = 19.sp,
-        platformStyle = noFontPadding,
-    )
+    val caption: TextStyle
+        @Composable get() = LocalEInkTypography.current.caption
 
-    val caption = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
-        lineHeight = 17.sp,
-        platformStyle = noFontPadding,
-    )
-
-    val heroTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
-        letterSpacing = 2.sp,
-        platformStyle = noFontPadding,
-    )
+    val heroTitle: TextStyle
+        @Composable get() = LocalEInkTypography.current.heroTitle
 }
 
 object EInkTheme {
     val colors: EInkColors
         @Composable get() = LocalEInkColors.current
+
+    val typography: EInkTypographySpec
+        @Composable get() = LocalEInkTypography.current
 }
 
 @Composable
@@ -272,6 +334,8 @@ fun EInkTheme(
     nonEInkMode: Boolean = false,
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+    uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    userFonts: List<EInkFontFamily> = emptyList(),
     content: @Composable () -> Unit,
 ) {
     EInkTheme(
@@ -279,6 +343,8 @@ fun EInkTheme(
         nonEInkMode = nonEInkMode,
         lightColorTheme = lightColorTheme,
         darkColorTheme = darkColorTheme,
+        uiFontSelection = uiFontSelection,
+        userFonts = userFonts,
         content = content,
     )
 }
@@ -290,6 +356,8 @@ fun EInkTheme(
     nonEInkMode: Boolean = false,
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+    uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    userFonts: List<EInkFontFamily> = emptyList(),
     content: @Composable () -> Unit,
 ) {
     val palette = resolveEInkColors(
@@ -298,6 +366,12 @@ fun EInkTheme(
         lightTheme = lightColorTheme,
         darkTheme = darkColorTheme,
     )
+    val typographySpec = remember(uiFontSelection, userFonts) {
+        buildEInkTypography(
+            selection = uiFontSelection,
+            userFonts = userFonts,
+        )
+    }
     val selectionColors = remember(palette.ink) {
         TextSelectionColors(
             handleColor = palette.ink,
@@ -306,6 +380,7 @@ fun EInkTheme(
     }
     CompositionLocalProvider(
         LocalEInkColors provides palette,
+        LocalEInkTypography provides typographySpec,
         LocalTextSelectionColors provides selectionColors,
         LocalOverscrollConfiguration provides null,
     ) {

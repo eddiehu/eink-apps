@@ -1,11 +1,17 @@
 package com.epod.reader.ui
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.font.CustomFontState
+import com.epod.eink.ui.font.CustomFontStore
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -60,6 +66,7 @@ sealed interface AppRoute {
     data class Reader(val docId: String) : AppRoute
     data class Toc(val docId: String) : AppRoute
     data object Settings : AppRoute
+    data object UiFontPicker : AppRoute
     data object DevSettings : AppRoute
 }
 
@@ -124,6 +131,13 @@ data class ReaderUiState(
     val nonEInkMode: Boolean = false,
     val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+    val uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    val userFonts: List<EInkFontFamily> = emptyList(),
+    val customFontGeneration: Long = 0L,
+    val customFontFolderName: String? = null,
+    val isScanningCustomFonts: Boolean = false,
+    val activeReadingTabKey: HomeTabKey = HomeTabKey.FEED,
+    val activeReadingFontSelection: EInkFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
     val isScreenInteractive: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val activeConfigBucket: DisplayConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
@@ -188,6 +202,7 @@ class ReaderViewModel(
     private val appScope: CoroutineScope? = null,
     private val readingPaceTracker: ReadingPaceTracker = ReadingPaceTracker(nowMs = nowMs),
     private val progressPersistDebounceMs: Long = PROGRESS_PERSIST_DEBOUNCE_MS,
+    private val customFontStore: CustomFontStore? = null,
 ) : ViewModel() {
 
     private val feedSeenController = FeedSeenController(
@@ -213,6 +228,8 @@ class ReaderViewModel(
 
     private val initialLoggedIn = authStore.isLoggedIn
     private val initialTab = preferences.selectedHomeTabFlow.value.toHomeTab()
+    private val initialCustomFontState = customFontStore?.state?.value ?: CustomFontState()
+    private val initialReadingTabKey = initialTab.toPreferenceKey()
     private val _uiState = MutableStateFlow(
         ReaderUiState(
             isLoggedIn = initialLoggedIn,
@@ -226,9 +243,21 @@ class ReaderViewModel(
             nonEInkMode = preferences.nonEInkModeFlow.value,
             lightColorTheme = preferences.lightColorThemeFlow.value,
             darkColorTheme = preferences.darkColorThemeFlow.value,
+            uiFontSelection = preferences.uiFontSelectionFlow.value,
+            userFonts = initialCustomFontState.userFonts,
+            customFontGeneration = initialCustomFontState.generation,
+            customFontFolderName = initialCustomFontState.folderName,
+            isScanningCustomFonts = initialCustomFontState.isScanning,
+            activeReadingTabKey = initialReadingTabKey,
+            activeReadingFontSelection = preferences.readingFontSelectionFor(initialReadingTabKey),
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
-            formatting = preferences.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT),
+            formatting = preferences.formattingFor(
+                bucket = DisplayConfigBucket.COMPACT_PORTRAIT,
+                tabKey = initialReadingTabKey,
+                customFontGeneration = initialCustomFontState.generation,
+                userFonts = initialCustomFontState.userFonts,
+            ),
             footerMetricMode = resolveFooterMetricMode(
                 activeDoc = null,
                 selectedTab = initialTab,
@@ -514,13 +543,20 @@ class ReaderViewModel(
                 PrefSnapshot(nightSetting, wifi, postFeed, preview, formattingByBucket)
             }.collect { prefs ->
                 _uiState.update { cur ->
+                    val bucketFmt = prefs.formattingByBucket[cur.activeConfigBucket]
+                        ?: preferences.formattingFor(cur.activeConfigBucket)
                     cur.copy(
                         nightModeSetting = prefs.nightModeSetting,
                         wifiOnlyDownloads = prefs.wifiOnlyDownloads,
                         postSessionsToFeed = prefs.postSessionsToFeed,
                         kompaktPreviewMode = prefs.kompaktPreviewMode,
-                        formatting = prefs.formattingByBucket[cur.activeConfigBucket]
-                            ?: preferences.formattingFor(cur.activeConfigBucket),
+                        formatting = resolveFormatting(
+                            bucketFormatting = bucketFmt,
+                            tabKey = cur.activeDoc?.footerItemType() ?: cur.selectedTab.toPreferenceKey(),
+                            readingFonts = preferences.readingFontSelectionsFlow.value,
+                            customFontGeneration = cur.customFontGeneration,
+                            userFonts = cur.userFonts,
+                        ),
                     )
                 }
             }
@@ -562,6 +598,37 @@ class ReaderViewModel(
                         launcherIconStyle = iconStyle,
                         darkAppIcon = iconStyle == LauncherIconStyle.BLACK,
                     )
+                }
+            }
+        }
+        val fontStateFlow: StateFlow<CustomFontState> =
+            customFontStore?.state ?: MutableStateFlow(initialCustomFontState)
+        viewModelScope.launch {
+            combine(
+                preferences.uiFontSelectionFlow,
+                preferences.readingFontSelectionsFlow,
+                fontStateFlow,
+            ) { uiFont, readingFonts, customFontState ->
+                Triple(uiFont, readingFonts, customFontState)
+            }.collect { (uiFont, readingFonts, customFontState) ->
+                var formattingChanged = false
+                _uiState.update { cur ->
+                    val resolved = cur.copy(
+                        uiFontSelection = uiFont,
+                        userFonts = customFontState.userFonts,
+                        customFontGeneration = customFontState.generation,
+                        customFontFolderName = customFontState.folderName,
+                        isScanningCustomFonts = customFontState.isScanning,
+                    ).withResolvedReaderModes(
+                        readingFonts = readingFonts,
+                        customFontGeneration = customFontState.generation,
+                        userFonts = customFontState.userFonts,
+                    )
+                    formattingChanged = resolved.formatting != cur.formatting
+                    resolved
+                }
+                if (formattingChanged) {
+                    repaginateLastViewportIfOpen()
                 }
             }
         }
@@ -1117,7 +1184,15 @@ class ReaderViewModel(
             widthDp = viewportWidthPx / safeDensity,
             heightDp = viewportHeightPx / safeDensity,
         )
-        val bucketFormatting = preferences.formattingFor(bucket)
+        val curBeforeViewport = _uiState.value
+        val activeTabKey = curBeforeViewport.activeDoc?.footerItemType()
+            ?: curBeforeViewport.selectedTab.toPreferenceKey()
+        val bucketFormatting = preferences.formattingFor(
+            bucket = bucket,
+            tabKey = activeTabKey,
+            customFontGeneration = curBeforeViewport.customFontGeneration,
+            userFonts = curBeforeViewport.userFonts,
+        )
         val viewportSpec = ViewportSpec(
             widthPx = viewportWidthPx,
             heightPx = viewportHeightPx,
@@ -1531,6 +1606,10 @@ class ReaderViewModel(
         _uiState.update { it.copy(route = AppRoute.Settings) }
     }
 
+    fun openUiFontPicker() {
+        _uiState.update { it.copy(route = AppRoute.UiFontPicker) }
+    }
+
     fun openDevSettings() {
         refreshStorageStats()
         _uiState.update { it.copy(route = AppRoute.DevSettings) }
@@ -1541,6 +1620,7 @@ class ReaderViewModel(
         when (val r = state.route) {
             AppRoute.Login, AppRoute.Home -> Unit
             AppRoute.Settings -> _uiState.update { it.copy(route = AppRoute.Home) }
+            AppRoute.UiFontPicker -> _uiState.update { it.copy(route = AppRoute.Settings) }
             AppRoute.DevSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
             is AppRoute.Toc -> {
                 _uiState.update {
@@ -1634,6 +1714,26 @@ class ReaderViewModel(
     fun setLauncherIconStyle(style: LauncherIconStyle) = preferences.setLauncherIconStyle(style)
     fun setLightColorTheme(theme: LightColorTheme) = preferences.setLightColorTheme(theme)
     fun setDarkColorTheme(theme: DarkColorTheme) = preferences.setDarkColorTheme(theme)
+    fun setUiFontSelection(selection: EInkFontSelection) = preferences.setUiFontSelection(selection)
+    fun setReadingFontSelection(selection: EInkFontSelection) {
+        val tabKey = _uiState.value.activeDoc?.footerItemType() ?: _uiState.value.selectedTab.toPreferenceKey()
+        preferences.setReadingFontSelection(tabKey, selection)
+    }
+    fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection) {
+        preferences.setReadingFontSelection(tabKey, selection)
+    }
+    fun selectCustomFontFolder(treeUri: Uri) {
+        val store = customFontStore ?: return
+        viewModelScope.launch { store.selectFolder(treeUri) }
+    }
+    fun rescanCustomFontFolder() {
+        val store = customFontStore ?: return
+        viewModelScope.launch { store.rescanFolder() }
+    }
+    fun clearCustomFontFolder() {
+        val store = customFontStore ?: return
+        viewModelScope.launch { store.clearFolder() }
+    }
     fun setWifiOnlyDownloads(wifiOnly: Boolean) = preferences.setWifiOnlyDownloads(wifiOnly)
     fun setPostSessionsToFeed(postToFeed: Boolean) = preferences.setPostSessionsToFeed(postToFeed)
     fun setFontFamily(family: ReaderFontFamily) = preferences.setFontFamily(family)
@@ -1736,6 +1836,7 @@ class ReaderViewModel(
             pageLayoutEngine.clearCache()
             _uiState.update {
                 val tab = preferences.selectedHomeTabFlow.value.toHomeTab()
+                val fontState = customFontStore?.state?.value ?: CustomFontState()
                 ReaderUiState(
                     isLoggedIn = false,
                     route = AppRoute.Login,
@@ -1749,6 +1850,11 @@ class ReaderViewModel(
                     nonEInkMode = preferences.nonEInkModeFlow.value,
                     lightColorTheme = preferences.lightColorThemeFlow.value,
                     darkColorTheme = preferences.darkColorThemeFlow.value,
+                    uiFontSelection = preferences.uiFontSelectionFlow.value,
+                    userFonts = fontState.userFonts,
+                    customFontGeneration = fontState.generation,
+                    customFontFolderName = fontState.folderName,
+                    isScanningCustomFonts = fontState.isScanning,
                     isScreenInteractive = sessionController.isScreenInteractive,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
                     activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
@@ -1763,24 +1869,65 @@ class ReaderViewModel(
         footerModes: Map<HomeTabKey, ReaderFooterMetricMode> = preferences.footerMetricModesFlow.value,
         paginationModes: Map<HomeTabKey, Boolean> = preferences.readerPaginationEnabledFlow.value,
         readingRates: Map<HomeTabKey, Float> = preferences.readingCharsPerMinuteByTabFlow.value,
-    ): ReaderUiState = copy(
-        footerMetricMode = resolveFooterMetricMode(
-            activeDoc = activeDoc,
-            selectedTab = selectedTab,
-            modes = footerModes,
-        ),
-        readerPaginationEnabled = resolveReaderPaginationEnabled(
-            activeDoc = activeDoc,
-            selectedTab = selectedTab,
-            modes = paginationModes,
-        ),
-        readingCharsPerMinuteByTab = readingRates,
-        readingCharsPerMinute = resolveReadingCharsPerMinute(
-            activeDoc = activeDoc,
-            selectedTab = selectedTab,
-            rates = readingRates,
-        ),
-    )
+        readingFonts: Map<HomeTabKey, EInkFontSelection> = preferences.readingFontSelectionsFlow.value,
+        customFontGeneration: Long = this.customFontGeneration,
+        userFonts: List<EInkFontFamily> = this.userFonts,
+    ): ReaderUiState {
+        val tabKey = activeDoc?.footerItemType() ?: selectedTab.toPreferenceKey()
+        val bucketFmt = preferences.formattingByBucketFlow.value[activeConfigBucket]
+            ?: preferences.formattingFor(activeConfigBucket)
+        val activeSelection = readingFonts[tabKey]
+            ?: EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID)
+        return copy(
+            activeReadingTabKey = tabKey,
+            activeReadingFontSelection = activeSelection,
+            formatting = resolveFormatting(
+                bucketFormatting = bucketFmt,
+                tabKey = tabKey,
+                readingFonts = readingFonts,
+                customFontGeneration = customFontGeneration,
+                userFonts = userFonts,
+            ),
+            footerMetricMode = resolveFooterMetricMode(
+                activeDoc = activeDoc,
+                selectedTab = selectedTab,
+                modes = footerModes,
+            ),
+            readerPaginationEnabled = resolveReaderPaginationEnabled(
+                activeDoc = activeDoc,
+                selectedTab = selectedTab,
+                modes = paginationModes,
+            ),
+            readingCharsPerMinuteByTab = readingRates,
+            readingCharsPerMinute = resolveReadingCharsPerMinute(
+                activeDoc = activeDoc,
+                selectedTab = selectedTab,
+                rates = readingRates,
+            ),
+        )
+    }
+
+    private fun resolveFormatting(
+        bucketFormatting: ReaderFormatting,
+        tabKey: HomeTabKey,
+        readingFonts: Map<HomeTabKey, EInkFontSelection>,
+        customFontGeneration: Long,
+        userFonts: List<EInkFontFamily>,
+    ): ReaderFormatting {
+        val selection = readingFonts[tabKey]
+            ?: EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID)
+        val resolved = EInkFontCatalog.resolveOrFallback(
+            fontId = selection.fontId,
+            userFonts = userFonts,
+            fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+        )
+        return bucketFormatting.copy(
+            fontFamily = ReaderFontFamily.fromCategory(resolved.category),
+            fontId = resolved.id,
+            fontWeight = resolved.effectiveWeight(selection.weight),
+            customFontGeneration = customFontGeneration,
+        )
+    }
 
     fun peekCachedCoverBitmap(docId: String): Bitmap? =
         artworkRepository.peekCachedBitmapOrNull(docId)
@@ -1972,6 +2119,7 @@ class ReaderViewModel(
                 pageLayoutEngine = container.pageLayoutEngine,
                 appScope = container.appScope,
                 readingPaceTracker = container.readingPaceTracker,
+                customFontStore = container.customFontStore,
             ) as T
         }
 

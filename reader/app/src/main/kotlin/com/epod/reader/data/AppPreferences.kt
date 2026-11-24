@@ -5,6 +5,12 @@ import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.readUiFontFromPrefs
+import com.epod.eink.ui.font.writeUiFontToPrefs
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -42,6 +48,8 @@ interface AppPreferences {
     val nonEInkModeFlow: StateFlow<Boolean>
     val lightColorThemeFlow: StateFlow<LightColorTheme>
     val darkColorThemeFlow: StateFlow<DarkColorTheme>
+    val uiFontSelectionFlow: StateFlow<EInkFontSelection>
+    val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>>
     val fontFamilyFlow: StateFlow<ReaderFontFamily>
     val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>>
     val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>>
@@ -97,6 +105,31 @@ interface AppPreferences {
     fun setDarkColorTheme(theme: DarkColorTheme)
     fun formattingFor(bucket: DisplayConfigBucket): ReaderFormatting =
         formattingByBucketFlow.value[bucket] ?: ReaderFormatting.defaultsFor(bucket, fontFamilyFlow.value)
+    fun formattingFor(
+        bucket: DisplayConfigBucket,
+        tabKey: HomeTabKey,
+        customFontGeneration: Long = 0L,
+        userFonts: List<EInkFontFamily> = emptyList(),
+    ): ReaderFormatting {
+        val base = formattingFor(bucket)
+        val selection = readingFontSelectionFor(tabKey)
+        val resolved = EInkFontCatalog.resolveOrFallback(
+            fontId = selection.fontId,
+            userFonts = userFonts,
+            fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+        )
+        return base.copy(
+            fontFamily = ReaderFontFamily.fromCategory(resolved.category),
+            fontId = resolved.id,
+            fontWeight = resolved.effectiveWeight(selection.weight),
+            customFontGeneration = customFontGeneration,
+        )
+    }
+    fun readingFontSelectionFor(tabKey: HomeTabKey): EInkFontSelection =
+        readingFontSelectionsFlow.value[tabKey]
+            ?: EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID, EInkFontWeight.REGULAR)
+    fun setUiFontSelection(selection: EInkFontSelection)
+    fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection)
     fun setFontFamily(family: ReaderFontFamily)
     fun setFontSizeSp(bucket: DisplayConfigBucket, sizeSp: Int)
     fun setLineHeightMultiplier(bucket: DisplayConfigBucket, multiplier: Float)
@@ -154,9 +187,11 @@ class SharedPrefsAppPreferences internal constructor(
     )
     private val _lightColorThemeFlow = MutableStateFlow(LightColorTheme.readFromPrefs(prefs))
     private val _darkColorThemeFlow = MutableStateFlow(DarkColorTheme.readFromPrefs(prefs))
+    private val _uiFontSelectionFlow = MutableStateFlow(readUiFontFromPrefs(prefs))
     private val _fontFamilyFlow = MutableStateFlow(
         ReaderFontFamily.fromStorageKey(prefs.getString(KEY_FONT_FAMILY, null)),
     )
+    private val _readingFontSelectionsFlow = MutableStateFlow(loadReadingFontSelections(_fontFamilyFlow.value))
     private val _formattingByBucketFlow = MutableStateFlow(loadFormattingByBucket(_fontFamilyFlow.value))
     private val _footerMetricModesFlow = MutableStateFlow(loadFooterMetricModes())
     private val _readerPaginationEnabledFlow = MutableStateFlow(loadReaderPaginationEnabled())
@@ -187,6 +222,9 @@ class SharedPrefsAppPreferences internal constructor(
     override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
     override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
     override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
+    override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
+    override val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>> =
+        _readingFontSelectionsFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
     override val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>> =
         _formattingByBucketFlow.asStateFlow()
@@ -415,11 +453,41 @@ class SharedPrefsAppPreferences internal constructor(
         _darkColorThemeFlow.value = theme
     }
 
+    override fun setUiFontSelection(selection: EInkFontSelection) {
+        val normalized = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
+        writeUiFontToPrefs(prefs, normalized)
+        _uiFontSelectionFlow.value = normalized
+    }
+
+    override fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection) {
+        val normalized = selection.normalized(EInkFontCatalog.DEFAULT_READING_FONT_ID)
+        EInkFontSelection.writeToPrefs(
+            prefs = prefs,
+            selection = normalized,
+            fontIdKey = readingFontIdPrefKey(tabKey),
+            weightKey = readingFontWeightPrefKey(tabKey),
+            defaultFontId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+        )
+        _readingFontSelectionsFlow.value = _readingFontSelectionsFlow.value + (tabKey to normalized)
+    }
+
     override fun setFontFamily(family: ReaderFontFamily) {
         prefs.edit().putString(KEY_FONT_FAMILY, family.name).apply()
         _fontFamilyFlow.value = family
+        val mapped = EInkFontSelection(fontId = family.defaultFontId, weight = EInkFontWeight.REGULAR)
+        val updatedTabs = HomeTabKey.entries.associateWith { tab ->
+            EInkFontSelection.writeToPrefs(
+                prefs = prefs,
+                selection = mapped,
+                fontIdKey = readingFontIdPrefKey(tab),
+                weightKey = readingFontWeightPrefKey(tab),
+                defaultFontId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            )
+            mapped
+        }
+        _readingFontSelectionsFlow.value = updatedTabs
         _formattingByBucketFlow.value = _formattingByBucketFlow.value.mapValues { (_, fmt) ->
-            fmt.copy(fontFamily = family)
+            fmt.copy(fontFamily = family, fontId = family.defaultFontId)
         }
     }
 
@@ -515,6 +583,43 @@ class SharedPrefsAppPreferences internal constructor(
                 lastFullSyncEpochMs > 0L
             ) && !archiveHistoryExhausted
         _canLoadMoreFeedFlow.value = !feedHistoryExhausted
+    }
+
+    private fun loadReadingFontSelections(
+        legacyFontFamily: ReaderFontFamily,
+    ): Map<HomeTabKey, EInkFontSelection> {
+        val hasLegacy = prefs.contains(KEY_FONT_FAMILY)
+        val defaultSelection = if (hasLegacy) {
+            EInkFontSelection(fontId = legacyFontFamily.defaultFontId, weight = EInkFontWeight.REGULAR)
+        } else {
+            EInkFontSelection(fontId = EInkFontCatalog.DEFAULT_READING_FONT_ID, weight = EInkFontWeight.REGULAR)
+        }
+        return HomeTabKey.entries.associateWith { tab ->
+            val idKey = readingFontIdPrefKey(tab)
+            val weightKey = readingFontWeightPrefKey(tab)
+            if (prefs.contains(idKey) || prefs.contains(weightKey)) {
+                EInkFontSelection.readFromPrefs(
+                    prefs = prefs,
+                    fontIdKey = idKey,
+                    weightKey = weightKey,
+                    defaultFontId = defaultSelection.fontId,
+                )
+            } else {
+                defaultSelection
+            }
+        }
+    }
+
+    private fun readingFontIdPrefKey(tab: HomeTabKey): String = when (tab) {
+        HomeTabKey.FEED -> KEY_READING_FONT_ID_FEED
+        HomeTabKey.LATER -> KEY_READING_FONT_ID_LATER
+        HomeTabKey.BOOKS -> KEY_READING_FONT_ID_BOOKS
+    }
+
+    private fun readingFontWeightPrefKey(tab: HomeTabKey): String = when (tab) {
+        HomeTabKey.FEED -> KEY_READING_FONT_WEIGHT_FEED
+        HomeTabKey.LATER -> KEY_READING_FONT_WEIGHT_LATER
+        HomeTabKey.BOOKS -> KEY_READING_FONT_WEIGHT_BOOKS
     }
 
     private fun loadFooterMetricModes(): Map<HomeTabKey, ReaderFooterMetricMode> {
@@ -690,6 +795,12 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_SELECTED_HOME_TAB = "selected_home_tab"
         private const val KEY_NON_EINK_MODE = "non_eink_mode"
         private const val KEY_FONT_FAMILY = "font_family"
+        private const val KEY_READING_FONT_ID_FEED = "reading_font_id_feed"
+        private const val KEY_READING_FONT_WEIGHT_FEED = "reading_font_weight_feed"
+        private const val KEY_READING_FONT_ID_LATER = "reading_font_id_later"
+        private const val KEY_READING_FONT_WEIGHT_LATER = "reading_font_weight_later"
+        private const val KEY_READING_FONT_ID_BOOKS = "reading_font_id_books"
+        private const val KEY_READING_FONT_WEIGHT_BOOKS = "reading_font_weight_books"
         private const val KEY_FONT_SIZE_SP = "font_size_sp"
         private const val KEY_LINE_HEIGHT = "line_height_multiplier"
         private const val KEY_MARGIN_PRESET = "margin_preset"
