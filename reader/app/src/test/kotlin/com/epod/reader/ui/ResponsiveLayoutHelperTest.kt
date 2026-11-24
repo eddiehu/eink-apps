@@ -1,5 +1,8 @@
 package com.epod.reader.ui
 
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EmbedKind
@@ -12,16 +15,21 @@ import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
+import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
+import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
+import com.epod.reader.ui.screens.READER_SPARSE_PROGRESS_BUCKETS
 import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
 import com.epod.reader.ui.screens.computeScrollableBookColumns
 import com.epod.reader.ui.screens.computeStatusStripSideMaxWidthsPx
+import com.epod.reader.ui.screens.quantizeReaderProgressFraction
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveDualPaneTapTarget
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
+import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
 import com.epod.reader.ui.screens.shouldStackFormattingRow
 import com.epod.reader.ui.screens.shouldUseCompactLandscapeBookRow
@@ -388,5 +396,120 @@ class ResponsiveLayoutHelperTest {
         )
         assertEquals(90, narrowLeftMax)
         assertEquals(90, narrowRightMax)
+    }
+
+    @Test
+    fun `quantizeReaderProgressFraction handles edge inputs and sparse step buckets`() {
+        assertEquals(50, READER_SPARSE_PROGRESS_BUCKETS)
+        assertEquals(25, READER_SPARSE_BOOK_MIN_PAGES)
+        assertEquals(50, READER_SPARSE_ARTICLE_MIN_PAGES)
+
+        // Non-sparse mode preserves exact clamped values
+        assertEquals(0f, quantizeReaderProgressFraction(Float.NaN, sparse = false), 1e-6f)
+        assertEquals(0f, quantizeReaderProgressFraction(-0.2f, sparse = false), 1e-6f)
+        assertEquals(0.412f, quantizeReaderProgressFraction(0.412f, sparse = false), 1e-6f)
+        assertEquals(1f, quantizeReaderProgressFraction(1.4f, sparse = false), 1e-6f)
+
+        // Sparse mode steps in 2% (1/50) increments and reserves 1.0f for completed
+        assertEquals(0f, quantizeReaderProgressFraction(Float.NaN, sparse = true), 1e-6f)
+        assertEquals(0f, quantizeReaderProgressFraction(-0.1f, sparse = true), 1e-6f)
+        assertEquals(0f, quantizeReaderProgressFraction(0f, sparse = true), 1e-6f)
+        assertEquals(0f, quantizeReaderProgressFraction(0.019f, sparse = true), 1e-6f)
+        assertEquals(0.02f, quantizeReaderProgressFraction(0.02f, sparse = true), 1e-6f)
+        assertEquals(0.38f, quantizeReaderProgressFraction(0.399f, sparse = true), 1e-6f)
+        assertEquals(0.40f, quantizeReaderProgressFraction(0.40f, sparse = true), 1e-6f)
+        assertEquals(0.40f, quantizeReaderProgressFraction(0.412f, sparse = true), 1e-6f)
+        assertEquals(0.98f, quantizeReaderProgressFraction(0.995f, sparse = true), 1e-6f)
+        assertEquals(1f, quantizeReaderProgressFraction(1f, sparse = true), 1e-6f)
+        assertEquals(1f, quantizeReaderProgressFraction(1.2f, sparse = true), 1e-6f)
+    }
+
+    @Test
+    fun `resolveReaderBottomProgressFraction updates per page for short items and sparsely for books and long articles`() {
+        fun buildEqualPaginatedDoc(docId: String, pageCount: Int): PaginatedDocument {
+            val charsPerPage = 100
+            val pages = List(pageCount) { idx ->
+                RenderedPage(
+                    pageIndex = idx,
+                    items = emptyList(),
+                    startCharOffset = idx * charsPerPage,
+                    endCharOffset = (idx + 1) * charsPerPage,
+                    activeChapterTitle = null,
+                    isFinalPage = idx == pageCount - 1,
+                    contentBottomPx = 400,
+                )
+            }
+            return PaginatedDocument(
+                docId = docId,
+                totalChars = pageCount * charsPerPage,
+                pages = pages,
+            )
+        }
+
+        val article = ReaderDocumentEntity(
+            id = "art_short",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Short Article",
+            readingProgress = 0.412f,
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_long",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Long Book",
+            readingProgress = 0.412f,
+        )
+
+        // Short article (5 pages < 50): updates every page cleanly
+        val shortArticlePages = buildEqualPaginatedDoc(article.id, pageCount = 5)
+        assertEquals(0.20f, resolveReaderBottomProgressFraction(article, shortArticlePages, 0), 1e-6f)
+        assertEquals(0.40f, resolveReaderBottomProgressFraction(article, shortArticlePages, 1), 1e-6f)
+        assertEquals(0.60f, resolveReaderBottomProgressFraction(article, shortArticlePages, 2), 1e-6f)
+        assertEquals(0.80f, resolveReaderBottomProgressFraction(article, shortArticlePages, 3), 1e-6f)
+        assertEquals(1.00f, resolveReaderBottomProgressFraction(article, shortArticlePages, 4), 1e-6f)
+
+        // Standard book (200 pages >= 25): sparse 2% quantization across pages
+        val bookPages = buildEqualPaginatedDoc(book.id, pageCount = 200)
+        assertEquals(0.00f, resolveReaderBottomProgressFraction(book, bookPages, 0), 1e-6f)
+        assertEquals(0.00f, resolveReaderBottomProgressFraction(book, bookPages, 1), 1e-6f)
+        assertEquals(0.02f, resolveReaderBottomProgressFraction(book, bookPages, 3), 1e-6f)
+        assertEquals(0.40f, resolveReaderBottomProgressFraction(book, bookPages, 79), 1e-6f)
+        assertEquals(0.40f, resolveReaderBottomProgressFraction(book, bookPages, 80), 1e-6f)
+        assertEquals(0.98f, resolveReaderBottomProgressFraction(book, bookPages, 198), 1e-6f)
+        assertEquals(1.00f, resolveReaderBottomProgressFraction(book, bookPages, 199), 1e-6f)
+
+        // Long article (80 pages >= 50): also uses sparse 2% quantization
+        val longArticlePages = buildEqualPaginatedDoc(article.id, pageCount = 80)
+        assertEquals(0.00f, resolveReaderBottomProgressFraction(article, longArticlePages, 0), 1e-6f) // 1.25% -> 0%
+        assertEquals(0.02f, resolveReaderBottomProgressFraction(article, longArticlePages, 1), 1e-6f) // 2.5% -> 2%
+        assertEquals(0.98f, resolveReaderBottomProgressFraction(article, longArticlePages, 78), 1e-6f) // 98.75% -> 98%
+        assertEquals(1.00f, resolveReaderBottomProgressFraction(article, longArticlePages, 79), 1e-6f)
+
+        // Short pamphlet EPUB book (10 pages < 25): updates every page
+        val pamphletBookPages = buildEqualPaginatedDoc(book.id, pageCount = 10)
+        assertEquals(0.10f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 0), 1e-6f)
+        assertEquals(0.30f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 2), 1e-6f)
+        assertEquals(0.90f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 8), 1e-6f)
+        assertEquals(1.00f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 9), 1e-6f)
+
+        // Unpaginated fallback uses doc.readingProgress (sparse for books, exact for articles)
+        assertEquals(0f, resolveReaderBottomProgressFraction(null, null, 0), 1e-6f)
+        assertEquals(0.412f, resolveReaderBottomProgressFraction(article, null, 0), 1e-6f)
+        assertEquals(0.40f, resolveReaderBottomProgressFraction(book, null, 0), 1e-6f)
+        assertEquals(0.98f, resolveReaderBottomProgressFraction(book.copy(readingProgress = 0.995f), null, 0), 1e-6f)
+        assertEquals(1.0f, resolveReaderBottomProgressFraction(book.copy(readingProgress = 1.0f), null, 0), 1e-6f)
+        assertEquals(0f, resolveReaderBottomProgressFraction(book.copy(readingProgress = Float.NaN), null, 0), 1e-6f)
+
+        // Dual-pane spread reaches 1.0f on both even and odd final spreads
+        val spreadEven = buildEqualPaginatedDoc(article.id, pageCount = 6)
+        val evenLastStripPage = resolveStatusStripPageIndex(currentPage = 4, pageCount = 6, dualPane = true)
+        assertEquals(5, evenLastStripPage)
+        assertEquals(1.0f, resolveReaderBottomProgressFraction(article, spreadEven, evenLastStripPage), 1e-6f)
+
+        val spreadOdd = buildEqualPaginatedDoc(book.id, pageCount = 5)
+        val oddLastStripPage = resolveStatusStripPageIndex(currentPage = 4, pageCount = 5, dualPane = true)
+        assertEquals(4, oddLastStripPage)
+        assertEquals(1.0f, resolveReaderBottomProgressFraction(book, spreadOdd, oddLastStripPage), 1e-6f)
     }
 }

@@ -2,6 +2,7 @@ package com.epod.reader.ui.screens
 
 import android.content.Intent
 import android.os.BatteryManager
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +20,13 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +51,7 @@ import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.HeartGlyph
 import com.epod.reader.ui.components.TocListGlyph
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 @Composable
@@ -398,6 +406,100 @@ internal fun ReaderBottomOverlayBar(
                     )
                 }
             }
+        }
+    }
+}
+
+internal const val READER_SPARSE_PROGRESS_BUCKETS = 50
+internal const val READER_SPARSE_BOOK_MIN_PAGES = 25
+internal const val READER_SPARSE_ARTICLE_MIN_PAGES = 50
+
+internal fun quantizeReaderProgressFraction(
+    rawProgress: Float,
+    sparse: Boolean,
+): Float {
+    val safe = (rawProgress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
+    if (!sparse) return safe
+    if (safe <= 0f) return 0f
+    if (safe >= 1f) return 1f
+    val bucket = floor((safe + 1e-6f) * READER_SPARSE_PROGRESS_BUCKETS)
+        .toInt()
+        .coerceIn(0, READER_SPARSE_PROGRESS_BUCKETS - 1)
+    return bucket.toFloat() / READER_SPARSE_PROGRESS_BUCKETS.toFloat()
+}
+
+internal fun resolveReaderBottomProgressFraction(
+    doc: ReaderDocumentEntity?,
+    paginatedDocument: PaginatedDocument?,
+    statusStripPage: Int,
+): Float {
+    val pageCount = paginatedDocument?.pageCount ?: 0
+    val isBook = doc?.isBook == true
+    val rawProgress = if (paginatedDocument != null && pageCount > 0) {
+        paginatedDocument.progressForPage(statusStripPage)
+    } else {
+        doc?.readingProgress ?: 0f
+    }
+    val useSparseSteps = if (paginatedDocument != null && pageCount > 0) {
+        if (isBook) pageCount >= READER_SPARSE_BOOK_MIN_PAGES else pageCount >= READER_SPARSE_ARTICLE_MIN_PAGES
+    } else {
+        isBook
+    }
+    return quantizeReaderProgressFraction(rawProgress = rawProgress, sparse = useSparseSteps)
+}
+
+@Composable
+internal fun ReaderBottomProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    barHeight: Dp = 4.dp,
+) {
+    val colors = EInkTheme.colors
+    val clamped = (progress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
+    val percent = EInkFormatters.formatProgressPercent(clamped)
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(barHeight)
+            .semantics {
+                contentDescription = "Reading progress: $percent%"
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = clamped,
+                    range = 0f..1f,
+                )
+            },
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        drawRect(color = colors.background, size = size)
+
+        val borderPx = floor(1.dp.toPx()).coerceAtLeast(1f).coerceAtMost(h / 2f)
+        // Top and bottom integer-snapped borders frame the unfilled portion as a crisp 2-token track.
+        drawRect(
+            color = colors.ink,
+            topLeft = Offset.Zero,
+            size = Size(w, borderPx),
+        )
+        drawRect(
+            color = colors.ink,
+            topLeft = Offset(0f, h - borderPx),
+            size = Size(w, borderPx),
+        )
+
+        val fillWidthPx = when {
+            clamped <= 0f -> 0f
+            clamped >= 1f -> w
+            else -> (w * clamped).roundToInt().toFloat().coerceIn(1f, w)
+        }
+        if (fillWidthPx > 0f) {
+            drawRect(
+                color = colors.ink,
+                topLeft = Offset.Zero,
+                size = Size(fillWidthPx, h),
+            )
         }
     }
 }

@@ -640,7 +640,13 @@ fun ReaderScreen(
                 }
             }
 
-            EInkDivider(thickness = 1.dp)
+            ReaderBottomProgressBar(
+                progress = resolveReaderBottomProgressFraction(
+                    doc = doc,
+                    paginatedDocument = paginatedDocument,
+                    statusStripPage = statusStripPage,
+                ),
+            )
             ReaderBottomStatusStrip(
                 doc = doc,
                 paginatedDocument = paginatedDocument,
