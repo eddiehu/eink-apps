@@ -232,15 +232,13 @@ fun EInkSettingsScaffold(
             val renderSections: @Composable ColumnScope.() -> Unit = {
                 if (nonEInkMode != null && onSetNonEInkMode != null) {
                     val eInkMode = !nonEInkMode
-                    EInkSettingRow(title = "E-INK MODE") {
-                        EInkBooleanPillButton(
-                            checked = eInkMode,
-                            onCheckedChange = { enabled -> onSetNonEInkMode(!enabled) },
-                            minHeight = controlMinHeight,
-                            contentDescription = "E-Ink Mode: ${if (eInkMode) "On" else "Off"}",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    EInkSwitchSettingRow(
+                        title = "E-INK MODE",
+                        checked = eInkMode,
+                        onCheckedChange = { enabled -> onSetNonEInkMode(!enabled) },
+                        minHeight = controlMinHeight,
+                        contentDescription = "E-Ink Mode",
+                    )
                 }
 
                 EInkDropdownSettingRow(

@@ -39,12 +39,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkBackButton
-import com.epod.eink.ui.components.EInkBooleanPillButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPickerBody
 import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkSelectButton
+import com.epod.eink.ui.components.EInkSwitch
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -258,7 +258,7 @@ fun FormattingSheet(
                 val rowSpacing = if (useTwoColumns) 6.dp else 5.dp
                 val verticalPadding = 8.dp
 
-                val fontControl: @Composable () -> Unit = {
+                val fontControl: @Composable (Boolean) -> Unit = { _ ->
                     EInkSelectButton(
                         selectedLabel = formatting.fontFamily.displayName,
                         onClick = { activePickerKey = "font" },
@@ -272,7 +272,7 @@ fun FormattingSheet(
                     )
                 }
 
-                val sizeControl: @Composable () -> Unit = {
+                val sizeControl: @Composable (Boolean) -> Unit = { _ ->
                     FormattingStepper(
                         valueText = "${formatting.fontSizeSp}sp",
                         decrementDescription = "Decrease font size",
@@ -285,7 +285,7 @@ fun FormattingSheet(
                     )
                 }
 
-                val spacingControl: @Composable () -> Unit = {
+                val spacingControl: @Composable (Boolean) -> Unit = { _ ->
                     FormattingStepper(
                         valueText = ReaderFormatting.formatLineHeight(formatting.lineHeightMultiplier),
                         decrementDescription = "Decrease line spacing",
@@ -306,7 +306,7 @@ fun FormattingSheet(
                     )
                 }
 
-                val hMarginControl: @Composable () -> Unit = {
+                val hMarginControl: @Composable (Boolean) -> Unit = { _ ->
                     FormattingStepper(
                         valueText = "${formatting.horizontalMarginDp}dp",
                         decrementDescription = "Decrease width",
@@ -327,7 +327,7 @@ fun FormattingSheet(
                     )
                 }
 
-                val vMarginControl: @Composable () -> Unit = {
+                val vMarginControl: @Composable (Boolean) -> Unit = { _ ->
                     FormattingStepper(
                         valueText = "${formatting.verticalMarginDp}dp",
                         decrementDescription = "Decrease height",
@@ -349,7 +349,7 @@ fun FormattingSheet(
                 }
 
                 val alignLabel = if (formatting.justified) "Justified" else "Left"
-                val alignControl: @Composable () -> Unit = {
+                val alignControl: @Composable (Boolean) -> Unit = { _ ->
                     EInkSelectButton(
                         selectedLabel = alignLabel,
                         onClick = { activePickerKey = "align" },
@@ -365,7 +365,7 @@ fun FormattingSheet(
                     NightModeSetting.OFF -> "Day"
                     NightModeSetting.ON -> "Night"
                 }
-                val themeControl: @Composable () -> Unit = {
+                val themeControl: @Composable (Boolean) -> Unit = { _ ->
                     EInkSelectButton(
                         selectedLabel = themeLabel,
                         onClick = { activePickerKey = "theme" },
@@ -376,19 +376,22 @@ fun FormattingSheet(
                     )
                 }
 
-                val paginationControl: @Composable () -> Unit = {
-                    EInkBooleanPillButton(
-                        checked = paginationEnabled,
-                        onCheckedChange = onSetPaginationEnabled,
-                        minHeight = rowMinHeight,
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        contentDescription = "Pagination: ${if (paginationEnabled) "On" else "Off"}",
+                val paginationControl: @Composable (Boolean) -> Unit = { isStacked ->
+                    Box(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        contentAlignment = if (isStacked) Alignment.CenterStart else Alignment.CenterEnd,
+                    ) {
+                        EInkSwitch(
+                            checked = paginationEnabled,
+                            onCheckedChange = onSetPaginationEnabled,
+                            minHeight = rowMinHeight,
+                            contentDescription = "Pagination",
+                        )
+                    }
                 }
 
                 val layoutLabel = if (formatting.dualPane) "Dual" else "Single"
-                val layoutControl: @Composable () -> Unit = {
+                val layoutControl: @Composable (Boolean) -> Unit = { _ ->
                     EInkSelectButton(
                         selectedLabel = layoutLabel,
                         onClick = { activePickerKey = "layout" },
@@ -401,7 +404,7 @@ fun FormattingSheet(
 
                 val activeItems = if (useTwoColumns) {
                     // Reorder into balanced 2-column pairs so related controls sit side-by-side.
-                    buildList<Pair<String, @Composable () -> Unit>> {
+                    buildList<Pair<String, @Composable (Boolean) -> Unit>> {
                         add("FONT" to fontControl)
                         add("SIZE" to sizeControl)
                         add("SPACING" to spacingControl)
@@ -413,7 +416,7 @@ fun FormattingSheet(
                         if (showLayoutToggle) add("LAYOUT" to layoutControl)
                     }
                 } else {
-                    buildList<Pair<String, @Composable () -> Unit>> {
+                    buildList<Pair<String, @Composable (Boolean) -> Unit>> {
                         add("FONT" to fontControl)
                         add("SIZE" to sizeControl)
                         add("SPACING" to spacingControl)
@@ -561,7 +564,7 @@ private fun FormattingRow(
     labelWidth: Dp,
     modifier: Modifier = Modifier,
     stackVertically: Boolean = false,
-    control: @Composable () -> Unit,
+    control: @Composable (isStacked: Boolean) -> Unit,
 ) {
     val colors = EInkTheme.colors
     if (stackVertically) {
@@ -576,7 +579,7 @@ private fun FormattingRow(
                 softWrap = false,
             )
             Box(modifier = Modifier.fillMaxWidth()) {
-                control()
+                control(true)
             }
         }
     } else {
@@ -593,7 +596,7 @@ private fun FormattingRow(
                 modifier = Modifier.width(labelWidth),
             )
             Row(modifier = Modifier.weight(1f)) {
-                control()
+                control(false)
             }
         }
     }

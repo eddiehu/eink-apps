@@ -61,4 +61,69 @@ class EInkDropdownTest {
         assertEquals(DarkColorTheme.DARK_GRAY.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.DARK))
         assertEquals(DarkColorTheme.NAVY.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.NAVY))
     }
+
+    @Test
+    fun `computeEInkSwitchMetrics resolves standard, compact, disabled, and clamped sizes`() {
+        val standardOff = computeEInkSwitchMetrics(checked = false, minHeightDp = 36f)
+        val standardOn = computeEInkSwitchMetrics(checked = true, minHeightDp = 40f)
+        assertEquals(52f, standardOff.trackWidthDp, 0.001f)
+        assertEquals(28f, standardOff.trackHeightDp, 0.001f)
+        assertEquals(2f, standardOff.borderWidthDp, 0.001f)
+        assertEquals(8f, standardOff.thumbRadiusDp, 0.001f)
+        assertEquals(14f, standardOff.thumbCenterXDp, 0.001f)
+        assertEquals(standardOff.trackWidthDp, standardOn.trackWidthDp, 0.001f)
+        assertEquals(standardOff.trackHeightDp, standardOn.trackHeightDp, 0.001f)
+        assertEquals(38f, standardOn.thumbCenterXDp, 0.001f)
+        assertEquals(4f, standardOff.thumbCenterXDp - standardOff.borderWidthDp - standardOff.thumbRadiusDp, 0.001f)
+
+        val compactOff = computeEInkSwitchMetrics(checked = false, minHeightDp = 30f)
+        val compactOn = computeEInkSwitchMetrics(checked = true, minHeightDp = 32f)
+        assertEquals(44f, compactOff.trackWidthDp, 0.001f)
+        assertEquals(24f, compactOff.trackHeightDp, 0.001f)
+        assertEquals(6f, compactOff.thumbRadiusDp, 0.001f)
+        assertEquals(12f, compactOff.thumbCenterXDp, 0.001f)
+        assertEquals(32f, compactOn.thumbCenterXDp, 0.001f)
+        assertEquals(4f, compactOff.thumbCenterXDp - compactOff.borderWidthDp - compactOff.thumbRadiusDp, 0.001f)
+
+        val disabledOn = computeEInkSwitchMetrics(checked = true, enabled = false, minHeightDp = 36f)
+        assertEquals(1f, disabledOn.borderWidthDp, 0.001f)
+        assertEquals(standardOn.trackWidthDp, disabledOn.trackWidthDp, 0.001f)
+        assertEquals(standardOn.trackHeightDp, disabledOn.trackHeightDp, 0.001f)
+        assertEquals(standardOn.thumbCenterXDp, disabledOn.thumbCenterXDp, 0.001f)
+
+        val clamped = computeEInkSwitchMetrics(
+            checked = true,
+            minHeightDp = Float.NaN,
+            trackWidthDp = 10f,
+            trackHeightDp = 4f,
+        )
+        val clampedOff = computeEInkSwitchMetrics(
+            checked = false,
+            minHeightDp = Float.NEGATIVE_INFINITY,
+            trackWidthDp = 10f,
+            trackHeightDp = 4f,
+        )
+        assertEquals(16f, clamped.trackHeightDp, 0.001f)
+        assertEquals(24f, clamped.trackWidthDp, 0.001f)
+        assertTrue(clamped.thumbRadiusDp >= 3f)
+        assertTrue(clamped.thumbCenterXDp > clampedOff.thumbCenterXDp)
+
+        val infiniteCustom = computeEInkSwitchMetrics(
+            checked = false,
+            minHeightDp = 36f,
+            trackWidthDp = Float.POSITIVE_INFINITY,
+            trackHeightDp = -5f,
+        )
+        assertEquals(52f, infiniteCustom.trackWidthDp, 0.001f)
+        assertEquals(28f, infiniteCustom.trackHeightDp, 0.001f)
+    }
+
+    @Test
+    fun `shouldStackSwitchSettingRow stacks only on ultra-narrow widths`() {
+        assertFalse(shouldStackSwitchSettingRow(availableWidthDp = 320f))
+        assertFalse(shouldStackSwitchSettingRow(availableWidthDp = 200f))
+        assertTrue(shouldStackSwitchSettingRow(availableWidthDp = 199f))
+        assertFalse(shouldStackSwitchSettingRow(availableWidthDp = Float.NaN))
+        assertFalse(shouldStackSwitchSettingRow(availableWidthDp = -1f))
+    }
 }
