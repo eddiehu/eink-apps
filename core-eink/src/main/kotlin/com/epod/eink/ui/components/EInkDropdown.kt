@@ -70,9 +70,19 @@ import kotlin.math.roundToInt
 
 const val DEFAULT_PICKER_PAGE_SIZE = 5
 const val DEFAULT_GRID_PICKER_PAGE_SIZE = 6
-internal const val DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP = 76f
-internal const val DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP = 84f
+internal const val DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP = 104f
+internal const val DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP = 120f
 private const val SELECT_BUTTON_CHROME_WIDTH_DP = 32f
+
+fun formatCustomFontFolderSubtitle(
+    folderName: String?,
+    importedFamilyCount: Int,
+): String? {
+    val cleaned = folderName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val safeCount = importedFamilyCount.coerceAtLeast(0)
+    val noun = if (safeCount == 1) "font" else "fonts"
+    return "$cleaned · $safeCount $noun"
+}
 
 fun computePickerPageCount(
     itemCount: Int,

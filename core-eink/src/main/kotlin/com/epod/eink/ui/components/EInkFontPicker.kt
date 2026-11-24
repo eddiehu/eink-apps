@@ -319,6 +319,7 @@ fun EInkCompactFontPickerSheet(
     fallbackId: String = EInkFontCatalog.DEFAULT_READING_FONT_ID,
     horizontalCutoutInset: Dp = 0.dp,
     nonEInkMode: Boolean = false,
+    sheetHeight: Dp? = null,
 ) {
     val colors = EInkTheme.colors
     BackHandler(onBack = onBack)
@@ -336,34 +337,25 @@ fun EInkCompactFontPickerSheet(
     val categoryFonts = remember(selectedCategory, userFonts) {
         EInkFontCatalog.fontsForCategory(selectedCategory, userFonts)
     }
-    val totalPages = computePickerPageCount(categoryFonts.size, COMPACT_PICKER_ROWS_PER_PAGE)
-    var currentPage by remember(selectedCategory) {
-        val initialPage = if (!hasSwitchedCategory) {
-            val idx = categoryFonts.indexOfFirst { it.id == resolvedActiveFont.id }
-            computeInitialPickerPage(idx, categoryFonts.size, COMPACT_PICKER_ROWS_PER_PAGE)
-        } else {
-            0
-        }
-        mutableIntStateOf(initialPage)
-    }
-    val clampedPage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-    val startIndex = clampedPage * COMPACT_PICKER_ROWS_PER_PAGE
-    val endIndex = (startIndex + COMPACT_PICKER_ROWS_PER_PAGE).coerceAtMost(categoryFonts.size)
-    val pageItems = if (startIndex < endIndex) {
-        categoryFonts.subList(startIndex, endIndex)
+
+    val outerModifier = if (sheetHeight != null) {
+        modifier
+            .fillMaxWidth()
+            .height(sheetHeight)
+            .background(colors.background)
     } else {
-        emptyList()
+        modifier
+            .fillMaxWidth()
+            .background(colors.background)
     }
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(colors.background),
+        modifier = outerModifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         EInkDivider(thickness = 2.dp)
         Column(
-            modifier = Modifier
+            modifier = (if (sheetHeight != null) Modifier.weight(1f) else Modifier)
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .padding(horizontal = horizontalCutoutInset),
@@ -399,7 +391,103 @@ fun EInkCompactFontPickerSheet(
                 )
             }
 
-            if (nonEInkMode) {
+            if (sheetHeight != null) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (nonEInkMode) {
+                        val scrollState = rememberScrollState()
+                        LaunchedEffect(selectedCategory) {
+                            scrollState.scrollTo(0)
+                        }
+                        FontPageList(
+                            pageItems = categoryFonts,
+                            activeFontId = resolvedActiveFont.id,
+                            preferredWeight = selection.weight,
+                            rowHeight = 38.dp,
+                            onSelectFont = { font ->
+                                onSelect(selection.copy(fontId = font.id))
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(scrollState),
+                        )
+                    } else {
+                        val density = LocalDensity.current
+                        val pagerReserveDp = computePagerBarReserveDp(density.fontScale)
+                        val rowsPerPage = computeFontPickerRowsPerPage(
+                            availableHeightDp = maxHeight.value,
+                            pagerReserveDp = pagerReserveDp,
+                            itemCount = categoryFonts.size,
+                            targetRowHeightDp = 34f,
+                        )
+                        val totalPages = computePickerPageCount(categoryFonts.size, rowsPerPage)
+                        var currentPage by remember(selectedCategory, rowsPerPage) {
+                            val initialPage = if (!hasSwitchedCategory) {
+                                val idx = categoryFonts.indexOfFirst { it.id == resolvedActiveFont.id }
+                                computeInitialPickerPage(idx, categoryFonts.size, rowsPerPage)
+                            } else {
+                                0
+                            }
+                            mutableIntStateOf(initialPage)
+                        }
+                        val clampedPage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                        val startIndex = clampedPage * rowsPerPage
+                        val endIndex = (startIndex + rowsPerPage).coerceAtMost(categoryFonts.size)
+                        val pageItems = if (startIndex < endIndex) {
+                            categoryFonts.subList(startIndex, endIndex)
+                        } else {
+                            emptyList()
+                        }
+                        val listHeightDp = if (totalPages > 1) {
+                            (maxHeight.value - pagerReserveDp).coerceAtLeast(68f)
+                        } else {
+                            maxHeight.value
+                        }
+                        val hasDividerOnPage = computeUserBundledDividerIndex(pageItems) != null
+                        val dividerDp = if (hasDividerOnPage) 1f else 0f
+                        val rowHeight = minOf(
+                            34f,
+                            (listHeightDp - dividerDp).coerceAtLeast(60f) / rowsPerPage.toFloat(),
+                        ).dp
+
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            InstantPageFlipContainer(
+                                currentPage = clampedPage,
+                                totalPages = totalPages,
+                                onPageChange = { nextPage ->
+                                    currentPage = nextPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                            ) {
+                                FontPageList(
+                                    pageItems = pageItems,
+                                    activeFontId = resolvedActiveFont.id,
+                                    preferredWeight = selection.weight,
+                                    rowHeight = rowHeight,
+                                    onSelectFont = { font ->
+                                        onSelect(selection.copy(fontId = font.id))
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            if (totalPages > 1) {
+                                EInkDivider(thickness = 1.dp)
+                                EInkPagerBar(
+                                    currentPage = clampedPage,
+                                    totalPages = totalPages,
+                                    onPrev = { if (clampedPage > 0) currentPage = clampedPage - 1 },
+                                    onNext = { if (clampedPage < totalPages - 1) currentPage = clampedPage + 1 },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (nonEInkMode) {
                 val scrollState = rememberScrollState()
                 LaunchedEffect(selectedCategory) {
                     scrollState.scrollTo(0)
@@ -418,6 +506,24 @@ fun EInkCompactFontPickerSheet(
                         .verticalScroll(scrollState),
                 )
             } else {
+                val totalPages = computePickerPageCount(categoryFonts.size, COMPACT_PICKER_ROWS_PER_PAGE)
+                var currentPage by remember(selectedCategory) {
+                    val initialPage = if (!hasSwitchedCategory) {
+                        val idx = categoryFonts.indexOfFirst { it.id == resolvedActiveFont.id }
+                        computeInitialPickerPage(idx, categoryFonts.size, COMPACT_PICKER_ROWS_PER_PAGE)
+                    } else {
+                        0
+                    }
+                    mutableIntStateOf(initialPage)
+                }
+                val clampedPage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                val startIndex = clampedPage * COMPACT_PICKER_ROWS_PER_PAGE
+                val endIndex = (startIndex + COMPACT_PICKER_ROWS_PER_PAGE).coerceAtMost(categoryFonts.size)
+                val pageItems = if (startIndex < endIndex) {
+                    categoryFonts.subList(startIndex, endIndex)
+                } else {
+                    emptyList()
+                }
                 // Fixed 5-row height (+ 1.dp divider reserve) prevents sheet height jumps across pages
                 val fixedRowsHeight = COMPACT_PICKER_ROW_HEIGHT * COMPACT_PICKER_ROWS_PER_PAGE + 1.dp
                 InstantPageFlipContainer(

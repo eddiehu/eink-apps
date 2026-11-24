@@ -342,84 +342,82 @@ fun EInkSettingsScaffold(
                     )
                 }
 
-                val fontScale = LocalDensity.current.fontScale
-                val minFontControlWidth = computeSettingControlWidthDp(DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP, fontScale).dp
-                val maxFontControlWidth = maxOf(minFontControlWidth, 168.dp)
-
                 if (onOpenUiFontPicker != null) {
                     val fontLabel = uiFontSummary?.takeIf { it.isNotBlank() } ?: "System Sans"
-                    EInkSettingRow(
-                        title = "UI FONT",
-                        minControlWidth = DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP.dp,
-                        maxControlWidth = 168.dp,
-                    ) { isStacked ->
-                        EInkButton(
-                            text = fontLabel,
+                    EInkSettingRow(title = "UI FONT") {
+                        EInkSelectButton(
+                            selectedLabel = fontLabel,
+                            isOpen = false,
+                            trailingChevronSideways = true,
                             onClick = onOpenUiFontPicker,
                             minHeight = controlMinHeight,
-                            contentPadding = buttonContentPadding,
                             contentDescription = "UI Font: $fontLabel",
-                            modifier = if (isStacked) {
-                                Modifier.fillMaxWidth()
-                            } else {
-                                Modifier.widthIn(min = minFontControlWidth, max = maxFontControlWidth)
-                            },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
 
                 if (onPickFontFolder != null) {
-                    EInkSettingRow(
-                        title = "FONT FOLDER",
-                        minControlWidth = DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP.dp,
-                        maxControlWidth = 168.dp,
-                    ) { isStacked ->
-                        val controlModifier = if (isStacked) {
-                            Modifier.fillMaxWidth()
-                        } else {
-                            Modifier.widthIn(min = minFontControlWidth, max = maxFontControlWidth)
-                        }
-                        if (customFontFolderLabel == null) {
-                            val chooseLabel = if (isScanningCustomFonts) "Scanning..." else "Choose..."
-                            EInkButton(
-                                text = chooseLabel,
-                                onClick = onPickFontFolder,
-                                minHeight = controlMinHeight,
-                                contentPadding = buttonContentPadding,
-                                contentDescription = "Font Folder: $chooseLabel",
-                                modifier = controlModifier,
-                            )
-                        } else {
-                            val displayLabel = if (isScanningCustomFonts) "Scanning..." else customFontFolderLabel
-                            val isOpen = pickerState.activePicker?.id == "font_folder"
-                            EInkSelectButton(
-                                selectedLabel = displayLabel,
-                                isOpen = isOpen,
-                                pickerId = "font_folder",
-                                minHeight = controlMinHeight,
-                                contentDescription = "Font Folder: $displayLabel",
-                                onClick = {
-                                    pickerState.toggle(
-                                        EInkActivePicker(
-                                            id = "font_folder",
-                                            title = "FONT FOLDER",
-                                            items = listOf(
-                                                EInkPickerItem(key = "rescan", label = "Rescan Folder"),
-                                                EInkPickerItem(key = "change", label = "Change Folder"),
-                                                EInkPickerItem(key = "clear", label = "Clear Folder"),
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        EInkSettingRow(title = "FONT FOLDER") {
+                            val buttonLabel = if (isScanningCustomFonts) "Scanning…" else "Pick"
+                            if (customFontFolderLabel == null) {
+                                EInkButton(
+                                    text = buttonLabel,
+                                    onClick = onPickFontFolder,
+                                    minHeight = controlMinHeight,
+                                    contentPadding = buttonContentPadding,
+                                    contentDescription = "Font Folder: $buttonLabel",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                val isOpen = pickerState.activePicker?.id == "font_folder"
+                                EInkSelectButton(
+                                    selectedLabel = buttonLabel,
+                                    isOpen = isOpen,
+                                    pickerId = "font_folder",
+                                    minHeight = controlMinHeight,
+                                    contentDescription = "Font Folder: $customFontFolderLabel",
+                                    onClick = {
+                                        pickerState.toggle(
+                                            EInkActivePicker(
+                                                id = "font_folder",
+                                                title = "FONT FOLDER",
+                                                items = listOf(
+                                                    EInkPickerItem(key = "rescan", label = "Rescan Folder"),
+                                                    EInkPickerItem(key = "change", label = "Change Folder"),
+                                                    EInkPickerItem(key = "clear", label = "Clear Folder"),
+                                                ),
+                                                selectedIndex = -1,
+                                                onSelectIndex = { idx ->
+                                                    when (idx) {
+                                                        0 -> onRescanFontFolder?.invoke()
+                                                        1 -> onPickFontFolder()
+                                                        2 -> onClearFontFolder?.invoke()
+                                                    }
+                                                },
                                             ),
-                                            selectedIndex = -1,
-                                            onSelectIndex = { idx ->
-                                                when (idx) {
-                                                    0 -> onRescanFontFolder?.invoke()
-                                                    1 -> onPickFontFolder()
-                                                    2 -> onClearFontFolder?.invoke()
-                                                }
-                                            },
-                                        ),
-                                    )
-                                },
-                                modifier = controlModifier,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+
+                        val folderSubtitle = customFontFolderLabel?.trim()?.takeIf { it.isNotEmpty() }
+                        if (folderSubtitle != null) {
+                            BasicText(
+                                text = folderSubtitle,
+                                style = EInkTypography.caption.copy(
+                                    color = colors.ink,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }

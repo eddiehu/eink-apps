@@ -7,6 +7,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightEInkColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -283,5 +284,26 @@ class EInkDropdownTest {
         assertFalse(nonFinite.opensUpward)
         assertEquals(0, nonFinite.xPx)
         assertEquals(0, nonFinite.yPx)
+    }
+
+    @Test
+    fun `setting row control width defaults and formatCustomFontFolderSubtitle behave as expected`() {
+        assertEquals(104f, DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP, 0.001f)
+        assertEquals(120f, DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP, 0.001f)
+
+        assertNull(formatCustomFontFolderSubtitle(folderName = null, importedFamilyCount = 3))
+        assertNull(formatCustomFontFolderSubtitle(folderName = "   ", importedFamilyCount = 3))
+        assertEquals(
+            "MyFonts · 1 font",
+            formatCustomFontFolderSubtitle(folderName = " MyFonts ", importedFamilyCount = 1),
+        )
+        assertEquals(
+            "Fonts · 4 fonts",
+            formatCustomFontFolderSubtitle(folderName = "Fonts", importedFamilyCount = 4),
+        )
+        assertEquals(
+            "Fonts · 0 fonts",
+            formatCustomFontFolderSubtitle(folderName = "Fonts", importedFamilyCount = -2),
+        )
     }
 }

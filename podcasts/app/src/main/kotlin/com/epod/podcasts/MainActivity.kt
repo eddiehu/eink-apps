@@ -31,6 +31,7 @@ import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.eInkPollIntervalMs
+import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
 import com.epod.eink.ui.components.formatFontSelectionSummary
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -323,7 +324,10 @@ private fun PodcastsAppShell(
                                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
                             ),
                             onOpenUiFontPicker = viewModel::openUiFontPicker,
-                            customFontFolderLabel = state.customFontFolderName,
+                            customFontFolderLabel = formatCustomFontFolderSubtitle(
+                                folderName = state.customFontFolderName,
+                                importedFamilyCount = state.userFonts.size,
+                            ),
                             isScanningCustomFonts = state.isScanningCustomFonts,
                             onPickFontFolder = { fontFolderLauncher.launch(null) },
                             onRescanFontFolder = viewModel::rescanCustomFontFolder,

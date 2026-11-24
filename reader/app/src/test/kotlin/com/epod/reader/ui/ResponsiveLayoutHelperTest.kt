@@ -24,6 +24,7 @@ import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
 import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
+import com.epod.reader.ui.screens.computeMinExposedReadingTextHeightDp
 import com.epod.reader.ui.screens.computeScrollableBookColumns
 import com.epod.reader.ui.screens.computeStatusStripSideMaxWidthsPx
 import com.epod.reader.ui.screens.quantizeReaderProgressFraction
@@ -166,19 +167,21 @@ class ResponsiveLayoutHelperTest {
         assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, hitDecision.action)
         assertEquals("https://youtube.com/watch?v=123", hitDecision.hitUrl)
 
-        // Overlay visible suppresses link hit -> routes to tap third (left third -> PREV_PAGE)
-        val overlayDecision = resolvePaginatedReaderTapDecision(
-            tapX = 100f,
-            tapY = 150f,
-            viewportWidthPx = 480,
-            metrics = singleMetrics,
-            leftPage = leftPage,
-            rightPage = null,
-            showOverlay = true,
-            canOpenExternalUrls = true,
-        )
-        assertEquals(ReaderTapAction.PREV_PAGE, overlayDecision.action)
-        assertNull(overlayDecision.hitUrl)
+        // Overlay visible dismisses overlay on any tap zone instead of opening links or flipping pages
+        listOf(20f, 240f, 460f).forEach { tapX ->
+            val overlayDecision = resolvePaginatedReaderTapDecision(
+                tapX = tapX,
+                tapY = 150f,
+                viewportWidthPx = 480,
+                metrics = singleMetrics,
+                leftPage = leftPage,
+                rightPage = null,
+                showOverlay = true,
+                canOpenExternalUrls = true,
+            )
+            assertEquals(ReaderTapAction.TOGGLE_OVERLAY, overlayDecision.action)
+            assertNull(overlayDecision.hitUrl)
+        }
 
         // No browser installed suppresses link hit -> center third toggles overlay
         val noBrowserDecision = resolvePaginatedReaderTapDecision(
@@ -322,6 +325,39 @@ class ResponsiveLayoutHelperTest {
                 showFormattingSheet = false,
             ).action,
         )
+    }
+
+    @Test
+    fun `computeMinExposedReadingTextHeightDp reserves 5-6 lines and lets sheet fill remainder`() {
+        // 16sp * 1.2 * 5.5 + 10dp margin = 115.6dp -> leaves ~313.4dp on Kompakt (429dp middle) / ~578.4dp on phone
+        val kompaktExposed = computeMinExposedReadingTextHeightDp(
+            availableMiddleHeightDp = 429f,
+            fontSizeSp = 16,
+            lineHeightMultiplier = 1.2f,
+            verticalMarginDp = 10,
+            fontScale = 1f,
+        )
+        assertEquals(115.6f, kompaktExposed, 0.1f)
+
+        // Larger reading text (22sp, 1.4x) scales the 5.5-line reserve proportionally
+        val largeExposed = computeMinExposedReadingTextHeightDp(
+            availableMiddleHeightDp = 429f,
+            fontSizeSp = 22,
+            lineHeightMultiplier = 1.4f,
+            verticalMarginDp = 16,
+            fontScale = 1f,
+        )
+        assertEquals(185.4f, largeExposed, 0.1f)
+
+        // Short landscape height keeps at least 160dp for font picker by clamping exposed text to 56dp
+        val shortLandscapeExposed = computeMinExposedReadingTextHeightDp(
+            availableMiddleHeightDp = 216f,
+            fontSizeSp = 22,
+            lineHeightMultiplier = 1.4f,
+            verticalMarginDp = 16,
+            fontScale = 1f,
+        )
+        assertEquals(56f, shortLandscapeExposed, 0.1f)
     }
 
     @Test
