@@ -95,4 +95,9 @@ class EInkSettingsScaffoldTest {
         assertFalse(shouldShowExpandedAppIconPicker(nonEInkMode = true, hasStyleCallback = false))
         assertTrue(shouldShowExpandedAppIconPicker(nonEInkMode = true, hasStyleCallback = true))
     }
+
+    @Test
+    fun `default back button content description is Back`() {
+        assertEquals("Back", DEFAULT_BACK_BUTTON_CONTENT_DESCRIPTION)
+    }
 }

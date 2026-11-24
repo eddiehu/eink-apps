@@ -15,6 +15,7 @@ import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.ui.FeedFilter
+import com.epod.reader.ui.screens.formatTocHeaderTitle
 import java.time.Instant
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -501,5 +502,12 @@ class EInkFormattersTest {
                 sessionSeenIds = emptySet(),
             ),
         )
+    }
+
+    @Test
+    fun formatTocHeaderTitle_formatsNonNegativeEntryCount() {
+        assertEquals("Contents (12)", formatTocHeaderTitle(12))
+        assertEquals("Contents (0)", formatTocHeaderTitle(0))
+        assertEquals("Contents (0)", formatTocHeaderTitle(-5))
     }
 }

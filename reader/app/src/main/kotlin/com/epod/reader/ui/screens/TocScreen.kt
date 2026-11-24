@@ -67,22 +67,14 @@ fun TocScreen(
         EInkTopBar(
             leftContent = {
                 EInkBackButton(
-                    label = "Back",
+                    label = formatTocHeaderTitle(toc.size),
                     onClick = onBack,
-                    textStyle = EInkTypography.headerTitle,
+                    textStyle = EInkTypography.headerTitle.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
                 )
             },
             rightContent = {
-                BasicText(
-                    text = "Contents (${toc.size})",
-                    style = EInkTypography.headerTitle.copy(
-                        color = colors.ink,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
                 if (toc.isNotEmpty() && tocTotalPages > 1) {
                     val safePage = tocPage.coerceIn(0, tocTotalPages - 1)
                     EInkButton(
@@ -207,6 +199,9 @@ fun TocScreen(
         }
     }
 }
+
+internal fun formatTocHeaderTitle(entryCount: Int): String =
+    "Contents (${entryCount.coerceAtLeast(0)})"
 
 internal fun resolveActiveTocIndex(
     toc: List<TocEntry>,

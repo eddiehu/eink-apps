@@ -214,17 +214,9 @@ fun EInkSettingsScaffold(
             EInkTopBar(
                 leftContent = {
                     EInkBackButton(
-                        label = "Back",
+                        label = "Settings",
                         onClick = onBack,
                         textStyle = EInkTypography.headerTitle,
-                    )
-                },
-                rightContent = {
-                    BasicText(
-                        text = "Settings",
-                        style = EInkTypography.headerTitle.copy(color = colors.ink),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 },
             )
@@ -518,17 +510,10 @@ fun EInkDevSettingsScreen(
             EInkTopBar(
                 leftContent = {
                     EInkBackButton(
-                        label = "Settings",
+                        label = "Dev Settings",
                         onClick = onBack,
                         textStyle = EInkTypography.headerTitle,
-                    )
-                },
-                rightContent = {
-                    BasicText(
-                        text = "Dev Settings",
-                        style = EInkTypography.headerTitle.copy(color = colors.ink),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        contentDescription = "Back to Settings",
                     )
                 },
             )

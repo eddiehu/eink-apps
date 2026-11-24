@@ -458,13 +458,15 @@ fun EInkIconButton(
     }
 }
 
+internal const val DEFAULT_BACK_BUTTON_CONTENT_DESCRIPTION = "Back"
+
 @Composable
 fun EInkBackButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     textStyle: TextStyle = EInkTypography.headerTitle,
-    contentDescription: String = "Back to $label",
+    contentDescription: String = DEFAULT_BACK_BUTTON_CONTENT_DESCRIPTION,
     leadingIcon: @Composable (Color) -> Unit = { fg ->
         BackArrowGlyph(
             color = fg,
@@ -498,7 +500,7 @@ fun EInkBackButton(
 fun EInkTopBar(
     modifier: Modifier = Modifier,
     leftContent: @Composable RowScope.() -> Unit,
-    rightContent: @Composable RowScope.() -> Unit,
+    rightContent: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     BoxWithConstraints(
