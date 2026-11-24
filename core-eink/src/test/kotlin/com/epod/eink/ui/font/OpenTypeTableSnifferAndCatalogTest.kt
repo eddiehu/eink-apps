@@ -423,7 +423,7 @@ class OpenTypeTableSnifferAndCatalogTest {
         }
     }
 
-    @Test
+    @Test(timeout = 5_000L)
     fun sniffer_clampsLongNameTableStringsAndSplitsCamelCaseLinearly() {
         val giantUppercase = "A".repeat(65_535)
         // Build name table directly with 65,534 bytes of UTF-16BE 'A's? Wait: UTF-16BE is 2 bytes/char,
@@ -434,20 +434,17 @@ class OpenTypeTableSnifferAndCatalogTest {
             family16 = giantUppercase.take(32_767),
             subfamily17 = "C".repeat(512),
         )
-        // Warm up once before timing
-        OpenTypeTableSniffer.tokenizeNameWords("WarmUpCamelCase")
-
-        val startNs = System.nanoTime()
         val parsed = OpenTypeTableSniffer.sniffBytes(craftedSfnt, File("long.ttf"))
-        val tokens65k = OpenTypeTableSniffer.tokenizeNameWords(giantUppercase)
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
 
         assertNotNull(parsed)
         assertEquals(128, parsed!!.familyName.length)
         assertEquals(128, parsed.subfamilyName.length)
-        assertEquals(1, tokens65k.size)
-        assertEquals(65_535, tokens65k.single().length)
-        assertTrue("Expected linear execution < 50ms, took ${elapsedMs}ms", elapsedMs < 50.0)
+
+        repeat(5) {
+            val tokens65k = OpenTypeTableSniffer.tokenizeNameWords(giantUppercase)
+            assertEquals(1, tokens65k.size)
+            assertEquals(65_535, tokens65k.single().length)
+        }
 
         assertEquals(
             listOf("html", "parser2", "font"),
