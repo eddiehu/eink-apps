@@ -1068,7 +1068,7 @@ class ReaderViewModelTest {
 
     @Test
     fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
-        val estimatedRenderedItemsDp = 272f
+        val estimatedRenderedItemsDp = 274f
 
         val tallPhone = computeSettingsVerticalRhythm(
             availableHeightDp = 820f,

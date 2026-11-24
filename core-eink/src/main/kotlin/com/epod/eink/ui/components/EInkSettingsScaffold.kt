@@ -137,7 +137,8 @@ fun EInkSettingSection(
 }
 
 /**
- * Shared E-Ink Settings shell with zero horizontal section dividers and Dev Settings pinned last.
+ * Shared E-Ink Settings shell with 3 groups (Appearance, Sync/App, Account/Dev) separated by `1.dp`
+ * horizontal `EInkDivider`s and Dev Settings pinned last.
  */
 @Composable
 fun EInkSettingsScaffold(
@@ -229,10 +230,23 @@ fun EInkSettingsScaffold(
             )
 
             val renderSections: @Composable ColumnScope.() -> Unit = {
+                if (nonEInkMode != null && onSetNonEInkMode != null) {
+                    val eInkMode = !nonEInkMode
+                    EInkSettingRow(title = "E-INK MODE") {
+                        EInkBooleanPillButton(
+                            checked = eInkMode,
+                            onCheckedChange = { enabled -> onSetNonEInkMode(!enabled) },
+                            minHeight = controlMinHeight,
+                            contentDescription = "E-Ink Mode: ${if (eInkMode) "On" else "Off"}",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
                 EInkDropdownSettingRow(
-                    pickerId = "night_mode",
-                    title = "NIGHT MODE",
-                    pickerTitle = "NIGHT MODE",
+                    pickerId = "dark_mode",
+                    title = "DARK MODE",
+                    pickerTitle = "DARK MODE",
                     options = NightModeSetting.entries,
                     selectedOption = nightModeSetting,
                     optionLabel = { setting ->
@@ -245,17 +259,6 @@ fun EInkSettingsScaffold(
                     onSelectOption = onSetNightModeSetting,
                     minHeight = controlMinHeight,
                 )
-
-                if (nonEInkMode != null && onSetNonEInkMode != null) {
-                    EInkSettingRow(title = "NON E-INK MODE") {
-                        EInkBooleanPillButton(
-                            checked = nonEInkMode,
-                            onCheckedChange = onSetNonEInkMode,
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
 
                 if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) {
                     EInkDropdownSettingRow(
@@ -338,6 +341,12 @@ fun EInkSettingsScaffold(
                     )
                 }
 
+                val hasSyncOrAppSections = (wifiOnlyDownloads != null && onSetWifiOnlyDownloads != null) ||
+                    appSpecificSections != null
+                if (hasSyncOrAppSections) {
+                    EInkDivider(thickness = 1.dp)
+                }
+
                 if (wifiOnlyDownloads != null && onSetWifiOnlyDownloads != null) {
                     EInkDropdownSettingRow(
                         pickerId = "auto_download",
@@ -352,6 +361,8 @@ fun EInkSettingsScaffold(
                 }
 
                 appSpecificSections?.invoke(this)
+
+                EInkDivider(thickness = 1.dp)
 
                 EInkSettingSection(title = "ACCOUNT", labelGap = labelGap) {
                     if (accountSubtitle != null) {
