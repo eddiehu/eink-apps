@@ -48,9 +48,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.ReaderDocumentEntity
@@ -221,11 +223,22 @@ fun ReaderScreen(
         dualPane = effectiveDualPane,
     )
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
+    val pickerState = rememberEInkPickerState()
+    LaunchedEffect(showOverlay, showFormattingSheet) {
+        if (!showOverlay || !showFormattingSheet) {
+            pickerState.dismiss()
+        }
+    }
+
+    EInkPickerHost(
+        pickerState = pickerState,
+        modifier = modifier,
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background),
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -738,6 +751,7 @@ fun ReaderScreen(
                 }
             }
         }
+    }
     }
 }
 

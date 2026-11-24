@@ -148,4 +148,140 @@ class EInkDropdownTest {
         assertEquals(84f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = Float.NaN), 0.001f)
         assertEquals(84f, computeSettingControlWidthDp(baseWidthDp = 84f, fontScale = Float.POSITIVE_INFINITY), 0.001f)
     }
+
+    @Test
+    fun `computeMinimumDropdownInkWidthDp respects anchor width and mode floors`() {
+        assertEquals(128f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 84f), 0.001f)
+        assertEquals(160f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 160f), 0.001f)
+        assertEquals(
+            180f,
+            computeMinimumDropdownInkWidthDp(anchorWidthDp = 140f, hasTrailingSample = true),
+            0.001f,
+        )
+        assertEquals(
+            220f,
+            computeMinimumDropdownInkWidthDp(anchorWidthDp = 220f, hasTrailingSample = true),
+            0.001f,
+        )
+        assertEquals(
+            248f,
+            computeMinimumDropdownInkWidthDp(anchorWidthDp = 84f, columns = 2),
+            0.001f,
+        )
+        assertEquals(
+            280f,
+            computeMinimumDropdownInkWidthDp(anchorWidthDp = 280f, columns = 2, hasTrailingSample = true),
+            0.001f,
+        )
+        assertEquals(128f, computeMinimumDropdownInkWidthDp(anchorWidthDp = Float.NaN), 0.001f)
+        assertEquals(128f, computeMinimumDropdownInkWidthDp(anchorWidthDp = -10f), 0.001f)
+        assertEquals(248f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 0f, columns = 2), 0.001f)
+    }
+
+    @Test
+    fun `computeAnchoredDropdownPlacement positions downward right-aligned, flips upward near bottom, and clamps bounds`() {
+        // Standard downward right-aligned placement
+        val downward = computeAnchoredDropdownPlacement(
+            hostWidthPx = 480f,
+            hostHeightPx = 800f,
+            anchor = EInkAnchorRectPx(left = 340f, top = 120f, right = 468f, bottom = 174f),
+            outerMenuWidthPx = 200f, // inkWidth = 194
+            outerMenuHeightPx = 160f, // inkHeight = 154
+            haloPx = 3f,
+            verticalGapPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        assertFalse(downward.opensUpward)
+        // inkLeft = 468 - 194 = 274; outerX = 274 - 3 = 271
+        assertEquals(271, downward.xPx)
+        // belowInkTop = 174 + 3 = 177; outerY = 177 - 3 = 174
+        assertEquals(174, downward.yPx)
+
+        // Near bottom -> flips upward when spaceAbove > spaceBelow
+        val upward = computeAnchoredDropdownPlacement(
+            hostWidthPx = 480f,
+            hostHeightPx = 800f,
+            anchor = EInkAnchorRectPx(left = 340f, top = 660f, right = 468f, bottom = 714f),
+            outerMenuWidthPx = 200f,
+            outerMenuHeightPx = 180f, // inkHeight = 174
+            haloPx = 3f,
+            verticalGapPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        assertTrue(upward.opensUpward)
+        assertEquals(271, upward.xPx)
+        // aboveInkTop = 660 - 3 - 174 = 483; outerY = 483 - 3 = 480
+        assertEquals(480, upward.yPx)
+
+        // Horizontal clamping when anchor is near left edge or past right edge
+        val leftClamped = computeAnchoredDropdownPlacement(
+            hostWidthPx = 480f,
+            hostHeightPx = 800f,
+            anchor = EInkAnchorRectPx(left = 12f, top = 120f, right = 120f, bottom = 174f),
+            outerMenuWidthPx = 200f, // inkWidth = 194
+            outerMenuHeightPx = 120f,
+            haloPx = 3f,
+            verticalGapPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        // rawInkLeft = 120 - 194 = -74 -> clamped to edgeMarginPx = 12 -> outerX = 12 - 3 = 9
+        assertEquals(9, leftClamped.xPx)
+
+        val rightClamped = computeAnchoredDropdownPlacement(
+            hostWidthPx = 480f,
+            hostHeightPx = 800f,
+            anchor = EInkAnchorRectPx(left = 420f, top = 120f, right = 520f, bottom = 174f),
+            outerMenuWidthPx = 200f, // inkWidth = 194
+            outerMenuHeightPx = 120f,
+            haloPx = 3f,
+            verticalGapPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        // maxInkLeft = 480 - 12 - 194 = 274 -> outerX = 271
+        assertEquals(271, rightClamped.xPx)
+
+        // Oversized menu clamps cleanly to edgeMarginPx
+        val oversized = computeAnchoredDropdownPlacement(
+            hostWidthPx = 200f,
+            hostHeightPx = 200f,
+            anchor = EInkAnchorRectPx(left = 50f, top = 50f, right = 150f, bottom = 90f),
+            outerMenuWidthPx = 300f,
+            outerMenuHeightPx = 300f,
+            haloPx = 3f,
+            verticalGapPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        assertEquals(9, oversized.xPx)
+        assertEquals(9, oversized.yPx)
+
+        // Fallback when anchor == null centers horizontally near bottom
+        val fallback = computeAnchoredDropdownPlacement(
+            hostWidthPx = 480f,
+            hostHeightPx = 800f,
+            anchor = null,
+            outerMenuWidthPx = 200f,
+            outerMenuHeightPx = 160f,
+            haloPx = 3f,
+            verticalGapPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        assertFalse(fallback.opensUpward)
+        assertEquals(140, fallback.xPx)
+        assertEquals(628, fallback.yPx)
+
+        // Non-finite and negative inputs never throw or return NaN
+        val nonFinite = computeAnchoredDropdownPlacement(
+            hostWidthPx = Float.NaN,
+            hostHeightPx = -100f,
+            anchor = EInkAnchorRectPx(left = Float.NaN, top = 0f, right = 100f, bottom = 50f),
+            outerMenuWidthPx = Float.POSITIVE_INFINITY,
+            outerMenuHeightPx = Float.NEGATIVE_INFINITY,
+            haloPx = -5f,
+            verticalGapPx = Float.NaN,
+            edgeMarginPx = Float.NaN,
+        )
+        assertFalse(nonFinite.opensUpward)
+        assertEquals(0, nonFinite.xPx)
+        assertEquals(0, nonFinite.yPx)
+    }
 }

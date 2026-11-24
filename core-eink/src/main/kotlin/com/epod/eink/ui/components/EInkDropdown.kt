@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -43,6 +44,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -51,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
@@ -61,6 +66,7 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightEInkColors
+import kotlin.math.roundToInt
 
 const val DEFAULT_PICKER_PAGE_SIZE = 5
 const val DEFAULT_GRID_PICKER_PAGE_SIZE = 6
@@ -175,10 +181,128 @@ data class EInkActivePicker(
     val onSelectIndex: (Int) -> Unit,
 )
 
+data class EInkAnchorRectPx(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+}
+
+data class AnchoredDropdownPlacementPx(
+    val xPx: Int,
+    val yPx: Int,
+    val opensUpward: Boolean,
+)
+
+private fun Float.finiteOrZero(): Float = if (isFinite()) coerceAtLeast(0f) else 0f
+
+fun computeMinimumDropdownInkWidthDp(
+    anchorWidthDp: Float,
+    columns: Int = 1,
+    hasTrailingSample: Boolean = false,
+): Float {
+    val safeAnchor = anchorWidthDp.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP
+    val floorDp = when {
+        columns > 1 -> 248f
+        hasTrailingSample -> 180f
+        else -> 128f
+    }
+    return maxOf(safeAnchor, floorDp)
+}
+
+fun computeAnchoredDropdownPlacement(
+    hostWidthPx: Float,
+    hostHeightPx: Float,
+    anchor: EInkAnchorRectPx?,
+    outerMenuWidthPx: Float,
+    outerMenuHeightPx: Float,
+    haloPx: Float,
+    verticalGapPx: Float,
+    edgeMarginPx: Float,
+): AnchoredDropdownPlacementPx {
+    val safeHostW = hostWidthPx.finiteOrZero()
+    val safeHostH = hostHeightPx.finiteOrZero()
+    val safeOuterW = outerMenuWidthPx.finiteOrZero()
+    val safeOuterH = outerMenuHeightPx.finiteOrZero()
+    val safeHalo = haloPx.finiteOrZero()
+    val safeGap = verticalGapPx.finiteOrZero()
+    val safeMargin = edgeMarginPx.finiteOrZero()
+
+    val validAnchor = anchor?.takeIf {
+        it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite()
+    }
+    if (validAnchor == null) {
+        val maxX = (safeHostW - safeOuterW).coerceAtLeast(0f)
+        val x = ((safeHostW - safeOuterW) / 2f).coerceIn(0f, maxX).roundToInt()
+        val maxY = (safeHostH - safeOuterH).coerceAtLeast(0f)
+        val minY = safeMargin.coerceAtMost(maxY)
+        val y = (safeHostH - safeMargin - safeOuterH).coerceIn(minY, maxY).roundToInt()
+        return AnchoredDropdownPlacementPx(xPx = x, yPx = y, opensUpward = false)
+    }
+
+    val inkMenuWidth = (safeOuterW - 2f * safeHalo).coerceAtLeast(0f)
+    val inkMenuHeight = (safeOuterH - 2f * safeHalo).coerceAtLeast(0f)
+
+    val rawInkLeft = validAnchor.right - inkMenuWidth
+    val minInkLeft = safeMargin
+    val maxInkLeft = (safeHostW - safeMargin - inkMenuWidth).coerceAtLeast(minInkLeft)
+    val clampedInkLeft = rawInkLeft.coerceIn(minInkLeft, maxInkLeft)
+    val outerX = (clampedInkLeft - safeHalo).roundToInt()
+
+    val belowInkTop = validAnchor.bottom + safeGap
+    val aboveInkTop = validAnchor.top - safeGap - inkMenuHeight
+    val spaceBelow = (safeHostH - safeMargin) - belowInkTop
+    val spaceAbove = (validAnchor.top - safeGap) - safeMargin
+    val opensUpward = spaceBelow < inkMenuHeight && spaceAbove > spaceBelow
+    val rawInkTop = if (opensUpward) aboveInkTop else belowInkTop
+    val minInkTop = safeMargin
+    val maxInkTop = (safeHostH - safeMargin - inkMenuHeight).coerceAtLeast(minInkTop)
+    val clampedInkTop = rawInkTop.coerceIn(minInkTop, maxInkTop)
+    val outerY = (clampedInkTop - safeHalo).roundToInt()
+
+    return AnchoredDropdownPlacementPx(
+        xPx = outerX,
+        yPx = outerY,
+        opensUpward = opensUpward,
+    )
+}
+
 @Stable
 class EInkPickerState {
     var activePicker by mutableStateOf<EInkActivePicker?>(null)
         private set
+
+    private var hostCoordinates: LayoutCoordinates? = null
+    private val anchorCoordinates = mutableMapOf<String, LayoutCoordinates>()
+
+    internal fun updateHostCoordinates(coords: LayoutCoordinates) {
+        hostCoordinates = coords
+    }
+
+    internal fun registerAnchor(pickerId: String, coords: LayoutCoordinates) {
+        anchorCoordinates[pickerId] = coords
+    }
+
+    internal fun unregisterAnchor(pickerId: String, coords: LayoutCoordinates) {
+        if (anchorCoordinates[pickerId] === coords) {
+            anchorCoordinates.remove(pickerId)
+        }
+    }
+
+    internal fun resolveAnchorRectInHostPx(pickerId: String): EInkAnchorRectPx? {
+        val host = hostCoordinates?.takeIf { it.isAttached } ?: return null
+        val anchor = anchorCoordinates[pickerId]?.takeIf { it.isAttached } ?: return null
+        val topLeft = host.localPositionOf(anchor, Offset.Zero)
+        return EInkAnchorRectPx(
+            left = topLeft.x,
+            top = topLeft.y,
+            right = topLeft.x + anchor.size.width,
+            bottom = topLeft.y + anchor.size.height,
+        )
+    }
 
     fun open(picker: EInkActivePicker) {
         activePicker = picker
@@ -408,10 +532,30 @@ fun EInkSelectButton(
     textStyle: TextStyle = EInkTypography.button,
     leadingContent: (@Composable (Color) -> Unit)? = null,
     contentDescription: String? = null,
+    pickerId: String? = null,
 ) {
     val colors = EInkTheme.colors
+    val pickerState = LocalEInkPickerState.current
+    var lastCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    if (pickerId != null) {
+        DisposableEffect(pickerState, pickerId) {
+            onDispose {
+                lastCoords?.let { pickerState?.unregisterAnchor(pickerId, it) }
+            }
+        }
+    }
+    val anchorModifier = if (pickerId != null) {
+        Modifier.onGloballyPositioned { coords ->
+            lastCoords = coords
+            pickerState?.registerAnchor(pickerId, coords)
+        }
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = modifier
+            .then(anchorModifier)
             .defaultMinSize(minHeight = minHeight)
             .clip(EInkButtonShape)
             .background(colors.background, EInkButtonShape)
@@ -551,6 +695,7 @@ fun <T> EInkDropdownSettingRow(
             selectedLabel = selectedLabel,
             isOpen = isOpen,
             minHeight = minHeight,
+            pickerId = pickerId,
             leadingContent = if (selectedLeadingContent != null) {
                 { fg -> selectedLeadingContent(selectedOption, fg) }
             } else {
@@ -747,17 +892,17 @@ private fun EInkPickerOptionCell(
                 role = Role.RadioButton,
                 onClick = onClick,
             )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (isSelected) {
             CheckmarkGlyph(
                 color = colors.ink,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(14.dp),
             )
         } else {
-            Spacer(modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.size(14.dp))
         }
         item.leadingContent?.invoke(colors.ink)
         BasicText(
@@ -791,8 +936,13 @@ fun EInkPickerHost(
     content: @Composable () -> Unit,
 ) {
     val activePicker = pickerState.activePicker
+    val density = LocalDensity.current
     CompositionLocalProvider(LocalEInkPickerState provides pickerState) {
-        Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .onGloballyPositioned { pickerState.updateHostCoordinates(it) },
+        ) {
             content()
             if (activePicker != null) {
                 BackHandler(enabled = true) {
@@ -805,80 +955,98 @@ fun EInkPickerHost(
                             detectTapGestures { pickerState.dismiss() }
                         },
                 )
-                EInkBottomSheetPicker(
-                    picker = activePicker,
-                    onDismiss = pickerState::dismiss,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
+                Layout(
+                    content = {
+                        EInkAnchoredDropdownMenu(
+                            picker = activePicker,
+                            onDismiss = pickerState::dismiss,
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) { measurables, constraints ->
+                    val hostWidthPx = constraints.maxWidth.coerceAtLeast(1)
+                    val hostHeightPx = constraints.maxHeight.coerceAtLeast(1)
+                    val anchor = pickerState.resolveAnchorRectInHostPx(activePicker.id)
+                    val hasTrailingSample = activePicker.items.any { it.trailingSampleText != null }
+                    val anchorWidthDp = if (anchor != null) {
+                        with(density) { anchor.width.toDp().value }
+                    } else {
+                        DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP
+                    }
+                    val targetInkWidthDp = computeMinimumDropdownInkWidthDp(
+                        anchorWidthDp = anchorWidthDp,
+                        columns = activePicker.columns,
+                        hasTrailingSample = hasTrailingSample,
+                    )
+                    val haloPx = with(density) { 2.dp.toPx() }
+                    val verticalGapPx = with(density) { 2.dp.toPx() }
+                    val edgeMarginPx = with(density) { 8.dp.toPx() }
+                    val maxAllowedOuterWidthPx = (
+                        hostWidthPx - (2f * edgeMarginPx - 2f * haloPx).coerceAtLeast(0f)
+                        ).roundToInt().coerceIn(1, hostWidthPx)
+                    val targetOuterWidthPx = (
+                        with(density) { targetInkWidthDp.dp.toPx() } + 2f * haloPx
+                        ).roundToInt().coerceIn(1, maxAllowedOuterWidthPx)
+                    val maxAllowedOuterHeightPx = (
+                        hostHeightPx - (2f * edgeMarginPx - 2f * haloPx).coerceAtLeast(0f)
+                        ).roundToInt().coerceIn(1, hostHeightPx)
+
+                    val measurable = measurables.firstOrNull()
+                    if (measurable == null) {
+                        layout(constraints.maxWidth, constraints.maxHeight) {}
+                    } else {
+                        val placeable = measurable.measure(
+                            Constraints(
+                                minWidth = targetOuterWidthPx,
+                                maxWidth = targetOuterWidthPx,
+                                minHeight = 0,
+                                maxHeight = maxAllowedOuterHeightPx,
+                            ),
+                        )
+                        val placement = computeAnchoredDropdownPlacement(
+                            hostWidthPx = hostWidthPx.toFloat(),
+                            hostHeightPx = hostHeightPx.toFloat(),
+                            anchor = anchor,
+                            outerMenuWidthPx = placeable.width.toFloat(),
+                            outerMenuHeightPx = placeable.height.toFloat(),
+                            haloPx = haloPx,
+                            verticalGapPx = verticalGapPx,
+                            edgeMarginPx = edgeMarginPx,
+                        )
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            placeable.placeRelative(placement.xPx, placement.yPx)
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun EInkBottomSheetPicker(
+fun EInkAnchoredDropdownMenu(
     picker: EInkActivePicker,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    Column(
+    val haloShape = RoundedCornerShape(6.dp)
+    Box(
         modifier = modifier
-            .widthIn(max = 600.dp)
-            .fillMaxWidth()
-            .background(colors.background)
-            .pointerInput(Unit) {
-                detectTapGestures { /* Consume taps inside picker sheet */ }
-            },
+            .background(colors.background, haloShape)
+            .padding(2.dp),
     ) {
-        Spacer(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(3.dp)
-                .background(colors.background),
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(width = 2.dp, color = colors.ink)
-                .background(colors.background),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 42.dp)
-                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                BasicText(
-                    text = picker.title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.ink),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
-                        .eInkClickable(
-                            contentDescription = "Close ${picker.title}",
-                            onClick = onDismiss,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CloseGlyph(
-                        color = colors.ink,
-                        modifier = Modifier.size(14.dp),
-                    )
+                .clip(EInkButtonShape)
+                .background(colors.background, EInkButtonShape)
+                .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
+                .pointerInput(picker.id) {
+                    detectTapGestures { /* Consume taps inside dropdown menu */ }
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.5.dp)
-                    .background(colors.ink),
-            )
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+        ) {
             EInkPickerBody(
                 items = picker.items,
                 selectedIndex = picker.selectedIndex,
@@ -888,6 +1056,7 @@ fun EInkBottomSheetPicker(
                 },
                 columns = picker.columns,
                 pageSize = picker.pageSize,
+                rowMinHeight = 36.dp,
             )
         }
     }
