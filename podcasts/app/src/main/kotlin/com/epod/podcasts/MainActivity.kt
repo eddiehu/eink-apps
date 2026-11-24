@@ -348,6 +348,7 @@ private fun PodcastsAppShell(
                             selection = state.uiFontSelection,
                             userFonts = state.userFonts,
                             fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                            nonEInkMode = state.nonEInkMode,
                             onSelect = viewModel::setUiFontSelection,
                             onBack = { viewModel.navigateBack() },
                         )

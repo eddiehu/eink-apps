@@ -118,6 +118,9 @@ fun shouldShowExpandedAppIconPicker(
     hasStyleCallback: Boolean,
 ): Boolean = nonEInkMode == true && hasStyleCallback
 
+internal fun formatAutoDownloadOptionLabel(wifiOnly: Boolean): String =
+    if (wifiOnly) "Wi-Fi" else "Any"
+
 @Composable
 fun EInkSettingSection(
     title: String,
@@ -273,8 +276,6 @@ fun EInkSettingsScaffold(
                         optionLabel = { it.label },
                         onSelectOption = onSetLightColorTheme,
                         minHeight = controlMinHeight,
-                        selectedLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
-                        optionLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
                     )
                 }
 
@@ -288,8 +289,6 @@ fun EInkSettingsScaffold(
                         optionLabel = { it.label },
                         onSelectOption = onSetDarkColorTheme,
                         minHeight = controlMinHeight,
-                        selectedLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
-                        optionLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
                     )
                 }
 
@@ -320,7 +319,6 @@ fun EInkSettingsScaffold(
                         onSelectOption = onSetLauncherIconStyle!!,
                         minHeight = controlMinHeight,
                         columns = 2,
-                        selectedLeadingContent = { style, _ -> LauncherIconStyleSwatch(style) },
                         optionLeadingContent = { style, _ -> LauncherIconStyleSwatch(style) },
                     )
                 } else {
@@ -344,22 +342,43 @@ fun EInkSettingsScaffold(
                     )
                 }
 
+                val fontScale = LocalDensity.current.fontScale
+                val minFontControlWidth = computeSettingControlWidthDp(DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP, fontScale).dp
+                val maxFontControlWidth = maxOf(minFontControlWidth, 168.dp)
+
                 if (onOpenUiFontPicker != null) {
                     val fontLabel = uiFontSummary?.takeIf { it.isNotBlank() } ?: "System Sans"
-                    EInkSettingRow(title = "UI FONT") {
+                    EInkSettingRow(
+                        title = "UI FONT",
+                        minControlWidth = DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP.dp,
+                        maxControlWidth = 168.dp,
+                    ) { isStacked ->
                         EInkButton(
                             text = fontLabel,
                             onClick = onOpenUiFontPicker,
                             minHeight = controlMinHeight,
                             contentPadding = buttonContentPadding,
                             contentDescription = "UI Font: $fontLabel",
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = if (isStacked) {
+                                Modifier.fillMaxWidth()
+                            } else {
+                                Modifier.widthIn(min = minFontControlWidth, max = maxFontControlWidth)
+                            },
                         )
                     }
                 }
 
                 if (onPickFontFolder != null) {
-                    EInkSettingRow(title = "FONT FOLDER") {
+                    EInkSettingRow(
+                        title = "FONT FOLDER",
+                        minControlWidth = DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP.dp,
+                        maxControlWidth = 168.dp,
+                    ) { isStacked ->
+                        val controlModifier = if (isStacked) {
+                            Modifier.fillMaxWidth()
+                        } else {
+                            Modifier.widthIn(min = minFontControlWidth, max = maxFontControlWidth)
+                        }
                         if (customFontFolderLabel == null) {
                             val chooseLabel = if (isScanningCustomFonts) "Scanning..." else "Choose..."
                             EInkButton(
@@ -368,7 +387,7 @@ fun EInkSettingsScaffold(
                                 minHeight = controlMinHeight,
                                 contentPadding = buttonContentPadding,
                                 contentDescription = "Font Folder: $chooseLabel",
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = controlModifier,
                             )
                         } else {
                             val displayLabel = if (isScanningCustomFonts) "Scanning..." else customFontFolderLabel
@@ -376,6 +395,7 @@ fun EInkSettingsScaffold(
                             EInkSelectButton(
                                 selectedLabel = displayLabel,
                                 isOpen = isOpen,
+                                pickerId = "font_folder",
                                 minHeight = controlMinHeight,
                                 contentDescription = "Font Folder: $displayLabel",
                                 onClick = {
@@ -399,7 +419,7 @@ fun EInkSettingsScaffold(
                                         ),
                                     )
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = controlModifier,
                             )
                         }
                     }
@@ -418,7 +438,7 @@ fun EInkSettingsScaffold(
                         pickerTitle = "AUTO-DOWNLOAD",
                         options = listOf(true, false),
                         selectedOption = wifiOnlyDownloads,
-                        optionLabel = { if (it) "Wi-Fi Only" else "Any Network" },
+                        optionLabel = ::formatAutoDownloadOptionLabel,
                         onSelectOption = onSetWifiOnlyDownloads,
                         minHeight = controlMinHeight,
                     )

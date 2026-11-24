@@ -2,12 +2,15 @@ package com.epod.eink.ui.font
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Resources
 import android.graphics.Typeface
 import android.graphics.fonts.Font as PlatformFont
 import android.graphics.fonts.FontFamily as PlatformFontFamily
+import android.graphics.fonts.FontStyle as PlatformFontStyle
 import android.os.Build
 import android.util.TypedValue
 import androidx.annotation.FontRes
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.Font
@@ -18,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.res.ResourcesCompat
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class EInkFontCategory(
     val displayName: String,
@@ -123,6 +127,7 @@ sealed interface EInkFontSource {
         val minWeight: Int = 400,
         val maxWeight: Int = 700,
         val supportsMedium: Boolean = true,
+        val opticalSize: Float? = null,
     ) : EInkFontSource
 
     data class CustomFiles(
@@ -158,7 +163,10 @@ data class EInkFontFamily(
             EInkFontWeight.REGULAR
         }
 
-    fun toComposeFontFamily(preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR): FontFamily {
+    fun toComposeFontFamily(
+        preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
+        context: Context? = null,
+    ): FontFamily {
         val effective = effectiveWeight(preferredWeight)
         return when (val src = source) {
             EInkFontSource.SystemSans -> FontFamily.SansSerif
@@ -194,6 +202,21 @@ data class EInkFontFamily(
             }
 
             is EInkFontSource.VariableResources -> {
+                if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val appCtx = context.applicationContext ?: context
+                    val opszBits = src.opticalSize?.takeIf { it.isFinite() && it > 0f }?.toRawBits() ?: 0
+                    val key = VariableComposeFontCacheKey(
+                        fontId = id,
+                        effectiveWeight = effective,
+                        signature = "res:${src.uprightVfRes}:${src.italicVfRes}:${src.minWeight}:${src.maxWeight}:$opszBits",
+                        fileStamp = 0L,
+                    )
+                    variableComposeFontCache[key]?.let { return it }
+                    val built = buildVariableResourceComposeFontFamily(appCtx.resources, src, effective)
+                    if (built != null) {
+                        return variableComposeFontCache.putIfAbsent(key, built) ?: built
+                    }
+                }
                 val fonts = ArrayList<Font>(8)
                 addVariableResourceFonts(
                     out = fonts,
@@ -202,6 +225,7 @@ data class EInkFontFamily(
                     effectiveWeight = effective,
                     minWeight = src.minWeight,
                     maxWeight = src.maxWeight,
+                    opticalSize = src.opticalSize,
                 )
                 if (src.italicVfRes != 0) {
                     addVariableResourceFonts(
@@ -211,12 +235,43 @@ data class EInkFontFamily(
                         effectiveWeight = effective,
                         minWeight = src.minWeight,
                         maxWeight = src.maxWeight,
+                        opticalSize = src.opticalSize,
                     )
                 }
                 FontFamily(fonts)
             }
 
             is EInkFontSource.CustomFiles -> {
+                if (context != null &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    (src.isVariableUpright || src.isVariableItalic)
+                ) {
+                    val stamp = computeCustomFilesStamp(src)
+                    val sig = buildString {
+                        append("file:")
+                        append(src.regularFile.path).append('|')
+                        append(src.mediumFile?.path.orEmpty()).append('|')
+                        append(src.boldFile?.path.orEmpty()).append('|')
+                        append(src.italicFile?.path.orEmpty()).append('|')
+                        append(src.mediumItalicFile?.path.orEmpty()).append('|')
+                        append(src.boldItalicFile?.path.orEmpty()).append('|')
+                        append(src.isVariableUpright).append('|')
+                        append(src.isVariableItalic).append('|')
+                        append(src.uprightMinWeight).append(':').append(src.uprightMaxWeight).append('|')
+                        append(src.italicMinWeight).append(':').append(src.italicMaxWeight)
+                    }
+                    val key = VariableComposeFontCacheKey(
+                        fontId = id,
+                        effectiveWeight = effective,
+                        signature = sig,
+                        fileStamp = stamp,
+                    )
+                    variableComposeFontCache[key]?.let { return it }
+                    val built = buildCustomVariableComposeFontFamily(src, effective)
+                    if (built != null) {
+                        return variableComposeFontCache.putIfAbsent(key, built) ?: built
+                    }
+                }
                 val fonts = ArrayList<Font>(8)
                 val baseUprightFile = if (effective == EInkFontWeight.MEDIUM && src.mediumFile != null) {
                     src.mediumFile
@@ -338,7 +393,7 @@ data class EInkFontFamily(
                     val resId = if (useItalicRes) src.italicVfRes else src.uprightVfRes
                     val targetWght = (if (isBold) 700 else effective.cssWeight)
                         .coerceIn(src.minWeight, src.maxWeight)
-                    val built = buildVariableResourceTypeface(appCtx, resId, targetWght)
+                    val built = buildVariableResourceTypeface(appCtx, resId, targetWght, src.opticalSize)
                         ?: runCatching { ResourcesCompat.getFont(appCtx, resId) }.getOrNull()
                     val missingFlags = if (isItalic && !useItalicRes) Typeface.ITALIC else Typeface.NORMAL
                     applyMissingStyleIfNeeded(built, missingFlags)
@@ -355,7 +410,7 @@ data class EInkFontFamily(
                             .coerceIn(chosen.minWeight, chosen.maxWeight)
                         runCatching {
                             Typeface.Builder(chosen.file)
-                                .setFontVariationSettings("'wght' $targetWght")
+                                .setFontVariationSettings(buildFontVariationSettingsString(targetWght))
                                 .build()
                         }.getOrNull() ?: runCatching { Typeface.createFromFile(chosen.file) }.getOrNull()
                     } else {
@@ -528,8 +583,9 @@ data class EInkFontFamily(
         context: Context,
         @FontRes resId: Int,
         targetWeight: Int,
+        opticalSize: Float? = null,
     ): Typeface? {
-        val variation = "'wght' $targetWeight"
+        val variation = buildFontVariationSettingsString(targetWeight, opticalSize)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val builtApi29 = runCatching {
                 val font = PlatformFont.Builder(context.resources, resId)
@@ -550,6 +606,213 @@ data class EInkFontFamily(
     }
 }
 
+private data class VariableComposeFontCacheKey(
+    val fontId: String,
+    val effectiveWeight: EInkFontWeight,
+    val signature: String,
+    val fileStamp: Long,
+)
+
+private val variableComposeFontCache = ConcurrentHashMap<VariableComposeFontCacheKey, FontFamily>()
+
+internal fun buildFontVariationSettingsString(
+    weight: Int,
+    opticalSize: Float? = null,
+): String {
+    val opsz = opticalSize?.takeIf { it.isFinite() && it > 0f } ?: return "'wght' $weight"
+    val opszStr = if (opsz == opsz.toInt().toFloat()) {
+        opsz.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.2f", opsz).trimEnd('0').trimEnd('.')
+    }
+    return "'wght' $weight, 'opsz' $opszStr"
+}
+
+private fun computeCustomFilesStamp(src: EInkFontSource.CustomFiles): Long {
+    var acc = 17L
+    for (file in listOfNotNull(
+        src.regularFile,
+        src.mediumFile,
+        src.boldFile,
+        src.italicFile,
+        src.mediumItalicFile,
+        src.boldItalicFile,
+    )) {
+        acc = acc * 31L + file.lastModified()
+        acc = acc * 31L + file.length()
+    }
+    return acc
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun buildVariableResourceComposeFontFamily(
+    resources: Resources,
+    src: EInkFontSource.VariableResources,
+    effectiveWeight: EInkFontWeight,
+): FontFamily? = runCatching {
+    val platformFonts = ArrayList<PlatformFont>(8)
+    addPlatformVariableResSlots(
+        out = platformFonts,
+        resources = resources,
+        resId = src.uprightVfRes,
+        slant = PlatformFontStyle.FONT_SLANT_UPRIGHT,
+        effectiveWeight = effectiveWeight,
+        minWeight = src.minWeight,
+        maxWeight = src.maxWeight,
+        opticalSize = src.opticalSize,
+    )
+    if (src.italicVfRes != 0) {
+        addPlatformVariableResSlots(
+            out = platformFonts,
+            resources = resources,
+            resId = src.italicVfRes,
+            slant = PlatformFontStyle.FONT_SLANT_ITALIC,
+            effectiveWeight = effectiveWeight,
+            minWeight = src.minWeight,
+            maxWeight = src.maxWeight,
+            opticalSize = src.opticalSize,
+        )
+    }
+    buildPlatformComposeFontFamily(platformFonts)
+}.getOrNull()
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun addPlatformVariableResSlots(
+    out: MutableList<PlatformFont>,
+    resources: Resources,
+    @FontRes resId: Int,
+    slant: Int,
+    effectiveWeight: EInkFontWeight,
+    minWeight: Int,
+    maxWeight: Int,
+    opticalSize: Float?,
+) {
+    val baseW = effectiveWeight.cssWeight.coerceIn(minWeight, maxWeight)
+    val semiW = 600.coerceIn(minWeight, maxWeight)
+    val boldW = 700.coerceIn(minWeight, maxWeight)
+    val slots = arrayOf(
+        400 to baseW,
+        500 to baseW,
+        600 to semiW,
+        700 to boldW,
+    )
+    for ((slotWeight, varWeight) in slots) {
+        out += PlatformFont.Builder(resources, resId)
+            .setWeight(slotWeight)
+            .setSlant(slant)
+            .setFontVariationSettings(buildFontVariationSettingsString(varWeight, opticalSize))
+            .build()
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun buildCustomVariableComposeFontFamily(
+    src: EInkFontSource.CustomFiles,
+    effectiveWeight: EInkFontWeight,
+): FontFamily? = runCatching {
+    val platformFonts = ArrayList<PlatformFont>(8)
+    val baseUprightFile = if (effectiveWeight == EInkFontWeight.MEDIUM && src.mediumFile != null) {
+        src.mediumFile
+    } else {
+        src.regularFile
+    }
+    if (!baseUprightFile.isFile) return@runCatching null
+
+    if (src.isVariableUpright && baseUprightFile == src.regularFile) {
+        val baseW = effectiveWeight.cssWeight.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+        platformFonts += buildCustomPlatformFont(src.regularFile, 400, PlatformFontStyle.FONT_SLANT_UPRIGHT, baseW)
+        platformFonts += buildCustomPlatformFont(src.regularFile, 500, PlatformFontStyle.FONT_SLANT_UPRIGHT, baseW)
+        if (src.boldFile != null && src.boldFile != src.regularFile && src.boldFile.isFile) {
+            platformFonts += buildCustomPlatformFont(src.boldFile, 600, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+            platformFonts += buildCustomPlatformFont(src.boldFile, 700, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+        } else {
+            val semiW = 600.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+            val boldW = 700.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+            platformFonts += buildCustomPlatformFont(src.regularFile, 600, PlatformFontStyle.FONT_SLANT_UPRIGHT, semiW)
+            platformFonts += buildCustomPlatformFont(src.regularFile, 700, PlatformFontStyle.FONT_SLANT_UPRIGHT, boldW)
+        }
+    } else {
+        platformFonts += buildCustomPlatformFont(baseUprightFile, 400, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+        platformFonts += buildCustomPlatformFont(baseUprightFile, 500, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+        val boldTarget = src.boldFile?.takeIf { it.isFile } ?: baseUprightFile
+        platformFonts += buildCustomPlatformFont(boldTarget, 600, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+        platformFonts += buildCustomPlatformFont(boldTarget, 700, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+    }
+
+    val baseItalicFile = if (effectiveWeight == EInkFontWeight.MEDIUM && src.mediumItalicFile != null) {
+        src.mediumItalicFile
+    } else {
+        src.italicFile
+    }
+    if (baseItalicFile != null && baseItalicFile.isFile) {
+        if (src.isVariableItalic && baseItalicFile == src.italicFile) {
+            val baseW = effectiveWeight.cssWeight.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+            platformFonts += buildCustomPlatformFont(baseItalicFile, 400, PlatformFontStyle.FONT_SLANT_ITALIC, baseW)
+            platformFonts += buildCustomPlatformFont(baseItalicFile, 500, PlatformFontStyle.FONT_SLANT_ITALIC, baseW)
+            if (src.boldItalicFile != null && src.boldItalicFile != baseItalicFile && src.boldItalicFile.isFile) {
+                platformFonts += buildCustomPlatformFont(src.boldItalicFile, 600, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+                platformFonts += buildCustomPlatformFont(src.boldItalicFile, 700, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+            } else {
+                val semiW = 600.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                val boldW = 700.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                platformFonts += buildCustomPlatformFont(baseItalicFile, 600, PlatformFontStyle.FONT_SLANT_ITALIC, semiW)
+                platformFonts += buildCustomPlatformFont(baseItalicFile, 700, PlatformFontStyle.FONT_SLANT_ITALIC, boldW)
+            }
+        } else {
+            platformFonts += buildCustomPlatformFont(baseItalicFile, 400, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+            platformFonts += buildCustomPlatformFont(baseItalicFile, 500, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+            val boldItalicTarget = src.boldItalicFile?.takeIf { it.isFile } ?: baseItalicFile
+            platformFonts += buildCustomPlatformFont(boldItalicTarget, 600, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+            platformFonts += buildCustomPlatformFont(boldItalicTarget, 700, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+        }
+    }
+
+    buildPlatformComposeFontFamily(platformFonts)
+}.getOrNull()
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun buildCustomPlatformFont(
+    file: File,
+    slotWeight: Int,
+    slant: Int,
+    variationWeight: Int?,
+): PlatformFont {
+    val builder = PlatformFont.Builder(file)
+        .setWeight(slotWeight)
+        .setSlant(slant)
+    if (variationWeight != null) {
+        builder.setFontVariationSettings(buildFontVariationSettingsString(variationWeight))
+    }
+    return builder.build()
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun buildPlatformComposeFontFamily(platformFonts: List<PlatformFont>): FontFamily? {
+    if (platformFonts.isEmpty()) return null
+    val familyBuilder = PlatformFontFamily.Builder(platformFonts[0])
+    for (i in 1 until platformFonts.size) {
+        familyBuilder.addFont(platformFonts[i])
+    }
+    val typeface = Typeface.CustomFallbackBuilder(familyBuilder.build()).build()
+    return FontFamily(typeface)
+}
+
+@OptIn(ExperimentalTextApi::class)
+private fun buildVariableComposeSettings(
+    weight: Int,
+    opticalSize: Float? = null,
+): FontVariation.Settings {
+    val opsz = opticalSize?.takeIf { it.isFinite() && it > 0f }
+    return if (opsz != null) {
+        FontVariation.Settings(
+            FontVariation.weight(weight),
+            FontVariation.Setting("opsz", opsz),
+        )
+    } else {
+        FontVariation.Settings(FontVariation.weight(weight))
+    }
+}
+
 @OptIn(ExperimentalTextApi::class)
 private fun addVariableResourceFonts(
     out: MutableList<Font>,
@@ -558,6 +821,7 @@ private fun addVariableResourceFonts(
     effectiveWeight: EInkFontWeight,
     minWeight: Int,
     maxWeight: Int,
+    opticalSize: Float? = null,
 ) {
     val baseW = effectiveWeight.cssWeight.coerceIn(minWeight, maxWeight)
     val semiW = 600.coerceIn(minWeight, maxWeight)
@@ -566,25 +830,25 @@ private fun addVariableResourceFonts(
         resId = resId,
         weight = FontWeight.Normal,
         style = style,
-        variationSettings = FontVariation.Settings(FontVariation.weight(baseW)),
+        variationSettings = buildVariableComposeSettings(baseW, opticalSize),
     )
     out += Font(
         resId = resId,
         weight = FontWeight.Medium,
         style = style,
-        variationSettings = FontVariation.Settings(FontVariation.weight(baseW)),
+        variationSettings = buildVariableComposeSettings(baseW, opticalSize),
     )
     out += Font(
         resId = resId,
         weight = FontWeight.SemiBold,
         style = style,
-        variationSettings = FontVariation.Settings(FontVariation.weight(semiW)),
+        variationSettings = buildVariableComposeSettings(semiW, opticalSize),
     )
     out += Font(
         resId = resId,
         weight = FontWeight.Bold,
         style = style,
-        variationSettings = FontVariation.Settings(FontVariation.weight(boldW)),
+        variationSettings = buildVariableComposeSettings(boldW, opticalSize),
     )
 }
 

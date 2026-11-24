@@ -79,6 +79,7 @@ object EInkFontCatalog {
                 minWeight = 200,
                 maxWeight = 900,
                 supportsMedium = true,
+                opticalSize = 15f,
             ),
         ),
         EInkFontFamily(
@@ -93,6 +94,7 @@ object EInkFontCatalog {
                 minWeight = 200,
                 maxWeight = 800,
                 supportsMedium = true,
+                opticalSize = 15f,
             ),
         ),
         EInkFontFamily(
@@ -120,6 +122,7 @@ object EInkFontCatalog {
                 minWeight = 200,
                 maxWeight = 900,
                 supportsMedium = true,
+                opticalSize = 15f,
             ),
         ),
         EInkFontFamily(
@@ -179,6 +182,7 @@ object EInkFontCatalog {
                 minWeight = 100,
                 maxWeight = 900,
                 supportsMedium = true,
+                opticalSize = 15f,
             ),
         ),
         EInkFontFamily(

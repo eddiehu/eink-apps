@@ -1,5 +1,6 @@
 package com.epod.eink.ui.theme
 
+import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
@@ -12,6 +13,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -199,13 +201,14 @@ data class EInkTypographySpec(
 fun buildEInkTypography(
     selection: EInkFontSelection = EInkFontSelection(),
     userFonts: List<EInkFontFamily> = emptyList(),
+    context: Context? = null,
 ): EInkTypographySpec {
     val resolvedFamily = EInkFontCatalog.resolveOrFallback(
         fontId = selection.fontId,
         userFonts = userFonts,
         fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
     )
-    val composeFontFamily = resolvedFamily.toComposeFontFamily(selection.weight)
+    val composeFontFamily = resolvedFamily.toComposeFontFamily(selection.weight, context)
     val isSystemSansMedium = resolvedFamily.source is EInkFontSource.SystemSans &&
         selection.weight == EInkFontWeight.MEDIUM
     val noFontPadding = PlatformTextStyle(includeFontPadding = false)
@@ -360,16 +363,18 @@ fun EInkTheme(
     userFonts: List<EInkFontFamily> = emptyList(),
     content: @Composable () -> Unit,
 ) {
+    val context = LocalContext.current
     val palette = resolveEInkColors(
         nightMode = nightMode,
         nonEInkMode = nonEInkMode,
         lightTheme = lightColorTheme,
         darkTheme = darkColorTheme,
     )
-    val typographySpec = remember(uiFontSelection, userFonts) {
+    val typographySpec = remember(uiFontSelection, userFonts, context) {
         buildEInkTypography(
             selection = uiFontSelection,
             userFonts = userFonts,
+            context = context,
         )
     }
     val selectionColors = remember(palette.ink) {

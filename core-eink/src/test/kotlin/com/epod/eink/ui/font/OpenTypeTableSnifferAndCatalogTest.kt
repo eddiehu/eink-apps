@@ -250,6 +250,22 @@ class OpenTypeTableSnifferAndCatalogTest {
             assertEquals(EInkFontWeight.MEDIUM, font.effectiveWeight(EInkFontWeight.MEDIUM))
         }
 
+        // Verify opsz=15f optical sizing on [opsz,wght] bundled fonts and variation formatting
+        val opszIds = setOf("inter", "literata", "newsreader", "source_serif_4")
+        for (font in bundled) {
+            val src = font.source
+            if (src is EInkFontSource.VariableResources) {
+                if (font.id in opszIds) {
+                    assertEquals("Expected opticalSize=15f for ${font.id}", 15f, src.opticalSize!!, 0.01f)
+                } else {
+                    assertNull("Expected null opticalSize for ${font.id}", src.opticalSize)
+                }
+            }
+        }
+        assertEquals("'wght' 500", buildFontVariationSettingsString(weight = 500))
+        assertEquals("'wght' 400, 'opsz' 15", buildFontVariationSettingsString(weight = 400, opticalSize = 15f))
+        assertEquals("'wght' 500, 'opsz' 15.5", buildFontVariationSettingsString(weight = 500, opticalSize = 15.5f))
+
         // User fonts sort alphabetically ABOVE bundled fonts sorted alphabetically
         val userZebra = EInkFontFamily(
             id = "user_zebra",

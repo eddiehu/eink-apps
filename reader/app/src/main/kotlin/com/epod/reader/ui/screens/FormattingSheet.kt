@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -20,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,22 +26,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.epod.eink.ui.components.EInkActivePicker
-import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCompactFontPickerSheet
 import com.epod.eink.ui.components.EInkDivider
-import com.epod.eink.ui.components.EInkPickerBody
-import com.epod.eink.ui.components.EInkPickerItem
+import com.epod.eink.ui.components.EInkIconSegmentedOption
+import com.epod.eink.ui.components.EInkIconSegmentedToggle
 import com.epod.eink.ui.components.EInkSelectButton
 import com.epod.eink.ui.components.EInkSwitch
+import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.formatFontSelectionSummary
 import com.epod.eink.ui.components.formatReaderFontTitle
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -53,6 +50,24 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.ui.components.AlignJustifyGlyph
+import com.epod.reader.ui.components.AlignLeftGlyph
+import com.epod.reader.ui.components.DualColumnGlyph
+import com.epod.reader.ui.components.SingleColumnGlyph
+import com.epod.reader.ui.components.ThemeAutoGlyph
+import com.epod.reader.ui.components.ThemeDaySunGlyph
+import com.epod.reader.ui.components.ThemeNightMoonGlyph
+
+internal const val FORMATTING_CONTROL_MAX_WIDTH_DP = 120f
+
+internal fun computeFormattingControlMaxWidthDp(
+    baseMaxWidthDp: Float = FORMATTING_CONTROL_MAX_WIDTH_DP,
+    fontScale: Float = 1f,
+): Float {
+    val safeBase = baseMaxWidthDp.takeIf { it.isFinite() && it > 0f } ?: FORMATTING_CONTROL_MAX_WIDTH_DP
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 1.35f)
+    return safeBase * safeScale
+}
 
 @Composable
 fun FormattingSheet(
@@ -80,73 +95,13 @@ fun FormattingSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val context = LocalContext.current
+    val pickerState = LocalEInkPickerState.current
     val showLayoutToggle = supportsDualPane && (!nonEInkMode || paginationEnabled)
-    var activePickerKey by remember { mutableStateOf<String?>(null) }
     var showFontPicker by remember { mutableStateOf(false) }
-
-    LaunchedEffect(showLayoutToggle) {
-        if (!showLayoutToggle && activePickerKey == "layout") {
-            activePickerKey = null
-        }
-    }
-
-    val activePicker: EInkActivePicker? = when (activePickerKey) {
-        "align" -> EInkActivePicker(
-            id = "align",
-            title = "TEXT ALIGNMENT",
-            items = listOf(
-                EInkPickerItem(key = "justified", label = "Justified"),
-                EInkPickerItem(key = "left", label = "Left"),
-            ),
-            selectedIndex = if (formatting.justified) 0 else 1,
-            onSelectIndex = { idx -> onSetJustified(idx == 0) },
-        )
-        "theme" -> EInkActivePicker(
-            id = "theme",
-            title = "THEME",
-            items = listOf(
-                EInkPickerItem(key = "auto", label = "Auto"),
-                EInkPickerItem(key = "day", label = "Day"),
-                EInkPickerItem(key = "night", label = "Night"),
-            ),
-            selectedIndex = when (nightModeSetting) {
-                NightModeSetting.AUTO -> 0
-                NightModeSetting.OFF -> 1
-                NightModeSetting.ON -> 2
-            },
-            onSelectIndex = { idx ->
-                onSetNightModeSetting(
-                    when (idx) {
-                        0 -> NightModeSetting.AUTO
-                        1 -> NightModeSetting.OFF
-                        else -> NightModeSetting.ON
-                    },
-                )
-            },
-        )
-        "layout" -> if (showLayoutToggle) {
-            EInkActivePicker(
-                id = "layout",
-                title = "PAGE LAYOUT",
-                items = listOf(
-                    EInkPickerItem(key = "single", label = "Single"),
-                    EInkPickerItem(key = "dual", label = "Dual"),
-                ),
-                selectedIndex = if (formatting.dualPane) 1 else 0,
-                onSelectIndex = { idx -> onSetDualPane(idx == 1) },
-            )
-        } else {
-            null
-        }
-        else -> null
-    }
 
     BackHandler(enabled = showFontPicker) {
         showFontPicker = false
-    }
-
-    BackHandler(enabled = !showFontPicker && activePicker != null) {
-        activePickerKey = null
     }
 
     Column(
@@ -164,104 +119,61 @@ fun FormattingSheet(
                 userFonts = userFonts,
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
                 horizontalCutoutInset = horizontalCutoutInset,
+                nonEInkMode = nonEInkMode,
                 onSelect = onSetReadingFontSelection,
                 onBack = { showFontPicker = false },
             )
         } else {
             EInkDivider(thickness = 2.dp)
-            if (activePicker != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = horizontalCutoutInset),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 680.dp)
-                            .fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 40.dp)
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            EInkBackButton(
-                                label = "Formatting",
-                                onClick = { activePickerKey = null },
-                                textStyle = EInkTypography.button,
-                            )
-                            Spacer(modifier = Modifier.weight(1f))
-                            BasicText(
-                                text = activePicker.title,
-                                style = EInkTypography.sectionLabel.copy(color = colors.ink),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.5.dp)
-                                .background(colors.ink),
-                        )
-                        EInkPickerBody(
-                            items = activePicker.items,
-                            selectedIndex = activePicker.selectedIndex,
-                            onSelectIndex = { idx ->
-                                activePicker.onSelectIndex(idx)
-                                activePickerKey = null
-                            },
-                            rowMinHeight = 38.dp,
-                        )
-                    }
-                }
-            } else {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = horizontalCutoutInset),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val sheetMaxWidth = maxWidth
-                    val useTwoColumns = sheetMaxWidth >= 600.dp
-                    val rowMinHeight = if (useTwoColumns) 32.dp else 30.dp
-                    val labelMinWidth = if (useTwoColumns) 76.dp else 78.dp
-                    val rowSpacing = if (useTwoColumns) 6.dp else 5.dp
-                    val verticalPadding = 8.dp
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = horizontalCutoutInset),
+                contentAlignment = Alignment.Center,
+            ) {
+                val sheetMaxWidth = maxWidth
+                val useTwoColumns = sheetMaxWidth >= 600.dp
+                val rowMinHeight = if (useTwoColumns) 32.dp else 30.dp
+                val labelMinWidth = if (useTwoColumns) 76.dp else 78.dp
+                val rowSpacing = if (useTwoColumns) 6.dp else 5.dp
+                val verticalPadding = 8.dp
+                val density = LocalDensity.current
+                val fontScale = density.fontScale
+                val controlMaxWidth = computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, fontScale).dp
 
-                    val fontSummary = formatFontSelectionSummary(
-                        selection = readingFontSelection,
+                val fontSummary = formatFontSelectionSummary(
+                    selection = readingFontSelection,
+                    userFonts = userFonts,
+                    fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+                )
+                val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
+                    EInkFontCatalog.resolveOrFallback(
+                        fontId = readingFontSelection.fontId,
                         userFonts = userFonts,
                         fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
                     )
-                    val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
-                        EInkFontCatalog.resolveOrFallback(
-                            fontId = readingFontSelection.fontId,
-                            userFonts = userFonts,
-                            fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
-                        )
-                    }
-                    val readingFontFamily = remember(resolvedReadingFont, readingFontSelection.weight) {
-                        resolvedReadingFont.toComposeFontFamily(readingFontSelection.weight)
-                    }
-                    val fontControl: @Composable (Boolean) -> Unit = { _ ->
-                        EInkSelectButton(
-                            selectedLabel = fontSummary,
-                            onClick = { showFontPicker = true },
-                            minHeight = rowMinHeight,
-                            textStyle = EInkTypography.caption.copy(
-                                fontFamily = readingFontFamily,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            contentDescription = "Font: $fontSummary",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                }
+                val readingFontFamily = remember(resolvedReadingFont, readingFontSelection.weight, context) {
+                    resolvedReadingFont.toComposeFontFamily(readingFontSelection.weight, context)
+                }
+                val fontControl: @Composable (Boolean) -> Unit = { _ ->
+                    EInkSelectButton(
+                        selectedLabel = fontSummary,
+                        isOpen = false,
+                        onClick = {
+                            pickerState?.dismiss()
+                            showFontPicker = true
+                        },
+                        minHeight = rowMinHeight,
+                        textStyle = EInkTypography.caption.copy(
+                            fontFamily = readingFontFamily,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        contentDescription = "Font: $fontSummary",
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
+                    )
+                }
 
                 val sizeControl: @Composable (Boolean) -> Unit = { _ ->
                     FormattingStepper(
@@ -273,6 +185,7 @@ fun FormattingSheet(
                         onDecrement = { onSetFontSizeSp(formatting.fontSizeSp - 2) },
                         onIncrement = { onSetFontSizeSp(formatting.fontSizeSp + 2) },
                         minHeight = rowMinHeight,
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
 
@@ -294,6 +207,7 @@ fun FormattingSheet(
                             )
                         },
                         minHeight = rowMinHeight,
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
 
@@ -315,6 +229,7 @@ fun FormattingSheet(
                             )
                         },
                         minHeight = rowMinHeight,
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
 
@@ -336,60 +251,89 @@ fun FormattingSheet(
                             )
                         },
                         minHeight = rowMinHeight,
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
 
-                val alignLabel = if (formatting.justified) "Justified" else "Left"
                 val alignControl: @Composable (Boolean) -> Unit = { _ ->
-                    EInkSelectButton(
-                        selectedLabel = alignLabel,
-                        onClick = { activePickerKey = "align" },
-                        minHeight = rowMinHeight,
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        contentDescription = "Text alignment: $alignLabel",
-                        modifier = Modifier.fillMaxWidth(),
+                    EInkIconSegmentedToggle(
+                        options = listOf(
+                            EInkIconSegmentedOption(
+                                contentDescription = "Align left",
+                                icon = { fg -> AlignLeftGlyph(color = fg) },
+                            ),
+                            EInkIconSegmentedOption(
+                                contentDescription = "Justify",
+                                icon = { fg -> AlignJustifyGlyph(color = fg) },
+                            ),
+                        ),
+                        selectedIndex = if (formatting.justified) 1 else 0,
+                        onSelect = { idx -> onSetJustified(idx == 1) },
+                        minHeight = 30.dp,
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
 
-                val themeLabel = when (nightModeSetting) {
-                    NightModeSetting.AUTO -> "Auto"
-                    NightModeSetting.OFF -> "Day"
-                    NightModeSetting.ON -> "Night"
-                }
                 val themeControl: @Composable (Boolean) -> Unit = { _ ->
-                    EInkSelectButton(
-                        selectedLabel = themeLabel,
-                        onClick = { activePickerKey = "theme" },
-                        minHeight = rowMinHeight,
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        contentDescription = "Theme: $themeLabel",
-                        modifier = Modifier.fillMaxWidth(),
+                    EInkIconSegmentedToggle(
+                        options = listOf(
+                            EInkIconSegmentedOption(
+                                contentDescription = "Auto theme",
+                                icon = { fg -> ThemeAutoGlyph(color = fg) },
+                            ),
+                            EInkIconSegmentedOption(
+                                contentDescription = "Day theme",
+                                icon = { fg -> ThemeDaySunGlyph(color = fg) },
+                            ),
+                            EInkIconSegmentedOption(
+                                contentDescription = "Night theme",
+                                icon = { fg -> ThemeNightMoonGlyph(color = fg) },
+                            ),
+                        ),
+                        selectedIndex = when (nightModeSetting) {
+                            NightModeSetting.AUTO -> 0
+                            NightModeSetting.OFF -> 1
+                            NightModeSetting.ON -> 2
+                        },
+                        onSelect = { idx ->
+                            onSetNightModeSetting(
+                                when (idx) {
+                                    0 -> NightModeSetting.AUTO
+                                    1 -> NightModeSetting.OFF
+                                    else -> NightModeSetting.ON
+                                },
+                            )
+                        },
+                        minHeight = 30.dp,
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
 
-                val paginationControl: @Composable (Boolean) -> Unit = { isStacked ->
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = if (isStacked) Alignment.CenterStart else Alignment.CenterEnd,
-                    ) {
-                        EInkSwitch(
-                            checked = paginationEnabled,
-                            onCheckedChange = onSetPaginationEnabled,
-                            minHeight = rowMinHeight,
-                            contentDescription = "Pagination",
-                        )
-                    }
+                val paginationControl: @Composable (Boolean) -> Unit = { _ ->
+                    EInkSwitch(
+                        checked = paginationEnabled,
+                        onCheckedChange = onSetPaginationEnabled,
+                        minHeight = rowMinHeight,
+                        contentDescription = "Pagination",
+                    )
                 }
 
-                val layoutLabel = if (formatting.dualPane) "Dual" else "Single"
                 val layoutControl: @Composable (Boolean) -> Unit = { _ ->
-                    EInkSelectButton(
-                        selectedLabel = layoutLabel,
-                        onClick = { activePickerKey = "layout" },
-                        minHeight = rowMinHeight,
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        contentDescription = "Page layout: $layoutLabel",
-                        modifier = Modifier.fillMaxWidth(),
+                    EInkIconSegmentedToggle(
+                        options = listOf(
+                            EInkIconSegmentedOption(
+                                contentDescription = "Single column",
+                                icon = { fg -> SingleColumnGlyph(color = fg) },
+                            ),
+                            EInkIconSegmentedOption(
+                                contentDescription = "Two columns",
+                                icon = { fg -> DualColumnGlyph(color = fg) },
+                            ),
+                        ),
+                        selectedIndex = if (formatting.dualPane) 1 else 0,
+                        onSelect = { idx -> onSetDualPane(idx == 1) },
+                        minHeight = 30.dp,
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
 
@@ -420,7 +364,6 @@ fun FormattingSheet(
                     }
                 }
 
-                val density = LocalDensity.current
                 val textMeasurer = rememberTextMeasurer()
                 val labelStyle = EInkTypography.sectionLabel
                 val visibleLabels = activeItems.map { it.first }
@@ -493,7 +436,6 @@ fun FormattingSheet(
                 }
             }
         }
-        }
     }
 }
 
@@ -507,12 +449,13 @@ private fun FormattingStepper(
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
     minHeight: Dp,
+    modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         EInkButton(
             text = "-",
@@ -521,8 +464,8 @@ private fun FormattingStepper(
             enabled = canDecrement,
             minHeight = minHeight,
             borderWidth = 2.dp,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 36.dp),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 30.dp),
         )
         BasicText(
             text = valueText,
@@ -541,8 +484,8 @@ private fun FormattingStepper(
             enabled = canIncrement,
             minHeight = minHeight,
             borderWidth = 2.dp,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 36.dp),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 30.dp),
         )
     }
 }
@@ -570,7 +513,10 @@ private fun FormattingRow(
                 maxLines = 1,
                 softWrap = false,
             )
-            Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 control(true)
             }
         }
@@ -587,7 +533,10 @@ private fun FormattingRow(
                 softWrap = false,
                 modifier = Modifier.width(labelWidth),
             )
-            Row(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
                 control(false)
             }
         }

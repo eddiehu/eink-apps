@@ -9,6 +9,7 @@ import com.epod.eink.ui.font.EInkFontWeight
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EInkFontPickerTest {
@@ -111,6 +112,46 @@ class EInkFontPickerTest {
                 selection = EInkFontSelection(fontId = "custom_med", weight = EInkFontWeight.MEDIUM),
                 userFonts = listOf(customMed),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+    }
+
+    @Test
+    fun `computeFontPickerRowsPerPage fits 9 serif fonts on 1 page when 360dp available and paginates at 240dp`() {
+        assertEquals("The quick brown fox jumps over the lazy dog", UI_FONT_SAMPLE_TEXT)
+
+        val rowsAt360 = computeFontPickerRowsPerPage(
+            availableHeightDp = 360f,
+            pagerReserveDp = EINK_PAGER_BAR_RESERVE_DP,
+            itemCount = 9,
+        )
+        assertEquals(9, rowsAt360)
+        assertEquals(1, computePickerPageCount(itemCount = 9, pageSize = rowsAt360))
+
+        val rowsAt240 = computeFontPickerRowsPerPage(
+            availableHeightDp = 240f,
+            pagerReserveDp = EINK_PAGER_BAR_RESERVE_DP,
+            itemCount = 9,
+        )
+        assertEquals(5, rowsAt240)
+        assertEquals(2, computePickerPageCount(itemCount = 9, pageSize = rowsAt240))
+
+        // No 7-row cap on taller E-Ink viewports
+        val rowsAt600 = computeFontPickerRowsPerPage(
+            availableHeightDp = 600f,
+            pagerReserveDp = EINK_PAGER_BAR_RESERVE_DP,
+            itemCount = 12,
+        )
+        assertTrue(rowsAt600 > 7)
+        assertEquals(1, computePickerPageCount(itemCount = 12, pageSize = rowsAt600))
+
+        // Non-finite / tiny heights clamp safely to >= 3
+        assertEquals(
+            3,
+            computeFontPickerRowsPerPage(
+                availableHeightDp = Float.NaN,
+                pagerReserveDp = Float.NaN,
+                itemCount = 9,
             ),
         )
     }
