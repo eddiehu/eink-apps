@@ -1068,7 +1068,7 @@ class ReaderViewModelTest {
 
     @Test
     fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
-        val estimatedRenderedItemsDp = 312f
+        val estimatedRenderedItemsDp = 256f
 
         val tallPhone = computeSettingsVerticalRhythm(
             availableHeightDp = 820f,
@@ -1085,7 +1085,7 @@ class ReaderViewModelTest {
         )
         assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
         val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
-            kompaktGestureNav.sectionSpacingDp * 5f +
+            kompaktGestureNav.sectionSpacingDp * READER_SETTINGS_GAP_COUNT.toFloat() +
             estimatedRenderedItemsDp
         assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461f)
 
@@ -1101,7 +1101,7 @@ class ReaderViewModelTest {
                 kompaktNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
             )
             val totalDp = kompaktNav.verticalPaddingDp * 2f +
-                kompaktNav.sectionSpacingDp * 5f +
+                kompaktNav.sectionSpacingDp * READER_SETTINGS_GAP_COUNT.toFloat() +
                 estimatedRenderedItemsDp
             assertTrue("Expected total ($totalDp) <= $tightHeight", totalDp <= tightHeight)
         }

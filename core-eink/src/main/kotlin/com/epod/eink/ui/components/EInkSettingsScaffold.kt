@@ -1,24 +1,20 @@
 package com.epod.eink.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
@@ -32,13 +28,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -179,6 +170,30 @@ fun EInkSettingsScaffold(
 ) {
     val colors = EInkTheme.colors
     var confirmSignOut by remember { mutableStateOf(false) }
+    val pickerState = rememberEInkPickerState()
+    val showExpandedIconPicker = shouldShowExpandedAppIconPicker(
+        nonEInkMode = nonEInkMode,
+        hasStyleCallback = onSetLauncherIconStyle != null,
+    )
+
+    LaunchedEffect(nonEInkMode, nightModeSetting) {
+        val openId = pickerState.activePicker?.id ?: return@LaunchedEffect
+        val shouldDismiss = when (openId) {
+            "light_theme" -> !shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) || onSetLightColorTheme == null
+            "dark_theme" -> !shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) || onSetDarkColorTheme == null
+            else -> false
+        }
+        if (shouldDismiss) {
+            pickerState.dismiss()
+        }
+    }
+
+    LaunchedEffect(showExpandedIconPicker) {
+        if (pickerState.activePicker?.id == "app_icon") {
+            pickerState.dismiss()
+        }
+    }
+
     val buttonContentPadding = if (controlMinHeight < 40.dp) {
         PaddingValues(horizontal = 10.dp, vertical = 6.dp)
     } else {
@@ -186,453 +201,266 @@ fun EInkSettingsScaffold(
     }
     val confirmMinWidth = if (controlMinHeight < 40.dp) 64.dp else 68.dp
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
+    EInkPickerHost(
+        pickerState = pickerState,
+        modifier = modifier,
     ) {
-        EInkTopBar(
-            leftContent = {
-                EInkBackButton(
-                    label = "Back",
-                    onClick = onBack,
-                    textStyle = EInkTypography.headerTitle,
-                )
-            },
-            rightContent = {
-                BasicText(
-                    text = "Settings",
-                    style = EInkTypography.headerTitle.copy(color = colors.ink),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background),
+        ) {
+            EInkTopBar(
+                leftContent = {
+                    EInkBackButton(
+                        label = "Back",
+                        onClick = onBack,
+                        textStyle = EInkTypography.headerTitle,
+                    )
+                },
+                rightContent = {
+                    BasicText(
+                        text = "Settings",
+                        style = EInkTypography.headerTitle.copy(color = colors.ink),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            )
 
-        val renderSections: @Composable ColumnScope.() -> Unit = {
-            EInkSettingSection(title = "NIGHT MODE", labelGap = labelGap) {
-                EInkSegmentedToggle(
-                    options = listOf("Auto", "Off", "On"),
-                    selectedIndex = when (nightModeSetting) {
-                        NightModeSetting.AUTO -> 0
-                        NightModeSetting.OFF -> 1
-                        NightModeSetting.ON -> 2
+            val renderSections: @Composable ColumnScope.() -> Unit = {
+                EInkDropdownSettingRow(
+                    pickerId = "night_mode",
+                    title = "NIGHT MODE",
+                    pickerTitle = "NIGHT MODE",
+                    options = NightModeSetting.entries,
+                    selectedOption = nightModeSetting,
+                    optionLabel = { setting ->
+                        when (setting) {
+                            NightModeSetting.AUTO -> "Auto"
+                            NightModeSetting.OFF -> "Off"
+                            NightModeSetting.ON -> "On"
+                        }
                     },
-                    onSelect = { idx ->
-                        onSetNightModeSetting(
-                            when (idx) {
-                                0 -> NightModeSetting.AUTO
-                                1 -> NightModeSetting.OFF
-                                else -> NightModeSetting.ON
-                            },
+                    onSelectOption = onSetNightModeSetting,
+                    minHeight = controlMinHeight,
+                )
+
+                if (nonEInkMode != null && onSetNonEInkMode != null) {
+                    EInkSettingRow(title = "NON E-INK MODE") {
+                        EInkBooleanPillButton(
+                            checked = nonEInkMode,
+                            onCheckedChange = onSetNonEInkMode,
+                            minHeight = controlMinHeight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) {
+                    EInkDropdownSettingRow(
+                        pickerId = "light_theme",
+                        title = "LIGHT THEME",
+                        pickerTitle = "LIGHT THEME",
+                        options = LightColorTheme.entries,
+                        selectedOption = lightColorTheme,
+                        optionLabel = { it.label },
+                        onSelectOption = onSetLightColorTheme,
+                        minHeight = controlMinHeight,
+                        selectedLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
+                        optionLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
+                    )
+                }
+
+                if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) {
+                    EInkDropdownSettingRow(
+                        pickerId = "dark_theme",
+                        title = "DARK THEME",
+                        pickerTitle = "DARK THEME",
+                        options = DarkColorTheme.entries,
+                        selectedOption = darkColorTheme,
+                        optionLabel = { it.label },
+                        onSelectOption = onSetDarkColorTheme,
+                        minHeight = controlMinHeight,
+                        selectedLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
+                        optionLeadingContent = { theme, _ -> ThemeColorSwatch(theme.colors) },
+                    )
+                }
+
+                val effectiveSelectCompactIcon: (Boolean) -> Unit = { isBlack ->
+                    if (onSetLauncherIconStyle != null) {
+                        onSetLauncherIconStyle(if (isBlack) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
+                    } else {
+                        onSetDarkAppIcon(isBlack)
+                    }
+                }
+
+                if (showExpandedIconPicker) {
+                    val orderedIconStyles = listOf(
+                        LauncherIconStyle.WHITE,
+                        LauncherIconStyle.BLACK,
+                        LauncherIconStyle.LIGHT,
+                        LauncherIconStyle.DARK,
+                        LauncherIconStyle.SEPIA,
+                        LauncherIconStyle.NAVY,
+                    )
+                    EInkDropdownSettingRow(
+                        pickerId = "app_icon",
+                        title = "APP ICON",
+                        pickerTitle = "APP ICON",
+                        options = orderedIconStyles,
+                        selectedOption = launcherIconStyle,
+                        optionLabel = { it.label },
+                        onSelectOption = onSetLauncherIconStyle!!,
+                        minHeight = controlMinHeight,
+                        columns = 2,
+                        selectedLeadingContent = { style, _ -> LauncherIconStyleSwatch(style) },
+                        optionLeadingContent = { style, _ -> LauncherIconStyleSwatch(style) },
+                    )
+                } else {
+                    val compactSelectedStyle = if (onSetLauncherIconStyle != null) {
+                        launcherIconStyle
+                    } else if (darkAppIcon) {
+                        LauncherIconStyle.BLACK
+                    } else {
+                        LauncherIconStyle.WHITE
+                    }
+                    EInkDropdownSettingRow(
+                        pickerId = "app_icon",
+                        title = "APP ICON",
+                        pickerTitle = "APP ICON",
+                        options = listOf(LauncherIconStyle.WHITE, LauncherIconStyle.BLACK),
+                        selectedOption = compactSelectedStyle,
+                        optionLabel = { it.label },
+                        onSelectOption = { style -> effectiveSelectCompactIcon(style == LauncherIconStyle.BLACK) },
+                        minHeight = controlMinHeight,
+                        fallbackLabel = compactSelectedStyle.label,
+                    )
+                }
+
+                if (wifiOnlyDownloads != null && onSetWifiOnlyDownloads != null) {
+                    EInkDropdownSettingRow(
+                        pickerId = "auto_download",
+                        title = "AUTO-DOWNLOAD",
+                        pickerTitle = "AUTO-DOWNLOAD",
+                        options = listOf(true, false),
+                        selectedOption = wifiOnlyDownloads,
+                        optionLabel = { if (it) "Wi-Fi Only" else "Any Network" },
+                        onSelectOption = onSetWifiOnlyDownloads,
+                        minHeight = controlMinHeight,
+                    )
+                }
+
+                appSpecificSections?.invoke(this)
+
+                EInkSettingSection(title = "ACCOUNT", labelGap = labelGap) {
+                    if (accountSubtitle != null) {
+                        BasicText(
+                            text = accountSubtitle,
+                            style = EInkTypography.body.copy(color = colors.ink),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                    if (!confirmSignOut) {
+                        EInkButton(
+                            text = "Sign Out",
+                            onClick = { confirmSignOut = true },
+                            minHeight = controlMinHeight,
+                            contentPadding = buttonContentPadding,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BasicText(
+                                text = "Sign Out?",
+                                style = EInkTypography.button.copy(color = colors.ink),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            EInkButton(
+                                text = "Yes",
+                                onClick = {
+                                    confirmSignOut = false
+                                    onSignOut()
+                                },
+                                filled = true,
+                                minHeight = controlMinHeight,
+                                contentPadding = buttonContentPadding,
+                                modifier = Modifier.defaultMinSize(minWidth = confirmMinWidth),
+                            )
+                            EInkButton(
+                                text = "No",
+                                onClick = { confirmSignOut = false },
+                                filled = false,
+                                minHeight = controlMinHeight,
+                                contentPadding = buttonContentPadding,
+                                modifier = Modifier.defaultMinSize(minWidth = confirmMinWidth),
+                            )
+                        }
+                    }
+                }
+
+                // Always pinned last at the bottom of Settings
+                EInkButton(
+                    text = "Dev Settings",
+                    onClick = onOpenDevSettings,
+                    filled = false,
+                    minHeight = controlMinHeight,
+                    contentPadding = buttonContentPadding,
+                    trailingIcon = { fg ->
+                        ChevronGlyph(
+                            color = fg,
+                            directionLeft = false,
+                            modifier = Modifier.size(13.dp),
                         )
                     },
-                    minHeight = controlMinHeight,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            val showExpandedIconPicker = shouldShowExpandedAppIconPicker(
-                nonEInkMode = nonEInkMode,
-                hasStyleCallback = onSetLauncherIconStyle != null,
-            )
-            val compactSelectedIndex = if (onSetLauncherIconStyle != null) {
-                when (launcherIconStyle) {
-                    LauncherIconStyle.WHITE -> 0
-                    LauncherIconStyle.BLACK -> 1
-                    else -> -1
-                }
-            } else {
-                if (darkAppIcon) 1 else 0
-            }
-            val effectiveSelectCompactIcon: (Boolean) -> Unit = { isBlack ->
-                if (onSetLauncherIconStyle != null) {
-                    onSetLauncherIconStyle(if (isBlack) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
-                } else {
-                    onSetDarkAppIcon(isBlack)
-                }
-            }
-
-            if (showExpandedIconPicker) {
-                if (onSetNonEInkMode != null) {
-                    NonEInkModeSettingSection(
-                        nonEInkMode = true,
-                        onSetNonEInkMode = onSetNonEInkMode,
-                        labelGap = labelGap,
-                        controlMinHeight = controlMinHeight,
-                    )
-                }
-                if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) {
-                    val lightThemes = LightColorTheme.entries
-                    EInkSettingSection(title = "LIGHT THEME", labelGap = labelGap) {
-                        EInkSegmentedToggle(
-                            options = lightThemes.map { it.label },
-                            selectedIndex = lightThemes.indexOf(lightColorTheme).coerceAtLeast(0),
-                            onSelect = { idx -> onSetLightColorTheme(lightThemes[idx]) },
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) {
-                    val darkThemes = DarkColorTheme.entries
-                    EInkSettingSection(title = "DARK THEME", labelGap = labelGap) {
-                        EInkSegmentedToggle(
-                            options = darkThemes.map { it.label },
-                            selectedIndex = darkThemes.indexOf(darkColorTheme).coerceAtLeast(0),
-                            onSelect = { idx -> onSetDarkColorTheme(darkThemes[idx]) },
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                AppIconGridSettingSection(
-                    selectedStyle = launcherIconStyle,
-                    onSelectStyle = onSetLauncherIconStyle!!,
-                    labelGap = labelGap,
-                    controlMinHeight = controlMinHeight,
-                )
-            } else {
-                if (twoColumnAppearanceRow && nonEInkMode != null && onSetNonEInkMode != null) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val stackAppearance = shouldStackAppearanceRow(
-                            maxWidthDp = maxWidth.value,
-                            fontScale = LocalDensity.current.fontScale,
-                        )
-                        if (stackAppearance) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                AppIconSettingSection(
-                                    selectedIndex = compactSelectedIndex,
-                                    onSelectDarkIcon = effectiveSelectCompactIcon,
-                                    labelGap = labelGap,
-                                    controlMinHeight = controlMinHeight,
-                                )
-                                NonEInkModeSettingSection(
-                                    nonEInkMode = nonEInkMode,
-                                    onSetNonEInkMode = onSetNonEInkMode,
-                                    labelGap = labelGap,
-                                    controlMinHeight = controlMinHeight,
-                                )
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                AppIconSettingSection(
-                                    selectedIndex = compactSelectedIndex,
-                                    onSelectDarkIcon = effectiveSelectCompactIcon,
-                                    labelGap = labelGap,
-                                    controlMinHeight = controlMinHeight,
-                                    horizontalPadding = 4.dp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                NonEInkModeSettingSection(
-                                    nonEInkMode = nonEInkMode,
-                                    onSetNonEInkMode = onSetNonEInkMode,
-                                    labelGap = labelGap,
-                                    controlMinHeight = controlMinHeight,
-                                    horizontalPadding = 4.dp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    AppIconSettingSection(
-                        selectedIndex = compactSelectedIndex,
-                        onSelectDarkIcon = effectiveSelectCompactIcon,
-                        labelGap = labelGap,
-                        controlMinHeight = controlMinHeight,
-                    )
-                    if (nonEInkMode != null && onSetNonEInkMode != null) {
-                        NonEInkModeSettingSection(
-                            nonEInkMode = nonEInkMode,
-                            onSetNonEInkMode = onSetNonEInkMode,
-                            labelGap = labelGap,
-                            controlMinHeight = controlMinHeight,
-                        )
-                    }
-                }
-
-                if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) {
-                    val lightThemes = LightColorTheme.entries
-                    EInkSettingSection(title = "LIGHT THEME", labelGap = labelGap) {
-                        EInkSegmentedToggle(
-                            options = lightThemes.map { it.label },
-                            selectedIndex = lightThemes.indexOf(lightColorTheme).coerceAtLeast(0),
-                            onSelect = { idx -> onSetLightColorTheme(lightThemes[idx]) },
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) {
-                    val darkThemes = DarkColorTheme.entries
-                    EInkSettingSection(title = "DARK THEME", labelGap = labelGap) {
-                        EInkSegmentedToggle(
-                            options = darkThemes.map { it.label },
-                            selectedIndex = darkThemes.indexOf(darkColorTheme).coerceAtLeast(0),
-                            onSelect = { idx -> onSetDarkColorTheme(darkThemes[idx]) },
-                            minHeight = controlMinHeight,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            if (wifiOnlyDownloads != null && onSetWifiOnlyDownloads != null) {
-                EInkSettingSection(title = "AUTO-DOWNLOAD", labelGap = labelGap) {
-                    EInkSegmentedToggle(
-                        options = listOf("Wi-Fi Only", "Any Network"),
-                        selectedIndex = if (wifiOnlyDownloads) 0 else 1,
-                        onSelect = { idx -> onSetWifiOnlyDownloads(idx == 0) },
-                        minHeight = controlMinHeight,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
-            appSpecificSections?.invoke(this)
-
-            EInkSettingSection(title = "ACCOUNT", labelGap = labelGap) {
-                if (accountSubtitle != null) {
-                    BasicText(
-                        text = accountSubtitle,
-                        style = EInkTypography.body.copy(color = colors.ink),
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-                if (!confirmSignOut) {
-                    EInkButton(
-                        text = "Sign Out",
-                        onClick = { confirmSignOut = true },
-                        minHeight = controlMinHeight,
-                        contentPadding = buttonContentPadding,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        BasicText(
-                            text = "Sign Out?",
-                            style = EInkTypography.button.copy(color = colors.ink),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        EInkButton(
-                            text = "Yes",
-                            onClick = {
-                                confirmSignOut = false
-                                onSignOut()
-                            },
-                            filled = true,
-                            minHeight = controlMinHeight,
-                            contentPadding = buttonContentPadding,
-                            modifier = Modifier.defaultMinSize(minWidth = confirmMinWidth),
-                        )
-                        EInkButton(
-                            text = "No",
-                            onClick = { confirmSignOut = false },
-                            filled = false,
-                            minHeight = controlMinHeight,
-                            contentPadding = buttonContentPadding,
-                            modifier = Modifier.defaultMinSize(minWidth = confirmMinWidth),
-                        )
-                    }
-                }
-            }
-
-            // Always pinned last at the bottom of Settings
-            EInkButton(
-                text = "Dev Settings",
-                onClick = onOpenDevSettings,
-                filled = false,
-                minHeight = controlMinHeight,
-                contentPadding = buttonContentPadding,
-                trailingIcon = { fg ->
-                    ChevronGlyph(
-                        color = fg,
-                        directionLeft = false,
-                        modifier = Modifier.size(13.dp),
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
-        val renderScrollColumn: @Composable (Dp, Dp) -> Unit = { vPad, sGap ->
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = vPad),
-                verticalArrangement = Arrangement.spacedBy(sGap),
-                content = renderSections,
-            )
-        }
-
-        if (useAdaptiveVerticalRhythm) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                val rhythm = computeSettingsVerticalRhythm(
-                    availableHeightDp = maxHeight.value,
-                    fontScale = LocalDensity.current.fontScale,
-                    estimatedContentHeightDp = estimatedContentHeightDp,
-                    gapCount = adaptiveGapCount,
-                )
-                renderScrollColumn(rhythm.verticalPaddingDp.dp, rhythm.sectionSpacingDp.dp)
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                renderScrollColumn(12.dp, 14.dp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppIconSettingSection(
-    selectedIndex: Int,
-    onSelectDarkIcon: (Boolean) -> Unit,
-    labelGap: Dp,
-    controlMinHeight: Dp,
-    horizontalPadding: Dp = 8.dp,
-    modifier: Modifier = Modifier.fillMaxWidth(),
-) {
-    EInkSettingSection(
-        title = "APP ICON",
-        modifier = modifier,
-        labelGap = labelGap,
-    ) {
-        EInkSegmentedToggle(
-            options = listOf("White", "Black"),
-            selectedIndex = selectedIndex,
-            onSelect = { idx -> onSelectDarkIcon(idx == 1) },
-            minHeight = controlMinHeight,
-            horizontalPadding = horizontalPadding,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-private fun AppIconGridSettingSection(
-    selectedStyle: LauncherIconStyle,
-    onSelectStyle: (LauncherIconStyle) -> Unit,
-    labelGap: Dp,
-    controlMinHeight: Dp,
-    modifier: Modifier = Modifier.fillMaxWidth(),
-) {
-    val colors = EInkTheme.colors
-    val rows = remember {
-        listOf(
-            listOf(LauncherIconStyle.WHITE, LauncherIconStyle.LIGHT, LauncherIconStyle.SEPIA),
-            listOf(LauncherIconStyle.BLACK, LauncherIconStyle.DARK, LauncherIconStyle.NAVY),
-        )
-    }
-    EInkSettingSection(
-        title = "APP ICON",
-        modifier = modifier,
-        labelGap = labelGap,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(EInkButtonShape)
-                .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape),
-        ) {
-            rows.forEachIndexed { rowIndex, rowStyles ->
-                if (rowIndex > 0) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.5.dp)
-                            .background(colors.ink),
-                    )
-                }
-                Row(
+            val renderScrollColumn: @Composable (Dp, Dp) -> Unit = { vPad, sGap ->
+                Column(
                     modifier = Modifier
+                        .widthIn(max = 600.dp)
                         .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = vPad),
+                    verticalArrangement = Arrangement.spacedBy(sGap),
+                    content = renderSections,
+                )
+            }
+
+            if (useAdaptiveVerticalRhythm) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
-                    rowStyles.forEachIndexed { colIndex, style ->
-                        if (colIndex > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .width(1.5.dp)
-                                    .fillMaxHeight()
-                                    .background(colors.ink),
-                            )
-                        }
-                        val isSelected = style == selectedStyle
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = controlMinHeight)
-                                .background(if (isSelected) colors.ink else colors.background)
-                                .semantics { selected = isSelected }
-                                .eInkClickable(role = Role.Tab) { onSelectStyle(style) }
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicText(
-                                text = style.label,
-                                style = EInkTypography.button.copy(
-                                    color = if (isSelected) colors.background else colors.ink,
-                                    textAlign = TextAlign.Center,
-                                ),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    val rhythm = computeSettingsVerticalRhythm(
+                        availableHeightDp = maxHeight.value,
+                        fontScale = LocalDensity.current.fontScale,
+                        estimatedContentHeightDp = estimatedContentHeightDp,
+                        gapCount = adaptiveGapCount,
+                    )
+                    renderScrollColumn(rhythm.verticalPaddingDp.dp, rhythm.sectionSpacingDp.dp)
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    renderScrollColumn(12.dp, 14.dp)
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun NonEInkModeSettingSection(
-    nonEInkMode: Boolean,
-    onSetNonEInkMode: (Boolean) -> Unit,
-    labelGap: Dp,
-    controlMinHeight: Dp,
-    horizontalPadding: Dp = 8.dp,
-    modifier: Modifier = Modifier.fillMaxWidth(),
-) {
-    EInkSettingSection(
-        title = "NON E-INK MODE",
-        modifier = modifier,
-        labelGap = labelGap,
-    ) {
-        EInkSegmentedToggle(
-            options = listOf("Off", "On"),
-            selectedIndex = if (nonEInkMode) 1 else 0,
-            onSelect = { idx -> onSetNonEInkMode(idx == 1) },
-            minHeight = controlMinHeight,
-            horizontalPadding = horizontalPadding,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
@@ -672,133 +500,132 @@ fun EInkDevSettingsScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
-    ) {
-        EInkTopBar(
-            leftContent = {
-                EInkBackButton(
-                    label = "Settings",
-                    onClick = onBack,
-                    textStyle = EInkTypography.headerTitle,
-                )
-            },
-            rightContent = {
-                BasicText(
-                    text = "Dev Settings",
-                    style = EInkTypography.headerTitle.copy(color = colors.ink),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-        )
-
-        Box(
+    EInkPickerHost(modifier = modifier) {
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentAlignment = Alignment.TopCenter,
+                .fillMaxSize()
+                .background(colors.background),
         ) {
-            Column(
+            EInkTopBar(
+                leftContent = {
+                    EInkBackButton(
+                        label = "Settings",
+                        onClick = onBack,
+                        textStyle = EInkTypography.headerTitle,
+                    )
+                },
+                rightContent = {
+                    BasicText(
+                        text = "Dev Settings",
+                        style = EInkTypography.headerTitle.copy(color = colors.ink),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            )
+
+            Box(
                 modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter,
             ) {
-            EInkSettingSection(title = "SMALL SCREEN PREVIEW (480\u00D7800)") {
-                EInkSegmentedToggle(
-                    options = listOf("Off", "4.3\" Real", "Fit 3:5"),
-                    selectedIndex = when (kompaktPreviewMode) {
-                        KompaktPreviewMode.OFF -> 0
-                        KompaktPreviewMode.PHYSICAL_4_3 -> 1
-                        KompaktPreviewMode.FIT_SCREEN -> 2
-                    },
-                    onSelect = { idx ->
-                        val nextMode = when (idx) {
-                            1 -> KompaktPreviewMode.PHYSICAL_4_3
-                            2 -> KompaktPreviewMode.FIT_SCREEN
-                            else -> KompaktPreviewMode.OFF
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        EInkDropdownSettingRow(
+                            pickerId = "kompakt_preview",
+                            title = "SMALL SCREEN PREVIEW (480\u00D7800)",
+                            pickerTitle = "SMALL SCREEN PREVIEW",
+                            options = KompaktPreviewMode.entries,
+                            selectedOption = kompaktPreviewMode,
+                            optionLabel = { mode ->
+                                when (mode) {
+                                    KompaktPreviewMode.OFF -> "Off"
+                                    KompaktPreviewMode.PHYSICAL_4_3 -> "4.3\" Real"
+                                    KompaktPreviewMode.FIT_SCREEN -> "Fit 3:5"
+                                }
+                            },
+                            onSelectOption = onSetKompaktPreviewMode,
+                            minHeight = 36.dp,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val activeViewportSpec = LocalKompaktViewportSpec.current
+                        val previewSummary = if (activeViewportSpec != null && kompaktPreviewMode != KompaktPreviewMode.OFF) {
+                            formatActiveKompaktViewportSummary(kompaktPreviewMode, activeViewportSpec)
+                        } else {
+                            formatKompaktPreviewSummary(
+                                mode = kompaktPreviewMode,
+                                displayMetrics = context.resources.displayMetrics,
+                            )
                         }
-                        onSetKompaktPreviewMode(nextMode)
-                    },
-                    minHeight = 40.dp,
-                    horizontalPadding = 4.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                val activeViewportSpec = LocalKompaktViewportSpec.current
-                val previewSummary = if (activeViewportSpec != null && kompaktPreviewMode != KompaktPreviewMode.OFF) {
-                    formatActiveKompaktViewportSummary(kompaktPreviewMode, activeViewportSpec)
-                } else {
-                    formatKompaktPreviewSummary(
-                        mode = kompaktPreviewMode,
-                        displayMetrics = context.resources.displayMetrics,
-                    )
-                }
-                BasicText(
-                    text = previewSummary,
-                    style = EInkTypography.caption.copy(color = colors.ink),
-                )
-            }
+                        BasicText(
+                            text = previewSummary,
+                            style = EInkTypography.caption.copy(color = colors.ink),
+                        )
+                    }
 
-            EInkSettingSection(title = "STORAGE") {
-                BasicText(
-                    text = storageSummary,
-                    style = EInkTypography.body.copy(
-                        color = colors.ink,
-                        fontFeatureSettings = "tnum",
-                    ),
-                )
-                if (onClearUnpinnedCache != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    EInkButton(
-                        text = "Clear Unpinned Cache",
-                        onClick = onClearUnpinnedCache,
-                        minHeight = 40.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
-            EInkSettingSection(title = "PERFORMANCE") {
-                BasicText(
-                    text = formatPerformanceSummary(
-                        coldStartMs = perfSnapshot.coldStartMs,
-                        totalPssMb = perfSnapshot.totalPssMb,
-                        cpuTimeMs = perfSnapshot.cpuTimeMs,
-                    ),
-                    style = EInkTypography.body.copy(
-                        color = colors.ink,
-                        fontFeatureSettings = "tnum",
-                    ),
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                BasicText(
-                    text = String.format(Locale.US, "Java heap: %.1f MB", perfSnapshot.javaHeapUsedMb),
-                    style = EInkTypography.caption.copy(
-                        color = colors.ink,
-                        fontFeatureSettings = "tnum",
-                    ),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                EInkButton(
-                    text = "Refresh",
-                    onClick = {
-                        onRefreshStorageStats()
-                        coroutineScope.launch {
-                            perfSnapshot = withContext(Dispatchers.IO) {
-                                PerformanceDiagnostics.sampleSnapshot(coldStartMs)
-                            }
+                    EInkSettingSection(title = "STORAGE") {
+                        BasicText(
+                            text = storageSummary,
+                            style = EInkTypography.body.copy(
+                                color = colors.ink,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        )
+                        if (onClearUnpinnedCache != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            EInkButton(
+                                text = "Clear Unpinned Cache",
+                                onClick = onClearUnpinnedCache,
+                                minHeight = 40.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
-                    },
-                    minHeight = 40.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+                    }
+
+                    EInkSettingSection(title = "PERFORMANCE") {
+                        BasicText(
+                            text = formatPerformanceSummary(
+                                coldStartMs = perfSnapshot.coldStartMs,
+                                totalPssMb = perfSnapshot.totalPssMb,
+                                cpuTimeMs = perfSnapshot.cpuTimeMs,
+                            ),
+                            style = EInkTypography.body.copy(
+                                color = colors.ink,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        BasicText(
+                            text = String.format(Locale.US, "Java heap: %.1f MB", perfSnapshot.javaHeapUsedMb),
+                            style = EInkTypography.caption.copy(
+                                color = colors.ink,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        EInkButton(
+                            text = "Refresh",
+                            onClick = {
+                                onRefreshStorageStats()
+                                coroutineScope.launch {
+                                    perfSnapshot = withContext(Dispatchers.IO) {
+                                        PerformanceDiagnostics.sampleSnapshot(coldStartMs)
+                                    }
+                                }
+                            },
+                            minHeight = 40.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
             }
         }
     }

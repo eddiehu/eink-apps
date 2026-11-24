@@ -34,8 +34,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.playback.BatteryOptimizationHelper
 
-private const val PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP = 56f
-private const val PODCASTS_SETTINGS_EXPANDED_ICON_EXTRA_HEIGHT_DP = 96f
+private const val PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP = 40f
 
 @Composable
 fun SettingsScreen(
@@ -102,10 +101,9 @@ fun SettingsScreen(
         controlMinHeight = 36.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
-        estimatedContentHeightDp = (if (isUnrestrictedBattery) 340f else 382f) +
-            visibleThemeRows * PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP +
-            (if (nonEInkMode) PODCASTS_SETTINGS_EXPANDED_ICON_EXTRA_HEIGHT_DP else 0f),
-        adaptiveGapCount = 5 + visibleThemeRows + (if (nonEInkMode) 1 else 0),
+        estimatedContentHeightDp = (if (isUnrestrictedBattery) 276f else 318f) +
+            visibleThemeRows * PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP,
+        adaptiveGapCount = 6 + visibleThemeRows,
         accountSubtitle = accountEmail.ifBlank { "Signed in" },
         appSpecificSections = {
             EInkSettingSection(title = "BACKGROUND ACTIVITY", labelGap = 4.dp) {

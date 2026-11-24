@@ -1,12 +1,10 @@
 package com.epod.reader.ui.screens
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
-import com.epod.eink.ui.components.EInkSegmentedToggle
-import com.epod.eink.ui.components.EInkSettingSection
+import com.epod.eink.ui.components.EInkDropdownSettingRow
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.components.shouldShowDarkThemeSetting
 import com.epod.eink.ui.components.shouldShowLightThemeSetting
@@ -14,10 +12,9 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
-internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 316f
-internal const val READER_SETTINGS_GAP_COUNT = 5
-private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 56f
-private const val READER_SETTINGS_EXPANDED_ICON_EXTRA_HEIGHT_DP = 96f
+internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 256f
+internal const val READER_SETTINGS_GAP_COUNT = 6
+private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 40f
 
 @Composable
 fun SettingsScreen(
@@ -68,19 +65,19 @@ fun SettingsScreen(
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
         estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP +
-            visibleThemeRows * READER_SETTINGS_THEME_ROW_HEIGHT_DP +
-            (if (nonEInkMode) READER_SETTINGS_EXPANDED_ICON_EXTRA_HEIGHT_DP else 0f),
-        adaptiveGapCount = READER_SETTINGS_GAP_COUNT + visibleThemeRows + (if (nonEInkMode) 1 else 0),
+            visibleThemeRows * READER_SETTINGS_THEME_ROW_HEIGHT_DP,
+        adaptiveGapCount = READER_SETTINGS_GAP_COUNT + visibleThemeRows,
         appSpecificSections = {
-            EInkSettingSection(title = "READWISE BOOKS FEED", labelGap = 4.dp) {
-                EInkSegmentedToggle(
-                    options = listOf("Private", "Post to Feed"),
-                    selectedIndex = if (postSessionsToFeed) 1 else 0,
-                    onSelect = { idx -> onSetPostSessionsToFeed(idx == 1) },
-                    minHeight = 36.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            EInkDropdownSettingRow(
+                pickerId = "books_feed",
+                title = "READWISE BOOKS FEED",
+                pickerTitle = "READWISE BOOKS FEED",
+                options = listOf(false, true),
+                selectedOption = postSessionsToFeed,
+                optionLabel = { if (it) "Post to Feed" else "Private" },
+                onSelectOption = onSetPostSessionsToFeed,
+                minHeight = 36.dp,
+            )
         },
     )
 }
