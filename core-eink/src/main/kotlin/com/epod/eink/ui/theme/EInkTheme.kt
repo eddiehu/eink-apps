@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
-import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
 import java.util.Locale
 
@@ -208,18 +207,16 @@ fun buildEInkTypography(
         userFonts = userFonts,
         fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
     )
-    val composeFontFamily = resolvedFamily.toComposeFontFamily(selection.weight, context)
-    val isSystemSansMedium = resolvedFamily.source is EInkFontSource.SystemSans &&
-        selection.weight == EInkFontWeight.MEDIUM
+    val composeFontFamily = resolvedFamily.toComposeFontFamily(
+        preferredWeight = EInkFontWeight.REGULAR,
+        context = context,
+    )
     val noFontPadding = PlatformTextStyle(includeFontPadding = false)
-
-    fun resolveWeight(base: FontWeight): FontWeight =
-        if (isSystemSansMedium && base == FontWeight.Normal) FontWeight.Medium else base
 
     return EInkTypographySpec(
         headerTitle = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.Bold),
+            fontWeight = FontWeight.Bold,
             fontSize = 16.sp,
             lineHeight = 20.sp,
             letterSpacing = 0.sp,
@@ -227,7 +224,7 @@ fun buildEInkTypography(
         ),
         sectionLabel = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.Bold),
+            fontWeight = FontWeight.Bold,
             fontSize = 12.sp,
             lineHeight = 16.sp,
             letterSpacing = 0.8.sp,
@@ -235,49 +232,49 @@ fun buildEInkTypography(
         ),
         episodeTitle = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.Bold),
+            fontWeight = FontWeight.Bold,
             fontSize = 18.sp,
             lineHeight = 23.sp,
             platformStyle = noFontPadding,
         ),
         heading = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.Bold),
+            fontWeight = FontWeight.Bold,
             fontSize = 17.sp,
             lineHeight = 22.sp,
             platformStyle = noFontPadding,
         ),
         rowTitle = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.Bold),
+            fontWeight = FontWeight.Bold,
             fontSize = 16.sp,
             lineHeight = 20.sp,
             platformStyle = noFontPadding,
         ),
         body = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.Medium),
+            fontWeight = FontWeight.Medium,
             fontSize = 15.sp,
             lineHeight = 21.sp,
             platformStyle = noFontPadding,
         ),
         button = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.Bold),
+            fontWeight = FontWeight.Bold,
             fontSize = 15.sp,
             lineHeight = 19.sp,
             platformStyle = noFontPadding,
         ),
         caption = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.SemiBold),
+            fontWeight = FontWeight.SemiBold,
             fontSize = 13.sp,
             lineHeight = 17.sp,
             platformStyle = noFontPadding,
         ),
         heroTitle = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = resolveWeight(FontWeight.Bold),
+            fontWeight = FontWeight.Bold,
             fontSize = 26.sp,
             lineHeight = 32.sp,
             letterSpacing = 2.sp,

@@ -173,26 +173,30 @@ data class EInkFontFamily(
 
             is EInkFontSource.StaticResources -> {
                 val fonts = ArrayList<Font>(8)
-                val baseUpright = if (effective == EInkFontWeight.MEDIUM && src.mediumRes != 0) {
+                val normalUpright = if (effective == EInkFontWeight.MEDIUM && src.mediumRes != 0) {
                     src.mediumRes
                 } else {
                     src.regularRes
                 }
-                fonts += Font(resId = baseUpright, weight = FontWeight.Normal, style = FontStyle.Normal)
-                fonts += Font(resId = baseUpright, weight = FontWeight.Medium, style = FontStyle.Normal)
+                val mediumUpright = if (src.mediumRes != 0) src.mediumRes else normalUpright
+                fonts += Font(resId = normalUpright, weight = FontWeight.Normal, style = FontStyle.Normal)
+                fonts += Font(resId = mediumUpright, weight = FontWeight.Medium, style = FontStyle.Normal)
                 if (src.boldRes != 0) {
                     fonts += Font(resId = src.boldRes, weight = FontWeight.SemiBold, style = FontStyle.Normal)
                     fonts += Font(resId = src.boldRes, weight = FontWeight.Bold, style = FontStyle.Normal)
                 }
 
-                val baseItalic = if (effective == EInkFontWeight.MEDIUM && src.mediumItalicRes != 0) {
+                val normalItalic = if (effective == EInkFontWeight.MEDIUM && src.mediumItalicRes != 0) {
                     src.mediumItalicRes
                 } else {
                     src.italicRes
                 }
-                if (baseItalic != 0) {
-                    fonts += Font(resId = baseItalic, weight = FontWeight.Normal, style = FontStyle.Italic)
-                    fonts += Font(resId = baseItalic, weight = FontWeight.Medium, style = FontStyle.Italic)
+                val mediumItalic = if (src.mediumItalicRes != 0) src.mediumItalicRes else normalItalic
+                if (normalItalic != 0) {
+                    fonts += Font(resId = normalItalic, weight = FontWeight.Normal, style = FontStyle.Italic)
+                }
+                if (mediumItalic != 0) {
+                    fonts += Font(resId = mediumItalic, weight = FontWeight.Medium, style = FontStyle.Italic)
                 }
                 if (src.boldItalicRes != 0) {
                     fonts += Font(resId = src.boldItalicRes, weight = FontWeight.SemiBold, style = FontStyle.Italic)
@@ -272,16 +276,29 @@ data class EInkFontFamily(
                         return variableComposeFontCache.putIfAbsent(key, built) ?: built
                     }
                 }
-                val fonts = ArrayList<Font>(8)
-                val baseUprightFile = if (effective == EInkFontWeight.MEDIUM && src.mediumFile != null) {
+                val fonts = ArrayList<Font>(10)
+                val normalUprightFile = if (effective == EInkFontWeight.MEDIUM && src.mediumFile != null) {
                     src.mediumFile
                 } else {
                     src.regularFile
                 }
-                if (src.isVariableUpright && baseUprightFile == src.regularFile) {
-                    val baseW = effective.cssWeight.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
-                    fonts += fileFontWithWeight(src.regularFile, FontWeight.Normal, FontStyle.Normal, baseW)
-                    fonts += fileFontWithWeight(src.regularFile, FontWeight.Medium, FontStyle.Normal, baseW)
+                if (src.isVariableUpright && normalUprightFile == src.regularFile) {
+                    if (effective == EInkFontWeight.REGULAR) {
+                        val lightW = 300.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+                        val normalW = 400.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+                        val mediumW = 500.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+                        fonts += fileFontWithWeight(src.regularFile, FontWeight.Light, FontStyle.Normal, lightW)
+                        fonts += fileFontWithWeight(src.regularFile, FontWeight.Normal, FontStyle.Normal, normalW)
+                        if (src.mediumFile != null && src.mediumFile != src.regularFile) {
+                            fonts += Font(file = src.mediumFile, weight = FontWeight.Medium, style = FontStyle.Normal)
+                        } else {
+                            fonts += fileFontWithWeight(src.regularFile, FontWeight.Medium, FontStyle.Normal, mediumW)
+                        }
+                    } else {
+                        val baseW = effective.cssWeight.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+                        fonts += fileFontWithWeight(src.regularFile, FontWeight.Normal, FontStyle.Normal, baseW)
+                        fonts += fileFontWithWeight(src.regularFile, FontWeight.Medium, FontStyle.Normal, baseW)
+                    }
                     if (src.boldFile != null && src.boldFile != src.regularFile) {
                         fonts += Font(file = src.boldFile, weight = FontWeight.SemiBold, style = FontStyle.Normal)
                         fonts += Font(file = src.boldFile, weight = FontWeight.Bold, style = FontStyle.Normal)
@@ -292,36 +309,51 @@ data class EInkFontFamily(
                         fonts += fileFontWithWeight(src.regularFile, FontWeight.Bold, FontStyle.Normal, boldW)
                     }
                 } else {
-                    fonts += Font(file = baseUprightFile, weight = FontWeight.Normal, style = FontStyle.Normal)
-                    fonts += Font(file = baseUprightFile, weight = FontWeight.Medium, style = FontStyle.Normal)
+                    val mediumUprightFile = src.mediumFile ?: normalUprightFile
+                    fonts += Font(file = normalUprightFile, weight = FontWeight.Normal, style = FontStyle.Normal)
+                    fonts += Font(file = mediumUprightFile, weight = FontWeight.Medium, style = FontStyle.Normal)
                     if (src.boldFile != null) {
                         fonts += Font(file = src.boldFile, weight = FontWeight.SemiBold, style = FontStyle.Normal)
                         fonts += Font(file = src.boldFile, weight = FontWeight.Bold, style = FontStyle.Normal)
                     }
                 }
 
-                val baseItalicFile = if (effective == EInkFontWeight.MEDIUM && src.mediumItalicFile != null) {
+                val normalItalicFile = if (effective == EInkFontWeight.MEDIUM && src.mediumItalicFile != null) {
                     src.mediumItalicFile
                 } else {
                     src.italicFile
                 }
-                if (baseItalicFile != null) {
-                    if (src.isVariableItalic && baseItalicFile == src.italicFile) {
-                        val baseW = effective.cssWeight.coerceIn(src.italicMinWeight, src.italicMaxWeight)
-                        fonts += fileFontWithWeight(baseItalicFile, FontWeight.Normal, FontStyle.Italic, baseW)
-                        fonts += fileFontWithWeight(baseItalicFile, FontWeight.Medium, FontStyle.Italic, baseW)
-                        if (src.boldItalicFile != null && src.boldItalicFile != baseItalicFile) {
+                if (normalItalicFile != null) {
+                    if (src.isVariableItalic && normalItalicFile == src.italicFile) {
+                        if (effective == EInkFontWeight.REGULAR) {
+                            val lightW = 300.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                            val normalW = 400.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                            val mediumW = 500.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                            fonts += fileFontWithWeight(normalItalicFile, FontWeight.Light, FontStyle.Italic, lightW)
+                            fonts += fileFontWithWeight(normalItalicFile, FontWeight.Normal, FontStyle.Italic, normalW)
+                            if (src.mediumItalicFile != null && src.mediumItalicFile != normalItalicFile) {
+                                fonts += Font(file = src.mediumItalicFile, weight = FontWeight.Medium, style = FontStyle.Italic)
+                            } else {
+                                fonts += fileFontWithWeight(normalItalicFile, FontWeight.Medium, FontStyle.Italic, mediumW)
+                            }
+                        } else {
+                            val baseW = effective.cssWeight.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                            fonts += fileFontWithWeight(normalItalicFile, FontWeight.Normal, FontStyle.Italic, baseW)
+                            fonts += fileFontWithWeight(normalItalicFile, FontWeight.Medium, FontStyle.Italic, baseW)
+                        }
+                        if (src.boldItalicFile != null && src.boldItalicFile != normalItalicFile) {
                             fonts += Font(file = src.boldItalicFile, weight = FontWeight.SemiBold, style = FontStyle.Italic)
                             fonts += Font(file = src.boldItalicFile, weight = FontWeight.Bold, style = FontStyle.Italic)
                         } else {
                             val semiW = 600.coerceIn(src.italicMinWeight, src.italicMaxWeight)
                             val boldW = 700.coerceIn(src.italicMinWeight, src.italicMaxWeight)
-                            fonts += fileFontWithWeight(baseItalicFile, FontWeight.SemiBold, FontStyle.Italic, semiW)
-                            fonts += fileFontWithWeight(baseItalicFile, FontWeight.Bold, FontStyle.Italic, boldW)
+                            fonts += fileFontWithWeight(normalItalicFile, FontWeight.SemiBold, FontStyle.Italic, semiW)
+                            fonts += fileFontWithWeight(normalItalicFile, FontWeight.Bold, FontStyle.Italic, boldW)
                         }
                     } else {
-                        fonts += Font(file = baseItalicFile, weight = FontWeight.Normal, style = FontStyle.Italic)
-                        fonts += Font(file = baseItalicFile, weight = FontWeight.Medium, style = FontStyle.Italic)
+                        val mediumItalicFile = src.mediumItalicFile ?: normalItalicFile
+                        fonts += Font(file = normalItalicFile, weight = FontWeight.Normal, style = FontStyle.Italic)
+                        fonts += Font(file = mediumItalicFile, weight = FontWeight.Medium, style = FontStyle.Italic)
                         if (src.boldItalicFile != null) {
                             fonts += Font(file = src.boldItalicFile, weight = FontWeight.SemiBold, style = FontStyle.Italic)
                             fonts += Font(file = src.boldItalicFile, weight = FontWeight.Bold, style = FontStyle.Italic)
@@ -687,15 +719,25 @@ private fun addPlatformVariableResSlots(
     maxWeight: Int,
     opticalSize: Float?,
 ) {
-    val baseW = effectiveWeight.cssWeight.coerceIn(minWeight, maxWeight)
     val semiW = 600.coerceIn(minWeight, maxWeight)
     val boldW = 700.coerceIn(minWeight, maxWeight)
-    val slots = arrayOf(
-        400 to baseW,
-        500 to baseW,
-        600 to semiW,
-        700 to boldW,
-    )
+    val slots = if (effectiveWeight == EInkFontWeight.REGULAR) {
+        arrayOf(
+            300 to 300.coerceIn(minWeight, maxWeight),
+            400 to 400.coerceIn(minWeight, maxWeight),
+            500 to 500.coerceIn(minWeight, maxWeight),
+            600 to semiW,
+            700 to boldW,
+        )
+    } else {
+        val baseW = effectiveWeight.cssWeight.coerceIn(minWeight, maxWeight)
+        arrayOf(
+            400 to baseW,
+            500 to baseW,
+            600 to semiW,
+            700 to boldW,
+        )
+    }
     for ((slotWeight, varWeight) in slots) {
         out += PlatformFont.Builder(resources, resId)
             .setWeight(slotWeight)
@@ -710,18 +752,31 @@ private fun buildCustomVariableComposeFontFamily(
     src: EInkFontSource.CustomFiles,
     effectiveWeight: EInkFontWeight,
 ): FontFamily? = runCatching {
-    val platformFonts = ArrayList<PlatformFont>(8)
-    val baseUprightFile = if (effectiveWeight == EInkFontWeight.MEDIUM && src.mediumFile != null) {
+    val platformFonts = ArrayList<PlatformFont>(10)
+    val normalUprightFile = if (effectiveWeight == EInkFontWeight.MEDIUM && src.mediumFile != null) {
         src.mediumFile
     } else {
         src.regularFile
     }
-    if (!baseUprightFile.isFile) return@runCatching null
+    if (!normalUprightFile.isFile) return@runCatching null
 
-    if (src.isVariableUpright && baseUprightFile == src.regularFile) {
-        val baseW = effectiveWeight.cssWeight.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
-        platformFonts += buildCustomPlatformFont(src.regularFile, 400, PlatformFontStyle.FONT_SLANT_UPRIGHT, baseW)
-        platformFonts += buildCustomPlatformFont(src.regularFile, 500, PlatformFontStyle.FONT_SLANT_UPRIGHT, baseW)
+    if (src.isVariableUpright && normalUprightFile == src.regularFile) {
+        if (effectiveWeight == EInkFontWeight.REGULAR) {
+            val lightW = 300.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+            val normalW = 400.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+            val mediumW = 500.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+            platformFonts += buildCustomPlatformFont(src.regularFile, 300, PlatformFontStyle.FONT_SLANT_UPRIGHT, lightW)
+            platformFonts += buildCustomPlatformFont(src.regularFile, 400, PlatformFontStyle.FONT_SLANT_UPRIGHT, normalW)
+            if (src.mediumFile != null && src.mediumFile != src.regularFile && src.mediumFile.isFile) {
+                platformFonts += buildCustomPlatformFont(src.mediumFile, 500, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+            } else {
+                platformFonts += buildCustomPlatformFont(src.regularFile, 500, PlatformFontStyle.FONT_SLANT_UPRIGHT, mediumW)
+            }
+        } else {
+            val baseW = effectiveWeight.cssWeight.coerceIn(src.uprightMinWeight, src.uprightMaxWeight)
+            platformFonts += buildCustomPlatformFont(src.regularFile, 400, PlatformFontStyle.FONT_SLANT_UPRIGHT, baseW)
+            platformFonts += buildCustomPlatformFont(src.regularFile, 500, PlatformFontStyle.FONT_SLANT_UPRIGHT, baseW)
+        }
         if (src.boldFile != null && src.boldFile != src.regularFile && src.boldFile.isFile) {
             platformFonts += buildCustomPlatformFont(src.boldFile, 600, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
             platformFonts += buildCustomPlatformFont(src.boldFile, 700, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
@@ -732,36 +787,51 @@ private fun buildCustomVariableComposeFontFamily(
             platformFonts += buildCustomPlatformFont(src.regularFile, 700, PlatformFontStyle.FONT_SLANT_UPRIGHT, boldW)
         }
     } else {
-        platformFonts += buildCustomPlatformFont(baseUprightFile, 400, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
-        platformFonts += buildCustomPlatformFont(baseUprightFile, 500, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
-        val boldTarget = src.boldFile?.takeIf { it.isFile } ?: baseUprightFile
+        val mediumUprightFile = src.mediumFile?.takeIf { it.isFile } ?: normalUprightFile
+        platformFonts += buildCustomPlatformFont(normalUprightFile, 400, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+        platformFonts += buildCustomPlatformFont(mediumUprightFile, 500, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
+        val boldTarget = src.boldFile?.takeIf { it.isFile } ?: mediumUprightFile
         platformFonts += buildCustomPlatformFont(boldTarget, 600, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
         platformFonts += buildCustomPlatformFont(boldTarget, 700, PlatformFontStyle.FONT_SLANT_UPRIGHT, null)
     }
 
-    val baseItalicFile = if (effectiveWeight == EInkFontWeight.MEDIUM && src.mediumItalicFile != null) {
+    val normalItalicFile = if (effectiveWeight == EInkFontWeight.MEDIUM && src.mediumItalicFile != null) {
         src.mediumItalicFile
     } else {
         src.italicFile
     }
-    if (baseItalicFile != null && baseItalicFile.isFile) {
-        if (src.isVariableItalic && baseItalicFile == src.italicFile) {
-            val baseW = effectiveWeight.cssWeight.coerceIn(src.italicMinWeight, src.italicMaxWeight)
-            platformFonts += buildCustomPlatformFont(baseItalicFile, 400, PlatformFontStyle.FONT_SLANT_ITALIC, baseW)
-            platformFonts += buildCustomPlatformFont(baseItalicFile, 500, PlatformFontStyle.FONT_SLANT_ITALIC, baseW)
-            if (src.boldItalicFile != null && src.boldItalicFile != baseItalicFile && src.boldItalicFile.isFile) {
+    if (normalItalicFile != null && normalItalicFile.isFile) {
+        if (src.isVariableItalic && normalItalicFile == src.italicFile) {
+            if (effectiveWeight == EInkFontWeight.REGULAR) {
+                val lightW = 300.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                val normalW = 400.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                val mediumW = 500.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                platformFonts += buildCustomPlatformFont(normalItalicFile, 300, PlatformFontStyle.FONT_SLANT_ITALIC, lightW)
+                platformFonts += buildCustomPlatformFont(normalItalicFile, 400, PlatformFontStyle.FONT_SLANT_ITALIC, normalW)
+                if (src.mediumItalicFile != null && src.mediumItalicFile != normalItalicFile && src.mediumItalicFile.isFile) {
+                    platformFonts += buildCustomPlatformFont(src.mediumItalicFile, 500, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+                } else {
+                    platformFonts += buildCustomPlatformFont(normalItalicFile, 500, PlatformFontStyle.FONT_SLANT_ITALIC, mediumW)
+                }
+            } else {
+                val baseW = effectiveWeight.cssWeight.coerceIn(src.italicMinWeight, src.italicMaxWeight)
+                platformFonts += buildCustomPlatformFont(normalItalicFile, 400, PlatformFontStyle.FONT_SLANT_ITALIC, baseW)
+                platformFonts += buildCustomPlatformFont(normalItalicFile, 500, PlatformFontStyle.FONT_SLANT_ITALIC, baseW)
+            }
+            if (src.boldItalicFile != null && src.boldItalicFile != normalItalicFile && src.boldItalicFile.isFile) {
                 platformFonts += buildCustomPlatformFont(src.boldItalicFile, 600, PlatformFontStyle.FONT_SLANT_ITALIC, null)
                 platformFonts += buildCustomPlatformFont(src.boldItalicFile, 700, PlatformFontStyle.FONT_SLANT_ITALIC, null)
             } else {
                 val semiW = 600.coerceIn(src.italicMinWeight, src.italicMaxWeight)
                 val boldW = 700.coerceIn(src.italicMinWeight, src.italicMaxWeight)
-                platformFonts += buildCustomPlatformFont(baseItalicFile, 600, PlatformFontStyle.FONT_SLANT_ITALIC, semiW)
-                platformFonts += buildCustomPlatformFont(baseItalicFile, 700, PlatformFontStyle.FONT_SLANT_ITALIC, boldW)
+                platformFonts += buildCustomPlatformFont(normalItalicFile, 600, PlatformFontStyle.FONT_SLANT_ITALIC, semiW)
+                platformFonts += buildCustomPlatformFont(normalItalicFile, 700, PlatformFontStyle.FONT_SLANT_ITALIC, boldW)
             }
         } else {
-            platformFonts += buildCustomPlatformFont(baseItalicFile, 400, PlatformFontStyle.FONT_SLANT_ITALIC, null)
-            platformFonts += buildCustomPlatformFont(baseItalicFile, 500, PlatformFontStyle.FONT_SLANT_ITALIC, null)
-            val boldItalicTarget = src.boldItalicFile?.takeIf { it.isFile } ?: baseItalicFile
+            val mediumItalicFile = src.mediumItalicFile?.takeIf { it.isFile } ?: normalItalicFile
+            platformFonts += buildCustomPlatformFont(normalItalicFile, 400, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+            platformFonts += buildCustomPlatformFont(mediumItalicFile, 500, PlatformFontStyle.FONT_SLANT_ITALIC, null)
+            val boldItalicTarget = src.boldItalicFile?.takeIf { it.isFile } ?: mediumItalicFile
             platformFonts += buildCustomPlatformFont(boldItalicTarget, 600, PlatformFontStyle.FONT_SLANT_ITALIC, null)
             platformFonts += buildCustomPlatformFont(boldItalicTarget, 700, PlatformFontStyle.FONT_SLANT_ITALIC, null)
         }
@@ -823,21 +893,45 @@ private fun addVariableResourceFonts(
     maxWeight: Int,
     opticalSize: Float? = null,
 ) {
-    val baseW = effectiveWeight.cssWeight.coerceIn(minWeight, maxWeight)
     val semiW = 600.coerceIn(minWeight, maxWeight)
     val boldW = 700.coerceIn(minWeight, maxWeight)
-    out += Font(
-        resId = resId,
-        weight = FontWeight.Normal,
-        style = style,
-        variationSettings = buildVariableComposeSettings(baseW, opticalSize),
-    )
-    out += Font(
-        resId = resId,
-        weight = FontWeight.Medium,
-        style = style,
-        variationSettings = buildVariableComposeSettings(baseW, opticalSize),
-    )
+    if (effectiveWeight == EInkFontWeight.REGULAR) {
+        val lightW = 300.coerceIn(minWeight, maxWeight)
+        val normalW = 400.coerceIn(minWeight, maxWeight)
+        val mediumW = 500.coerceIn(minWeight, maxWeight)
+        out += Font(
+            resId = resId,
+            weight = FontWeight.Light,
+            style = style,
+            variationSettings = buildVariableComposeSettings(lightW, opticalSize),
+        )
+        out += Font(
+            resId = resId,
+            weight = FontWeight.Normal,
+            style = style,
+            variationSettings = buildVariableComposeSettings(normalW, opticalSize),
+        )
+        out += Font(
+            resId = resId,
+            weight = FontWeight.Medium,
+            style = style,
+            variationSettings = buildVariableComposeSettings(mediumW, opticalSize),
+        )
+    } else {
+        val baseW = effectiveWeight.cssWeight.coerceIn(minWeight, maxWeight)
+        out += Font(
+            resId = resId,
+            weight = FontWeight.Normal,
+            style = style,
+            variationSettings = buildVariableComposeSettings(baseW, opticalSize),
+        )
+        out += Font(
+            resId = resId,
+            weight = FontWeight.Medium,
+            style = style,
+            variationSettings = buildVariableComposeSettings(baseW, opticalSize),
+        )
+    }
     out += Font(
         resId = resId,
         weight = FontWeight.SemiBold,

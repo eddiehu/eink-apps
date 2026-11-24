@@ -51,6 +51,7 @@ import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
 import com.epod.eink.ui.components.formatFontSelectionSummary
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.engine.DisplayCutoutInsets
@@ -436,7 +437,7 @@ private fun ReaderAppShell(
                             lightColorTheme = state.lightColorTheme,
                             darkColorTheme = state.darkColorTheme,
                             uiFontSummary = formatFontSelectionSummary(
-                                selection = state.uiFontSelection,
+                                selection = state.uiFontSelection.copy(weight = EInkFontWeight.REGULAR),
                                 userFonts = state.userFonts,
                                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
                             ),

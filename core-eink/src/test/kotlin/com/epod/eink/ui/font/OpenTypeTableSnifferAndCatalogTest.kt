@@ -1,7 +1,9 @@
 package com.epod.eink.ui.font
 
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontListFontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.ResourceFont
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.ui.theme.buildEInkTypography
 import java.io.ByteArrayOutputStream
@@ -330,7 +332,27 @@ class OpenTypeTableSnifferAndCatalogTest {
         val interTypo = buildEInkTypography(EInkFontSelection("inter", EInkFontWeight.MEDIUM))
         assertTrue(interTypo.body.fontFamily != FontFamily.SansSerif)
         assertEquals(FontWeight.Medium, interTypo.body.fontWeight)
+        assertEquals(FontWeight.SemiBold, interTypo.caption.fontWeight)
+        assertEquals(FontWeight.Bold, interTypo.rowTitle.fontWeight)
         assertEquals(FontWeight.Bold, interTypo.headerTitle.fontWeight)
+
+        // UI / REGULAR mode keeps distinct Normal (400) vs Medium (500) vs Bold (700) faces for StaticResources
+        val firaSans = EInkFontCatalog.findById("fira_sans")!!
+        val firaRegFamily = firaSans.toComposeFontFamily(EInkFontWeight.REGULAR) as FontListFontFamily
+        val firaNormalFont = firaRegFamily.fonts.first { it.weight == FontWeight.Normal } as ResourceFont
+        val firaMedFont = firaRegFamily.fonts.first { it.weight == FontWeight.Medium } as ResourceFont
+        val firaBoldFont = firaRegFamily.fonts.first { it.weight == FontWeight.Bold } as ResourceFont
+        assertTrue(firaNormalFont.resId != firaMedFont.resId)
+        assertTrue(firaMedFont.resId != firaBoldFont.resId)
+
+        // Variable fallback in REGULAR mode exposes Light (300), Normal (400), Medium (500), SemiBold (600), Bold (700)
+        val interFallback = EInkFontCatalog.findById("inter")!!.toComposeFontFamily(EInkFontWeight.REGULAR) as FontListFontFamily
+        val weights = interFallback.fonts.map { it.weight }.toSet()
+        assertTrue(FontWeight.Light in weights)
+        assertTrue(FontWeight.Normal in weights)
+        assertTrue(FontWeight.Medium in weights)
+        assertTrue(FontWeight.SemiBold in weights)
+        assertTrue(FontWeight.Bold in weights)
 
         // Manifest write + warm read skips deleted files
         val cacheDir = tempFolder.newFolder("custom_cache")

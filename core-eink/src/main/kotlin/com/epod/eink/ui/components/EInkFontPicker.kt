@@ -138,11 +138,10 @@ fun EInkUiFontPickerScreen(
     ) {
         FontPickerHeaderRow(
             title = title,
-            weight = selection.weight,
+            weight = EInkFontWeight.REGULAR,
+            showWeightToggle = false,
             onBack = onBack,
-            onToggleWeight = { nextWeight ->
-                onSelect(selection.copy(weight = nextWeight))
-            },
+            onToggleWeight = {},
             headerHeight = 44.dp,
             toggleMinHeight = 30.dp,
             horizontalPadding = 10.dp,
@@ -150,11 +149,10 @@ fun EInkUiFontPickerScreen(
         )
         EInkDivider(thickness = 2.dp)
 
-        // Full pangram sample strip for active UI font + weight
-        val sampleFontFamily = remember(resolvedActiveFont, selection.weight, context) {
-            resolvedActiveFont.toComposeFontFamily(selection.weight, context)
+        // Full pangram sample strip for active UI font (UI weight is determined by EInkTypography)
+        val sampleFontFamily = remember(resolvedActiveFont, context) {
+            resolvedActiveFont.toComposeFontFamily(EInkFontWeight.REGULAR, context)
         }
-        val sampleFontWeight = resolvePreviewFontWeight(resolvedActiveFont, selection.weight)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,7 +165,6 @@ fun EInkUiFontPickerScreen(
                 style = EInkTypography.body.copy(
                     color = colors.ink,
                     fontFamily = sampleFontFamily,
-                    fontWeight = sampleFontWeight,
                 ),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -212,10 +209,10 @@ fun EInkUiFontPickerScreen(
                     FontPageList(
                         pageItems = categoryFonts,
                         activeFontId = resolvedActiveFont.id,
-                        preferredWeight = selection.weight,
+                        preferredWeight = EInkFontWeight.REGULAR,
                         rowHeight = 40.dp,
                         onSelectFont = { font ->
-                            onSelect(selection.copy(fontId = font.id))
+                            onSelect(EInkFontSelection(fontId = font.id, weight = EInkFontWeight.REGULAR))
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -279,10 +276,10 @@ fun EInkUiFontPickerScreen(
                                 FontPageList(
                                     pageItems = pageItems,
                                     activeFontId = resolvedActiveFont.id,
-                                    preferredWeight = selection.weight,
+                                    preferredWeight = EInkFontWeight.REGULAR,
                                     rowHeight = rowHeight,
                                     onSelectFont = { font ->
-                                        onSelect(selection.copy(fontId = font.id))
+                                        onSelect(EInkFontSelection(fontId = font.id, weight = EInkFontWeight.REGULAR))
                                     },
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -572,6 +569,7 @@ private fun FontPickerHeaderRow(
     toggleMinHeight: Dp,
     horizontalPadding: Dp,
     backTextStyle: androidx.compose.ui.text.TextStyle,
+    showWeightToggle: Boolean = true,
 ) {
     val colors = EInkTheme.colors
     Row(
@@ -591,18 +589,20 @@ private fun FontPickerHeaderRow(
                 .weight(1f)
                 .defaultMinSize(minHeight = toggleMinHeight),
         )
-        EInkSegmentedToggle(
-            options = listOf(EInkFontWeight.REGULAR.shortLabel, EInkFontWeight.MEDIUM.shortLabel),
-            selectedIndex = if (weight == EInkFontWeight.MEDIUM) 1 else 0,
-            onSelect = { idx ->
-                onToggleWeight(if (idx == 1) EInkFontWeight.MEDIUM else EInkFontWeight.REGULAR)
-            },
-            minHeight = toggleMinHeight,
-            horizontalPadding = 4.dp,
-            maxLines = 1,
-            textStyle = EInkTypography.caption,
-            modifier = Modifier.width(92.dp),
-        )
+        if (showWeightToggle) {
+            EInkSegmentedToggle(
+                options = listOf(EInkFontWeight.REGULAR.shortLabel, EInkFontWeight.MEDIUM.shortLabel),
+                selectedIndex = if (weight == EInkFontWeight.MEDIUM) 1 else 0,
+                onSelect = { idx ->
+                    onToggleWeight(if (idx == 1) EInkFontWeight.MEDIUM else EInkFontWeight.REGULAR)
+                },
+                minHeight = toggleMinHeight,
+                horizontalPadding = 4.dp,
+                maxLines = 1,
+                textStyle = EInkTypography.caption,
+                modifier = Modifier.width(92.dp),
+            )
+        }
     }
 }
 
