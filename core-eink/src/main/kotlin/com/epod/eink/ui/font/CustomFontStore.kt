@@ -8,7 +8,9 @@ import android.provider.DocumentsContract
 import com.epod.eink.storage.SafeKey
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,16 +29,142 @@ data class CustomFontState(
     val lastError: String? = null,
 )
 
-class CustomFontStore(
-    context: Context,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val fontCacheDir: File = File(context.applicationContext.filesDir, CACHE_DIR_NAME),
-    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE,
-    ),
+internal data class CustomFontTreeEntry(
+    val docId: String,
+    val displayName: String,
+    val isDirectory: Boolean,
+    val reportedSize: Long,
+)
+
+internal interface CustomFontTreeSource {
+    fun parseUri(uriString: String): Uri?
+    fun isTreeUri(treeUri: Uri): Boolean
+    fun takePersistableReadPermission(treeUri: Uri)
+    fun releasePersistableReadPermission(treeUri: Uri)
+    fun queryFolderDisplayName(treeUri: Uri): String
+    fun getTreeDocumentId(treeUri: Uri): String?
+    fun listChildren(treeUri: Uri, parentDocId: String): List<CustomFontTreeEntry>
+    fun openInputStream(treeUri: Uri, docId: String): InputStream?
+}
+
+private class AndroidCustomFontTreeSource(
+    private val appContext: Context,
+) : CustomFontTreeSource {
+    override fun parseUri(uriString: String): Uri? = runCatching { Uri.parse(uriString) }.getOrNull()
+
+    override fun isTreeUri(treeUri: Uri): Boolean = runCatching {
+        DocumentsContract.isTreeUri(treeUri)
+    }.getOrDefault(false)
+
+    override fun takePersistableReadPermission(treeUri: Uri) {
+        appContext.contentResolver.takePersistableUriPermission(
+            treeUri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+    }
+
+    override fun releasePersistableReadPermission(treeUri: Uri) {
+        appContext.contentResolver.releasePersistableUriPermission(
+            treeUri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+    }
+
+    override fun queryFolderDisplayName(treeUri: Uri): String {
+        val rootDocId = getTreeDocumentId(treeUri)
+        if (rootDocId != null) {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            val queried = runCatching {
+                appContext.contentResolver.query(
+                    docUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+                }
+            }.getOrNull()
+            if (queried != null) return queried
+        }
+        return treeUri.lastPathSegment
+            ?.substringAfterLast(':')
+            ?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() }
+            ?: "Fonts"
+    }
+
+    override fun getTreeDocumentId(treeUri: Uri): String? =
+        runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    override fun listChildren(treeUri: Uri, parentDocId: String): List<CustomFontTreeEntry> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            ?: throw IllegalStateException("Unable to build child documents URI")
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+        val cursor = try {
+            appContext.contentResolver.query(childrenUri, projection, null, null, null)
+        } catch (err: Exception) {
+            throw IllegalStateException("Failed to query font folder", err)
+        } ?: throw IllegalStateException("Font folder query returned null cursor")
+
+        return cursor.use { c ->
+            val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            if (idIdx < 0 || nameIdx < 0) {
+                throw IllegalStateException("Font folder cursor missing required columns")
+            }
+            val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val entries = ArrayList<CustomFontTreeEntry>()
+            while (c.moveToNext()) {
+                val childId = c.getString(idIdx) ?: continue
+                val displayName = c.getString(nameIdx) ?: continue
+                val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                val reportedSize = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else -1L
+                entries += CustomFontTreeEntry(
+                    docId = childId,
+                    displayName = displayName,
+                    isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                    reportedSize = reportedSize,
+                )
+            }
+            entries
+        }
+    }
+
+    override fun openInputStream(treeUri: Uri, docId: String): InputStream? {
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId) ?: return null
+        return appContext.contentResolver.openInputStream(docUri)
+    }
+}
+
+class CustomFontStore internal constructor(
+    private val fontCacheDir: File,
+    private val prefs: SharedPreferences,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val treeSource: CustomFontTreeSource,
+    private val maxTotalCacheBytes: Long = MAX_TOTAL_CACHE_BYTES,
 ) {
-    private val appContext = context.applicationContext
+    constructor(
+        context: Context,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        fontCacheDir: File = File((context.applicationContext ?: context).filesDir, CACHE_DIR_NAME),
+        prefs: SharedPreferences = (context.applicationContext ?: context).getSharedPreferences(
+            PREFS_NAME,
+            Context.MODE_PRIVATE,
+        ),
+    ) : this(
+        fontCacheDir = fontCacheDir,
+        prefs = prefs,
+        ioDispatcher = ioDispatcher,
+        treeSource = AndroidCustomFontTreeSource(context.applicationContext ?: context),
+    )
+
     private val scanMutex = Mutex()
 
     private val _state = MutableStateFlow(
@@ -67,14 +195,19 @@ class CustomFontStore(
     }
 
     suspend fun selectFolder(treeUri: Uri): CustomFontState = withContext(ioDispatcher) {
-        runCatching {
-            appContext.contentResolver.takePersistableUriPermission(
-                treeUri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
+        if (!treeSource.isTreeUri(treeUri)) {
+            scanMutex.withLock {
+                val rejected = _state.value.copy(
+                    isScanning = false,
+                    lastError = "Selected folder is not a valid document tree",
+                )
+                _state.value = rejected
+                return@withContext rejected
+            }
         }
-        val displayName = queryFolderDisplayName(treeUri)
         scanMutex.withLock {
+            runCatching { treeSource.takePersistableReadPermission(treeUri) }
+            val displayName = runCatching { treeSource.queryFolderDisplayName(treeUri) }.getOrNull()
             executeScanLocked(
                 treeUri = treeUri,
                 folderName = displayName,
@@ -88,7 +221,7 @@ class CustomFontStore(
             val savedUri = prefs.getString(KEY_FOLDER_URI, null)?.takeIf { it.isNotBlank() }
                 ?: return@withLock _state.value
             val savedName = prefs.getString(KEY_FOLDER_NAME, null)?.takeIf { it.isNotBlank() }
-            val treeUri = runCatching { Uri.parse(savedUri) }.getOrNull()
+            val treeUri = runCatching { treeSource.parseUri(savedUri) }.getOrNull()
                 ?: return@withLock _state.value
             executeScanLocked(
                 treeUri = treeUri,
@@ -103,13 +236,11 @@ class CustomFontStore(
             val previousUri = prefs.getString(KEY_FOLDER_URI, null)?.takeIf { it.isNotBlank() }
             if (previousUri != null) {
                 runCatching {
-                    appContext.contentResolver.releasePersistableUriPermission(
-                        Uri.parse(previousUri),
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                    )
+                    treeSource.parseUri(previousUri)?.let(treeSource::releasePersistableReadPermission)
                 }
             }
             deleteCacheFiles()
+            evictCustomComposeFontCache()
             val nextGen = _state.value.generation + 1L
             prefs.edit()
                 .remove(KEY_FOLDER_URI)
@@ -134,17 +265,13 @@ class CustomFontStore(
         folderName: String?,
         persistFolderSelection: Boolean,
     ): CustomFontState {
-        val resolvedName = folderName ?: queryFolderDisplayName(treeUri)
+        val previousUri = prefs.getString(KEY_FOLDER_URI, null)?.takeIf { it.isNotBlank() }
         val uriString = treeUri.toString()
-        if (persistFolderSelection) {
-            prefs.edit()
-                .putString(KEY_FOLDER_URI, uriString)
-                .putString(KEY_FOLDER_NAME, resolvedName)
-                .apply()
-        }
+        val resolvedName = folderName?.takeIf { it.isNotBlank() }
+            ?: runCatching { treeSource.queryFolderDisplayName(treeUri) }.getOrNull()
+            ?: "Fonts"
+
         _state.value = _state.value.copy(
-            folderUri = uriString,
-            folderName = resolvedName,
             isScanning = true,
             lastError = null,
         )
@@ -155,14 +282,26 @@ class CustomFontStore(
             val keptNames = scannedFiles.mapTo(HashSet(scannedFiles.size)) { it.file.name }
             deleteUnusedCachedFonts(keptNames)
             writeManifest(fontCacheDir, scannedFiles)
+            evictCustomComposeFontCache()
             val families = OpenTypeTableSniffer.groupFontFilesIntoFamilies(scannedFiles)
             val nextGen = _state.value.generation + 1L
-            prefs.edit()
-                .putLong(KEY_GENERATION, nextGen)
-                .apply()
+            prefs.edit().apply {
+                if (persistFolderSelection) {
+                    putString(KEY_FOLDER_URI, uriString)
+                    putString(KEY_FOLDER_NAME, resolvedName)
+                }
+                putLong(KEY_GENERATION, nextGen)
+            }.apply()
+
+            if (persistFolderSelection && previousUri != null && previousUri != uriString) {
+                runCatching {
+                    treeSource.parseUri(previousUri)?.let(treeSource::releasePersistableReadPermission)
+                }
+            }
+
             val updated = CustomFontState(
-                folderUri = uriString,
-                folderName = resolvedName,
+                folderUri = if (persistFolderSelection) uriString else _state.value.folderUri,
+                folderName = if (persistFolderSelection) resolvedName else _state.value.folderName,
                 userFonts = families,
                 generation = nextGen,
                 isScanning = false,
@@ -171,6 +310,7 @@ class CustomFontStore(
             _state.value = updated
             updated
         } catch (err: Exception) {
+            if (err is CancellationException) throw err
             val failed = _state.value.copy(
                 isScanning = false,
                 lastError = err.message ?: "Unable to scan font folder",
@@ -181,138 +321,149 @@ class CustomFontStore(
     }
 
     private fun scanTreeIntoCache(treeUri: Uri): List<SniffedFontFile> {
-        val resolver = appContext.contentResolver
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootDocId = treeSource.getTreeDocumentId(treeUri)
+            ?: throw IllegalStateException("Missing root document ID")
         val queue = ArrayDeque<TreeNode>()
+        val visitedDocIds = HashSet<String>()
+        visitedDocIds.add(rootDocId)
         queue.addLast(TreeNode(docId = rootDocId, depth = 0, relativePrefix = ""))
 
         val sniffed = ArrayList<SniffedFontFile>()
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-        )
+        var inspectedEntries = 0
+        var totalCachedBytes = 0L
 
-        while (queue.isNotEmpty() && sniffed.size < MAX_FONT_FILES) {
+        while (queue.isNotEmpty() &&
+            sniffed.size < MAX_FONT_FILES &&
+            inspectedEntries < MAX_INSPECTED_ENTRIES &&
+            totalCachedBytes < maxTotalCacheBytes
+        ) {
             val current = queue.removeFirst()
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, current.docId)
-            val cursor = runCatching {
-                resolver.query(childrenUri, projection, null, null, null)
-            }.getOrNull() ?: continue
-
-            cursor.use { c ->
-                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                if (idIdx < 0 || nameIdx < 0) return@use
-
-                while (c.moveToNext() && sniffed.size < MAX_FONT_FILES) {
-                    val childId = c.getString(idIdx) ?: continue
-                    val displayName = c.getString(nameIdx) ?: continue
-                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
-                    val reportedSize = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else -1L
-                    val relativePath = if (current.relativePrefix.isEmpty()) {
-                        displayName
-                    } else {
-                        "${current.relativePrefix}/$displayName"
-                    }
-
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        if (current.depth < MAX_DEPTH) {
-                            queue.addLast(
-                                TreeNode(
-                                    docId = childId,
-                                    depth = current.depth + 1,
-                                    relativePrefix = relativePath,
-                                ),
-                            )
-                        }
-                        continue
-                    }
-
-                    val ext = fontExtensionOrNull(displayName) ?: continue
-                    if (reportedSize > MAX_FONT_FILE_BYTES) continue
-
-                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                    val destFile = SafeKey.resolveChildFile(
-                        parentDir = fontCacheDir,
-                        rawId = relativePath,
-                        suffix = ".$ext",
-                    )
-                    if (!copyBoundedFontFile(docUri, destFile)) {
-                        destFile.delete()
-                        continue
-                    }
-                    val parsed = OpenTypeTableSniffer.sniff(destFile, fallbackFileName = displayName)
-                    if (parsed == null) {
-                        destFile.delete()
-                        continue
-                    }
-                    sniffed += parsed
+            val children = if (current.depth == 0) {
+                treeSource.listChildren(treeUri, current.docId)
+            } else {
+                try {
+                    treeSource.listChildren(treeUri, current.docId)
+                } catch (err: Exception) {
+                    if (err is CancellationException) throw err
+                    continue
                 }
+            }
+
+            for (entry in children) {
+                if (sniffed.size >= MAX_FONT_FILES ||
+                    inspectedEntries >= MAX_INSPECTED_ENTRIES ||
+                    totalCachedBytes >= maxTotalCacheBytes
+                ) {
+                    break
+                }
+                inspectedEntries++
+
+                val relativePath = if (current.relativePrefix.isEmpty()) {
+                    entry.displayName
+                } else {
+                    "${current.relativePrefix}/${entry.displayName}"
+                }
+
+                if (entry.isDirectory) {
+                    if (current.depth < MAX_DEPTH &&
+                        visitedDocIds.size < MAX_VISITED_DIRS &&
+                        visitedDocIds.add(entry.docId)
+                    ) {
+                        queue.addLast(
+                            TreeNode(
+                                docId = entry.docId,
+                                depth = current.depth + 1,
+                                relativePrefix = relativePath,
+                            ),
+                        )
+                    }
+                    continue
+                }
+
+                val ext = fontExtensionOrNull(entry.displayName) ?: continue
+                if (entry.reportedSize > MAX_FONT_FILE_BYTES) continue
+                val remainingBudget = maxTotalCacheBytes - totalCachedBytes
+                if (entry.reportedSize > remainingBudget || remainingBudget <= 12L) continue
+
+                val destFile = SafeKey.resolveChildFile(
+                    parentDir = fontCacheDir,
+                    rawId = relativePath,
+                    suffix = ".$ext",
+                )
+                val maxAllowedForFile = minOf(MAX_FONT_FILE_BYTES, remainingBudget)
+                val copiedBytes = copyBoundedFontFile(
+                    treeUri = treeUri,
+                    docId = entry.docId,
+                    destFile = destFile,
+                    maxBytes = maxAllowedForFile,
+                )
+                if (copiedBytes <= 12L) {
+                    destFile.delete()
+                    continue
+                }
+                val parsed = OpenTypeTableSniffer.sniff(destFile, fallbackFileName = entry.displayName)
+                if (parsed == null) {
+                    destFile.delete()
+                    continue
+                }
+                totalCachedBytes += copiedBytes
+                sniffed += parsed
             }
         }
         return sniffed
     }
 
-    private fun copyBoundedFontFile(sourceUri: Uri, destFile: File): Boolean {
+    private fun copyBoundedFontFile(
+        treeUri: Uri,
+        docId: String,
+        destFile: File,
+        maxBytes: Long,
+    ): Long {
+        if (maxBytes <= 12L) return -1L
         val tempFile = File(fontCacheDir, "${destFile.name}.tmp")
         return try {
-            appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
+            var total = 0L
+            treeSource.openInputStream(treeUri, docId)?.use { input ->
+                val header = ByteArray(12)
+                var headerRead = 0
+                while (headerRead < header.size) {
+                    val read = input.read(header, headerRead, header.size - headerRead)
+                    if (read <= 0) break
+                    headerRead += read
+                }
+                if (headerRead < header.size || !OpenTypeTableSniffer.isSupportedSfntHeader(header)) {
+                    return -1L
+                }
+                total = headerRead.toLong()
+                if (total > maxBytes) return -1L
+
                 FileOutputStream(tempFile).use { output ->
+                    output.write(header, 0, headerRead)
                     val buffer = ByteArray(16 * 1024)
-                    var total = 0L
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
                         total += read
-                        if (total > MAX_FONT_FILE_BYTES) {
-                            return false
+                        if (total > maxBytes) {
+                            return -1L
                         }
                         output.write(buffer, 0, read)
                     }
-                    if (total <= 12L) return false
                     output.flush()
                 }
-            } ?: return false
+            } ?: return -1L
 
             if (destFile.exists()) destFile.delete()
             if (!tempFile.renameTo(destFile)) {
                 tempFile.copyTo(destFile, overwrite = true)
                 tempFile.delete()
             }
-            true
+            total
         } catch (_: Exception) {
-            false
+            -1L
         } finally {
             if (tempFile.exists()) tempFile.delete()
         }
-    }
-
-    private fun queryFolderDisplayName(treeUri: Uri): String {
-        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-        if (rootDocId != null) {
-            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
-            val queried = runCatching {
-                appContext.contentResolver.query(
-                    docUri,
-                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
-                }
-            }.getOrNull()
-            if (queried != null) return queried
-        }
-        return treeUri.lastPathSegment
-            ?.substringAfterLast(':')
-            ?.substringAfterLast('/')
-            ?.takeIf { it.isNotBlank() }
-            ?: "Fonts"
     }
 
     private fun deleteUnusedCachedFonts(keptNames: Set<String>) {
@@ -351,12 +502,15 @@ class CustomFontStore(
         const val MAX_DEPTH = 3
         const val MAX_FONT_FILES = 256
         const val MAX_FONT_FILE_BYTES = 32L * 1024L * 1024L
+        const val MAX_VISITED_DIRS = 128
+        const val MAX_INSPECTED_ENTRIES = 2048
+        const val MAX_TOTAL_CACHE_BYTES = 256L * 1024L * 1024L
         private const val CACHE_DIR_NAME = "custom_fonts"
         private const val MANIFEST_FILE_NAME = "manifest.tsv"
         private const val PREFS_NAME = "epod_custom_fonts_prefs"
-        private const val KEY_FOLDER_URI = "folder_uri"
-        private const val KEY_FOLDER_NAME = "folder_name"
-        private const val KEY_GENERATION = "generation"
+        const val KEY_FOLDER_URI = "folder_uri"
+        const val KEY_FOLDER_NAME = "folder_name"
+        const val KEY_GENERATION = "generation"
 
         internal fun writeManifest(cacheDir: File, files: List<SniffedFontFile>) {
             val dest = File(cacheDir, MANIFEST_FILE_NAME)

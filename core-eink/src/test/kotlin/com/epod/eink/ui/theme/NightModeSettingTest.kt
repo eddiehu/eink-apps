@@ -1,7 +1,10 @@
 package com.epod.eink.ui.theme
 
-import com.epod.eink.security.EphemeralMemorySharedPreferences
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.peekCachedComposeFontFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -190,5 +193,21 @@ class NightModeSettingTest {
         assertEquals(Color(0xFFE3E1DC), DarkColorTheme.DARK_GRAY.colors.ink)
         assertEquals(Color(0xFF0F1726), DarkColorTheme.NAVY.colors.background)
         assertEquals(Color(0xFFDDE5F2), DarkColorTheme.NAVY.colors.ink)
+    }
+
+    @Test
+    fun `bootstrap splash palette resolves without non-system font builds`() {
+        val systemSans = EInkFontCatalog.findById(EInkFontCatalog.DEFAULT_UI_FONT_ID)!!
+        assertEquals(FontFamily.SansSerif, peekCachedComposeFontFamily(systemSans))
+        assertEquals(FontFamily.SansSerif, DefaultEInkTypography.body.fontFamily)
+        assertEquals(
+            LightColorTheme.SEPIA.colors,
+            resolveEInkColors(
+                nightMode = false,
+                nonEInkMode = true,
+                lightTheme = LightColorTheme.SEPIA,
+                darkTheme = DarkColorTheme.NAVY,
+            ),
+        )
     }
 }

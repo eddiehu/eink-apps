@@ -1,7 +1,9 @@
 package com.epod.eink.ui.font
 
+import android.graphics.Typeface
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontListFontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.ResourceFont
 import com.epod.eink.security.EphemeralMemorySharedPreferences
@@ -9,10 +11,13 @@ import com.epod.eink.ui.theme.buildEInkTypography
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -22,6 +27,11 @@ class OpenTypeTableSnifferAndCatalogTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @After
+    fun tearDown() {
+        clearComposeFontCacheForTest()
+    }
 
     @Test
     fun sniffer_classifiesMonoViaFixedPitchPanoseAndNameTokens() {
@@ -409,6 +419,215 @@ class OpenTypeTableSnifferAndCatalogTest {
                 assertNotNull("Bundled font failed sniffer: ${ttf.name}", sniffed)
             }
         }
+    }
+
+    @Test
+    fun sniffer_clampsLongNameTableStringsAndSplitsCamelCaseLinearly() {
+        val giantUppercase = "A".repeat(65_535)
+        // Build name table directly with 65,534 bytes of UTF-16BE 'A's? Wait: UTF-16BE is 2 bytes/char,
+        // so 65,534 bytes = 32,767 'A's in UTF-16BE, or Platform 1 (ISO-8859-1) allows 65,535 chars!
+        val craftedSfnt = buildMinimalSfnt(
+            family1 = giantUppercase.take(32_767),
+            subfamily2 = "B".repeat(512),
+            family16 = giantUppercase.take(32_767),
+            subfamily17 = "C".repeat(512),
+        )
+        // Warm up once before timing
+        OpenTypeTableSniffer.tokenizeNameWords("WarmUpCamelCase")
+
+        val startNs = System.nanoTime()
+        val parsed = OpenTypeTableSniffer.sniffBytes(craftedSfnt, File("long.ttf"))
+        val tokens65k = OpenTypeTableSniffer.tokenizeNameWords(giantUppercase)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+
+        assertNotNull(parsed)
+        assertEquals(128, parsed!!.familyName.length)
+        assertEquals(128, parsed.subfamilyName.length)
+        assertEquals(1, tokens65k.size)
+        assertEquals(65_535, tokens65k.single().length)
+        assertTrue("Expected linear execution < 50ms, took ${elapsedMs}ms", elapsedMs < 50.0)
+
+        assertEquals(
+            listOf("html", "parser2", "font"),
+            OpenTypeTableSniffer.tokenizeNameWords("HTMLParser2Font"),
+        )
+    }
+
+    @Test
+    fun selectorMatricesAndResolvedFontSlot_matchAcrossStaticVariableAndCustomSources() {
+        val fullStatic = EInkFontSource.StaticResources(
+            regularRes = 1,
+            italicRes = 2,
+            mediumRes = 3,
+            mediumItalicRes = 4,
+            boldRes = 5,
+            boldItalicRes = 6,
+        )
+        assertEquals(ChosenStaticRes(1, Typeface.NORMAL), selectStaticResource(fullStatic, EInkFontWeight.REGULAR, isBold = false, isItalic = false))
+        assertEquals(ChosenStaticRes(5, Typeface.NORMAL), selectStaticResource(fullStatic, EInkFontWeight.REGULAR, isBold = true, isItalic = false))
+        assertEquals(ChosenStaticRes(2, Typeface.NORMAL), selectStaticResource(fullStatic, EInkFontWeight.REGULAR, isBold = false, isItalic = true))
+        assertEquals(ChosenStaticRes(6, Typeface.NORMAL), selectStaticResource(fullStatic, EInkFontWeight.REGULAR, isBold = true, isItalic = true))
+        assertEquals(ChosenStaticRes(3, Typeface.NORMAL), selectStaticResource(fullStatic, EInkFontWeight.MEDIUM, isBold = false, isItalic = false))
+        assertEquals(ChosenStaticRes(5, Typeface.NORMAL), selectStaticResource(fullStatic, EInkFontWeight.MEDIUM, isBold = true, isItalic = false))
+        assertEquals(ChosenStaticRes(4, Typeface.NORMAL), selectStaticResource(fullStatic, EInkFontWeight.MEDIUM, isBold = false, isItalic = true))
+        assertEquals(ChosenStaticRes(6, Typeface.NORMAL), selectStaticResource(fullStatic, EInkFontWeight.MEDIUM, isBold = true, isItalic = true))
+
+        val minimalStatic = EInkFontSource.StaticResources(regularRes = 10)
+        assertEquals(ChosenStaticRes(10, Typeface.BOLD), selectStaticResource(minimalStatic, EInkFontWeight.REGULAR, isBold = true, isItalic = false))
+        assertEquals(ChosenStaticRes(10, Typeface.ITALIC), selectStaticResource(minimalStatic, EInkFontWeight.MEDIUM, isBold = false, isItalic = true))
+        assertEquals(ChosenStaticRes(10, Typeface.BOLD_ITALIC), selectStaticResource(minimalStatic, EInkFontWeight.REGULAR, isBold = true, isItalic = true))
+
+        val regFile = File("reg.ttf")
+        val medFile = File("med.ttf")
+        val boldFile = File("bold.ttf")
+        val italFile = File("ital.ttf")
+        val medItalFile = File("med_ital.ttf")
+        val biFile = File("bi.ttf")
+        val fullCustom = EInkFontSource.CustomFiles(
+            regularFile = regFile,
+            italicFile = italFile,
+            mediumFile = medFile,
+            mediumItalicFile = medItalFile,
+            boldFile = boldFile,
+            boldItalicFile = biFile,
+            supportsMedium = true,
+        )
+        assertEquals(regFile, selectCustomFile(fullCustom, EInkFontWeight.REGULAR, isBold = false, isItalic = false).file)
+        assertEquals(boldFile, selectCustomFile(fullCustom, EInkFontWeight.REGULAR, isBold = true, isItalic = false).file)
+        assertEquals(italFile, selectCustomFile(fullCustom, EInkFontWeight.REGULAR, isBold = false, isItalic = true).file)
+        assertEquals(biFile, selectCustomFile(fullCustom, EInkFontWeight.REGULAR, isBold = true, isItalic = true).file)
+        assertEquals(medFile, selectCustomFile(fullCustom, EInkFontWeight.MEDIUM, isBold = false, isItalic = false).file)
+        assertEquals(boldFile, selectCustomFile(fullCustom, EInkFontWeight.MEDIUM, isBold = true, isItalic = false).file)
+        assertEquals(medItalFile, selectCustomFile(fullCustom, EInkFontWeight.MEDIUM, isBold = false, isItalic = true).file)
+        assertEquals(biFile, selectCustomFile(fullCustom, EInkFontWeight.MEDIUM, isBold = true, isItalic = true).file)
+
+        val regOnlyCustom = EInkFontSource.CustomFiles(regularFile = regFile)
+        assertEquals(Typeface.BOLD, selectCustomFile(regOnlyCustom, EInkFontWeight.REGULAR, isBold = true, isItalic = false).missingStyleFlags)
+        assertEquals(Typeface.ITALIC, selectCustomFile(regOnlyCustom, EInkFontWeight.MEDIUM, isBold = false, isItalic = true).missingStyleFlags)
+        assertEquals(Typeface.BOLD_ITALIC, selectCustomFile(regOnlyCustom, EInkFontWeight.REGULAR, isBold = true, isItalic = true).missingStyleFlags)
+
+        // VariableResources & CustomFiles ResolvedFontSlot parity with Compose FontFamily
+        val vfSrc = EInkFontSource.VariableResources(
+            uprightVfRes = 101,
+            italicVfRes = 102,
+            minWeight = 200,
+            maxWeight = 800,
+            opticalSize = 15f,
+        )
+        val regSlots = resolveVariableResourceSlots(vfSrc, EInkFontWeight.REGULAR)
+        assertEquals(listOf(300, 400, 500, 600, 700, 300, 400, 500, 600, 700), regSlots.map { it.slotWeight })
+        val medSlots = resolveVariableResourceSlots(vfSrc, EInkFontWeight.MEDIUM)
+        assertEquals(listOf(400, 500, 600, 700, 400, 500, 600, 700), medSlots.map { it.slotWeight })
+        assertEquals(listOf(500, 500, 600, 700, 500, 500, 600, 700), medSlots.map { it.variationWeight })
+
+        val vfFamily = EInkFontFamily("vf_parity", "VF Parity", EInkFontCategory.SERIF, false, true, vfSrc)
+        val composeVfList = vfFamily.toComposeFontFamily(EInkFontWeight.MEDIUM) as FontListFontFamily
+        assertEquals(medSlots.size, composeVfList.fonts.size)
+        medSlots.forEachIndexed { idx, slot ->
+            val font = composeVfList.fonts[idx] as ResourceFont
+            assertEquals(slot.resId, font.resId)
+            assertEquals(FontWeight(slot.slotWeight), font.weight)
+            assertEquals(if (slot.isItalic) FontStyle.Italic else FontStyle.Normal, font.style)
+        }
+
+        val customHybridSrc = EInkFontSource.CustomFiles(
+            regularFile = regFile,
+            italicFile = italFile,
+            mediumFile = medFile,
+            isVariableUpright = true,
+            isVariableItalic = false,
+            uprightMinWeight = 300,
+            uprightMaxWeight = 800,
+            supportsMedium = true,
+        )
+        val customSlots = resolveCustomFileSlots(customHybridSrc, EInkFontWeight.REGULAR, requireExistingFiles = false)
+        val customFamily = EInkFontFamily("user_parity", "User Parity", EInkFontCategory.SERIF, true, true, customHybridSrc)
+        val composeCustomList = customFamily.toComposeFontFamily(EInkFontWeight.REGULAR) as FontListFontFamily
+        assertEquals(customSlots.size, composeCustomList.fonts.size)
+        customSlots.forEachIndexed { idx, slot ->
+            val font = composeCustomList.fonts[idx]
+            assertEquals(FontWeight(slot.slotWeight), font.weight)
+            assertEquals(if (slot.isItalic) FontStyle.Italic else FontStyle.Normal, font.style)
+        }
+    }
+
+    @Test
+    fun composeFontCache_cachesStaticCustomFilesWithoutStatEvictsLruAndPrunesUserFonts() {
+        clearComposeFontCacheForTest()
+
+        var statCalls = 0
+        val countingFile = object : File("counting_static.ttf") {
+            override fun lastModified(): Long {
+                statCalls++
+                return 999L
+            }
+
+            override fun length(): Long {
+                statCalls++
+                return 1234L
+            }
+        }
+        val staticUser = EInkFontFamily(
+            id = "user_static_0",
+            displayName = "Static Custom",
+            category = EInkFontCategory.SERIF,
+            isUserFont = true,
+            supportsMedium = false,
+            source = EInkFontSource.CustomFiles(regularFile = countingFile, fileStamp = 42L),
+        )
+        assertNull(peekCachedComposeFontFamily(staticUser))
+        val first = prewarmComposeFontFamily(staticUser)
+        val second = staticUser.toComposeFontFamily()
+        assertSame(first, second)
+        assertSame(first, peekCachedComposeFontFamily(staticUser))
+        assertEquals("Expected zero File.lastModified/length stat() calls", 0, statCalls)
+
+        // SystemSans returns SansSerif synchronously without touching cache
+        val sysSans = EInkFontCatalog.findById("system_sans")!!
+        assertEquals(FontFamily.SansSerif, peekCachedComposeFontFamily(sysSans))
+
+        // Bundled font survives evictCustomComposeFontCache(), user/custom fonts do not
+        val bundled = EInkFontCatalog.findById("inter")!!
+        val bundledCached = bundled.toComposeFontFamily()
+        assertEquals(2, composeFontCacheSizeForTest())
+        evictCustomComposeFontCache()
+        assertEquals(1, composeFontCacheSizeForTest())
+        assertSame(bundledCached, peekCachedComposeFontFamily(bundled))
+        assertNull(peekCachedComposeFontFamily(staticUser))
+
+        // Bounded LRU eviction at MAX_COMPOSE_FONT_CACHE_ENTRIES (48)
+        clearComposeFontCacheForTest()
+        val families = (0 until MAX_COMPOSE_FONT_CACHE_ENTRIES).map { idx ->
+            EInkFontFamily(
+                id = "user_lru_$idx",
+                displayName = "User LRU $idx",
+                category = EInkFontCategory.SANS,
+                isUserFont = true,
+                supportsMedium = false,
+                source = EInkFontSource.CustomFiles(regularFile = File("lru_$idx.ttf"), fileStamp = idx.toLong()),
+            )
+        }
+        families.forEach { it.toComposeFontFamily() }
+        assertEquals(MAX_COMPOSE_FONT_CACHE_ENTRIES, composeFontCacheSizeForTest())
+
+        // Touch index 0 to make it MRU; index 1 becomes LRU
+        families[0].toComposeFontFamily()
+
+        val overflowFamily = EInkFontFamily(
+            id = "user_lru_overflow",
+            displayName = "Overflow",
+            category = EInkFontCategory.SANS,
+            isUserFont = true,
+            supportsMedium = false,
+            source = EInkFontSource.CustomFiles(regularFile = File("lru_overflow.ttf"), fileStamp = 999L),
+        )
+        overflowFamily.toComposeFontFamily()
+
+        assertEquals(MAX_COMPOSE_FONT_CACHE_ENTRIES, composeFontCacheSizeForTest())
+        assertNotNull(peekCachedComposeFontFamily(families[0]))
+        assertNull(peekCachedComposeFontFamily(families[1]))
+        assertNotNull(peekCachedComposeFontFamily(overflowFamily))
+        assertNotSame(first, overflowFamily.toComposeFontFamily())
     }
 
     private fun buildMinimalSfnt(

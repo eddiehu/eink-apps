@@ -1,11 +1,15 @@
 package com.epod.reader.ui
 
+import android.content.ContextWrapper
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
+import com.epod.eink.ui.font.CustomFontStore
+import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.OpenTypeTableSniffer
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.data.DocumentKinds
@@ -4641,6 +4645,170 @@ class ReaderViewModelTest {
         assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
     }
 
+    @Test
+    fun saveActiveFeedArticleToLater_clearsFormattingSheetAndAllowsImmediateBackToHome() = runTest(testDispatcher) {
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_fmt_save",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Formatting Test",
+            isSeen = false,
+            isDownloaded = true,
+            localContentPath = File(tempDir, "feed_fmt.html").apply { writeText("<p>Feed body</p>") }.absolutePath,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(feedDoc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+
+        harness.viewModel.toggleFormattingSheet()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+
+        harness.viewModel.saveActiveFeedArticleToLater()
+        advanceUntilIdle()
+
+        val afterSave = harness.viewModel.uiState.value
+        assertFalse(afterSave.showOverlay)
+        assertFalse(afterSave.showFormattingSheet)
+        assertEquals(DocumentLocations.LATER, afterSave.activeDoc?.location)
+
+        // Single navigateBack() must immediately return to Home without being swallowed by hidden formatting sheet
+        harness.viewModel.navigateBack()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+    }
+
+    @Test
+    fun customFontStore_warmRescanErrorAndClearUpdateStateFormattingAndRepaginate() = runTest(testDispatcher) {
+        val customCacheDir = File(tempDir, "custom_fonts_cache").apply { mkdirs() }
+        val fontFile = File(customCacheDir, "CustomSerif.ttf").apply {
+            writeBytes(buildMinimalSfntBytes("Reader Custom Serif"))
+        }
+        val sniffed = OpenTypeTableSniffer.sniff(fontFile)!!
+        File(customCacheDir, "manifest.tsv").writeText(
+            "${sniffed.file.name}\t${sniffed.familyName}\t${sniffed.subfamilyName}\t${sniffed.category.storageKey}\t${sniffed.usWeightClass}\t${sniffed.isItalic}\t${sniffed.isVariableWght}\t\t\n",
+        )
+        val customPrefs = EphemeralMemorySharedPreferences().apply {
+            edit()
+                .putString(CustomFontStore.KEY_FOLDER_URI, "content://tree/reader_fonts")
+                .putString(CustomFontStore.KEY_FOLDER_NAME, "ReaderFonts")
+                .putLong(CustomFontStore.KEY_GENERATION, 1L)
+                .apply()
+        }
+        val customFontStore = CustomFontStore(
+            context = ContextWrapper(null),
+            ioDispatcher = testDispatcher,
+            fontCacheDir = customCacheDir,
+            prefs = customPrefs,
+        )
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_custom_font",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Custom Font Doc",
+            isDownloaded = true,
+            localContentPath = File(tempDir, "custom_font_doc.html").apply {
+                writeText("<p>Paragraph one for custom font repagination check.</p>")
+            }.absolutePath,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(feedDoc),
+            customFontStore = customFontStore,
+        )
+        advanceUntilIdle()
+
+        customFontStore.warmFromCache()
+        advanceUntilIdle()
+
+        val warmed = harness.viewModel.uiState.value
+        assertEquals(1, warmed.userFonts.size)
+        val userFontId = warmed.userFonts.single().id
+        assertEquals("ReaderFonts", warmed.customFontFolderName)
+        assertEquals(1L, warmed.customFontGeneration)
+
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        harness.viewModel.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection(userFontId, EInkFontWeight.REGULAR))
+        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 56)
+        advanceUntilIdle()
+
+        val withUserFont = harness.viewModel.uiState.value
+        assertEquals(userFontId, withUserFont.formatting.fontId)
+        assertEquals(1L, withUserFont.formatting.customFontGeneration)
+        val initialPaginated = withUserFont.paginatedDocument
+        assertNotNull(initialPaginated)
+
+        // Rescan on stub ContentResolver fails root query -> preserves cached user font & folder name
+        harness.viewModel.rescanCustomFontFolder()
+        advanceUntilIdle()
+        val afterFailedRescan = harness.viewModel.uiState.value
+        assertFalse(afterFailedRescan.isScanningCustomFonts)
+        assertEquals(1, afterFailedRescan.userFonts.size)
+        assertEquals("ReaderFonts", afterFailedRescan.customFontFolderName)
+        assertEquals(userFontId, afterFailedRescan.formatting.fontId)
+
+        // Clearing folder empties userFonts, bumps generation, falls back formatting fontId, and repaginates
+        harness.viewModel.clearCustomFontFolder()
+        advanceUntilIdle()
+        val afterClear = harness.viewModel.uiState.value
+        assertTrue(afterClear.userFonts.isEmpty())
+        assertNull(afterClear.customFontFolderName)
+        assertEquals(2L, afterClear.customFontGeneration)
+        assertEquals(EInkFontCatalog.DEFAULT_READING_FONT_ID, afterClear.formatting.fontId)
+        assertEquals(2L, afterClear.formatting.customFontGeneration)
+        assertNotNull(afterClear.paginatedDocument)
+        assertFalse(afterClear.paginatedDocument === initialPaginated)
+    }
+
+    private fun buildMinimalSfntBytes(familyName: String): ByteArray {
+        val nameRecords = listOf(1 to familyName, 2 to "Regular")
+        val strBuf = java.io.ByteArrayOutputStream()
+        val offsets = nameRecords.map { (_, v) ->
+            val b = v.toByteArray(java.nio.charset.StandardCharsets.UTF_16BE)
+            val pair = strBuf.size() to b.size
+            strBuf.write(b)
+            pair
+        }
+        val nameTable = java.io.ByteArrayOutputStream().apply {
+            write(0); write(0)
+            write((nameRecords.size ushr 8) and 0xFF); write(nameRecords.size and 0xFF)
+            val hdr = 6 + nameRecords.size * 12
+            write((hdr ushr 8) and 0xFF); write(hdr and 0xFF)
+            nameRecords.forEachIndexed { idx, (id, _) ->
+                val (off, len) = offsets[idx]
+                write(0); write(3); write(0); write(1); write(0x04); write(0x09)
+                write((id ushr 8) and 0xFF); write(id and 0xFF)
+                write((len ushr 8) and 0xFF); write(len and 0xFF)
+                write((off ushr 8) and 0xFF); write(off and 0xFF)
+            }
+            write(strBuf.toByteArray())
+        }.toByteArray()
+        val os2Table = ByteArray(78).apply {
+            this[4] = 1; this[5] = 0x90.toByte() // 400
+            this[62] = 0; this[63] = 0x40
+        }
+        val tables = linkedMapOf("name" to nameTable, "OS/2" to os2Table)
+        val out = java.io.ByteArrayOutputStream()
+        out.write(0x00); out.write(0x01); out.write(0x00); out.write(0x00)
+        out.write(0); out.write(tables.size); out.write(0); out.write(16); out.write(0); out.write(0); out.write(0); out.write(0)
+        var off = 12 + tables.size * 16
+        for ((tag, data) in tables) {
+            out.write(tag.toByteArray(java.nio.charset.StandardCharsets.ISO_8859_1))
+            out.write(0); out.write(0); out.write(0); out.write(0)
+            out.write((off ushr 24) and 0xFF); out.write((off ushr 16) and 0xFF); out.write((off ushr 8) and 0xFF); out.write(off and 0xFF)
+            out.write((data.size ushr 24) and 0xFF); out.write((data.size ushr 16) and 0xFF); out.write((data.size ushr 8) and 0xFF); out.write(data.size and 0xFF)
+            off += data.size
+        }
+        for ((_, data) in tables) out.write(data)
+        return out.toByteArray()
+    }
+
     private fun buildMinimalEpubBytes(): ByteArray =
         ReaderTestFixtures.minimalEpubBytes(
             title = "Offline Book",
@@ -4664,6 +4832,7 @@ class ReaderViewModelTest {
         sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
         preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
         networkOnline: Boolean = true,
+        customFontStore: CustomFontStore? = null,
     ): Harness {
         val syncHarness = TestSyncHarness(
             tempDir = tempDir,
@@ -4695,6 +4864,7 @@ class ReaderViewModelTest {
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher,
             nowMs = nowMs,
+            customFontStore = customFontStore,
         )
         return Harness(vm, syncHarness.documentDao, syncHarness.outboxDao, preferences)
     }

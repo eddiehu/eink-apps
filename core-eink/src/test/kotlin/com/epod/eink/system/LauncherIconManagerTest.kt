@@ -1,8 +1,13 @@
 package com.epod.eink.system
 
+import android.app.Activity
+import android.app.Application
 import android.content.pm.PackageManager
+import android.os.Bundle
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import java.lang.reflect.Field
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -507,6 +512,72 @@ class LauncherIconManagerTest {
         assertEquals(1, executor.runAll())
         assertEquals(1, ops.atomicBatchCalls.size)
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconNavy"])
+    }
+
+    @Test
+    fun `deferred coordinator reconcileOnStartup defers while activity is started and applies on stop`() {
+        val ops = FakeComponentStateOps()
+        val executor = ManualQueueExecutor()
+        val coordinator = DeferredLauncherIconCoordinator(executor) { style ->
+            LauncherIconManager.apply("com.epod.app", style, ops = ops, sdkInt = 34)
+        }
+        val activity = Any()
+
+        coordinator.onHostInstalled()
+        coordinator.onActivityStarted(activity)
+
+        // Startup reconciliation while activity is started must NOT call PackageManager synchronously
+        coordinator.reconcileOnStartup(LauncherIconStyle.NAVY)
+        assertEquals(0, executor.runAll())
+        assertTrue(ops.atomicBatchCalls.isEmpty())
+        assertTrue(ops.setCalls.isEmpty())
+
+        // Stopping last activity flushes the deferred startup style cleanly
+        coordinator.onActivityStopped(activity, isChangingConfigurations = false)
+        assertEquals(1, executor.runAll())
+        assertEquals(1, ops.atomicBatchCalls.size)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconNavy"])
+
+        // When no activity is started, reconcileOnStartup applies storedStyle immediately
+        coordinator.reconcileOnStartup(LauncherIconStyle.SEPIA)
+        assertEquals(2, ops.atomicBatchCalls.size)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconSepia"])
+    }
+
+    @Test
+    fun `scheduleApply before explicit install registers lifecycle callbacks and marks host installed`() {
+        val registeredCallbacks = mutableListOf<Application.ActivityLifecycleCallbacks>()
+        val fakeApp = object : Application() {
+            override fun registerActivityLifecycleCallbacks(callback: ActivityLifecycleCallbacks) {
+                registeredCallbacks += callback
+            }
+        }
+        // Reset callbacksRegistered & coordinator via reflection to simulate process start prior to install()
+        val callbacksField: Field = LauncherIconManager::class.java.getDeclaredField("callbacksRegistered").apply {
+            isAccessible = true
+        }
+        val callbacksAtomic = callbacksField.get(LauncherIconManager) as AtomicBoolean
+        val prevCallbacksFlag = callbacksAtomic.getAndSet(false)
+
+        val coordField: Field = LauncherIconManager::class.java.getDeclaredField("coordinator").apply {
+            isAccessible = true
+        }
+        val origCoord = coordField.get(LauncherIconManager) as DeferredLauncherIconCoordinator
+        val installedFlagField = DeferredLauncherIconCoordinator::class.java.getDeclaredField("lifecycleInstalled").apply {
+            isAccessible = true
+        }
+        val prevInstalledFlag = installedFlagField.getBoolean(origCoord)
+        installedFlagField.setBoolean(origCoord, false)
+
+        try {
+            LauncherIconManager.scheduleApply(fakeApp, LauncherIconStyle.WHITE)
+            assertEquals(1, registeredCallbacks.size)
+            assertTrue(callbacksAtomic.get())
+            assertTrue(installedFlagField.getBoolean(origCoord))
+        } finally {
+            callbacksAtomic.set(prevCallbacksFlag)
+            installedFlagField.setBoolean(origCoord, prevInstalledFlag)
+        }
     }
 
     @Test

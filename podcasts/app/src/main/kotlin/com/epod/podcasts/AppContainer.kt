@@ -5,6 +5,9 @@ import com.epod.eink.system.AndroidNetworkMonitor
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.ui.font.CustomFontStore
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.prewarmComposeFontFamily
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EncryptedPrefsAuthStore
 import com.epod.podcasts.api.PocketCastsApi
@@ -150,6 +153,17 @@ class AppContainer(context: Context) {
                 networkMonitor
                 authWarm.join()
                 fontsWarm.join()
+                val uiSel = appPreferences.uiFontSelectionFlow.value
+                val uiFamily = EInkFontCatalog.resolveOrFallback(
+                    fontId = uiSel.fontId,
+                    userFonts = customFontStore.state.value.userFonts,
+                    fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                )
+                prewarmComposeFontFamily(
+                    family = uiFamily,
+                    preferredWeight = EInkFontWeight.REGULAR,
+                    context = appContext,
+                )
                 dbWarm.join()
                 httpWarm.join()
                 api

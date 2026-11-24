@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -46,6 +45,7 @@ import com.epod.eink.ui.components.formatReaderFontTitle
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -96,7 +96,6 @@ fun FormattingSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    val context = LocalContext.current
     val pickerState = LocalEInkPickerState.current
     val showLayoutToggle = supportsDualPane && (!nonEInkMode || paginationEnabled)
     var showFontPicker by remember { mutableStateOf(false) }
@@ -156,9 +155,11 @@ fun FormattingSheet(
                         fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
                     )
                 }
-                val readingFontFamily = remember(resolvedReadingFont, readingFontSelection.weight, context) {
-                    resolvedReadingFont.toComposeFontFamily(readingFontSelection.weight, context)
-                }
+                val readingFontFamily = rememberResolvedComposeFontFamily(
+                    family = resolvedReadingFont,
+                    preferredWeight = readingFontSelection.weight,
+                    customFontGeneration = formatting.customFontGeneration,
+                )
                 val fontControl: @Composable (Boolean) -> Unit = { _ ->
                     EInkSelectButton(
                         selectedLabel = fontSummary,

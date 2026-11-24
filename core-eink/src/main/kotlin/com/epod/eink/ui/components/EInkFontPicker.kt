@@ -29,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -46,6 +45,7 @@ import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.formatSelectionSummary
+import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 
@@ -53,6 +53,16 @@ internal const val UI_FONT_SAMPLE_TEXT = "The quick brown fox jumps over the laz
 private const val ROW_SAMPLE_TEXT = "AaBb 123"
 private const val COMPACT_PICKER_ROWS_PER_PAGE = 5
 private val COMPACT_PICKER_ROW_HEIGHT = 32.dp
+
+fun formatCustomFontFolderSubtitle(
+    folderName: String?,
+    importedFamilyCount: Int,
+): String? {
+    val cleaned = folderName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val safeCount = importedFamilyCount.coerceAtLeast(0)
+    val noun = if (safeCount == 1) "font" else "fonts"
+    return "$cleaned · $safeCount $noun"
+}
 
 internal fun computeFontPickerRowsPerPage(
     availableHeightDp: Float,
@@ -114,7 +124,6 @@ fun EInkUiFontPickerScreen(
     nonEInkMode: Boolean = false,
 ) {
     val colors = EInkTheme.colors
-    val context = LocalContext.current
     BackHandler(onBack = onBack)
 
     val resolvedActiveFont = remember(selection.fontId, userFonts, fallbackId) {
@@ -150,9 +159,10 @@ fun EInkUiFontPickerScreen(
         EInkDivider(thickness = 2.dp)
 
         // Full pangram sample strip for active UI font (UI weight is determined by EInkTypography)
-        val sampleFontFamily = remember(resolvedActiveFont, context) {
-            resolvedActiveFont.toComposeFontFamily(EInkFontWeight.REGULAR, context)
-        }
+        val sampleFontFamily = rememberResolvedComposeFontFamily(
+            family = resolvedActiveFont,
+            preferredWeight = EInkFontWeight.REGULAR,
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -667,10 +677,10 @@ private fun FontPickerRow(
     onClick: () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    val context = LocalContext.current
-    val previewFamily = remember(font, preferredWeight, context) {
-        font.toComposeFontFamily(preferredWeight, context)
-    }
+    val previewFamily = rememberResolvedComposeFontFamily(
+        family = font,
+        preferredWeight = preferredWeight,
+    )
     val previewWeight = resolvePreviewFontWeight(font, preferredWeight)
     Row(
         modifier = Modifier

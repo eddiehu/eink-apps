@@ -24,13 +24,32 @@ object OpenTypeTableSniffer {
     private const val SFNT_TTF = 0x00010000
     private const val SFNT_TRUE = 0x74727565 // "true"
     private const val SFNT_OTTO = 0x4F54544F // "OTTO"
+    private const val SFNT_TYP1 = 0x74797031 // "typ1"
 
     private const val MAX_TABLES = 256
     private const val MAX_NAME_TABLE_BYTES = 256 * 1024
+    private const val MAX_NAME_STRING_CHARS = 128
+    private const val MAX_NAME_DECODE_BYTES = 1024
     private const val MAX_OS2_TABLE_BYTES = 256
     private const val MAX_POST_TABLE_BYTES = 64
     private const val MAX_HEAD_TABLE_BYTES = 64
     private const val MAX_FVAR_TABLE_BYTES = 16 * 1024
+
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    internal fun isSupportedSfntHeader(header: ByteArray): Boolean {
+        if (header.size < 12) return false
+        val sfntVersion = readInt32(header, 0)
+        if (sfntVersion != SFNT_TTF &&
+            sfntVersion != SFNT_TRUE &&
+            sfntVersion != SFNT_OTTO &&
+            sfntVersion != SFNT_TYP1
+        ) {
+            return false
+        }
+        val numTables = readUInt16(header, 4)
+        return numTables in 1..MAX_TABLES
+    }
 
     private val MONO_TOKENS = setOf("mono", "monospace", "code", "console", "typewriter", "courier")
     private val SANS_TOKENS = setOf("sans", "grotesk", "grotesque", "gothic", "ui")
@@ -174,10 +193,12 @@ object OpenTypeTableSniffer {
         }
 
         val parsedNames = parseNameTable(nameBytes)
-        val subfamily = parsedNames.subfamily17
-            ?.takeIf { it.isNotBlank() }
-            ?: parsedNames.subfamily2?.takeIf { it.isNotBlank() }
-            ?: "Regular"
+        val subfamily = (
+            parsedNames.subfamily17
+                ?.takeIf { it.isNotBlank() }
+                ?: parsedNames.subfamily2?.takeIf { it.isNotBlank() }
+                ?: "Regular"
+            ).take(MAX_NAME_STRING_CHARS).trim().ifEmpty { "Regular" }
 
         val familyName = resolveCleanFamilyName(
             typographic16 = parsedNames.family16,
@@ -341,6 +362,15 @@ object OpenTypeTableSniffer {
                 staticMedium || variableMedium
             }
 
+            val fileStamp = computeCustomFilesStamp(
+                regularCandidate.file,
+                italicCandidate?.file,
+                mediumCandidate?.file,
+                mediumItalicCandidate?.file,
+                boldCandidate?.file,
+                boldItalicCandidate?.file,
+            )
+
             val source = EInkFontSource.CustomFiles(
                 regularFile = regularCandidate.file,
                 italicFile = italicCandidate?.file,
@@ -355,6 +385,7 @@ object OpenTypeTableSniffer {
                 italicMinWeight = italicMinW,
                 italicMaxWeight = italicMaxW,
                 supportsMedium = supportsMedium,
+                fileStamp = fileStamp,
             )
 
             families += EInkFontFamily(
@@ -467,14 +498,18 @@ object OpenTypeTableSniffer {
             }
             if (priority <= bestScore[slot]) continue
 
-            val charset = if (platformId == 3 || platformId == 0) {
-                StandardCharsets.UTF_16BE
+            val isUtf16Be = platformId == 3 || platformId == 0
+            val charset = if (isUtf16Be) StandardCharsets.UTF_16BE else StandardCharsets.ISO_8859_1
+            val safeByteLen = if (len > MAX_NAME_DECODE_BYTES) {
+                if (isUtf16Be) MAX_NAME_DECODE_BYTES and 0x7FFE else MAX_NAME_DECODE_BYTES
             } else {
-                StandardCharsets.ISO_8859_1
+                len
             }
-            val decoded = String(nameBytes, stringOffset + off, len, charset)
+            val decoded = String(nameBytes, stringOffset + off, safeByteLen, charset)
                 .replace("\u0000", "")
                 .trim()
+                .take(MAX_NAME_STRING_CHARS)
+                .trimEnd()
             if (decoded.isNotEmpty()) {
                 bestScore[slot] = priority
                 bestValues[slot] = decoded
@@ -516,11 +551,17 @@ object OpenTypeTableSniffer {
         subfamily: String,
         fallbackFileName: String,
     ): String {
-        val cleaned16 = typographic16?.let(::normalizeFamilyName)?.takeIf { it.isNotEmpty() }
+        val cleaned16 = typographic16
+            ?.let(::normalizeFamilyName)
+            ?.take(MAX_NAME_STRING_CHARS)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
         if (cleaned16 != null) return cleaned16
 
         val cleaned1 = legacy1?.let { stripTrailingStyleSuffix(it, subfamily) }
             ?.let(::normalizeFamilyName)
+            ?.take(MAX_NAME_STRING_CHARS)
+            ?.trim()
             ?.takeIf { it.isNotEmpty() }
         if (cleaned1 != null) return cleaned1
 
@@ -532,11 +573,13 @@ object OpenTypeTableSniffer {
             .replace('-', ' ')
         return stripTrailingStyleSuffix(stem, subfamily)
             .let(::normalizeFamilyName)
+            .take(MAX_NAME_STRING_CHARS)
+            .trim()
             .ifEmpty { "Custom Font" }
     }
 
     internal fun stripTrailingStyleSuffix(rawName: String, subfamily: String = ""): String {
-        val tokens = rawName.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+        val tokens = rawName.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }.toMutableList()
         val subLower = subfamily.trim().lowercase(Locale.ROOT)
         while (tokens.size > 1) {
             val last = tokens.last().lowercase(Locale.ROOT)
@@ -551,17 +594,63 @@ object OpenTypeTableSniffer {
     }
 
     internal fun tokenizeNameWords(name: String): List<String> {
-        val spaced = name
-            .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
-            .replace(Regex("([A-Z]+)([A-Z][a-z])"), "$1 $2")
-        return spaced
-            .lowercase(Locale.ROOT)
-            .split(Regex("[^a-z0-9]+"))
-            .filter { it.isNotEmpty() }
+        if (name.isEmpty()) return emptyList()
+        val tokens = ArrayList<String>()
+        val current = StringBuilder()
+        val len = name.length
+        for (i in 0 until len) {
+            val ch = name[i]
+            val lower = if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch
+            val isAlnum = lower in 'a'..'z' || lower in '0'..'9'
+            if (!isAlnum) {
+                if (current.isNotEmpty()) {
+                    tokens += current.toString()
+                    current.setLength(0)
+                }
+                continue
+            }
+            if (ch in 'A'..'Z' && i > 0) {
+                val prev = name[i - 1]
+                val splitAfterLowerOrDigit = prev in 'a'..'z' || prev in '0'..'9'
+                val splitAcronymBoundary = prev in 'A'..'Z' && i + 1 < len && name[i + 1] in 'a'..'z'
+                if ((splitAfterLowerOrDigit || splitAcronymBoundary) && current.isNotEmpty()) {
+                    tokens += current.toString()
+                    current.setLength(0)
+                }
+            }
+            current.append(lower)
+        }
+        if (current.isNotEmpty()) {
+            tokens += current.toString()
+        }
+        return tokens
     }
 
     private fun normalizeFamilyName(name: String): String =
-        name.trim().replace(Regex("\\s+"), " ")
+        name.trim().replace(WHITESPACE_REGEX, " ")
+
+    private fun computeCustomFilesStamp(
+        regularFile: File,
+        italicFile: File?,
+        mediumFile: File?,
+        mediumItalicFile: File?,
+        boldFile: File?,
+        boldItalicFile: File?,
+    ): Long {
+        var acc = 17L
+        for (file in listOfNotNull(
+            regularFile,
+            mediumFile,
+            boldFile,
+            italicFile,
+            mediumItalicFile,
+            boldItalicFile,
+        )) {
+            acc = acc * 31L + file.lastModified()
+            acc = acc * 31L + file.length()
+        }
+        return acc
+    }
 
     private fun inferWeightFromSubfamily(subfamily: String): Int {
         val lower = subfamily.lowercase(Locale.ROOT)

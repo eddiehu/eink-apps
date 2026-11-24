@@ -7,6 +7,9 @@ import com.epod.eink.system.AndroidNetworkMonitor
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.ui.font.CustomFontStore
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.prewarmComposeFontFamily
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.EncryptedPrefsAuthStore
 import com.epod.reader.api.ReaderApi
@@ -16,6 +19,7 @@ import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.FeedSyncScheduler
+import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.OutboxDao
 import com.epod.reader.data.ReaderDatabase
@@ -185,6 +189,30 @@ class AppContainer(context: Context) {
                 networkMonitor
                 authWarm.join()
                 fontsWarm.join()
+                val userFonts = customFontStore.state.value.userFonts
+                val uiSel = appPreferences.uiFontSelectionFlow.value
+                val uiFamily = EInkFontCatalog.resolveOrFallback(
+                    fontId = uiSel.fontId,
+                    userFonts = userFonts,
+                    fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                )
+                prewarmComposeFontFamily(
+                    family = uiFamily,
+                    preferredWeight = EInkFontWeight.REGULAR,
+                    context = appContext,
+                )
+                val activeTabKey = appPreferences.selectedHomeTabFlow.value
+                val activeReadingSel = appPreferences.readingFontSelectionFor(activeTabKey)
+                val activeReadingFamily = EInkFontCatalog.resolveOrFallback(
+                    fontId = activeReadingSel.fontId,
+                    userFonts = userFonts,
+                    fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+                )
+                prewarmComposeFontFamily(
+                    family = activeReadingFamily,
+                    preferredWeight = activeReadingSel.weight,
+                    context = appContext,
+                )
                 launch {
                     authStore.tokenFlow.collect { token ->
                         if (!token.isNullOrBlank()) {
@@ -215,6 +243,20 @@ class AppContainer(context: Context) {
                 runCatching { syncCoordinator.ensureSessionOwnerIntegrity() }
             } finally {
                 _isCoreReadyFlow.value = true
+            }
+            val userFonts = customFontStore.state.value.userFonts
+            for (tabKey in HomeTabKey.entries) {
+                val sel = appPreferences.readingFontSelectionFor(tabKey)
+                val family = EInkFontCatalog.resolveOrFallback(
+                    fontId = sel.fontId,
+                    userFonts = userFonts,
+                    fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+                )
+                prewarmComposeFontFamily(
+                    family = family,
+                    preferredWeight = sel.weight,
+                    context = appContext,
+                )
             }
             // Pre-warm monochrome cover bitmaps for the first page of active books
             val topBookIds = runCatching {

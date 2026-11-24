@@ -1,5 +1,11 @@
 package com.epod.reader.engine
 
+import android.graphics.Typeface
+import android.text.TextPaint
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontCategory
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -7,8 +13,10 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.RecordingParagraphMeasurer
 import com.epod.reader.ui.components.EInkFormatters
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -1823,14 +1831,173 @@ class PageLayoutEngineTest {
             recorder.capturedRequests.last { it.text.plainText == "Body paragraph text." }.style.customFontGeneration,
         )
 
-        // AndroidStaticLayoutMeasurer keeps uniform customFontGeneration entries across Heading/ArticleMeta/Paragraph without thrashing, and purges on generation bump
+        // Bundled fonts keep uniform gen=0L across generation bumps without thrashing, while user fonts purge on bump and resist stale gen=1L calls
         val measurer = AndroidStaticLayoutMeasurer(context = null)
-        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.BOLD, metaReq.style.customFontGeneration)
-        measurer.resolveTypefaceOrNull("noto_sans", EInkFontWeight.REGULAR, android.graphics.Typeface.NORMAL, metaReq.style.customFontGeneration)
-        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.ITALIC, metaReq.style.customFontGeneration)
+        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.BOLD, metaReq.style.customFontGeneration)
+        measurer.resolveTypefaceOrNull("noto_sans", EInkFontWeight.REGULAR, Typeface.NORMAL, metaReq.style.customFontGeneration)
+        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.ITALIC, metaReq.style.customFontGeneration)
         assertEquals(3, measurer.cachedTypefaceCountForTest())
-        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, android.graphics.Typeface.NORMAL, 2L)
-        assertEquals(1, measurer.cachedTypefaceCountForTest())
+        measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.NORMAL, 2L)
+        assertEquals(4, measurer.cachedTypefaceCountForTest())
+    }
+
+    @Test
+    fun androidStaticLayoutMeasurer_cachesTypefacesRoutesMonoPoolsPaintMergesSpansAndPreservesGen2() {
+        val userFont = EInkFontFamily(
+            id = "user_custom_serif",
+            displayName = "Custom Serif",
+            category = EInkFontCategory.SERIF,
+            isUserFont = true,
+            supportsMedium = true,
+            source = EInkFontSource.CustomFiles(File("custom.ttf"), supportsMedium = true),
+        )
+        val userMonoFont = EInkFontFamily(
+            id = "user_custom_mono",
+            displayName = "Custom Mono",
+            category = EInkFontCategory.MONO,
+            isUserFont = true,
+            supportsMedium = true,
+            source = EInkFontSource.CustomFiles(File("custom_mono.ttf"), supportsMedium = true),
+        )
+        val loaderCalls = mutableListOf<Triple<String, EInkFontWeight, Int>>()
+        val typefaces = HashMap<Triple<String, EInkFontWeight, Int>, Typeface>()
+        val measurer = AndroidStaticLayoutMeasurer(
+            context = null,
+            userFontsProvider = { listOf(userFont, userMonoFont) },
+            typefaceLoader = { family, weight, style ->
+                val triple = Triple(family.id, weight, style)
+                loaderCalls += triple
+                typefaces.getOrPut(triple) { allocateTestTypeface() }
+            },
+        )
+
+        // Non-null Typeface resolution + cache hit
+        val firstTf = measurer.resolveTypefaceOrNull("user_custom_serif", EInkFontWeight.REGULAR, Typeface.NORMAL, 1L)
+        val secondTf = measurer.resolveTypefaceOrNull("user_custom_serif", EInkFontWeight.REGULAR, Typeface.NORMAL, 1L)
+        assertNotNull(firstTf)
+        assertSame(firstTf, secondTf)
+        assertEquals(1, loaderCalls.size)
+
+        // Generation 2L purges gen=1L user font, keeps bundled fonts (gen=0L), and stale gen=1L does NOT wipe gen=2L
+        val bundledTf = measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.NORMAL, 1L)
+        val userGen2 = measurer.resolveTypefaceOrNull("user_custom_serif", EInkFontWeight.REGULAR, Typeface.BOLD, 2L)
+        assertNotNull(bundledTf)
+        assertNotNull(userGen2)
+        assertFalse(measurer.isTypefaceCachedForTest("user_custom_serif", EInkFontWeight.REGULAR, Typeface.NORMAL, isUserFont = true, customFontGeneration = 1L))
+        assertTrue(measurer.isTypefaceCachedForTest("user_custom_serif", EInkFontWeight.REGULAR, Typeface.BOLD, isUserFont = true, customFontGeneration = 2L))
+        assertTrue(measurer.isTypefaceCachedForTest("literata", EInkFontWeight.REGULAR, Typeface.NORMAL, isUserFont = false, customFontGeneration = 0L))
+
+        // Interleave stale gen=1L call -> gen=2L user font AND bundled font MUST remain cached
+        measurer.resolveTypefaceOrNull("user_custom_serif", EInkFontWeight.REGULAR, Typeface.ITALIC, 1L)
+        assertTrue(measurer.isTypefaceCachedForTest("user_custom_serif", EInkFontWeight.REGULAR, Typeface.BOLD, isUserFont = true, customFontGeneration = 2L))
+        assertTrue(measurer.isTypefaceCachedForTest("literata", EInkFontWeight.REGULAR, Typeface.NORMAL, isUserFont = false, customFontGeneration = 0L))
+
+        // MONO code-block routing
+        val nonMonoCodeStyle = measurer.resolveMeasurementStyle(
+            MeasureRequest(
+                text = RichText.plain("code"),
+                maxWidthPx = 400,
+                style = BlockTextStyle(
+                    fontFamily = ReaderFontFamily.SERIF,
+                    fontId = "user_custom_serif",
+                    fontWeight = EInkFontWeight.MEDIUM,
+                    textSizePx = 24f,
+                    lineHeightMultiplier = 1.2f,
+                    isCodeBlock = true,
+                    customFontGeneration = 2L,
+                ),
+            ),
+        )
+        assertEquals(EInkFontCatalog.DEFAULT_READING_MONO_ID, nonMonoCodeStyle.effectiveFontId)
+        assertEquals(EInkFontWeight.REGULAR, nonMonoCodeStyle.effectiveWeight)
+
+        val monoCodeStyle = measurer.resolveMeasurementStyle(
+            MeasureRequest(
+                text = RichText.plain("code"),
+                maxWidthPx = 400,
+                style = BlockTextStyle(
+                    fontFamily = ReaderFontFamily.MONO,
+                    fontId = "user_custom_mono",
+                    fontWeight = EInkFontWeight.MEDIUM,
+                    textSizePx = 24f,
+                    lineHeightMultiplier = 1.2f,
+                    isCodeBlock = true,
+                    customFontGeneration = 2L,
+                ),
+            ),
+        )
+        assertEquals("user_custom_mono", monoCodeStyle.effectiveFontId)
+        assertEquals(EInkFontWeight.MEDIUM, monoCodeStyle.effectiveWeight)
+
+        // forLayoutPass / obtainTextPaint pools TextPaint instances cleanly
+        measurer.forLayoutPass()
+        val paintPool = HashMap<AndroidStaticLayoutMeasurer.PaintKey, TextPaint>()
+        val paint1 = measurer.obtainTextPaint(nonMonoCodeStyle, 24f, paintPool)
+        val paint2 = measurer.obtainTextPaint(nonMonoCodeStyle, 24f, paintPool)
+        assertSame(paint1, paint2)
+        assertEquals(1, paintPool.size)
+
+        // InlineWeightStyleSpan flag merging & pre-resolved Typeface selection without invoking loader
+        val boldTf = allocateTestTypeface()
+        val italicTf = allocateTestTypeface()
+        val boldItalicTf = allocateTestTypeface()
+        val callsBeforeSpan = loaderCalls.size
+        assertEquals(
+            Typeface.BOLD,
+            AndroidStaticLayoutMeasurer.InlineWeightStyleSpan.mergeStyleFlags(
+                baseStyle = Typeface.NORMAL,
+                existingStyleFlags = Typeface.NORMAL,
+                styleFlag = Typeface.BOLD,
+            ),
+        )
+        assertEquals(
+            Typeface.BOLD_ITALIC,
+            AndroidStaticLayoutMeasurer.InlineWeightStyleSpan.mergeStyleFlags(
+                baseStyle = Typeface.NORMAL,
+                existingStyleFlags = Typeface.BOLD,
+                styleFlag = Typeface.ITALIC,
+            ),
+        )
+        assertSame(
+            boldItalicTf,
+            AndroidStaticLayoutMeasurer.InlineWeightStyleSpan.selectTypefaceFor(
+                baseStyle = Typeface.BOLD,
+                existingStyleFlags = Typeface.NORMAL,
+                styleFlag = Typeface.ITALIC,
+                boldTypeface = boldTf,
+                italicTypeface = italicTf,
+                boldItalicTypeface = boldItalicTf,
+            ),
+        )
+        val span = AndroidStaticLayoutMeasurer.InlineWeightStyleSpan(
+            styleFlag = Typeface.BOLD,
+            baseStyle = Typeface.NORMAL,
+            boldTypeface = boldTf,
+            italicTypeface = italicTf,
+            boldItalicTypeface = boldItalicTf,
+        )
+        span.updateDrawState(TextPaint())
+        span.updateMeasureState(TextPaint())
+        assertEquals(callsBeforeSpan, loaderCalls.size)
+
+        // Bounded LRU eviction at MAX_TYPEFACE_CACHE_ENTRIES (48)
+        for (idx in 0 until 60) {
+            measurer.resolveTypefaceOrNull(
+                fontId = "user_custom_serif",
+                fontWeight = if (idx % 2 == 0) EInkFontWeight.REGULAR else EInkFontWeight.MEDIUM,
+                style = idx % 4,
+                customFontGeneration = (10 + idx).toLong(),
+            )
+        }
+        assertTrue(measurer.cachedTypefaceCountForTest() <= AndroidStaticLayoutMeasurer.MAX_TYPEFACE_CACHE_ENTRIES)
+    }
+
+    private fun allocateTestTypeface(): Typeface {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(unsafe, Typeface::class.java) as Typeface
     }
 
     private fun assertNullOrEquals(expected: String?, actual: String?) {

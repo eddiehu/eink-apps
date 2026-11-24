@@ -1,0 +1,264 @@
+package com.epod.reader.ui.screens
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.epod.reader.engine.PageLayoutMetrics
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RenderedPage
+import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.findPageLinkOrEmbedUrl
+
+@Composable
+internal fun rememberIsLifecycleResumed(): Boolean {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY,
+                -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return isLifecycleResumed
+}
+
+@Composable
+internal fun rememberReaderStatusClockBatteryLabel(
+    isLifecycleResumed: Boolean,
+    isScreenInteractive: Boolean,
+): String {
+    val context = LocalContext.current
+    var statusNowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var statusBatteryPercent by remember { mutableStateOf<Int?>(null) }
+    // 0 Hz when paused or screen-off: register system clock/battery receiver only while RESUMED & interactive
+    DisposableEffect(context, isLifecycleResumed, isScreenInteractive) {
+        if (!isLifecycleResumed || !isScreenInteractive) {
+            return@DisposableEffect onDispose { }
+        }
+        statusNowEpochMs = System.currentTimeMillis()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_TIME_TICK,
+                    Intent.ACTION_TIME_CHANGED,
+                    Intent.ACTION_TIMEZONE_CHANGED,
+                    -> statusNowEpochMs = System.currentTimeMillis()
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        extractBatteryPercent(intent)?.let { statusBatteryPercent = it }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        }
+        val stickyBattery = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }.getOrNull()
+        extractBatteryPercent(stickyBattery)?.let { statusBatteryPercent = it }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+    return EInkFormatters.formatStatusClockAndBattery(
+        nowEpochMs = statusNowEpochMs,
+        batteryPercent = statusBatteryPercent,
+    )
+}
+
+internal enum class ReaderTapAction {
+    OPEN_LINK_OR_EMBED,
+    PREV_PAGE,
+    NEXT_PAGE,
+    TOGGLE_OVERLAY,
+}
+
+internal data class ReaderTapDecision(
+    val action: ReaderTapAction,
+    val hitUrl: String? = null,
+)
+
+internal fun resolveReaderTapZoneAction(
+    tapX: Float,
+    viewportWidthPx: Int,
+): ReaderTapAction {
+    if (viewportWidthPx <= 0 || !tapX.isFinite()) return ReaderTapAction.TOGGLE_OVERLAY
+    val third = viewportWidthPx / 3f
+    return when {
+        tapX < third -> ReaderTapAction.PREV_PAGE
+        tapX > third * 2f -> ReaderTapAction.NEXT_PAGE
+        else -> ReaderTapAction.TOGGLE_OVERLAY
+    }
+}
+
+internal const val MIN_EXPOSED_READING_LINES = 5.5f
+
+internal fun computeMinExposedReadingTextHeightDp(
+    availableMiddleHeightDp: Float,
+    fontSizeSp: Int,
+    lineHeightMultiplier: Float,
+    verticalMarginDp: Int,
+    fontScale: Float = 1f,
+): Float {
+    val safeMiddle = (availableMiddleHeightDp.takeIf { it.isFinite() } ?: 320f).coerceAtLeast(160f)
+    val safeFontSp = fontSizeSp.coerceIn(ReaderFormatting.MIN_FONT_SIZE_SP, ReaderFormatting.MAX_FONT_SIZE_SP)
+    val safeLineHeight = (lineHeightMultiplier.takeIf { it.isFinite() } ?: 1.2f)
+        .coerceIn(ReaderFormatting.MIN_LINE_HEIGHT, ReaderFormatting.MAX_LINE_HEIGHT)
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(0.85f, 1.5f)
+    val topMarginReserve = verticalMarginDp.coerceIn(8, 24).toFloat()
+    val rawTargetDp = (safeFontSp * safeScale * safeLineHeight * MIN_EXPOSED_READING_LINES) + topMarginReserve
+    val maxAllowedExposedDp = (safeMiddle - 160f).coerceAtLeast(56f)
+    return rawTargetDp.coerceIn(minOf(96f, maxAllowedExposedDp), maxAllowedExposedDp)
+}
+
+internal fun resolvePaginatedReaderTapDecision(
+    tapX: Float,
+    tapY: Float,
+    viewportWidthPx: Int,
+    metrics: PageLayoutMetrics,
+    leftPage: RenderedPage,
+    rightPage: RenderedPage?,
+    showOverlay: Boolean,
+    canOpenExternalUrls: Boolean,
+    showFormattingSheet: Boolean = false,
+): ReaderTapDecision {
+    if (showOverlay || showFormattingSheet) {
+        return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
+    }
+    val hitUrl = if (!showOverlay && canOpenExternalUrls) {
+        if (metrics.dualPane) {
+            val target = resolveDualPaneTapTarget(
+                tapX = tapX,
+                metrics = metrics,
+                hasRightPage = rightPage != null,
+            )
+            when (target?.paneIndex) {
+                0 -> findPageLinkOrEmbedUrl(leftPage, target.localTapX, tapY)
+                1 -> rightPage?.let { findPageLinkOrEmbedUrl(it, target.localTapX, tapY) }
+                else -> null
+            }
+        } else {
+            findPageLinkOrEmbedUrl(leftPage, tapX, tapY)
+        }
+    } else {
+        null
+    }
+    if (hitUrl != null) {
+        return ReaderTapDecision(action = ReaderTapAction.OPEN_LINK_OR_EMBED, hitUrl = hitUrl)
+    }
+    return ReaderTapDecision(action = resolveReaderTapZoneAction(tapX, viewportWidthPx))
+}
+
+internal data class DualPaneTapTarget(
+    val paneIndex: Int,
+    val localTapX: Float,
+)
+
+internal fun resolveDualPaneTapTarget(
+    tapX: Float,
+    metrics: PageLayoutMetrics,
+    hasRightPage: Boolean,
+): DualPaneTapTarget? {
+    if (!metrics.dualPane || !tapX.isFinite()) return null
+    val leftStart = metrics.outerHorizontalMarginPx.toFloat()
+    val leftEnd = leftStart + metrics.paneWidthPx.toFloat()
+    if (tapX in leftStart..leftEnd) {
+        return DualPaneTapTarget(paneIndex = 0, localTapX = tapX - leftStart)
+    }
+    if (!hasRightPage) return null
+    val rightStart = leftEnd + metrics.centerGutterPx.toFloat()
+    val rightEnd = rightStart + metrics.paneWidthPx.toFloat()
+    if (tapX in rightStart..rightEnd) {
+        return DualPaneTapTarget(paneIndex = 1, localTapX = tapX - rightStart)
+    }
+    return null
+}
+
+internal fun resolveStatusStripPageIndex(
+    currentPage: Int,
+    pageCount: Int,
+    dualPane: Boolean,
+): Int {
+    if (pageCount <= 0) return 0
+    val lastIdx = pageCount - 1
+    if (!dualPane) return currentPage.coerceIn(0, lastIdx)
+    val spreadStart = (currentPage.coerceIn(0, lastIdx)).let { it - (it % 2) }
+    return minOf(spreadStart + 1, lastIdx)
+}
+
+internal fun resolveActiveReaderCharOffset(
+    paginatedDocument: PaginatedDocument?,
+    currentPage: Int,
+    dualPane: Boolean,
+): Int {
+    val pages = paginatedDocument?.pages ?: return 0
+    if (pages.isEmpty()) return 0
+    val effectiveIdx = resolveStatusStripPageIndex(
+        currentPage = currentPage,
+        pageCount = pages.size,
+        dualPane = dualPane,
+    )
+    val pageObj = pages.getOrNull(effectiveIdx) ?: return 0
+    return (pageObj.endCharOffset - 1).coerceAtLeast(pageObj.startCharOffset)
+}
+
+internal data class VisiblePageItemBounds(
+    val index: Int,
+    val offset: Int,
+    val size: Int,
+)
+
+internal fun computeVisibleReaderPageIndex(
+    visibleItems: List<VisiblePageItemBounds>,
+    viewportStartOffset: Int,
+    viewportEndOffset: Int,
+    canScrollForward: Boolean,
+    pageCount: Int,
+): Int? {
+    if (pageCount <= 0 || visibleItems.isEmpty()) return null
+    val maxPageIdx = pageCount - 1
+    if (!canScrollForward && visibleItems.any { it.index >= maxPageIdx }) {
+        return maxPageIdx
+    }
+    val viewportCenter = (viewportStartOffset + viewportEndOffset) / 2
+    val centered = visibleItems.firstOrNull { item ->
+        item.index <= maxPageIdx &&
+            item.offset <= viewportCenter &&
+            item.offset + item.size >= viewportCenter
+    }
+    return (centered ?: visibleItems.firstOrNull { it.index <= maxPageIdx })
+        ?.index
+        ?.coerceIn(0, maxPageIdx)
+}

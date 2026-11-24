@@ -136,6 +136,22 @@ internal class DeferredLauncherIconCoordinator(
             target
         }
 
+    fun reconcileOnStartup(storedStyle: LauncherIconStyle) {
+        val immediateStyle = synchronized(lock) {
+            val target = pendingStyle ?: storedStyle
+            if (!lifecycleInstalled || startedActivities.isEmpty()) {
+                pendingStyle = null
+                target
+            } else {
+                pendingStyle = target
+                null
+            }
+        }
+        if (immediateStyle != null) {
+            onApplyStyle(immediateStyle)
+        }
+    }
+
     internal fun drainPending() {
         val style = synchronized(lock) {
             if (startedActivities.isNotEmpty()) return
@@ -203,7 +219,10 @@ object LauncherIconManager {
     fun scheduleApply(context: Context, style: LauncherIconStyle) {
         val appContext = context.applicationContext ?: context
         hostAppContext = appContext
-        (appContext as? Application)?.let(::registerCallbacksIfNeeded)
+        (appContext as? Application)?.let { app ->
+            registerCallbacksIfNeeded(app)
+            coordinator.onHostInstalled()
+        }
         val callerActivity = context as? Activity
         coordinator.scheduleApply(
             style = style,
@@ -215,8 +234,7 @@ object LauncherIconManager {
     fun reconcileOnStartup(context: Context, storedStyle: LauncherIconStyle) {
         val appContext = context.applicationContext ?: context
         hostAppContext = appContext
-        val targetStyle = coordinator.consumePendingOrDefault(storedStyle)
-        apply(appContext, targetStyle)
+        coordinator.reconcileOnStartup(storedStyle)
     }
 
     private fun registerCallbacksIfNeeded(application: Application) {

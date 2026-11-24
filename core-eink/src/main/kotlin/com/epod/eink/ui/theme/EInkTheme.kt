@@ -13,7 +13,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -23,6 +22,7 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import java.util.Locale
 
 enum class NightModeSetting(val storageKey: String) {
@@ -211,6 +211,10 @@ fun buildEInkTypography(
         preferredWeight = EInkFontWeight.REGULAR,
         context = context,
     )
+    return buildEInkTypography(composeFontFamily)
+}
+
+fun buildEInkTypography(composeFontFamily: FontFamily): EInkTypographySpec {
     val noFontPadding = PlatformTextStyle(includeFontPadding = false)
 
     return EInkTypographySpec(
@@ -363,19 +367,26 @@ fun EInkTheme(
     customFontGeneration: Long = 0L,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
     val palette = resolveEInkColors(
         nightMode = nightMode,
         nonEInkMode = nonEInkMode,
         lightTheme = lightColorTheme,
         darkTheme = darkColorTheme,
     )
-    val typographySpec = remember(uiFontSelection, userFonts, customFontGeneration, context) {
-        buildEInkTypography(
-            selection = uiFontSelection,
+    val resolvedUiFamily = remember(uiFontSelection.fontId, userFonts, customFontGeneration) {
+        EInkFontCatalog.resolveOrFallback(
+            fontId = uiFontSelection.fontId,
             userFonts = userFonts,
-            context = context,
+            fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
         )
+    }
+    val composeFontFamily = rememberResolvedComposeFontFamily(
+        family = resolvedUiFamily,
+        preferredWeight = EInkFontWeight.REGULAR,
+        customFontGeneration = customFontGeneration,
+    )
+    val typographySpec = remember(composeFontFamily) {
+        buildEInkTypography(composeFontFamily)
     }
     val selectionColors = remember(palette.ink) {
         TextSelectionColors(

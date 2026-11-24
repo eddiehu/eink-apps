@@ -1,10 +1,16 @@
 package com.epod.podcasts.ui
 
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
+import com.epod.eink.ui.font.CustomFontStore
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.OpenTypeTableSniffer
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_GAP_COUNT
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
@@ -33,7 +39,11 @@ import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -170,6 +180,7 @@ class PodcastsViewModelTest {
         artworkLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
         prefs: InMemoryAppPreferences = InMemoryAppPreferences(),
         localStore: InMemoryPodcastLocalStore = InMemoryPodcastLocalStore(),
+        customFontStore: CustomFontStore? = null,
     ): Triple<PodcastsViewModel, FakePocketCastsApi, FakePlayerController> {
         val authStore = InMemoryAuthStore(
             if (loggedIn) AuthSession("acc", "ref", "reader@example.com", "user-1") else null,
@@ -217,6 +228,7 @@ class PodcastsViewModelTest {
             playerController = player,
             cachedArtworkLookup = cachedArtworkLookup,
             artworkLoader = artworkLoader,
+            customFontStore = customFontStore,
         )
         return Triple(vm, api, player)
     }
@@ -1251,6 +1263,105 @@ class PodcastsViewModelTest {
         )
         assertEquals(8f, kompaktRestrictedNav.verticalPaddingDp, 0.001f)
         assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, kompaktRestrictedNav.sectionSpacingDp, 0.001f)
+    }
+
+    @Test
+    fun `custom font store warm, rescan failure, and clear update PodcastsUiState cleanly`() = runTest(testDispatcher) {
+        val tempRoot = Files.createTempDirectory("podcasts_custom_font_test").toFile()
+        try {
+            val fontFile = File(tempRoot, "PodcastSans.ttf").apply {
+                writeBytes(buildMinimalSfntBytes("Podcast Custom Sans"))
+            }
+            val sniffed = OpenTypeTableSniffer.sniff(fontFile)!!
+            File(tempRoot, "manifest.tsv").writeText(
+                "${sniffed.file.name}\t${sniffed.familyName}\t${sniffed.subfamilyName}\t${sniffed.category.storageKey}\t${sniffed.usWeightClass}\t${sniffed.isItalic}\t${sniffed.isVariableWght}\t\t\n",
+            )
+            val customPrefs = EphemeralMemorySharedPreferences().apply {
+                edit()
+                    .putString(CustomFontStore.KEY_FOLDER_URI, "content://tree/podcast_fonts")
+                    .putString(CustomFontStore.KEY_FOLDER_NAME, "PodcastFonts")
+                    .putLong(CustomFontStore.KEY_GENERATION, 2L)
+                    .apply()
+            }
+            val store = CustomFontStore(
+                context = ContextWrapper(null),
+                ioDispatcher = testDispatcher,
+                fontCacheDir = tempRoot,
+                prefs = customPrefs,
+            )
+            val (vm, _, _) = createHarness(this, customFontStore = store)
+            advanceUntilIdle()
+
+            store.warmFromCache()
+            advanceUntilIdle()
+            assertEquals(1, vm.uiState.value.userFonts.size)
+            val userFontId = vm.uiState.value.userFonts.single().id
+            assertEquals("PodcastFonts", vm.uiState.value.customFontFolderName)
+            assertEquals(2L, vm.uiState.value.customFontGeneration)
+
+            vm.setUiFontSelection(EInkFontSelection(userFontId, EInkFontWeight.REGULAR))
+            advanceUntilIdle()
+            assertEquals(userFontId, vm.uiState.value.uiFontSelection.fontId)
+
+            // Rescan on stub ContentResolver fails root query -> retains cached fonts & folder metadata
+            vm.rescanCustomFontFolder()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isScanningCustomFonts)
+            assertEquals(1, vm.uiState.value.userFonts.size)
+            assertEquals("PodcastFonts", vm.uiState.value.customFontFolderName)
+
+            // Clear empties userFonts, clears folder metadata, and bumps generation
+            vm.clearCustomFontFolder()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.userFonts.isEmpty())
+            assertNull(vm.uiState.value.customFontFolderName)
+            assertEquals(3L, vm.uiState.value.customFontGeneration)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    private fun buildMinimalSfntBytes(familyName: String): ByteArray {
+        val nameRecords = listOf(1 to familyName, 2 to "Regular")
+        val strBuf = ByteArrayOutputStream()
+        val offsets = nameRecords.map { (_, v) ->
+            val b = v.toByteArray(StandardCharsets.UTF_16BE)
+            val pair = strBuf.size() to b.size
+            strBuf.write(b)
+            pair
+        }
+        val nameTable = ByteArrayOutputStream().apply {
+            write(0); write(0)
+            write((nameRecords.size ushr 8) and 0xFF); write(nameRecords.size and 0xFF)
+            val hdr = 6 + nameRecords.size * 12
+            write((hdr ushr 8) and 0xFF); write(hdr and 0xFF)
+            nameRecords.forEachIndexed { idx, (id, _) ->
+                val (off, len) = offsets[idx]
+                write(0); write(3); write(0); write(1); write(0x04); write(0x09)
+                write((id ushr 8) and 0xFF); write(id and 0xFF)
+                write((len ushr 8) and 0xFF); write(len and 0xFF)
+                write((off ushr 8) and 0xFF); write(off and 0xFF)
+            }
+            write(strBuf.toByteArray())
+        }.toByteArray()
+        val os2Table = ByteArray(78).apply {
+            this[4] = 1; this[5] = 0x90.toByte()
+            this[62] = 0; this[63] = 0x40
+        }
+        val tables = linkedMapOf("name" to nameTable, "OS/2" to os2Table)
+        val out = ByteArrayOutputStream()
+        out.write(0x00); out.write(0x01); out.write(0x00); out.write(0x00)
+        out.write(0); out.write(tables.size); out.write(0); out.write(16); out.write(0); out.write(0); out.write(0); out.write(0)
+        var off = 12 + tables.size * 16
+        for ((tag, data) in tables) {
+            out.write(tag.toByteArray(StandardCharsets.ISO_8859_1))
+            out.write(0); out.write(0); out.write(0); out.write(0)
+            out.write((off ushr 24) and 0xFF); out.write((off ushr 16) and 0xFF); out.write((off ushr 8) and 0xFF); out.write(off and 0xFF)
+            out.write((data.size ushr 24) and 0xFF); out.write((data.size ushr 16) and 0xFF); out.write((data.size ushr 8) and 0xFF); out.write(data.size and 0xFF)
+            off += data.size
+        }
+        for ((_, data) in tables) out.write(data)
+        return out.toByteArray()
     }
 
     private fun allocateTestBitmap(): Bitmap {

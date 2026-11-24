@@ -1,11 +1,9 @@
 package com.epod.eink.ui.components
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -38,18 +35,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -73,16 +66,6 @@ const val DEFAULT_GRID_PICKER_PAGE_SIZE = 6
 internal const val DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP = 104f
 internal const val DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP = 120f
 private const val SELECT_BUTTON_CHROME_WIDTH_DP = 32f
-
-fun formatCustomFontFolderSubtitle(
-    folderName: String?,
-    importedFamilyCount: Int,
-): String? {
-    val cleaned = folderName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val safeCount = importedFamilyCount.coerceAtLeast(0)
-    val noun = if (safeCount == 1) "font" else "fonts"
-    return "$cleaned · $safeCount $noun"
-}
 
 fun computePickerPageCount(
     itemCount: Int,
@@ -122,46 +105,6 @@ fun computeSettingControlWidthDp(
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 1.35f)
     if (safeScale <= 1f || safeBase <= SELECT_BUTTON_CHROME_WIDTH_DP) return safeBase
     return SELECT_BUTTON_CHROME_WIDTH_DP + (safeBase - SELECT_BUTTON_CHROME_WIDTH_DP) * safeScale
-}
-
-data class EInkSwitchMetrics(
-    val trackWidthDp: Float,
-    val trackHeightDp: Float,
-    val borderWidthDp: Float,
-    val thumbRadiusDp: Float,
-    val thumbCenterXDp: Float,
-)
-
-fun computeEInkSwitchMetrics(
-    checked: Boolean,
-    enabled: Boolean = true,
-    minHeightDp: Float = 36f,
-    trackWidthDp: Float? = null,
-    trackHeightDp: Float? = null,
-): EInkSwitchMetrics {
-    val safeMinHeight = minHeightDp.takeIf { it.isFinite() && it > 0f } ?: 36f
-    val defaultTrackHeight = if (safeMinHeight <= 32f) 24f else 28f
-    val defaultTrackWidth = if (safeMinHeight <= 32f) 44f else 52f
-    val resolvedHeight = (trackHeightDp?.takeIf { it.isFinite() && it > 0f } ?: defaultTrackHeight)
-        .coerceAtLeast(16f)
-    val resolvedWidth = (trackWidthDp?.takeIf { it.isFinite() && it > 0f } ?: defaultTrackWidth)
-        .coerceAtLeast(resolvedHeight * 1.5f)
-    val borderWidth = if (enabled) 2f else 1f
-    val thumbRadius = ((resolvedHeight / 2f) - 2f - 4f).coerceAtLeast(3f)
-    val endcapCenter = resolvedHeight / 2f
-    val thumbCenterX = if (checked) resolvedWidth - endcapCenter else endcapCenter
-    return EInkSwitchMetrics(
-        trackWidthDp = resolvedWidth,
-        trackHeightDp = resolvedHeight,
-        borderWidthDp = borderWidth,
-        thumbRadiusDp = thumbRadius,
-        thumbCenterXDp = thumbCenterX,
-    )
-}
-
-fun shouldStackSwitchSettingRow(availableWidthDp: Float): Boolean {
-    val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
-    return safeWidth < 200f
 }
 
 fun resolveLauncherIconSwatchColors(style: LauncherIconStyle): EInkColors = when (style) {
@@ -367,169 +310,6 @@ fun LauncherIconStyleSwatch(
         swatchColors = resolveLauncherIconSwatchColors(style),
         modifier = modifier,
     )
-}
-
-@Composable
-fun EInkSwitch(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    minHeight: Dp = 36.dp,
-    trackWidth: Dp? = null,
-    trackHeight: Dp? = null,
-    contentDescription: String? = null,
-) {
-    val colors = EInkTheme.colors
-    val metrics = computeEInkSwitchMetrics(
-        checked = checked,
-        enabled = enabled,
-        minHeightDp = minHeight.value,
-        trackWidthDp = trackWidth?.value,
-        trackHeightDp = trackHeight?.value,
-    )
-    val interactionSource = remember { MutableInteractionSource() }
-    val semanticsModifier = if (contentDescription != null) {
-        Modifier.semantics { this.contentDescription = contentDescription }
-    } else {
-        Modifier
-    }
-
-    Box(
-        modifier = modifier
-            .defaultMinSize(
-                minWidth = metrics.trackWidthDp.dp,
-                minHeight = maxOf(minHeight, metrics.trackHeightDp.dp),
-            )
-            .then(semanticsModifier)
-            .toggleable(
-                value = checked,
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(
-            modifier = Modifier.size(
-                width = metrics.trackWidthDp.dp,
-                height = metrics.trackHeightDp.dp,
-            ),
-        ) {
-            val rOuter = size.height / 2f
-            val strokePx = metrics.borderWidthDp.dp.toPx()
-            val halfStroke = strokePx / 2f
-            val thumbRadiusPx = metrics.thumbRadiusDp.dp.toPx()
-            val thumbCenterXPx = metrics.thumbCenterXDp.dp.toPx()
-            val thumbCenter = Offset(thumbCenterXPx, rOuter)
-
-            if (checked && enabled) {
-                drawRoundRect(
-                    color = colors.ink,
-                    cornerRadius = CornerRadius(rOuter, rOuter),
-                )
-                drawCircle(
-                    color = colors.background,
-                    radius = thumbRadiusPx,
-                    center = thumbCenter,
-                )
-            } else {
-                val innerRadius = (rOuter - halfStroke).coerceAtLeast(0f)
-                val innerSize = Size(size.width - strokePx, size.height - strokePx)
-                drawRoundRect(
-                    color = colors.background,
-                    topLeft = Offset(halfStroke, halfStroke),
-                    size = innerSize,
-                    cornerRadius = CornerRadius(innerRadius, innerRadius),
-                )
-                drawRoundRect(
-                    color = colors.ink,
-                    topLeft = Offset(halfStroke, halfStroke),
-                    size = innerSize,
-                    cornerRadius = CornerRadius(innerRadius, innerRadius),
-                    style = Stroke(width = strokePx),
-                )
-                if (enabled) {
-                    drawCircle(
-                        color = colors.ink,
-                        radius = thumbRadiusPx,
-                        center = thumbCenter,
-                    )
-                } else {
-                    drawCircle(
-                        color = colors.ink,
-                        radius = (thumbRadiusPx - halfStroke).coerceAtLeast(1f),
-                        center = thumbCenter,
-                        style = Stroke(width = strokePx),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun EInkSwitchSettingRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier.fillMaxWidth(),
-    enabled: Boolean = true,
-    minHeight: Dp = 36.dp,
-    contentDescription: String = title,
-) {
-    val colors = EInkTheme.colors
-    BoxWithConstraints(modifier = modifier) {
-        val isStacked = shouldStackSwitchSettingRow(availableWidthDp = maxWidth.value)
-        if (!isStacked) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                BasicText(
-                    text = title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.ink),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                EInkSwitch(
-                    checked = checked,
-                    onCheckedChange = onCheckedChange,
-                    enabled = enabled,
-                    minHeight = minHeight,
-                    contentDescription = contentDescription,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                BasicText(
-                    text = title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.ink),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    EInkSwitch(
-                        checked = checked,
-                        onCheckedChange = onCheckedChange,
-                        enabled = enabled,
-                        minHeight = minHeight,
-                        contentDescription = contentDescription,
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable

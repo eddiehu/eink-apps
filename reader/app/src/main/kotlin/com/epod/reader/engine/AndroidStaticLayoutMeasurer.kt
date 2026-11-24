@@ -16,28 +16,62 @@ import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontWeight
 
-class AndroidStaticLayoutMeasurer(
+class AndroidStaticLayoutMeasurer internal constructor(
     context: Context? = null,
     private val userFontsProvider: () -> List<EInkFontFamily> = { emptyList() },
+    private val typefaceLoader: (EInkFontFamily, EInkFontWeight, Int) -> Typeface?,
 ) : ParagraphMeasurer {
 
-    private val appContext = context?.applicationContext
-    private val typefaceCache = HashMap<TypefaceKey, Typeface?>()
-    private var lastSeenGeneration: Long = 0L
+    constructor(
+        context: Context? = null,
+        userFontsProvider: () -> List<EInkFontFamily> = { emptyList() },
+    ) : this(
+        context = context,
+        userFontsProvider = userFontsProvider,
+        typefaceLoader = { family, weight, style ->
+            family.resolveAndroidTypefaceOrNull(
+                context = context?.applicationContext ?: context,
+                preferredWeight = weight,
+                styleFlags = style,
+            )
+        },
+    )
+
+    private val cacheLock = Any()
+    private val typefaceCache = object : LinkedHashMap<TypefaceKey, Typeface?>(
+        MAX_TYPEFACE_CACHE_ENTRIES + 1,
+        0.75f,
+        true,
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<TypefaceKey, Typeface?>?,
+        ): Boolean = size > MAX_TYPEFACE_CACHE_ENTRIES
+    }
+    private var newestGeneration: Long = 0L
 
     private data class TypefaceKey(
         val fontId: String,
         val fontWeight: EInkFontWeight,
         val styleFlags: Int,
+        val isUserFont: Boolean,
         val customFontGeneration: Long,
     )
 
-    private data class PaintKey(
+    internal data class PaintKey(
         val fontId: String,
         val fontWeight: EInkFontWeight,
         val styleFlags: Int,
         val textSizeBits: Int,
         val customFontGeneration: Long,
+    )
+
+    internal data class ResolvedMeasurementStyle(
+        val baseStyle: Int,
+        val effectiveFontId: String,
+        val effectiveWeight: EInkFontWeight,
+        val codeFontId: String,
+        val codeFontWeight: EInkFontWeight,
+        val generation: Long,
     )
 
     override fun forLayoutPass(): ParagraphMeasurer {
@@ -51,18 +85,13 @@ class AndroidStaticLayoutMeasurer(
     override fun measure(request: MeasureRequest): MeasuredParagraph =
         measureInternal(request, paintPool = null)
 
-    private fun measureInternal(
-        request: MeasureRequest,
-        paintPool: MutableMap<PaintKey, TextPaint>?,
-    ): MeasuredParagraph {
-        val width = request.maxWidthPx.coerceAtLeast(32)
+    internal fun resolveMeasurementStyle(request: MeasureRequest): ResolvedMeasurementStyle {
         val baseStyle = when {
             request.style.bold && request.style.italic -> Typeface.BOLD_ITALIC
             request.style.bold -> Typeface.BOLD
             request.style.italic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
-
         val userFonts = userFontsProvider()
         val baseResolvedFont = EInkFontCatalog.resolveOrFallback(
             fontId = request.style.fontId,
@@ -78,37 +107,69 @@ class AndroidStaticLayoutMeasurer(
         } else {
             baseResolvedFont.id to request.style.fontWeight
         }
-        val generation = request.style.customFontGeneration
-
-        val paint = if (paintPool != null) {
-            val key = PaintKey(
-                fontId = effectiveFontId,
-                fontWeight = effectiveWeight,
-                styleFlags = baseStyle,
-                textSizeBits = request.style.textSizePx.toRawBits(),
-                customFontGeneration = generation,
-            )
-            paintPool.getOrPut(key) {
-                createTextPaint(effectiveFontId, effectiveWeight, baseStyle, request.style.textSizePx, generation)
-            }
-        } else {
-            createTextPaint(effectiveFontId, effectiveWeight, baseStyle, request.style.textSizePx, generation)
-        }
-
         val (codeFontId, codeFontWeight) = if (baseResolvedFont.category == EInkFontCategory.MONO) {
             baseResolvedFont.id to request.style.fontWeight
         } else {
             EInkFontCatalog.DEFAULT_READING_MONO_ID to EInkFontWeight.REGULAR
         }
+        return ResolvedMeasurementStyle(
+            baseStyle = baseStyle,
+            effectiveFontId = effectiveFontId,
+            effectiveWeight = effectiveWeight,
+            codeFontId = codeFontId,
+            codeFontWeight = codeFontWeight,
+            generation = request.style.customFontGeneration,
+        )
+    }
+
+    internal fun obtainTextPaint(
+        resolvedStyle: ResolvedMeasurementStyle,
+        textSizePx: Float,
+        paintPool: MutableMap<PaintKey, TextPaint>?,
+    ): TextPaint {
+        if (paintPool == null) {
+            return createTextPaint(
+                fontId = resolvedStyle.effectiveFontId,
+                fontWeight = resolvedStyle.effectiveWeight,
+                baseStyle = resolvedStyle.baseStyle,
+                textSizePx = textSizePx,
+                customFontGeneration = resolvedStyle.generation,
+            )
+        }
+        val key = PaintKey(
+            fontId = resolvedStyle.effectiveFontId,
+            fontWeight = resolvedStyle.effectiveWeight,
+            styleFlags = resolvedStyle.baseStyle,
+            textSizeBits = textSizePx.toRawBits(),
+            customFontGeneration = resolvedStyle.generation,
+        )
+        return paintPool.getOrPut(key) {
+            createTextPaint(
+                fontId = resolvedStyle.effectiveFontId,
+                fontWeight = resolvedStyle.effectiveWeight,
+                baseStyle = resolvedStyle.baseStyle,
+                textSizePx = textSizePx,
+                customFontGeneration = resolvedStyle.generation,
+            )
+        }
+    }
+
+    private fun measureInternal(
+        request: MeasureRequest,
+        paintPool: MutableMap<PaintKey, TextPaint>?,
+    ): MeasuredParagraph {
+        val width = request.maxWidthPx.coerceAtLeast(32)
+        val resolvedStyle = resolveMeasurementStyle(request)
+        val paint = obtainTextPaint(resolvedStyle, request.style.textSizePx, paintPool)
 
         val spannable = buildSpannable(
             rich = request.text,
-            baseFontId = effectiveFontId,
-            baseFontWeight = effectiveWeight,
-            baseStyle = baseStyle,
-            codeFontId = codeFontId,
-            codeFontWeight = codeFontWeight,
-            customFontGeneration = generation,
+            baseFontId = resolvedStyle.effectiveFontId,
+            baseFontWeight = resolvedStyle.effectiveWeight,
+            baseStyle = resolvedStyle.baseStyle,
+            codeFontId = resolvedStyle.codeFontId,
+            codeFontWeight = resolvedStyle.codeFontWeight,
+            customFontGeneration = resolvedStyle.generation,
         )
         val justify = request.style.justify && !request.style.isCodeBlock && !request.style.centerAlign
 
@@ -165,42 +226,73 @@ class AndroidStaticLayoutMeasurer(
         typeface = resolveTypefaceOrNull(fontId, fontWeight, baseStyle, customFontGeneration)
     }
 
-    @Synchronized
     internal fun resolveTypefaceOrNull(
         fontId: String,
         fontWeight: EInkFontWeight,
         style: Int,
         customFontGeneration: Long = 0L,
     ): Typeface? {
-        if (customFontGeneration != lastSeenGeneration) {
-            typefaceCache.clear()
-            lastSeenGeneration = customFontGeneration
-        }
-        val key = TypefaceKey(
-            fontId = fontId,
-            fontWeight = fontWeight,
-            styleFlags = style,
-            customFontGeneration = customFontGeneration,
-        )
-        if (typefaceCache.containsKey(key)) {
-            return typefaceCache[key]
-        }
-
         val family = EInkFontCatalog.resolveOrFallback(
             fontId = fontId,
             userFonts = userFontsProvider(),
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
         )
-        val resolved = family.resolveAndroidTypefaceOrNull(
-            context = appContext,
-            preferredWeight = fontWeight,
+        val effectiveGen = if (family.isUserFont) customFontGeneration else 0L
+        val key = TypefaceKey(
+            fontId = family.id,
+            fontWeight = fontWeight,
             styleFlags = style,
+            isUserFont = family.isUserFont,
+            customFontGeneration = effectiveGen,
         )
-        typefaceCache[key] = resolved
+
+        synchronized(cacheLock) {
+            if (customFontGeneration > newestGeneration) {
+                newestGeneration = customFontGeneration
+                val iter = typefaceCache.entries.iterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    if (entry.key.isUserFont && entry.key.customFontGeneration < newestGeneration) {
+                        iter.remove()
+                    }
+                }
+            }
+            if (typefaceCache.containsKey(key)) {
+                return typefaceCache[key]
+            }
+        }
+
+        val resolved = typefaceLoader(family, fontWeight, style)
+
+        synchronized(cacheLock) {
+            if (!family.isUserFont || customFontGeneration >= newestGeneration) {
+                if (typefaceCache.containsKey(key)) {
+                    return typefaceCache[key]
+                }
+                typefaceCache[key] = resolved
+            }
+        }
         return resolved
     }
 
-    internal fun cachedTypefaceCountForTest(): Int = synchronized(this) { typefaceCache.size }
+    internal fun cachedTypefaceCountForTest(): Int = synchronized(cacheLock) { typefaceCache.size }
+
+    internal fun isTypefaceCachedForTest(
+        fontId: String,
+        fontWeight: EInkFontWeight,
+        style: Int,
+        isUserFont: Boolean,
+        customFontGeneration: Long = 0L,
+    ): Boolean = synchronized(cacheLock) {
+        val key = TypefaceKey(
+            fontId = fontId,
+            fontWeight = fontWeight,
+            styleFlags = style,
+            isUserFont = isUserFont,
+            customFontGeneration = if (isUserFont) customFontGeneration else 0L,
+        )
+        typefaceCache.containsKey(key)
+    }
 
     private fun buildSpannable(
         rich: RichText,
@@ -211,6 +303,39 @@ class AndroidStaticLayoutMeasurer(
         codeFontWeight: EInkFontWeight,
         customFontGeneration: Long,
     ): SpannableStringBuilder {
+        val hasBold = rich.spans.any { it.style == InlineStyle.BOLD }
+        val hasItalic = rich.spans.any { it.style == InlineStyle.ITALIC }
+        val boldTf = if (hasBold) {
+            resolveTypefaceOrNull(
+                fontId = baseFontId,
+                fontWeight = baseFontWeight,
+                style = (baseStyle or Typeface.BOLD) and Typeface.BOLD_ITALIC,
+                customFontGeneration = customFontGeneration,
+            )
+        } else {
+            null
+        }
+        val italicTf = if (hasItalic) {
+            resolveTypefaceOrNull(
+                fontId = baseFontId,
+                fontWeight = baseFontWeight,
+                style = (baseStyle or Typeface.ITALIC) and Typeface.BOLD_ITALIC,
+                customFontGeneration = customFontGeneration,
+            )
+        } else {
+            null
+        }
+        val boldItalicTf = if (hasBold && hasItalic) {
+            resolveTypefaceOrNull(
+                fontId = baseFontId,
+                fontWeight = baseFontWeight,
+                style = Typeface.BOLD_ITALIC,
+                customFontGeneration = customFontGeneration,
+            )
+        } else {
+            null
+        }
+
         val ssb = SpannableStringBuilder(rich.plainText)
         val len = ssb.length
         for (span in rich.spans) {
@@ -241,11 +366,10 @@ class AndroidStaticLayoutMeasurer(
                     ssb.setSpan(
                         InlineWeightStyleSpan(
                             styleFlag = Typeface.BOLD,
-                            baseFontId = baseFontId,
-                            baseFontWeight = baseFontWeight,
                             baseStyle = baseStyle,
-                            customFontGeneration = customFontGeneration,
-                            resolver = ::resolveTypefaceOrNull,
+                            boldTypeface = boldTf,
+                            italicTypeface = italicTf,
+                            boldItalicTypeface = boldItalicTf,
                         ),
                         s,
                         e,
@@ -257,11 +381,10 @@ class AndroidStaticLayoutMeasurer(
                     ssb.setSpan(
                         InlineWeightStyleSpan(
                             styleFlag = Typeface.ITALIC,
-                            baseFontId = baseFontId,
-                            baseFontWeight = baseFontWeight,
                             baseStyle = baseStyle,
-                            customFontGeneration = customFontGeneration,
-                            resolver = ::resolveTypefaceOrNull,
+                            boldTypeface = boldTf,
+                            italicTypeface = italicTf,
+                            boldItalicTypeface = boldItalicTf,
                         ),
                         s,
                         e,
@@ -292,22 +415,48 @@ class AndroidStaticLayoutMeasurer(
         }
     }
 
-    private class InlineWeightStyleSpan(
+    internal class InlineWeightStyleSpan(
         private val styleFlag: Int,
-        private val baseFontId: String,
-        private val baseFontWeight: EInkFontWeight,
         private val baseStyle: Int,
-        private val customFontGeneration: Long,
-        private val resolver: (String, EInkFontWeight, Int, Long) -> Typeface?,
+        private val boldTypeface: Typeface?,
+        private val italicTypeface: Typeface?,
+        private val boldItalicTypeface: Typeface?,
     ) : MetricAffectingSpan() {
         override fun updateDrawState(tp: TextPaint) = applyStyle(tp)
         override fun updateMeasureState(tp: TextPaint) = applyStyle(tp)
 
         private fun applyStyle(tp: TextPaint) {
             val existingFlags = tp.typeface?.style ?: baseStyle
-            val combinedFlags = (baseStyle or existingFlags or styleFlag) and Typeface.BOLD_ITALIC
-            resolver(baseFontId, baseFontWeight, combinedFlags, customFontGeneration)?.let {
-                tp.typeface = it
+            selectTypefaceFor(
+                baseStyle = baseStyle,
+                existingStyleFlags = existingFlags,
+                styleFlag = styleFlag,
+                boldTypeface = boldTypeface,
+                italicTypeface = italicTypeface,
+                boldItalicTypeface = boldItalicTypeface,
+            )?.let { tp.typeface = it }
+        }
+
+        companion object {
+            internal fun mergeStyleFlags(
+                baseStyle: Int,
+                existingStyleFlags: Int,
+                styleFlag: Int,
+            ): Int = (baseStyle or existingStyleFlags or styleFlag) and Typeface.BOLD_ITALIC
+
+            internal fun selectTypefaceFor(
+                baseStyle: Int,
+                existingStyleFlags: Int,
+                styleFlag: Int,
+                boldTypeface: Typeface?,
+                italicTypeface: Typeface?,
+                boldItalicTypeface: Typeface?,
+            ): Typeface? = when (mergeStyleFlags(baseStyle, existingStyleFlags, styleFlag)) {
+                Typeface.BOLD -> boldTypeface
+                Typeface.ITALIC -> italicTypeface
+                Typeface.BOLD_ITALIC -> boldItalicTypeface
+                    ?: if (styleFlag == Typeface.BOLD) boldTypeface else italicTypeface
+                else -> null
             }
         }
     }
@@ -329,6 +478,8 @@ class AndroidStaticLayoutMeasurer(
     }
 
     companion object {
+        internal const val MAX_TYPEFACE_CACHE_ENTRIES = 48
+
         fun drawTextSlice(
             canvas: Canvas,
             slice: PageSlice.TextSlice,

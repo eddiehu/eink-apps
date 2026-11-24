@@ -53,6 +53,8 @@ import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.rememberIsNightMode
+import com.epod.eink.ui.theme.resolveEInkColors
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.ui.AppRoute
@@ -114,28 +116,21 @@ class MainActivity : ComponentActivity() {
                 val bootstrapNonEInkMode by container.appPreferences.nonEInkModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.appPreferences.lightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.appPreferences.darkColorThemeFlow.collectAsStateWithLifecycle()
-                val bootstrapUiFont by container.appPreferences.uiFontSelectionFlow.collectAsStateWithLifecycle()
-                val bootstrapFontState by container.customFontStore.state.collectAsStateWithLifecycle()
-                EInkTheme(
-                    nightModeSetting = bootstrapNightMode,
+                val colors = resolveEInkColors(
+                    nightMode = rememberIsNightMode(bootstrapNightMode),
                     nonEInkMode = bootstrapNonEInkMode,
-                    lightColorTheme = bootstrapLightTheme,
-                    darkColorTheme = bootstrapDarkTheme,
-                    uiFontSelection = bootstrapUiFont,
-                    userFonts = bootstrapFontState.userFonts,
-                    customFontGeneration = bootstrapFontState.generation,
-                ) {
-                    val colors = EInkTheme.colors
-                    val bgArgb = colors.background.toArgb()
-                    LaunchedEffect(colors.isNightMode, bgArgb) {
-                        applySystemBars(colors.isNightMode, bgArgb, true)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.background),
-                    )
+                    lightTheme = bootstrapLightTheme,
+                    darkTheme = bootstrapDarkTheme,
+                )
+                val bgArgb = colors.background.toArgb()
+                LaunchedEffect(colors.isNightMode, bgArgb) {
+                    applySystemBars(colors.isNightMode, bgArgb, true)
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.background),
+                )
             } else {
                 val viewModel: ReaderViewModel = viewModel(factory = viewModelFactory)
                 activeViewModel = viewModel
