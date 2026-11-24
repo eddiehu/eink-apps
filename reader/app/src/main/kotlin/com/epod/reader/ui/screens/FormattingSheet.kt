@@ -53,18 +53,13 @@ import com.epod.reader.ui.components.ThemeAutoGlyph
 import com.epod.reader.ui.components.ThemeDaySunGlyph
 import com.epod.reader.ui.components.ThemeNightMoonGlyph
 
-internal const val FORMATTING_FONT_DROPDOWN_MAX_WIDTH_DP = 96f
-internal const val FORMATTING_STEPPER_MAX_WIDTH_DP = 120f
-internal const val FORMATTING_TWO_GLYPH_TOGGLE_MAX_WIDTH_DP = 80f
-internal const val FORMATTING_THREE_GLYPH_TOGGLE_MAX_WIDTH_DP = 120f
+internal const val FORMATTING_CONTROL_MAX_WIDTH_DP = 120f
 
 internal fun computeFormattingControlMaxWidthDp(
-    baseMaxWidthDp: Float,
+    baseMaxWidthDp: Float = FORMATTING_CONTROL_MAX_WIDTH_DP,
     fontScale: Float = 1f,
-    scaleWithFont: Boolean = true,
 ): Float {
-    val safeBase = baseMaxWidthDp.takeIf { it.isFinite() && it > 0f } ?: FORMATTING_STEPPER_MAX_WIDTH_DP
-    if (!scaleWithFont) return safeBase
+    val safeBase = baseMaxWidthDp.takeIf { it.isFinite() && it > 0f } ?: FORMATTING_CONTROL_MAX_WIDTH_DP
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 1.35f)
     return safeBase * safeScale
 }
@@ -148,26 +143,7 @@ fun FormattingSheet(
             val verticalPadding = 8.dp
             val density = LocalDensity.current
             val fontScale = density.fontScale
-            val fontControlMaxWidth = computeFormattingControlMaxWidthDp(
-                FORMATTING_FONT_DROPDOWN_MAX_WIDTH_DP,
-                fontScale,
-                scaleWithFont = true,
-            ).dp
-            val stepperControlMaxWidth = computeFormattingControlMaxWidthDp(
-                FORMATTING_STEPPER_MAX_WIDTH_DP,
-                fontScale,
-                scaleWithFont = true,
-            ).dp
-            val twoGlyphControlMaxWidth = computeFormattingControlMaxWidthDp(
-                FORMATTING_TWO_GLYPH_TOGGLE_MAX_WIDTH_DP,
-                fontScale,
-                scaleWithFont = false,
-            ).dp
-            val threeGlyphControlMaxWidth = computeFormattingControlMaxWidthDp(
-                FORMATTING_THREE_GLYPH_TOGGLE_MAX_WIDTH_DP,
-                fontScale,
-                scaleWithFont = false,
-            ).dp
+            val controlMaxWidth = computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, fontScale).dp
 
             val fontControl: @Composable (Boolean) -> Unit = { _ ->
                 EInkSelectButton(
@@ -202,7 +178,7 @@ fun FormattingSheet(
                         fontWeight = FontWeight.Bold,
                     ),
                     contentDescription = "Font family: ${formatting.fontFamily.displayName}",
-                    modifier = Modifier.widthIn(max = fontControlMaxWidth).fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                 )
             }
 
@@ -216,7 +192,7 @@ fun FormattingSheet(
                     onDecrement = { onSetFontSizeSp(formatting.fontSizeSp - 2) },
                     onIncrement = { onSetFontSizeSp(formatting.fontSizeSp + 2) },
                     minHeight = rowMinHeight,
-                    modifier = Modifier.widthIn(max = stepperControlMaxWidth).fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                 )
             }
 
@@ -238,7 +214,7 @@ fun FormattingSheet(
                         )
                     },
                     minHeight = rowMinHeight,
-                    modifier = Modifier.widthIn(max = stepperControlMaxWidth).fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                 )
             }
 
@@ -260,7 +236,7 @@ fun FormattingSheet(
                         )
                     },
                     minHeight = rowMinHeight,
-                    modifier = Modifier.widthIn(max = stepperControlMaxWidth).fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                 )
             }
 
@@ -282,7 +258,7 @@ fun FormattingSheet(
                         )
                     },
                     minHeight = rowMinHeight,
-                    modifier = Modifier.widthIn(max = stepperControlMaxWidth).fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                 )
             }
 
@@ -301,7 +277,7 @@ fun FormattingSheet(
                     selectedIndex = if (formatting.justified) 1 else 0,
                     onSelect = { idx -> onSetJustified(idx == 1) },
                     minHeight = 30.dp,
-                    modifier = Modifier.widthIn(max = twoGlyphControlMaxWidth).fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                 )
             }
 
@@ -336,7 +312,7 @@ fun FormattingSheet(
                         )
                     },
                     minHeight = 30.dp,
-                    modifier = Modifier.widthIn(max = threeGlyphControlMaxWidth).fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                 )
             }
 
@@ -364,7 +340,7 @@ fun FormattingSheet(
                     selectedIndex = if (formatting.dualPane) 1 else 0,
                     onSelect = { idx -> onSetDualPane(idx == 1) },
                     minHeight = 30.dp,
-                    modifier = Modifier.widthIn(max = twoGlyphControlMaxWidth).fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                 )
             }
 
