@@ -100,4 +100,10 @@ class EInkSettingsScaffoldTest {
     fun `default back button content description is Back`() {
         assertEquals("Back", DEFAULT_BACK_BUTTON_CONTENT_DESCRIPTION)
     }
+
+    @Test
+    fun `formatAutoDownloadOptionLabel formats compact Wi-Fi and Any labels`() {
+        assertEquals("Wi-Fi", formatAutoDownloadOptionLabel(wifiOnly = true))
+        assertEquals("Any", formatAutoDownloadOptionLabel(wifiOnly = false))
+    }
 }

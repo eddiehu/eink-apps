@@ -15,6 +15,7 @@ import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
+import com.epod.reader.ui.screens.FORMATTING_CONTROL_MAX_WIDTH_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_PROGRESS_BUCKETS
@@ -22,6 +23,7 @@ import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
+import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
 import com.epod.reader.ui.screens.computeScrollableBookColumns
 import com.epod.reader.ui.screens.computeStatusStripSideMaxWidthsPx
 import com.epod.reader.ui.screens.quantizeReaderProgressFraction
@@ -308,6 +310,23 @@ class ResponsiveLayoutHelperTest {
 
         assertTrue(shouldStackFormattingRow(availableControlWidthDp = 140f))
         assertFalse(shouldStackFormattingRow(availableControlWidthDp = 210f))
+    }
+
+    @Test
+    fun `computeFormattingControlMaxWidthDp scales uniform 120dp control width with clamped fontScale`() {
+        assertEquals(120f, FORMATTING_CONTROL_MAX_WIDTH_DP, 0.01f)
+        assertEquals(120f, computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, 1.0f), 0.01f)
+        assertEquals(150f, computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, 1.25f), 0.01f)
+        assertEquals(162f, computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, 2.0f), 0.01f)
+        assertEquals(120f, computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, 0.8f), 0.01f)
+
+        // Non-finite / non-positive inputs safely fall back
+        assertEquals(FORMATTING_CONTROL_MAX_WIDTH_DP * 1.2f, computeFormattingControlMaxWidthDp(Float.NaN, 1.2f), 0.01f)
+        assertEquals(FORMATTING_CONTROL_MAX_WIDTH_DP * 1.2f, computeFormattingControlMaxWidthDp(Float.POSITIVE_INFINITY, 1.2f), 0.01f)
+        assertEquals(FORMATTING_CONTROL_MAX_WIDTH_DP * 1.2f, computeFormattingControlMaxWidthDp(-10f, 1.2f), 0.01f)
+        assertEquals(120f, computeFormattingControlMaxWidthDp(120f, Float.NaN), 0.01f)
+        assertEquals(120f, computeFormattingControlMaxWidthDp(120f, Float.POSITIVE_INFINITY), 0.01f)
+        assertEquals(120f, computeFormattingControlMaxWidthDp(120f, -10f), 0.01f)
     }
 
     @Test

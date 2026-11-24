@@ -14,8 +14,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -29,6 +32,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun CloudDownloadGlyph(
@@ -302,5 +308,176 @@ fun BookCoverFallback(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+fun AlignLeftGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    HorizontalLinesGlyph(
+        color = color,
+        endFractions = floatArrayOf(0.88f, 0.60f, 0.88f, 0.52f),
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun AlignJustifyGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    HorizontalLinesGlyph(
+        color = color,
+        endFractions = floatArrayOf(0.88f, 0.88f, 0.88f, 0.88f),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun HorizontalLinesGlyph(
+    color: Color,
+    endFractions: FloatArray,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(15.dp) else modifier) {
+        val stroke = 1.5.dp.toPx()
+        val startX = 0.12f * size.width
+        val yFractions = floatArrayOf(0.18f, 0.39f, 0.61f, 0.82f)
+        for (i in yFractions.indices) {
+            val y = yFractions[i] * size.height
+            drawLine(
+                color = color,
+                start = Offset(startX, y),
+                end = Offset(endFractions[i] * size.width, y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+fun ThemeAutoGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(15.dp) else modifier) {
+        val stroke = 1.5.dp.toPx()
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val r = size.minDimension * 0.42f
+        drawCircle(
+            color = color,
+            radius = r,
+            center = Offset(cx, cy),
+            style = Stroke(width = stroke),
+        )
+        drawArc(
+            color = color,
+            startAngle = 90f,
+            sweepAngle = 180f,
+            useCenter = true,
+            topLeft = Offset(cx - r, cy - r),
+            size = Size(r * 2f, r * 2f),
+        )
+    }
+}
+
+@Composable
+fun ThemeDaySunGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(15.dp) else modifier) {
+        val stroke = 1.5.dp.toPx()
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val innerR = size.minDimension * 0.31f
+        val outerR = size.minDimension * 0.45f
+        drawCircle(
+            color = color,
+            radius = size.minDimension * 0.20f,
+            center = Offset(cx, cy),
+            style = Stroke(width = stroke),
+        )
+        for (step in 0 until 8) {
+            val angleRad = (step * 45.0) * (PI / 180.0)
+            val cosA = cos(angleRad).toFloat()
+            val sinA = sin(angleRad).toFloat()
+            drawLine(
+                color = color,
+                start = Offset(cx + innerR * cosA, cy + innerR * sinA),
+                end = Offset(cx + outerR * cosA, cy + outerR * sinA),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+fun ThemeNightMoonGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(15.dp) else modifier) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val r = size.minDimension * 0.42f
+        val innerR = size.minDimension * 0.36f
+        val innerCx = cx + r * 0.48f
+        val innerCy = cy - r * 0.32f
+        val outerCircle = Path().apply {
+            addOval(Rect(cx - r, cy - r, cx + r, cy + r))
+        }
+        val innerCircle = Path().apply {
+            addOval(Rect(innerCx - innerR, innerCy - innerR, innerCx + innerR, innerCy + innerR))
+        }
+        val crescentPath = Path().apply {
+            op(outerCircle, innerCircle, PathOperation.Difference)
+        }
+        drawPath(path = crescentPath, color = color)
+    }
+}
+
+@Composable
+fun SingleColumnGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(15.dp) else modifier) {
+        drawRect(
+            color = color,
+            topLeft = Offset(size.width * 0.26f, size.height * 0.14f),
+            size = Size(size.width * 0.48f, size.height * 0.72f),
+            style = Stroke(width = 1.5.dp.toPx(), join = StrokeJoin.Miter),
+        )
+    }
+}
+
+@Composable
+fun DualColumnGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(15.dp) else modifier) {
+        val stroke = Stroke(width = 1.5.dp.toPx(), join = StrokeJoin.Miter)
+        val top = size.height * 0.14f
+        val pageHeight = size.height * 0.72f
+        val pageWidth = size.width * 0.36f
+        drawRect(
+            color = color,
+            topLeft = Offset(size.width * 0.10f, top),
+            size = Size(pageWidth, pageHeight),
+            style = stroke,
+        )
+        drawRect(
+            color = color,
+            topLeft = Offset(size.width * 0.54f, top),
+            size = Size(pageWidth, pageHeight),
+            style = stroke,
+        )
     }
 }
