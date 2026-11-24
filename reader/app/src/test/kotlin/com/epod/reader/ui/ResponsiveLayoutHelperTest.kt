@@ -229,6 +229,102 @@ class ResponsiveLayoutHelperTest {
     }
 
     @Test
+    fun `resolvePaginatedReaderTapDecision dismisses formatting sheet on any zone tap without flipping page`() {
+        val embedSlice = PageSlice.EmbedSlice(
+            blockIndex = 0,
+            xPx = 40,
+            yPx = 40,
+            widthPx = 220,
+            heightPx = 140,
+            kind = EmbedKind.YOUTUBE,
+            url = "https://youtube.com/watch?v=123",
+            title = "Video",
+            providerLabel = "YOUTUBE",
+            displayUrl = "youtube.com/watch?v=123",
+            thumbnailLocalPath = null,
+            thumbnailHeightPx = 0,
+            titleMaxLines = 1,
+            paddingPx = 8,
+        )
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(embedSlice),
+            startCharOffset = 0,
+            endCharOffset = 10,
+            contentBottomPx = 220,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        val metrics = PageLayoutMetrics(
+            dualPane = false,
+            outerHorizontalMarginPx = 24,
+            outerVerticalMarginPx = 24,
+            centerGutterPx = 0,
+            paneWidthPx = 432,
+        )
+
+        listOf(20f, 240f, 460f).forEach { tapX ->
+            val dismissDecision = resolvePaginatedReaderTapDecision(
+                tapX = tapX,
+                tapY = 100f,
+                viewportWidthPx = 480,
+                metrics = metrics,
+                leftPage = page,
+                rightPage = null,
+                showOverlay = true,
+                canOpenExternalUrls = true,
+                showFormattingSheet = true,
+            )
+            assertEquals(ReaderTapAction.TOGGLE_OVERLAY, dismissDecision.action)
+            assertNull(dismissDecision.hitUrl)
+        }
+
+        // When formatting sheet is closed (links suppressed only by overlay), left/center/right zones stay active
+        assertEquals(
+            ReaderTapAction.PREV_PAGE,
+            resolvePaginatedReaderTapDecision(
+                tapX = 20f,
+                tapY = 100f,
+                viewportWidthPx = 480,
+                metrics = metrics,
+                leftPage = page,
+                rightPage = null,
+                showOverlay = false,
+                canOpenExternalUrls = false,
+                showFormattingSheet = false,
+            ).action,
+        )
+        assertEquals(
+            ReaderTapAction.TOGGLE_OVERLAY,
+            resolvePaginatedReaderTapDecision(
+                tapX = 240f,
+                tapY = 100f,
+                viewportWidthPx = 480,
+                metrics = metrics,
+                leftPage = page,
+                rightPage = null,
+                showOverlay = false,
+                canOpenExternalUrls = false,
+                showFormattingSheet = false,
+            ).action,
+        )
+        assertEquals(
+            ReaderTapAction.NEXT_PAGE,
+            resolvePaginatedReaderTapDecision(
+                tapX = 460f,
+                tapY = 100f,
+                viewportWidthPx = 480,
+                metrics = metrics,
+                leftPage = page,
+                rightPage = null,
+                showOverlay = false,
+                canOpenExternalUrls = false,
+                showFormattingSheet = false,
+            ).action,
+        )
+    }
+
+    @Test
     fun `adaptive home rowsPerPage shrinks on compact landscape short heights`() {
         assertEquals(6, computeAdaptiveSavedArticleRowsPerPage(availableHeightDp = 420f, fontScale = 1f))
         assertTrue(computeAdaptiveSavedArticleRowsPerPage(availableHeightDp = 180f, fontScale = 1f) < 6)

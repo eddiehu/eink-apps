@@ -327,6 +327,7 @@ fun ReaderScreen(
                         val latestMetrics by rememberUpdatedState(metrics)
                         val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
+                        val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
                         val latestOnPrevPage by rememberUpdatedState(onPrevPage)
                         val latestOnNextPage by rememberUpdatedState(onNextPage)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
@@ -356,8 +357,16 @@ fun ReaderScreen(
                                 }
                                 .eInkHorizontalSwipe(
                                     threshold = 64.dp,
-                                    onSwipeLeft = onNextPage,
-                                    onSwipeRight = onPrevPage,
+                                    onSwipeLeft = {
+                                        if (!latestShowFormattingSheet) {
+                                            latestOnNextPage()
+                                        }
+                                    },
+                                    onSwipeRight = {
+                                        if (!latestShowFormattingSheet) {
+                                            latestOnPrevPage()
+                                        }
+                                    },
                                 )
                                 .eInkVerticalSwipe(
                                     threshold = 56.dp,
@@ -374,6 +383,7 @@ fun ReaderScreen(
                                             rightPage = latestRightPage,
                                             showOverlay = latestShowOverlay,
                                             canOpenExternalUrls = latestCanOpenExternalUrls,
+                                            showFormattingSheet = latestShowFormattingSheet,
                                         )
                                         val handled = decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
                                             decision.hitUrl != null &&
@@ -381,7 +391,12 @@ fun ReaderScreen(
                                         if (handled) {
                                             return@detectTapGestures
                                         }
-                                        when (resolveReaderTapZoneAction(offset.x, size.width)) {
+                                        val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
+                                            resolveReaderTapZoneAction(offset.x, size.width)
+                                        } else {
+                                            decision.action
+                                        }
+                                        when (action) {
                                             ReaderTapAction.PREV_PAGE -> latestOnPrevPage()
                                             ReaderTapAction.NEXT_PAGE -> latestOnNextPage()
                                             ReaderTapAction.TOGGLE_OVERLAY,
@@ -847,7 +862,11 @@ internal fun resolvePaginatedReaderTapDecision(
     rightPage: RenderedPage?,
     showOverlay: Boolean,
     canOpenExternalUrls: Boolean,
+    showFormattingSheet: Boolean = false,
 ): ReaderTapDecision {
+    if (showFormattingSheet) {
+        return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
+    }
     val hitUrl = if (!showOverlay && canOpenExternalUrls) {
         if (metrics.dualPane) {
             val target = resolveDualPaneTapTarget(

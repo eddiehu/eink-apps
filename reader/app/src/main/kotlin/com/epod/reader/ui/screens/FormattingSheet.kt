@@ -161,6 +161,7 @@ fun FormattingSheet(
                     EInkSelectButton(
                         selectedLabel = fontSummary,
                         isOpen = false,
+                        trailingChevronSideways = true,
                         onClick = {
                             pickerState?.dismiss()
                             showFontPicker = true

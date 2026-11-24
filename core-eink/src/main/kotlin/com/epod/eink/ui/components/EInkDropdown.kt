@@ -528,6 +528,7 @@ fun EInkSelectButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isOpen: Boolean = false,
+    trailingChevronSideways: Boolean = false,
     minHeight: Dp = 36.dp,
     textStyle: TextStyle = EInkTypography.button,
     leadingContent: (@Composable (Color) -> Unit)? = null,
@@ -584,11 +585,19 @@ fun EInkSelectButton(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                VerticalChevronGlyph(
-                    color = colors.ink,
-                    directionDown = !isOpen,
-                    modifier = Modifier.size(12.dp),
-                )
+                if (trailingChevronSideways) {
+                    ChevronGlyph(
+                        color = colors.ink,
+                        directionLeft = false,
+                        modifier = Modifier.size(12.dp),
+                    )
+                } else {
+                    VerticalChevronGlyph(
+                        color = colors.ink,
+                        directionDown = !isOpen,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
             },
         ) { measurables, constraints ->
             val chevronPlaceable = measurables[1].measure(constraints.copy(minWidth = 0, minHeight = 0))
