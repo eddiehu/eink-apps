@@ -34,9 +34,9 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.playback.BatteryOptimizationHelper
 
-internal const val PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP = 306f
-internal const val PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP = 348f
-internal const val PODCASTS_SETTINGS_GAP_COUNT = 6
+internal const val PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP = 308f
+internal const val PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP = 350f
+internal const val PODCASTS_SETTINGS_GAP_COUNT = 8
 internal const val PODCASTS_SETTINGS_THEME_ROW_HEIGHT_DP = 36f
 
 @Composable

@@ -184,7 +184,8 @@ for doc_path in link_docs:
                 f"[broken-link] {rel_doc} has broken relative link ({target}) -> {resolved}"
             )
 
-# 6. Settings layout invariant check (zero horizontal EInkDivider in Settings/DevSettings)
+# 6. Settings layout invariant check (zero horizontal EInkDivider in *SettingsScreen*.kt;
+# EInkSettingsScaffold.kt owns the two intentional 1.dp group dividers)
 def strip_kotlin_comments(src: str) -> str:
     src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
     src = re.sub(r"//[^\n]*", "", src)
@@ -197,12 +198,12 @@ for root_dir, dirnames, filenames in os.walk(repo_root):
     ]
     rpath = Path(root_dir)
     for fn in filenames:
-        if (fn.endswith(".kt") and "SettingsScreen" in fn) or fn == "EInkSettingsScaffold.kt":
+        if fn.endswith(".kt") and "SettingsScreen" in fn:
             fpath = rpath / fn
             stripped = strip_kotlin_comments(fpath.read_text(encoding="utf-8", errors="replace"))
             if re.search(r"\bEInkDivider\b", stripped):
                 errors.append(
-                    f"[settings-divider] {fpath.relative_to(repo_root)} must not render horizontal EInkDivider"
+                    f"[settings-divider] {fpath.relative_to(repo_root)} must not render horizontal EInkDivider (group dividers live in EInkSettingsScaffold.kt)"
                 )
 
 if errors:

@@ -1,10 +1,12 @@
 package com.epod.reader.ui.screens
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
-import com.epod.eink.ui.components.EInkDropdownSettingRow
+import com.epod.eink.ui.components.EInkBooleanPillButton
+import com.epod.eink.ui.components.EInkSettingRow
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.components.shouldShowDarkThemeSetting
 import com.epod.eink.ui.components.shouldShowLightThemeSetting
@@ -12,9 +14,9 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
-internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 272f
-internal const val READER_SETTINGS_GAP_COUNT = 6
-internal const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 36f
+internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 274f
+internal const val READER_SETTINGS_GAP_COUNT = 8
+private const val READER_SETTINGS_THEME_ROW_HEIGHT_DP = 36f
 
 @Composable
 fun SettingsScreen(
@@ -68,16 +70,15 @@ fun SettingsScreen(
             visibleThemeRows * READER_SETTINGS_THEME_ROW_HEIGHT_DP,
         adaptiveGapCount = READER_SETTINGS_GAP_COUNT + visibleThemeRows,
         appSpecificSections = {
-            EInkDropdownSettingRow(
-                pickerId = "books_feed",
-                title = "READWISE BOOKS FEED",
-                pickerTitle = "READWISE BOOKS FEED",
-                options = listOf(false, true),
-                selectedOption = postSessionsToFeed,
-                optionLabel = { if (it) "Post to Feed" else "Private" },
-                onSelectOption = onSetPostSessionsToFeed,
-                minHeight = 36.dp,
-            )
+            EInkSettingRow(title = "POST TO FEED") {
+                EInkBooleanPillButton(
+                    checked = postSessionsToFeed,
+                    onCheckedChange = onSetPostSessionsToFeed,
+                    minHeight = 36.dp,
+                    contentDescription = "Post to Feed: ${if (postSessionsToFeed) "On" else "Off"}",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         },
     )
 }
