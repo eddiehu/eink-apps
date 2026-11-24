@@ -70,9 +70,19 @@ import kotlin.math.roundToInt
 
 const val DEFAULT_PICKER_PAGE_SIZE = 5
 const val DEFAULT_GRID_PICKER_PAGE_SIZE = 6
-internal const val DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP = 76f
-internal const val DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP = 84f
+internal const val DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP = 104f
+internal const val DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP = 120f
 private const val SELECT_BUTTON_CHROME_WIDTH_DP = 32f
+
+fun formatCustomFontFolderSubtitle(
+    folderName: String?,
+    importedFamilyCount: Int,
+): String? {
+    val cleaned = folderName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val safeCount = importedFamilyCount.coerceAtLeast(0)
+    val noun = if (safeCount == 1) "font" else "fonts"
+    return "$cleaned · $safeCount $noun"
+}
 
 fun computePickerPageCount(
     itemCount: Int,
@@ -528,6 +538,7 @@ fun EInkSelectButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isOpen: Boolean = false,
+    trailingChevronSideways: Boolean = false,
     minHeight: Dp = 36.dp,
     textStyle: TextStyle = EInkTypography.button,
     leadingContent: (@Composable (Color) -> Unit)? = null,
@@ -567,32 +578,59 @@ fun EInkSelectButton(
             )
             .padding(horizontal = 8.dp, vertical = 5.dp),
         contentAlignment = Alignment.CenterStart,
+        propagateMinConstraints = true,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                leadingContent?.invoke(colors.ink)
-                BasicText(
-                    text = selectedLabel,
-                    style = textStyle.copy(color = colors.ink),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Layout(
+            content = {
+                Row(
+                    modifier = Modifier.padding(end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    leadingContent?.invoke(colors.ink)
+                    BasicText(
+                        text = selectedLabel,
+                        style = textStyle.copy(color = colors.ink),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (trailingChevronSideways) {
+                    ChevronGlyph(
+                        color = colors.ink,
+                        directionLeft = false,
+                        modifier = Modifier.size(12.dp),
+                    )
+                } else {
+                    VerticalChevronGlyph(
+                        color = colors.ink,
+                        directionDown = !isOpen,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            },
+        ) { measurables, constraints ->
+            val chevronPlaceable = measurables[1].measure(constraints.copy(minWidth = 0, minHeight = 0))
+            val maxLeadingWidth = if (constraints.hasBoundedWidth) {
+                (constraints.maxWidth - chevronPlaceable.width).coerceAtLeast(0)
+            } else {
+                Constraints.Infinity
             }
-            VerticalChevronGlyph(
-                color = colors.ink,
-                directionDown = !isOpen,
-                modifier = Modifier.size(12.dp),
+            val leadingPlaceable = measurables[0].measure(
+                constraints.copy(minWidth = 0, maxWidth = maxLeadingWidth, minHeight = 0),
             )
+            val contentWidth = leadingPlaceable.width + chevronPlaceable.width
+            val layoutWidth = contentWidth.coerceIn(
+                constraints.minWidth,
+                if (constraints.hasBoundedWidth) constraints.maxWidth else contentWidth,
+            )
+            val layoutHeight = maxOf(leadingPlaceable.height, chevronPlaceable.height, constraints.minHeight)
+            layout(layoutWidth, layoutHeight) {
+                val leadingY = (layoutHeight - leadingPlaceable.height) / 2
+                val chevronY = (layoutHeight - chevronPlaceable.height) / 2
+                leadingPlaceable.placeRelative(0, leadingY)
+                chevronPlaceable.placeRelative(layoutWidth - chevronPlaceable.width, chevronY)
+            }
         }
     }
 }

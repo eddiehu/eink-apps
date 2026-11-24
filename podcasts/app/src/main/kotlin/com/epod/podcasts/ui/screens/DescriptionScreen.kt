@@ -152,6 +152,8 @@ private fun DescriptionContent(
 
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
     val density = LocalDensity.current
+    val sectionLabelStyle = EInkTypography.sectionLabel
+    val episodeTitleStyle = EInkTypography.episodeTitle
     val headingStyle = EInkTypography.heading.copy(color = colors.ink)
     val bodyStyle = EInkTypography.body.copy(color = colors.ink)
 
@@ -159,7 +161,7 @@ private fun DescriptionContent(
         currentPage = currentPage,
         onPageChange = onPageChange,
         swipeFlipsPages = false,
-        contentKey = Triple(blocks, podcastTitle, episodeTitle),
+        contentKey = listOf(blocks, podcastTitle, episodeTitle, sectionLabelStyle, episodeTitleStyle, headingStyle, bodyStyle),
         onSwipePastStart = onSwipeToNowPlaying,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
             val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
@@ -171,7 +173,7 @@ private fun DescriptionContent(
                 val podcastH = if (podcastTitle.isNotEmpty()) {
                     textMeasurer.measure(
                         text = AnnotatedString(podcastTitle.uppercase()),
-                        style = EInkTypography.sectionLabel,
+                        style = sectionLabelStyle,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         constraints = measureConstraints,
@@ -187,7 +189,7 @@ private fun DescriptionContent(
                 val episodeH = if (episodeTitle.isNotEmpty()) {
                     textMeasurer.measure(
                         text = AnnotatedString(episodeTitle),
-                        style = EInkTypography.episodeTitle,
+                        style = episodeTitleStyle,
                         maxLines = DESCRIPTION_EPISODE_TITLE_MAX_LINES,
                         overflow = TextOverflow.Ellipsis,
                         constraints = measureConstraints,

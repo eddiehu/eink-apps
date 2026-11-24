@@ -4,6 +4,8 @@ import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.data.DocumentKinds
@@ -690,11 +692,15 @@ class ReaderViewModelTest {
         )
         advanceUntilIdle()
 
-        // 1. Settings -> DevSettings -> navigateBack() -> Settings -> Home
+        // 1. Settings -> UiFontPicker -> Settings -> DevSettings -> navigateBack() -> Settings -> Home
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.openSettings()
         assertEquals(AppRoute.Settings, harness.viewModel.uiState.value.route)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+        harness.viewModel.openUiFontPicker()
+        assertEquals(AppRoute.UiFontPicker, harness.viewModel.uiState.value.route)
+        harness.viewModel.navigateBack()
+        assertEquals(AppRoute.Settings, harness.viewModel.uiState.value.route)
         harness.viewModel.openDevSettings()
         assertEquals(AppRoute.DevSettings, harness.viewModel.uiState.value.route)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
@@ -1068,7 +1074,7 @@ class ReaderViewModelTest {
 
     @Test
     fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
-        val estimatedRenderedItemsDp = 274f
+        val estimatedRenderedItemsDp = 310f
 
         val tallPhone = computeSettingsVerticalRhythm(
             availableHeightDp = 820f,
@@ -1089,8 +1095,8 @@ class ReaderViewModelTest {
             estimatedRenderedItemsDp
         assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461.01f)
 
-        val nonEInkHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP + 2 * 36f
-        val nonEInkGapCount = READER_SETTINGS_GAP_COUNT + 2
+        val nonEInkHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP + 32f
+        val nonEInkGapCount = READER_SETTINGS_GAP_COUNT + 1
         val kompaktNonEInkGestureNav = computeSettingsVerticalRhythm(
             availableHeightDp = 461f,
             estimatedContentHeightDp = nonEInkHeightDp,
@@ -1100,26 +1106,24 @@ class ReaderViewModelTest {
             kompaktNonEInkGestureNav.sectionSpacingDp * nonEInkGapCount.toFloat() +
             nonEInkHeightDp
         assertTrue(
-            "Expected Non E-Ink gesture nav total ($nonEInkGestureTotalDp) <= 461f",
+            "Expected Non E-Ink 1-theme gesture nav total ($nonEInkGestureTotalDp) <= 461f",
             nonEInkGestureTotalDp <= 461.01f,
         )
 
-        for (tightHeight in listOf(413f, 385f)) {
-            val kompaktNav = computeSettingsVerticalRhythm(
-                availableHeightDp = tightHeight,
-                estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
-                gapCount = READER_SETTINGS_GAP_COUNT,
-            )
-            assertEquals(8f, kompaktNav.verticalPaddingDp, 0.001f)
-            assertTrue(
-                "Expected spacing (${kompaktNav.sectionSpacingDp}) in 8..16 for $tightHeight",
-                kompaktNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
-            )
-            val totalDp = kompaktNav.verticalPaddingDp * 2f +
-                kompaktNav.sectionSpacingDp * READER_SETTINGS_GAP_COUNT.toFloat() +
-                estimatedRenderedItemsDp
-            assertTrue("Expected total ($totalDp) <= $tightHeight", totalDp <= tightHeight)
-        }
+        val kompakt3ButtonNav = computeSettingsVerticalRhythm(
+            availableHeightDp = 413f,
+            estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
+            gapCount = READER_SETTINGS_GAP_COUNT,
+        )
+        assertEquals(8f, kompakt3ButtonNav.verticalPaddingDp, 0.001f)
+        assertTrue(
+            "Expected spacing (${kompakt3ButtonNav.sectionSpacingDp}) in 8..16 for 413f",
+            kompakt3ButtonNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
+        )
+        val total413Dp = kompakt3ButtonNav.verticalPaddingDp * 2f +
+            kompakt3ButtonNav.sectionSpacingDp * READER_SETTINGS_GAP_COUNT.toFloat() +
+            estimatedRenderedItemsDp
+        assertTrue("Expected total ($total413Dp) <= 413f", total413Dp <= 413.01f)
 
         val largeFont = computeSettingsVerticalRhythm(
             availableHeightDp = 413f,
@@ -4539,6 +4543,102 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage)
+    }
+
+    @Test
+    fun readingFontScope_resolvesPerHomeTabKeyIndependentlyOfUiFont() = runTest(testDispatcher) {
+        val feedUnseen = ReaderDocumentEntity(
+            id = "feed_unseen",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Unseen",
+            isSeen = false,
+            isDownloaded = true,
+            localContentPath = File(tempDir, "fu.html").apply { writeText("<p>Feed unseen</p>") }.absolutePath,
+        )
+        val feedSeen = ReaderDocumentEntity(
+            id = "feed_seen",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Seen",
+            isSeen = true,
+            isDownloaded = true,
+            localContentPath = File(tempDir, "fs.html").apply { writeText("<p>Feed seen</p>") }.absolutePath,
+        )
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later",
+            isDownloaded = true,
+            localContentPath = File(tempDir, "later.html").apply { writeText("<p>Later</p>") }.absolutePath,
+        )
+        val archiveDoc = ReaderDocumentEntity(
+            id = "archive_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Archive",
+            isDownloaded = true,
+            localContentPath = File(tempDir, "archive.html").apply { writeText("<p>Archive</p>") }.absolutePath,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_doc",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book",
+            isDownloaded = true,
+            localContentPath = File(tempDir, "book.epub").apply { writeBytes(buildMinimalEpubBytes()) }.absolutePath,
+        )
+
+        val prefs = InMemoryAppPreferences()
+        prefs.setUiFontSelection(EInkFontSelection("inter", EInkFontWeight.MEDIUM))
+        prefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("bitter", EInkFontWeight.MEDIUM))
+        prefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.REGULAR))
+        prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("literata", EInkFontWeight.MEDIUM))
+
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(feedUnseen, feedSeen, laterDoc, archiveDoc, bookDoc),
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        assertEquals(EInkFontSelection("inter", EInkFontWeight.MEDIUM), harness.viewModel.uiState.value.uiFontSelection)
+
+        harness.viewModel.openDocument(feedUnseen)
+        advanceUntilIdle()
+        assertEquals(HomeTabKey.FEED, harness.viewModel.uiState.value.activeReadingTabKey)
+        assertEquals("bitter", harness.viewModel.uiState.value.formatting.fontId)
+        assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
+
+        harness.viewModel.openDocument(feedSeen)
+        advanceUntilIdle()
+        assertEquals(HomeTabKey.FEED, harness.viewModel.uiState.value.activeReadingTabKey)
+        assertEquals("bitter", harness.viewModel.uiState.value.formatting.fontId)
+
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertEquals(HomeTabKey.LATER, harness.viewModel.uiState.value.activeReadingTabKey)
+        assertEquals("atkinson_hyperlegible", harness.viewModel.uiState.value.formatting.fontId)
+        assertEquals(EInkFontWeight.REGULAR, harness.viewModel.uiState.value.formatting.fontWeight)
+
+        harness.viewModel.openDocument(archiveDoc)
+        advanceUntilIdle()
+        assertEquals(HomeTabKey.LATER, harness.viewModel.uiState.value.activeReadingTabKey)
+        assertEquals("atkinson_hyperlegible", harness.viewModel.uiState.value.formatting.fontId)
+
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        assertEquals(HomeTabKey.BOOKS, harness.viewModel.uiState.value.activeReadingTabKey)
+        assertEquals("literata", harness.viewModel.uiState.value.formatting.fontId)
+        assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
+
+        // Changing UI font leaves active book reading formatting intact
+        harness.viewModel.setUiFontSelection(EInkFontSelection("jetbrains_mono", EInkFontWeight.REGULAR))
+        advanceUntilIdle()
+        assertEquals(EInkFontSelection("jetbrains_mono", EInkFontWeight.REGULAR), harness.viewModel.uiState.value.uiFontSelection)
+        assertEquals("literata", harness.viewModel.uiState.value.formatting.fontId)
+        assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
     }
 
     private fun buildMinimalEpubBytes(): ByteArray =

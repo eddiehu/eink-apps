@@ -123,14 +123,16 @@ private fun ChaptersContent(
 
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
-    val heightCache = remember(chapters, density.density, density.fontScale) {
+    val captionStyle = EInkTypography.caption
+    val rowTitleStyle = EInkTypography.rowTitle
+    val heightCache = remember(chapters, density.density, density.fontScale, captionStyle, rowTitleStyle) {
         HashMap<Int, IntArray>()
     }
 
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
-        contentKey = chapters,
+        contentKey = Triple(chapters, captionStyle, rowTitleStyle),
         swipeFlipsPages = false,
         onSwipePastEnd = onSwipeToNowPlaying,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
@@ -144,7 +146,7 @@ private fun ChaptersContent(
             val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
 
             val activeIconReservePx = with(density) { (10.dp + 4.dp).roundToPx() }
-            val timeStyle = EInkTypography.caption.copy(fontFeatureSettings = "tnum")
+            val timeStyle = captionStyle.copy(fontFeatureSettings = "tnum")
             val cachedHeights = synchronized(heightCache) {
                 heightCache.getOrPut(widthPx) { IntArray(chapters.size) { -1 } }
             }
@@ -171,7 +173,7 @@ private fun ChaptersContent(
                     .coerceAtLeast(minTitleWidthPx)
                 val titleHeight = textMeasurer.measure(
                     text = AnnotatedString(chapter.title),
-                    style = EInkTypography.rowTitle,
+                    style = rowTitleStyle,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     constraints = Constraints(maxWidth = titleWidthPx),

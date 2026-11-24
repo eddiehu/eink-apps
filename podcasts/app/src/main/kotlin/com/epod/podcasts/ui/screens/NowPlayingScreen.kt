@@ -142,18 +142,22 @@ fun NowPlayingScreen(
         val (leftTemplates, rightTemplates) = remember(tier) {
             EInkFormatters.timestampTemplatesForTier(tier)
         }
-        val (leftSlotWidthDp, rightSlotWidthDp) = remember(
-            textMeasurer,
-            leftTemplates,
-            rightTemplates,
-            density.density,
-            density.fontScale,
-        ) {
-            val referenceMeasureStyle = EInkTypography.caption.copy(
+        val captionMeasureBaseStyle = EInkTypography.caption
+        val referenceMeasureStyle = remember(captionMeasureBaseStyle) {
+            captionMeasureBaseStyle.copy(
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 fontFeatureSettings = "tnum",
             )
+        }
+        val (leftSlotWidthDp, rightSlotWidthDp) = remember(
+            textMeasurer,
+            leftTemplates,
+            rightTemplates,
+            referenceMeasureStyle,
+            density.density,
+            density.fontScale,
+        ) {
             val leftMaxPx = leftTemplates.maxOf { template ->
                 textMeasurer.measure(template, style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width
             }
@@ -254,8 +258,9 @@ private fun NowPlayingSeekRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    val timestampBaseStyle = remember(colors.ink) {
-        EInkTypography.caption.copy(
+    val captionStyle = EInkTypography.caption
+    val timestampBaseStyle = remember(colors.ink, captionStyle) {
+        captionStyle.copy(
             color = colors.ink,
             fontSize = 12.sp,
             lineHeight = 16.sp,

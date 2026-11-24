@@ -1,5 +1,7 @@
 package com.epod.reader.engine
 
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontWeight
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -16,6 +18,9 @@ data class BlockTextStyle(
     val justify: Boolean = false,
     val isCodeBlock: Boolean = false,
     val centerAlign: Boolean = false,
+    val fontId: String = fontFamily.defaultFontId,
+    val fontWeight: EInkFontWeight = EInkFontWeight.REGULAR,
+    val customFontGeneration: Long = 0L,
 )
 
 data class MeasureRequest(
@@ -1169,6 +1174,9 @@ class PageLayoutEngine(
                             .coerceAtLeast(ReaderFormatting.MIN_LINE_HEIGHT),
                         bold = true,
                         justify = false,
+                        fontId = formatting.fontId,
+                        fontWeight = formatting.fontWeight,
+                        customFontGeneration = formatting.customFontGeneration,
                     ),
                     textLeftPx = contentLeftPx,
                     textWidthPx = contentWidthPx,
@@ -1189,6 +1197,9 @@ class PageLayoutEngine(
                         italic = false,
                         justify = false,
                         centerAlign = false,
+                        fontId = EInkFontCatalog.DEFAULT_READING_SANS_ID,
+                        fontWeight = EInkFontWeight.REGULAR,
+                        customFontGeneration = formatting.customFontGeneration,
                     ),
                     textLeftPx = contentLeftPx,
                     textWidthPx = contentWidthPx,
@@ -1208,6 +1219,9 @@ class PageLayoutEngine(
                             italic = true,
                             justify = false,
                             centerAlign = true,
+                            fontId = formatting.fontId,
+                            fontWeight = formatting.fontWeight,
+                            customFontGeneration = formatting.customFontGeneration,
                         ),
                         textLeftPx = contentLeftPx,
                         textWidthPx = contentWidthPx,
@@ -1223,6 +1237,9 @@ class PageLayoutEngine(
                             lineHeightMultiplier = formatting.lineHeightMultiplier,
                             justify = formatting.justified,
                             centerAlign = false,
+                            fontId = formatting.fontId,
+                            fontWeight = formatting.fontWeight,
+                            customFontGeneration = formatting.customFontGeneration,
                         ),
                         textLeftPx = contentLeftPx,
                         textWidthPx = contentWidthPx,
@@ -1249,6 +1266,9 @@ class PageLayoutEngine(
                         lineHeightMultiplier = formatting.lineHeightMultiplier,
                         italic = true,
                         justify = formatting.justified,
+                        fontId = formatting.fontId,
+                        fontWeight = formatting.fontWeight,
+                        customFontGeneration = formatting.customFontGeneration,
                     ),
                     textLeftPx = contentLeftPx + indentPx,
                     textWidthPx = (contentWidthPx - indentPx).coerceAtLeast(48),
@@ -1271,6 +1291,9 @@ class PageLayoutEngine(
                         textSizePx = bodyTextSizePx,
                         lineHeightMultiplier = formatting.lineHeightMultiplier,
                         justify = formatting.justified,
+                        fontId = formatting.fontId,
+                        fontWeight = formatting.fontWeight,
+                        customFontGeneration = formatting.customFontGeneration,
                     ),
                     textLeftPx = contentLeftPx + totalIndent,
                     textWidthPx = (contentWidthPx - totalIndent).coerceAtLeast(48),
@@ -1291,6 +1314,9 @@ class PageLayoutEngine(
                         lineHeightMultiplier = 1.3f,
                         justify = false,
                         isCodeBlock = true,
+                        fontId = formatting.fontId,
+                        fontWeight = formatting.fontWeight,
+                        customFontGeneration = formatting.customFontGeneration,
                     ),
                     textLeftPx = contentLeftPx + padPx,
                     textWidthPx = (contentWidthPx - 2 * padPx).coerceAtLeast(48),

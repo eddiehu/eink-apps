@@ -4,6 +4,7 @@ import android.content.Context
 import com.epod.eink.system.AndroidNetworkMonitor
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.NetworkMonitor
+import com.epod.eink.ui.font.CustomFontStore
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EncryptedPrefsAuthStore
 import com.epod.podcasts.api.PocketCastsApi
@@ -44,6 +45,7 @@ class AppContainer(context: Context) {
 
     val authStore: AuthStore by lazy { EncryptedPrefsAuthStore(appContext) }
     val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
+    val customFontStore: CustomFontStore by lazy { CustomFontStore(appContext) }
     val networkMonitor: NetworkMonitor by lazy { AndroidNetworkMonitor(appContext) }
 
     val database: PodcastsDatabase by lazy { PodcastsDatabase.build(appContext) }
@@ -137,6 +139,7 @@ class AppContainer(context: Context) {
         appScope.launch(Dispatchers.IO) {
             try {
                 val authWarm = launch { authStore }
+                val fontsWarm = launch { customFontStore.warmFromCache() }
                 val dbWarm = launch {
                     runCatching { database.openHelper.writableDatabase }
                     localStore
@@ -146,6 +149,7 @@ class AppContainer(context: Context) {
                 LauncherIconManager.apply(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
                 authWarm.join()
+                fontsWarm.join()
                 dbWarm.join()
                 httpWarm.join()
                 api

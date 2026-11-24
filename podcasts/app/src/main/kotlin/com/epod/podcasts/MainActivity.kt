@@ -4,7 +4,9 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,9 +28,14 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.EInkDevSettingsScreen
+import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.eInkPollIntervalMs
+import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
+import com.epod.eink.ui.components.formatFontSelectionSummary
 import com.epod.eink.ui.components.rememberIsScreenInteractive
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.ui.AppRoute
@@ -71,11 +78,16 @@ class MainActivity : ComponentActivity() {
                 val bootstrapNonEInkMode by container.appPreferences.nonEInkModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.appPreferences.lightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.appPreferences.darkColorThemeFlow.collectAsStateWithLifecycle()
+                val bootstrapUiFont by container.appPreferences.uiFontSelectionFlow.collectAsStateWithLifecycle()
+                val bootstrapFontState by container.customFontStore.state.collectAsStateWithLifecycle()
                 EInkTheme(
                     nightModeSetting = bootstrapNightMode,
                     nonEInkMode = bootstrapNonEInkMode,
                     lightColorTheme = bootstrapLightTheme,
                     darkColorTheme = bootstrapDarkTheme,
+                    uiFontSelection = bootstrapUiFont,
+                    userFonts = bootstrapFontState.userFonts,
+                    customFontGeneration = bootstrapFontState.generation,
                 ) {
                     val colors = EInkTheme.colors
                     val bgArgb = colors.background.toArgb()
@@ -113,6 +125,13 @@ private fun PodcastsAppShell(
     val artworkBitmap by viewModel.artworkBitmapFlow.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val isScreenInteractive = rememberIsScreenInteractive()
+    val fontFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.selectCustomFontFolder(uri)
+        }
+    }
 
     // Report exact Time-To-Full-Display once the first UI frame completes layout & composition
     LaunchedEffect(Unit) {
@@ -181,6 +200,9 @@ private fun PodcastsAppShell(
         nonEInkMode = state.nonEInkMode,
         lightColorTheme = state.lightColorTheme,
         darkColorTheme = state.darkColorTheme,
+        uiFontSelection = state.uiFontSelection,
+        userFonts = state.userFonts,
+        customFontGeneration = state.customFontGeneration,
     ) {
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
@@ -299,6 +321,20 @@ private fun PodcastsAppShell(
                             nonEInkMode = state.nonEInkMode,
                             lightColorTheme = state.lightColorTheme,
                             darkColorTheme = state.darkColorTheme,
+                            uiFontSummary = formatFontSelectionSummary(
+                                selection = state.uiFontSelection.copy(weight = EInkFontWeight.REGULAR),
+                                userFonts = state.userFonts,
+                                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                            ),
+                            onOpenUiFontPicker = viewModel::openUiFontPicker,
+                            customFontFolderLabel = formatCustomFontFolderSubtitle(
+                                folderName = state.customFontFolderName,
+                                importedFamilyCount = state.userFonts.size,
+                            ),
+                            isScanningCustomFonts = state.isScanningCustomFonts,
+                            onPickFontFolder = { fontFolderLauncher.launch(null) },
+                            onRescanFontFolder = viewModel::rescanCustomFontFolder,
+                            onClearFontFolder = viewModel::clearCustomFontFolder,
                             onBack = { viewModel.navigateBack() },
                             onSetNightModeSetting = viewModel::setNightModeSetting,
                             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
@@ -311,6 +347,17 @@ private fun PodcastsAppShell(
                             onSetDarkAppIcon = viewModel::setDarkAppIcon,
                             launcherIconStyle = state.launcherIconStyle,
                             onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                        )
+                    }
+
+                    is AppRoute.UiFontPicker -> {
+                        EInkUiFontPickerScreen(
+                            selection = state.uiFontSelection,
+                            userFonts = state.userFonts,
+                            fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                            nonEInkMode = state.nonEInkMode,
+                            onSelect = viewModel::setUiFontSelection,
+                            onBack = { viewModel.navigateBack() },
                         )
                     }
 

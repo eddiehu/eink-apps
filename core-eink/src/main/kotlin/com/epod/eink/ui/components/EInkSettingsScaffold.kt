@@ -158,6 +158,13 @@ fun EInkSettingsScaffold(
     onSetLightColorTheme: ((LightColorTheme) -> Unit)? = null,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     onSetDarkColorTheme: ((DarkColorTheme) -> Unit)? = null,
+    uiFontSummary: String? = null,
+    onOpenUiFontPicker: (() -> Unit)? = null,
+    customFontFolderLabel: String? = null,
+    isScanningCustomFonts: Boolean = false,
+    onPickFontFolder: (() -> Unit)? = null,
+    onRescanFontFolder: (() -> Unit)? = null,
+    onClearFontFolder: (() -> Unit)? = null,
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -198,10 +205,16 @@ fun EInkSettingsScaffold(
         }
     }
 
-    val buttonContentPadding = if (controlMinHeight < 40.dp) {
-        PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-    } else {
-        PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+    LaunchedEffect(customFontFolderLabel) {
+        if (customFontFolderLabel == null && pickerState.activePicker?.id == "font_folder") {
+            pickerState.dismiss()
+        }
+    }
+
+    val buttonContentPadding = when {
+        controlMinHeight < 34.dp -> PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+        controlMinHeight < 40.dp -> PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+        else -> PaddingValues(horizontal = 10.dp, vertical = 8.dp)
     }
     val confirmMinWidth = if (controlMinHeight < 40.dp) 64.dp else 68.dp
 
@@ -327,6 +340,87 @@ fun EInkSettingsScaffold(
                         minHeight = controlMinHeight,
                         fallbackLabel = compactSelectedStyle.label,
                     )
+                }
+
+                if (onOpenUiFontPicker != null) {
+                    val fontLabel = uiFontSummary?.takeIf { it.isNotBlank() } ?: "System Sans"
+                    EInkSettingRow(title = "UI FONT") {
+                        EInkSelectButton(
+                            selectedLabel = fontLabel,
+                            isOpen = false,
+                            trailingChevronSideways = true,
+                            onClick = onOpenUiFontPicker,
+                            minHeight = controlMinHeight,
+                            contentDescription = "UI Font: $fontLabel",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                if (onPickFontFolder != null) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        EInkSettingRow(title = "FONT FOLDER") {
+                            val buttonLabel = if (isScanningCustomFonts) "Scanning…" else "Pick"
+                            if (customFontFolderLabel == null) {
+                                EInkButton(
+                                    text = buttonLabel,
+                                    onClick = onPickFontFolder,
+                                    minHeight = controlMinHeight,
+                                    contentPadding = buttonContentPadding,
+                                    contentDescription = "Font Folder: $buttonLabel",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                val isOpen = pickerState.activePicker?.id == "font_folder"
+                                EInkSelectButton(
+                                    selectedLabel = buttonLabel,
+                                    isOpen = isOpen,
+                                    pickerId = "font_folder",
+                                    minHeight = controlMinHeight,
+                                    contentDescription = "Font Folder: $customFontFolderLabel",
+                                    onClick = {
+                                        pickerState.toggle(
+                                            EInkActivePicker(
+                                                id = "font_folder",
+                                                title = "FONT FOLDER",
+                                                items = listOf(
+                                                    EInkPickerItem(key = "rescan", label = "Rescan Folder"),
+                                                    EInkPickerItem(key = "change", label = "Change Folder"),
+                                                    EInkPickerItem(key = "clear", label = "Clear Folder"),
+                                                ),
+                                                selectedIndex = -1,
+                                                onSelectIndex = { idx ->
+                                                    when (idx) {
+                                                        0 -> onRescanFontFolder?.invoke()
+                                                        1 -> onPickFontFolder()
+                                                        2 -> onClearFontFolder?.invoke()
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+
+                        val folderSubtitle = customFontFolderLabel?.trim()?.takeIf { it.isNotEmpty() }
+                        if (folderSubtitle != null) {
+                            BasicText(
+                                text = folderSubtitle,
+                                style = EInkTypography.caption.copy(
+                                    color = colors.ink,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
 
                 val hasSyncOrAppSections = (wifiOnlyDownloads != null && onSetWifiOnlyDownloads != null) ||

@@ -1,11 +1,16 @@
 package com.epod.podcasts.ui
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.font.CustomFontState
+import com.epod.eink.ui.font.CustomFontStore
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -57,6 +62,10 @@ sealed interface AppRoute {
         val returnTo: AppRoute = AppRoute.Queue,
     ) : AppRoute
 
+    data class UiFontPicker(
+        val returnTo: AppRoute = AppRoute.Queue,
+    ) : AppRoute
+
     data class DevSettings(
         val returnTo: AppRoute = AppRoute.Queue,
     ) : AppRoute
@@ -87,6 +96,11 @@ data class PodcastsUiState(
     val nonEInkMode: Boolean = false,
     val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+    val uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    val userFonts: List<EInkFontFamily> = emptyList(),
+    val customFontGeneration: Long = 0L,
+    val customFontFolderName: String? = null,
+    val isScanningCustomFonts: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
@@ -109,6 +123,7 @@ class PodcastsViewModel(
     private val cachedArtworkLookup: (podcastUuid: String) -> Bitmap? = { null },
     private val artworkLoader: suspend (podcastUuid: String, fallbackUrl: String?) -> Bitmap? = { _, _ -> null },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val customFontStore: CustomFontStore? = null,
 ) : ViewModel() {
 
     private val _route = MutableStateFlow(
@@ -238,34 +253,49 @@ class PodcastsViewModel(
         LocalUiSnapshot(route, topBarMode, loginState, notesState)
     }.distinctUntilChanged()
 
+    private val customFontStateFlow: StateFlow<CustomFontState> =
+        customFontStore?.state ?: MutableStateFlow(CustomFontState())
+
     val uiState: StateFlow<PodcastsUiState> = combine(
-        coreFlow,
-        mediaFlow,
-        localUiFlow,
-        appPreferences.kompaktPreviewModeFlow,
-    ) { core, media, local, kompaktPreviewMode ->
-        val isLoggedIn = core.session != null
-        val effectiveRoute = if (!isLoggedIn) AppRoute.Login else local.route
-        PodcastsUiState(
-            isLoggedIn = isLoggedIn,
-            session = core.session,
-            route = effectiveRoute,
-            nightModeSetting = core.nightModeSetting,
-            darkAppIcon = core.darkAppIcon,
-            launcherIconStyle = core.launcherIconStyle,
-            nonEInkMode = core.nonEInkMode,
-            lightColorTheme = core.lightColorTheme,
-            darkColorTheme = core.darkColorTheme,
-            wifiOnlyDownloads = core.wifiOnly,
-            playbackSpeed = core.playbackSpeed,
-            kompaktPreviewMode = kompaktPreviewMode,
-            queue = media.queue,
-            nowPlayingEpisode = media.nowPlaying,
-            playbackState = media.playbackState,
-            topBarMode = local.topBarMode,
-            storageStats = media.storageStats,
-            loginState = local.loginState,
-            notesState = local.notesState,
+        combine(
+            coreFlow,
+            mediaFlow,
+            localUiFlow,
+            appPreferences.kompaktPreviewModeFlow,
+        ) { core, media, local, kompaktPreviewMode ->
+            val isLoggedIn = core.session != null
+            val effectiveRoute = if (!isLoggedIn) AppRoute.Login else local.route
+            PodcastsUiState(
+                isLoggedIn = isLoggedIn,
+                session = core.session,
+                route = effectiveRoute,
+                nightModeSetting = core.nightModeSetting,
+                darkAppIcon = core.darkAppIcon,
+                launcherIconStyle = core.launcherIconStyle,
+                nonEInkMode = core.nonEInkMode,
+                lightColorTheme = core.lightColorTheme,
+                darkColorTheme = core.darkColorTheme,
+                wifiOnlyDownloads = core.wifiOnly,
+                playbackSpeed = core.playbackSpeed,
+                kompaktPreviewMode = kompaktPreviewMode,
+                queue = media.queue,
+                nowPlayingEpisode = media.nowPlaying,
+                playbackState = media.playbackState,
+                topBarMode = local.topBarMode,
+                storageStats = media.storageStats,
+                loginState = local.loginState,
+                notesState = local.notesState,
+            )
+        },
+        appPreferences.uiFontSelectionFlow,
+        customFontStateFlow,
+    ) { base, uiFontSelection, customFontState ->
+        base.copy(
+            uiFontSelection = uiFontSelection,
+            userFonts = customFontState.userFonts,
+            customFontGeneration = customFontState.generation,
+            customFontFolderName = customFontState.folderName,
+            isScanningCustomFonts = customFontState.isScanning,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -280,6 +310,11 @@ class PodcastsViewModel(
             nonEInkMode = appPreferences.nonEInkModeFlow.value,
             lightColorTheme = appPreferences.lightColorThemeFlow.value,
             darkColorTheme = appPreferences.darkColorThemeFlow.value,
+            uiFontSelection = appPreferences.uiFontSelectionFlow.value,
+            userFonts = customFontStateFlow.value.userFonts,
+            customFontGeneration = customFontStateFlow.value.generation,
+            customFontFolderName = customFontStateFlow.value.folderName,
+            isScanningCustomFonts = customFontStateFlow.value.isScanning,
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
@@ -441,12 +476,17 @@ class PodcastsViewModel(
 
     private fun returnToTarget(route: AppRoute): AppRoute = when (route) {
         is AppRoute.Settings -> route.returnTo
+        is AppRoute.UiFontPicker -> route.returnTo
         is AppRoute.DevSettings -> route.returnTo
         else -> route
     }
 
     private fun sanitizeReturnRoute(route: AppRoute): AppRoute =
-        if (route is AppRoute.Settings || route is AppRoute.DevSettings || route == AppRoute.Login) {
+        if (route is AppRoute.Settings ||
+            route is AppRoute.UiFontPicker ||
+            route is AppRoute.DevSettings ||
+            route == AppRoute.Login
+        ) {
             AppRoute.Queue
         } else {
             route
@@ -455,6 +495,12 @@ class PodcastsViewModel(
     fun openSettings() {
         hasUserNavigated = true
         _route.value = AppRoute.Settings(returnTo = returnToTarget(_route.value))
+    }
+
+    fun openUiFontPicker() {
+        hasUserNavigated = true
+        val returnTarget = returnToTarget(_route.value)
+        _route.value = AppRoute.UiFontPicker(returnTo = returnTarget)
     }
 
     fun openDevSettings() {
@@ -500,6 +546,10 @@ class PodcastsViewModel(
             }
             is AppRoute.Settings -> {
                 _route.value = sanitizeReturnRoute(current.returnTo)
+                true
+            }
+            is AppRoute.UiFontPicker -> {
+                _route.value = AppRoute.Settings(returnTo = sanitizeReturnRoute(current.returnTo))
                 true
             }
             is AppRoute.DevSettings -> {
@@ -783,6 +833,25 @@ class PodcastsViewModel(
         appPreferences.setDarkColorTheme(theme)
     }
 
+    fun setUiFontSelection(selection: EInkFontSelection) {
+        appPreferences.setUiFontSelection(selection)
+    }
+
+    fun selectCustomFontFolder(treeUri: Uri) {
+        val store = customFontStore ?: return
+        viewModelScope.launch { store.selectFolder(treeUri) }
+    }
+
+    fun rescanCustomFontFolder() {
+        val store = customFontStore ?: return
+        viewModelScope.launch { store.rescanFolder() }
+    }
+
+    fun clearCustomFontFolder() {
+        val store = customFontStore ?: return
+        viewModelScope.launch { store.clearFolder() }
+    }
+
     fun setWifiOnlyDownloads(wifiOnly: Boolean) {
         appPreferences.setWifiOnlyDownloads(wifiOnly)
     }
@@ -865,6 +934,7 @@ class PodcastsViewModel(
                         artworkLoader = { podcastUuid, fallbackUrl ->
                             artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
                         },
+                        customFontStore = container.customFontStore,
                     )
                 }
         }
