@@ -5451,6 +5451,31 @@ class ReaderViewModelTest {
         assertEquals("currently_reading", promoted.shelf)
         assertTrue(harness.outboxDao.getAllOrdered().any { it.docId == "b_wtr" && it.mutationType == MutationTypes.SET_BOOK_STATUS })
 
+        // 3b. Moving Reading -> Want to Read while open preserves >0% progress; forward turn promotes back keeping progress
+        val progressAtPage1 = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue(progressAtPage1 > 0f)
+        harness.viewModel.setBookStatus("b_wtr", BookStatus.WANT_TO_READ)
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
+        val movedToWtr = harness.documentDao.getById("b_wtr")!!
+        assertEquals("want_to_read", movedToWtr.shelf)
+        assertEquals(BookStatus.WANT_TO_READ, movedToWtr.resolvedBookStatus)
+        assertEquals(progressAtPage1, movedToWtr.readingProgress, 0.001f)
+
+        // Backward turn on WTR with >0% bookmark does NOT auto-promote; forward turn DOES promote keeping progress
+        harness.viewModel.prevReaderPage()
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById("b_wtr")!!.resolvedBookStatus)
+
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        val rePromoted = harness.documentDao.getById("b_wtr")!!
+        assertEquals(BookStatus.READING, rePromoted.resolvedBookStatus)
+        assertTrue(rePromoted.readingProgress >= progressAtPage1 - 0.001f)
+
         // 4. Marking DID_NOT_FINISH from active Reader overlay preserves bookmark > 0%, deletes EPUB, and closes to Home
         harness.viewModel.setBookStatus("b_wtr", BookStatus.DID_NOT_FINISH)
         advanceUntilIdle()
@@ -5483,6 +5508,27 @@ class ReaderViewModelTest {
         val restarted = harness.documentDao.getById("b_wtr")!!
         assertEquals(BookStatus.READING, restarted.resolvedBookStatus)
         assertEquals(0f, restarted.readingProgress, 0.0001f)
+
+        // 6. Moving an open FINISHED (100%) book -> Want to Read resets 100% -> 0% and page -> 0
+        val finishedDoc = restarted.copy(
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            readingProgress = 1f,
+        )
+        harness.documentDao.upsert(finishedDoc)
+        harness.viewModel.openDocument(finishedDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.currentReaderPage >= 1)
+
+        harness.viewModel.setBookStatus("b_wtr", BookStatus.WANT_TO_READ)
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(0f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+        val wtrFromFinished = harness.documentDao.getById("b_wtr")!!
+        assertEquals(BookStatus.WANT_TO_READ, wtrFromFinished.resolvedBookStatus)
+        assertEquals(0f, wtrFromFinished.readingProgress, 0.0001f)
     }
 
     private data class Harness(

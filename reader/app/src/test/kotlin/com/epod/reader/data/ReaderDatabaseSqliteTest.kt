@@ -383,7 +383,9 @@ class ReaderDatabaseSqliteTest {
             assertTrue(finishedBook.isDoneBook)
             assertEquals(1f, finishedBook.bookListProgress, 0.0001f)
 
-            // Unstarted with >0% progress resolves to READING
+            // Explicit want_to_read with >0% preserves WANT_TO_READ; unassigned/null shelf with >0% resolves to READING
+            val wtrWithBookmark = wtrBook.copy(shelf = "want_to_read", readingProgress = 0.42f)
+            assertEquals(BookStatus.WANT_TO_READ, wtrWithBookmark.resolvedBookStatus)
             val startedNullShelf = wtrBook.copy(shelf = null, readingProgress = 0.1f)
             assertEquals(BookStatus.READING, startedNullShelf.resolvedBookStatus)
 

@@ -981,8 +981,15 @@ class ReaderViewModel(
                 }
 
                 else -> {
-                    if (status == BookStatus.WANT_TO_READ) {
+                    val preservedProgress = if (status == BookStatus.WANT_TO_READ) {
                         autoPromotedDocId = null
+                        if (activeDoc.isFinishedBook) 0f else state.anchoredProgress.coerceIn(0f, 1f)
+                    } else {
+                        activeDoc.readingProgress
+                    }
+                    val resetPageForFinishedWtr = status == BookStatus.WANT_TO_READ && activeDoc.isFinishedBook
+                    if (resetPageForFinishedWtr) {
+                        anchoredCharOffset = 0
                     }
                     val now = nowMs()
                     val nextLastReadAt = if (status == BookStatus.READING) now else activeDoc.lastReadAtMs
@@ -994,21 +1001,22 @@ class ReaderViewModel(
                                 activeDoc = cur.activeDoc.copy(
                                     location = status.targetLocation,
                                     shelf = status.mcpShelf,
-                                    readingProgress = if (status == BookStatus.WANT_TO_READ) {
-                                        0f
-                                    } else {
-                                        cur.activeDoc.readingProgress
-                                    },
+                                    readingProgress = preservedProgress,
                                     lastReadAtMs = nextLastReadAt,
                                     sortTimestampMs = maxOf(nextLastReadAt, cur.activeDoc.addedAtMs),
                                 ),
+                                currentReaderPage = if (resetPageForFinishedWtr) 0 else cur.currentReaderPage,
+                                anchoredProgress = if (resetPageForFinishedWtr) 0f else cur.anchoredProgress,
                                 showFormattingSheet = false,
                                 confirmAction = ConfirmAction.NONE,
                             ).withResolvedReaderModes()
                         }
                     }
                     viewModelScope.launch {
-                        syncCoordinator.setBookStatus(docId, status, preserveProgressOverride = true)
+                        if (status == BookStatus.WANT_TO_READ && !activeDoc.isDoneBook) {
+                            syncCoordinator.recordReadingProgress(docId, preservedProgress, enqueueSync = false)
+                        }
+                        syncCoordinator.setBookStatus(docId, status)
                     }
                     return
                 }

@@ -561,24 +561,36 @@ class CatalogReconcilerAndOutboxTest {
             assertEquals(2f, afterSync.seriesIndex!!, 0.001f)
             assertTrue(afterSync.seriesMetadataScanned)
 
-            // 2. Move to Want to Read -> resets progress to 0f so it lands cleanly on WANT_TO_READ
-            val wtrEntity = harness.syncCoordinator.setBookStatus("b_status", BookStatus.WANT_TO_READ)!!
-            assertEquals("want_to_read", wtrEntity.shelf)
-            assertEquals(DocumentLocations.LATER, wtrEntity.location)
-            assertEquals(0f, wtrEntity.readingProgress, 0.0001f)
-            assertEquals(BookStatus.WANT_TO_READ, wtrEntity.resolvedBookStatus)
+            // 2. Move DNF (42%) to Want to Read -> preserves 42% bookmark and resolves to WANT_TO_READ
+            val wtrFromDnf = harness.syncCoordinator.setBookStatus("b_status", BookStatus.WANT_TO_READ)!!
+            assertEquals("want_to_read", wtrFromDnf.shelf)
+            assertEquals(DocumentLocations.LATER, wtrFromDnf.location)
+            assertEquals(0.42f, wtrFromDnf.readingProgress, 0.0001f)
+            assertEquals(BookStatus.WANT_TO_READ, wtrFromDnf.resolvedBookStatus)
 
-            // 3. Promote to Reading -> preserves progress (0f here), moves shelf to currently_reading
+            // 3. Move Want to Read (42%) -> Reading -> preserves 42%, then Reading (42%) -> Want to Read preserves 42%
             val readingEntity = harness.syncCoordinator.setBookStatus("b_status", BookStatus.READING)!!
             assertEquals("currently_reading", readingEntity.shelf)
+            assertEquals(0.42f, readingEntity.readingProgress, 0.0001f)
             assertEquals(BookStatus.READING, readingEntity.resolvedBookStatus)
 
-            // 4. Mark Finished -> 1f progress, finished, archive
+            val wtrFromReading = harness.syncCoordinator.setBookStatus("b_status", BookStatus.WANT_TO_READ)!!
+            assertEquals("want_to_read", wtrFromReading.shelf)
+            assertEquals(0.42f, wtrFromReading.readingProgress, 0.0001f)
+            assertEquals(BookStatus.WANT_TO_READ, wtrFromReading.resolvedBookStatus)
+
+            // 4. Mark Finished -> 1f progress, finished, archive; then Finished -> Want to Read resets 100% -> 0%
             val finishedEntity = harness.syncCoordinator.setBookStatus("b_status", BookStatus.FINISHED)!!
             assertEquals("finished", finishedEntity.shelf)
             assertEquals(DocumentLocations.ARCHIVE, finishedEntity.location)
             assertEquals(1f, finishedEntity.readingProgress, 0.0001f)
             assertEquals(BookStatus.FINISHED, finishedEntity.resolvedBookStatus)
+
+            val wtrFromFinished = harness.syncCoordinator.setBookStatus("b_status", BookStatus.WANT_TO_READ)!!
+            assertEquals("want_to_read", wtrFromFinished.shelf)
+            assertEquals(DocumentLocations.LATER, wtrFromFinished.location)
+            assertEquals(0f, wtrFromFinished.readingProgress, 0.0001f)
+            assertEquals(BookStatus.WANT_TO_READ, wtrFromFinished.resolvedBookStatus)
 
             // 5. removeBookDownload deletes cached EPUB while keeping metadata & cover
             val epubFile2 = harness.downloadManager.bookEpubFile("b_dl")

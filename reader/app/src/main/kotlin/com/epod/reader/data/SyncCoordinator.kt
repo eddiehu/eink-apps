@@ -1461,7 +1461,9 @@ class SyncCoordinator(
         if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return null
         return withContext(ioDispatcher) {
             val closedSession = if (
-                (status == BookStatus.FINISHED || status == BookStatus.DID_NOT_FINISH) &&
+                (status == BookStatus.FINISHED ||
+                    status == BookStatus.DID_NOT_FINISH ||
+                    status == BookStatus.WANT_TO_READ) &&
                 sessionTracker.activeDocId == cleanId
             ) {
                 if (status == BookStatus.FINISHED) {
@@ -1489,17 +1491,17 @@ class SyncCoordinator(
                     BookStatus.FINISHED -> true
                     BookStatus.READING -> preserveProgressOverride == false ||
                         (existing.isDoneBook && preserveProgressOverride != true)
-                    BookStatus.WANT_TO_READ -> preserveProgressOverride != true
+                    BookStatus.WANT_TO_READ -> preserveProgressOverride == false ||
+                        (existing.isFinishedBook && preserveProgressOverride != true)
                     BookStatus.DID_NOT_FINISH -> preserveProgressOverride == false
                 }
                 val targetProgress = when (status) {
                     BookStatus.FINISHED -> 1f
-                    BookStatus.DID_NOT_FINISH -> if (shouldResetProgress) {
+                    BookStatus.DID_NOT_FINISH, BookStatus.WANT_TO_READ -> if (shouldResetProgress) {
                         0f
                     } else {
                         (closedSession?.endProgress ?: existing.readingProgress).coerceIn(0f, 1f)
                     }
-                    BookStatus.WANT_TO_READ -> if (shouldResetProgress) 0f else existing.readingProgress.coerceIn(0f, 1f)
                     BookStatus.READING -> if (shouldResetProgress) 0f else existing.readingProgress.coerceIn(0f, 1f)
                 }
                 val keepLocalEpub = (status == BookStatus.READING || status == BookStatus.WANT_TO_READ) &&

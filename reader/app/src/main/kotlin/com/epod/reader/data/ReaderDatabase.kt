@@ -110,6 +110,7 @@ data class ReaderDocumentEntity(
         get() = when {
             isDnfBook -> BookStatus.DID_NOT_FINISH
             isFinishedBook -> BookStatus.FINISHED
+            shelf == "want_to_read" -> BookStatus.WANT_TO_READ
             shelf == "currently_reading" || readingProgress > 0f -> BookStatus.READING
             else -> BookStatus.WANT_TO_READ
         }
