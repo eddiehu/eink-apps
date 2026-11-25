@@ -87,13 +87,29 @@ class EInkFontPickerTest {
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
-        // 400-only font (Noto Serif, supportsMedium = false) omits Med suffix
+        // 400-only font (Noto Serif, PT Serif, PT Sans, supportsMedium = false) omits Med suffix
         assertEquals(
             "Noto Serif",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "noto_serif", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "PT Serif",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "pt_serif", weight = EInkFontWeight.MEDIUM),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "PT Sans",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "pt_sans", weight = EInkFontWeight.MEDIUM),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         // Missing custom font falls back cleanly
@@ -136,6 +152,31 @@ class EInkFontPickerTest {
         )
         assertEquals(5, rowsAt240)
         assertEquals(2, computePickerPageCount(itemCount = 9, pageSize = rowsAt240))
+
+        // 10 Serif items fit on 1 page at 380dp and paginate cleanly into 2 pages at 360dp (8+2) and 240dp (5+5)
+        val serifRowsAt380 = computeFontPickerRowsPerPage(
+            availableHeightDp = 380f,
+            pagerReserveDp = EINK_PAGER_BAR_RESERVE_DP,
+            itemCount = 10,
+        )
+        assertEquals(10, serifRowsAt380)
+        assertEquals(1, computePickerPageCount(itemCount = 10, pageSize = serifRowsAt380))
+
+        val serifRowsAt360 = computeFontPickerRowsPerPage(
+            availableHeightDp = 360f,
+            pagerReserveDp = EINK_PAGER_BAR_RESERVE_DP,
+            itemCount = 10,
+        )
+        assertEquals(8, serifRowsAt360)
+        assertEquals(2, computePickerPageCount(itemCount = 10, pageSize = serifRowsAt360))
+
+        val serifRowsAt240 = computeFontPickerRowsPerPage(
+            availableHeightDp = 240f,
+            pagerReserveDp = EINK_PAGER_BAR_RESERVE_DP,
+            itemCount = 10,
+        )
+        assertEquals(5, serifRowsAt240)
+        assertEquals(2, computePickerPageCount(itemCount = 10, pageSize = serifRowsAt240))
 
         // No 7-row cap on taller E-Ink viewports
         val rowsAt600 = computeFontPickerRowsPerPage(

@@ -241,16 +241,16 @@ class OpenTypeTableSnifferAndCatalogTest {
     }
 
     @Test
-    fun catalog_registers20BundledFontsSortsUserAboveBundledAndResolvesFallbacks() {
+    fun catalog_registers22BundledFontsSortsUserAboveBundledAndResolvesFallbacks() {
         val bundled = EInkFontCatalog.bundledFonts
-        assertEquals(20, bundled.size)
-        assertEquals(9, bundled.count { it.category == EInkFontCategory.SERIF })
-        assertEquals(8, bundled.count { it.category == EInkFontCategory.SANS })
+        assertEquals(22, bundled.size)
+        assertEquals(10, bundled.count { it.category == EInkFontCategory.SERIF })
+        assertEquals(9, bundled.count { it.category == EInkFontCategory.SANS })
         assertEquals(3, bundled.count { it.category == EInkFontCategory.MONO })
-        assertEquals(20, bundled.map { it.id }.toSet().size)
+        assertEquals(22, bundled.map { it.id }.toSet().size)
 
         // Verify static 400+700 fonts report supportsMedium = false
-        for (noMedId in listOf("chareink", "noto_serif", "lato", "noto_sans", "hack")) {
+        for (noMedId in listOf("chareink", "noto_serif", "pt_serif", "lato", "noto_sans", "pt_sans", "hack")) {
             val font = EInkFontCatalog.findById(noMedId)!!
             assertFalse("Expected supportsMedium=false for $noMedId", font.supportsMedium)
             assertEquals(EInkFontWeight.REGULAR, font.effectiveWeight(EInkFontWeight.MEDIUM))
@@ -311,9 +311,22 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(listOf("Alpha Serif", "Zebra Serif"), serifList.take(2).map { it.displayName })
         assertTrue(serifList.take(2).all { it.isUserFont })
         val bundledSerifs = serifList.drop(2)
-        assertEquals(9, bundledSerifs.size)
+        assertEquals(10, bundledSerifs.size)
         assertTrue(bundledSerifs.none { it.isUserFont })
+        assertTrue("PT Serif" in bundledSerifs.map { it.displayName })
         assertEquals(bundledSerifs.map { it.displayName }.sorted(), bundledSerifs.map { it.displayName })
+
+        val sansList = EInkFontCatalog.fontsForCategory(
+            category = EInkFontCategory.SANS,
+            userFonts = listOf(userZebra, userAlpha, userSans),
+        )
+        assertEquals(listOf("My Sans"), sansList.take(1).map { it.displayName })
+        assertTrue(sansList.take(1).all { it.isUserFont })
+        val bundledSans = sansList.drop(1)
+        assertEquals(9, bundledSans.size)
+        assertTrue(bundledSans.none { it.isUserFont })
+        assertTrue("PT Sans" in bundledSans.map { it.displayName })
+        assertEquals(bundledSans.map { it.displayName }.sorted(), bundledSans.map { it.displayName })
 
         // Missing user font falls back cleanly
         val fallback = EInkFontCatalog.resolveOrFallback(
@@ -409,17 +422,45 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(1, loaded.size)
         assertEquals("Kept Sans", loaded.single().familyName)
 
-        // Validate all 51 bundled font assets in src/main/res/font regardless of module vs repo-root CWD
+        // Static 4-style bundled families (PT Serif & PT Sans) expose distinct Regular/Italic/Bold/BoldItalic resources
+        for (staticId in listOf("pt_serif", "pt_sans")) {
+            val composeFamily = EInkFontCatalog.findById(staticId)!!.toComposeFontFamily(EInkFontWeight.REGULAR) as FontListFontFamily
+            val regRes = composeFamily.fonts.first { it.weight == FontWeight.Normal && it.style == FontStyle.Normal } as ResourceFont
+            val italRes = composeFamily.fonts.first { it.weight == FontWeight.Normal && it.style == FontStyle.Italic } as ResourceFont
+            val boldRes = composeFamily.fonts.first { it.weight == FontWeight.Bold && it.style == FontStyle.Normal } as ResourceFont
+            val biRes = composeFamily.fonts.first { it.weight == FontWeight.Bold && it.style == FontStyle.Italic } as ResourceFont
+            assertEquals(4, setOf(regRes.resId, italRes.resId, boldRes.resId, biRes.resId).size)
+        }
+
+        // Validate all 59 bundled font assets in src/main/res/font regardless of module vs repo-root CWD
         val resFontDir = listOf(
             File("src/main/res/font"),
             File("core-eink/src/main/res/font"),
         ).firstOrNull { it.isDirectory }
         assertNotNull("Expected core-eink/src/main/res/font directory to exist", resFontDir)
         val ttfFiles = resFontDir!!.listFiles { f -> f.extension == "ttf" }.orEmpty()
-        assertEquals(51, ttfFiles.size)
+        assertEquals(59, ttfFiles.size)
         for (ttf in ttfFiles) {
             val sniffed = OpenTypeTableSniffer.sniff(ttf)
             assertNotNull("Bundled font failed sniffer: ${ttf.name}", sniffed)
+        }
+
+        val expectedPtAssets = listOf(
+            Triple("pt_serif_regular.ttf", EInkFontCategory.SERIF, 400 to false),
+            Triple("pt_serif_italic.ttf", EInkFontCategory.SERIF, 400 to true),
+            Triple("pt_serif_bold.ttf", EInkFontCategory.SERIF, 700 to false),
+            Triple("pt_serif_bold_italic.ttf", EInkFontCategory.SERIF, 700 to true),
+            Triple("pt_sans_regular.ttf", EInkFontCategory.SANS, 400 to false),
+            Triple("pt_sans_italic.ttf", EInkFontCategory.SANS, 400 to true),
+            Triple("pt_sans_bold.ttf", EInkFontCategory.SANS, 700 to false),
+            Triple("pt_sans_bold_italic.ttf", EInkFontCategory.SANS, 700 to true),
+        )
+        for ((fileName, expectedCat, stylePair) in expectedPtAssets) {
+            val (expectedWeight, expectedItalic) = stylePair
+            val sniffed = OpenTypeTableSniffer.sniff(File(resFontDir, fileName))!!
+            assertEquals("Category mismatch for $fileName", expectedCat, sniffed.category)
+            assertEquals("Weight mismatch for $fileName", expectedWeight, sniffed.usWeightClass)
+            assertEquals("Italic mismatch for $fileName", expectedItalic, sniffed.isItalic)
         }
     }
 

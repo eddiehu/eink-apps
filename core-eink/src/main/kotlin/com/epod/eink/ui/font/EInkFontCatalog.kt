@@ -10,7 +10,7 @@ object EInkFontCatalog {
     const val DEFAULT_READING_MONO_ID = "hack"
 
     val bundledFonts: List<EInkFontFamily> = listOf(
-        // Serif (9)
+        // Serif (10)
         EInkFontFamily(
             id = "alegreya",
             displayName = "Alegreya",
@@ -111,6 +111,19 @@ object EInkFontCatalog {
             ),
         ),
         EInkFontFamily(
+            id = "pt_serif",
+            displayName = "PT Serif",
+            category = EInkFontCategory.SERIF,
+            isUserFont = false,
+            supportsMedium = false,
+            source = EInkFontSource.StaticResources(
+                regularRes = R.font.pt_serif_regular,
+                italicRes = R.font.pt_serif_italic,
+                boldRes = R.font.pt_serif_bold,
+                boldItalicRes = R.font.pt_serif_bold_italic,
+            ),
+        ),
+        EInkFontFamily(
             id = "source_serif_4",
             displayName = "Source Serif 4",
             category = EInkFontCategory.SERIF,
@@ -140,7 +153,7 @@ object EInkFontCatalog {
             ),
         ),
 
-        // Sans (8)
+        // Sans (9)
         EInkFontFamily(
             id = "atkinson_hyperlegible",
             displayName = "Atkinson Hyperlegible",
@@ -223,6 +236,19 @@ object EInkFontCatalog {
                 italicRes = R.font.noto_sans_italic,
                 boldRes = R.font.noto_sans_bold,
                 boldItalicRes = R.font.noto_sans_bold_italic,
+            ),
+        ),
+        EInkFontFamily(
+            id = "pt_sans",
+            displayName = "PT Sans",
+            category = EInkFontCategory.SANS,
+            isUserFont = false,
+            supportsMedium = false,
+            source = EInkFontSource.StaticResources(
+                regularRes = R.font.pt_sans_regular,
+                italicRes = R.font.pt_sans_italic,
+                boldRes = R.font.pt_sans_bold,
+                boldItalicRes = R.font.pt_sans_bold_italic,
             ),
         ),
         EInkFontFamily(
