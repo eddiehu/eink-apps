@@ -507,10 +507,10 @@ class ReadingSessionAndSyncTest {
             // Local progress 0.65f preserved over older remote 0.20f
             assertEquals(0.65f, docDao.getById("book_active")!!.readingProgress, 0.001f)
 
-            // 4. Transient MCP error on FINISH_BOOK increments attemptCount without calling createBook or dropping
+            // 4. Transient MCP error on SET_BOOK_STATUS increments attemptCount without calling createBook or dropping
             mcp.failListBooksException = com.epod.reader.api.ReadwiseApiException(502, "MCP Bad Gateway")
             coordinator.markBookFinished("book_active")
-            val pendingFinish = outboxDao.getAllOrdered().single { it.mutationType == MutationTypes.FINISH_BOOK }
+            val pendingFinish = outboxDao.getAllOrdered().single { it.mutationType == MutationTypes.SET_BOOK_STATUS }
             assertEquals(1, pendingFinish.attemptCount)
             assertTrue("Must not call createBook when listBooks failed transiently", mcp.createdBooks.isEmpty())
 
@@ -880,7 +880,7 @@ class ReadingSessionAndSyncTest {
             coordinator.clearUnpinnedCache()
             assertTrue("Restarted book EPUB must be pinned", harness.downloadManager.bookEpubFile("book_restart").exists())
 
-            // 2. Offline FINISH_BOOK -> RESTART_BOOK -> newer UPDATE_PROGRESS deduplicates cleanly and survives sync
+            // 2. Offline FINISH -> RESTART -> newer UPDATE_PROGRESS deduplicates cleanly and survives sync
             network.setState(isConnected = false)
             now += 10_000L
             coordinator.markBookFinished("book_restart")
@@ -892,7 +892,7 @@ class ReadingSessionAndSyncTest {
             coordinator.recordReadingProgress("book_restart", 0.15f, enqueueSync = true)
 
             val queuedTypes = outboxDao.getAllOrdered().map { it.mutationType }
-            assertEquals(listOf(MutationTypes.RESTART_BOOK, MutationTypes.UPDATE_PROGRESS), queuedTypes)
+            assertEquals(listOf(MutationTypes.SET_BOOK_STATUS, MutationTypes.UPDATE_PROGRESS), queuedTypes)
             val localOffline = docDao.getById("book_restart")!!
             assertFalse(localOffline.isFinishedBook)
             assertEquals(0.15f, localOffline.readingProgress, 0.001f)
@@ -927,7 +927,7 @@ class ReadingSessionAndSyncTest {
             assertEquals(0.15f, syncedRestarted.bookListProgress, 0.001f)
             assertEquals("Restarted active book EPUB auto-downloads on sync", true, harness.downloadManager.bookEpubFile("book_restart").exists())
 
-            // 4. Offline UPDATE_PROGRESS -> RESTART_BOOK supersedes older progress, and RESTART_BOOK -> FINISH_BOOK supersedes restart
+            // 4. Offline UPDATE_PROGRESS -> RESTART supersedes older progress, and RESTART -> FINISH supersedes restart
             network.setState(isConnected = false)
             now += 10_000L
             coordinator.recordReadingProgress("book_restart", 0.42f, enqueueSync = true)
@@ -937,7 +937,7 @@ class ReadingSessionAndSyncTest {
             coordinator.restartFinishedBook("book_restart")
             assertEquals(
                 "RESTART_BOOK must supersede older UPDATE_PROGRESS",
-                listOf(MutationTypes.RESTART_BOOK),
+                listOf(MutationTypes.SET_BOOK_STATUS),
                 outboxDao.getAllOrdered().map { it.mutationType },
             )
 
@@ -946,7 +946,7 @@ class ReadingSessionAndSyncTest {
             assertFalse("FINISH_BOOK after RESTART_BOOK must prune EPUB", harness.downloadManager.bookEpubFile("book_restart").exists())
             assertEquals(
                 "FINISH_BOOK must supersede prior RESTART_BOOK",
-                listOf(MutationTypes.FINISH_BOOK),
+                listOf(MutationTypes.SET_BOOK_STATUS),
                 outboxDao.getAllOrdered().map { it.mutationType },
             )
 

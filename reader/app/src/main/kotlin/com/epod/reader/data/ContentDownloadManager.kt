@@ -7,6 +7,8 @@ import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EpubParser
+import com.epod.reader.engine.EpubRemoteOpfSniffer
+import com.epod.reader.engine.EpubSeriesMetadata
 import com.epod.reader.engine.GifFirstFrameExtractor
 import com.epod.reader.engine.HtmlBlockParser
 import com.epod.reader.engine.ParsedDocument
@@ -62,6 +64,7 @@ class ContentDownloadManager(
     private val animatedCachePruneMutex = Mutex()
     private val downloadGeneration = AtomicLong(0L)
     private val mapGuard = Any()
+    private val remoteOpfSniffer = EpubRemoteOpfSniffer(readerApi)
 
     private val _activeDownloadsFlow = MutableStateFlow<Set<String>>(emptySet())
     val activeDownloadsFlow: StateFlow<Set<String>> = _activeDownloadsFlow.asStateFlow()
@@ -445,6 +448,18 @@ class ContentDownloadManager(
                         localContentPath = destEpub.absolutePath,
                         localCoverPath = coverPath,
                     )
+                    if (!current.seriesMetadataScanned && downloadGeneration.get() == expectedGen) {
+                        val extractedSeries = EpubParser.extractSeriesMetadata(destEpub)
+                        if (extractedSeries != null && downloadGeneration.get() == expectedGen) {
+                            currentCoroutineContext().ensureActive()
+                            documentDao.updateBookSeriesMetadata(
+                                id = doc.id,
+                                seriesName = extractedSeries.seriesName,
+                                seriesIndex = extractedSeries.seriesIndex,
+                                seriesMetadataScanned = true,
+                            )
+                        }
+                    }
                     documentDao.getById(doc.id) ?: current.copy(
                         isDownloaded = true,
                         localContentPath = destEpub.absolutePath,
@@ -453,6 +468,104 @@ class ContentDownloadManager(
                 } finally {
                     markDownloading(doc.id, false)
                 }
+            }
+        }
+    }
+
+    suspend fun scanLocalBookSeriesMetadata(doc: ReaderDocumentEntity): EpubSeriesMetadata? {
+        val expectedGen = downloadGeneration.get()
+        return withContext(ioDispatcher) {
+            if (!doc.isBook || downloadGeneration.get() != expectedGen) return@withContext null
+            val epubFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
+                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+                ?: bookEpubFile(doc.id).takeIf { it.exists() && it.isFile && it.length() > 0L }
+                ?: return@withContext null
+            val meta = EpubParser.extractSeriesMetadata(epubFile) ?: return@withContext null
+            if (downloadGeneration.get() == expectedGen) {
+                currentCoroutineContext().ensureActive()
+                documentDao.updateBookSeriesMetadata(
+                    id = doc.id,
+                    seriesName = meta.seriesName,
+                    seriesIndex = meta.seriesIndex,
+                    seriesMetadataScanned = true,
+                )
+            }
+            meta
+        }
+    }
+
+    suspend fun sniffRemoteBookSeriesMetadata(
+        doc: ReaderDocumentEntity,
+        preloadedRawSourceUrl: String? = null,
+    ): EpubSeriesMetadata? {
+        val expectedGen = downloadGeneration.get()
+        return withContext(ioDispatcher) {
+            if (!doc.isBook || downloadGeneration.get() != expectedGen) return@withContext null
+            mutexFor(doc.id).withLock {
+                currentCoroutineContext().ensureActive()
+                if (downloadGeneration.get() != expectedGen) return@withLock null
+                val current = documentDao.getById(doc.id) ?: doc
+                if (current.seriesMetadataScanned) {
+                    return@withLock EpubSeriesMetadata(current.seriesName, current.seriesIndex)
+                }
+                if (hasValidLocalContent(current)) {
+                    val localFile = current.localContentPath?.let(::File)
+                    val localMeta = localFile?.let(EpubParser::extractSeriesMetadata)
+                    if (localMeta != null && downloadGeneration.get() == expectedGen) {
+                        currentCoroutineContext().ensureActive()
+                        documentDao.updateBookSeriesMetadata(
+                            id = doc.id,
+                            seriesName = localMeta.seriesName,
+                            seriesIndex = localMeta.seriesIndex,
+                            seriesMetadataScanned = true,
+                        )
+                        return@withLock localMeta
+                    }
+                }
+
+                var candidateUrl = preloadedRawSourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+                val usedPreloaded = candidateUrl != null
+                if (candidateUrl == null) {
+                    candidateUrl = runCatching {
+                        readerApi.fetchDocumentById(
+                            docId = doc.id,
+                            withRawSourceUrl = true,
+                        )?.rawSourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                }
+                if (candidateUrl == null) return@withLock null
+
+                val meta = try {
+                    remoteOpfSniffer.sniffSeriesMetadata(candidateUrl)
+                } catch (err: ReadwiseApiException) {
+                    if (usedPreloaded && (err.statusCode == 400 || err.statusCode == 403)) {
+                        val freshUrl = runCatching {
+                            readerApi.fetchDocumentById(
+                                docId = doc.id,
+                                withRawSourceUrl = true,
+                            )?.rawSourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                        if (freshUrl != null) {
+                            runCatching {
+                                remoteOpfSniffer.sniffSeriesMetadata(freshUrl)
+                            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                }
+                if (meta != null && downloadGeneration.get() == expectedGen) {
+                    currentCoroutineContext().ensureActive()
+                    documentDao.updateBookSeriesMetadata(
+                        id = doc.id,
+                        seriesName = meta.seriesName,
+                        seriesIndex = meta.seriesIndex,
+                        seriesMetadataScanned = true,
+                    )
+                }
+                meta
             }
         }
     }
@@ -491,6 +604,15 @@ class ContentDownloadManager(
                         currentCoroutineContext().ensureActive()
                         documentDao.updateLocalCoverPath(ensured.id, monoCover.absolutePath)
                     }
+                }
+                if (!ensured.seriesMetadataScanned && result.seriesMetadata != null && downloadGeneration.get() == expectedGen) {
+                    currentCoroutineContext().ensureActive()
+                    documentDao.updateBookSeriesMetadata(
+                        id = ensured.id,
+                        seriesName = result.seriesMetadata.seriesName,
+                        seriesIndex = result.seriesMetadata.seriesIndex,
+                        seriesMetadataScanned = true,
+                    )
                 }
                 result.document
             } else {

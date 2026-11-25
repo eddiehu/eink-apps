@@ -1346,6 +1346,89 @@ class ReadwiseApiAndMcpTest {
         assertEquals("2026-11-20T18:45:00Z", book.updatedAt)
     }
 
+    @Test
+    fun fetchRangeBytes_handles206ContentRange_bounded200_oversized200Abort_416Null_403Error_andAuthBoundary() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("rw_range_secret")
+        val client = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = auth,
+            baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            sleepFn = { },
+        )
+        val targetUrl = server.url("/s3/book.epub").toString()
+
+        // 1. 206 Partial Content parses Content-Range total and omits Authorization when includeAuth = false
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .addHeader("Content-Range", "bytes 10-14/256")
+                .setBody("hello"),
+        )
+        val partial = client.fetchRangeBytes(
+            url = targetUrl,
+            rangeHeader = "bytes=10-14",
+            maxBytes = 1024,
+            includeAuth = false,
+        )
+        assertNotNull(partial)
+        assertEquals(206, partial!!.statusCode)
+        assertTrue("hello".toByteArray().contentEquals(partial.bytes))
+        assertEquals(256L, partial.totalLength)
+        val req1 = server.takeRequest()
+        assertEquals("bytes=10-14", req1.getHeader("Range"))
+        assertNull("Presigned S3 range request must NEVER receive Readwise Authorization", req1.getHeader("Authorization"))
+
+        // 2. Bounded 200 OK returns body cleanly and respects includeAuth = true on same-origin
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("small_full_zip"),
+        )
+        val ok200 = client.fetchRangeBytes(
+            url = targetUrl,
+            rangeHeader = "bytes=-64",
+            maxBytes = 1024,
+            includeAuth = true,
+        )
+        assertNotNull(ok200)
+        assertEquals(200, ok200!!.statusCode)
+        assertTrue("small_full_zip".toByteArray().contentEquals(ok200.bytes))
+        val req2 = server.takeRequest()
+        assertEquals("Token rw_range_secret", req2.getHeader("Authorization"))
+
+        // 3. Oversized 200 OK (> 1 MiB) aborts and returns null cleanly
+        val overLimitBytes = ByteArray(1_200_000) { 'A'.code.toByte() }
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(okio.Buffer().write(overLimitBytes)),
+        )
+        val oversized = client.fetchRangeBytes(
+            url = targetUrl,
+            rangeHeader = "bytes=-65536",
+            maxBytes = 2 * 1024 * 1024,
+            includeAuth = false,
+        )
+        assertNull("Oversized 200 fallback (> 1 MiB) must return null without unbounded buffering", oversized)
+        server.takeRequest()
+
+        // 4. 416 Range Not Satisfiable returns null
+        server.enqueue(MockResponse().setResponseCode(416))
+        assertNull(client.fetchRangeBytes(targetUrl, "bytes=999999-1000000", includeAuth = false))
+        server.takeRequest()
+
+        // 5. 403 Forbidden propagates ReadwiseApiException(403) so S3 URL refresh can trigger once
+        server.enqueue(MockResponse().setResponseCode(403).setBody("Expired signature"))
+        val err = runCatching {
+            client.fetchRangeBytes(targetUrl, "bytes=-65536", includeAuth = false)
+        }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(err)
+        assertEquals(403, err!!.statusCode)
+        server.takeRequest()
+    }
+
     companion object {
         private lateinit var server: MockWebServer
         private lateinit var okHttp: OkHttpClient

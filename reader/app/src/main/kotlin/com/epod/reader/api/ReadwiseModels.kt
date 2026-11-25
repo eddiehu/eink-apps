@@ -364,6 +364,12 @@ data class ReadwiseBook(
             return s == "finished" || s == "read" || s == "completed"
         }
 
+    val isDidNotFinish: Boolean
+        get() {
+            val s = normalizedShelf ?: return false
+            return s == "did_not_finish" || s == "dnf" || s == "abandoned"
+        }
+
     val isCurrentlyReading: Boolean
         get() {
             val s = normalizedShelf ?: return false

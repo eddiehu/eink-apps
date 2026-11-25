@@ -339,27 +339,42 @@ internal class CatalogReconciler(
     ): ReaderDocumentEntity {
         val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
         val latestBookMutation = pending.lastOrNull {
-            it.mutationType == MutationTypes.FINISH_BOOK ||
+            it.mutationType == MutationTypes.SET_BOOK_STATUS ||
+                it.mutationType == MutationTypes.FINISH_BOOK ||
                 it.mutationType == MutationTypes.RESTART_BOOK
-        }?.mutationType
-        val isPendingRestart = latestBookMutation == MutationTypes.RESTART_BOOK
-        val isPendingFinish = latestBookMutation == MutationTypes.FINISH_BOOK ||
-            (!isPendingRestart && MutationTypes.ARCHIVE_ARTICLE in pendingTypes)
+        }
+        val pendingStatusPayload = latestBookMutation
+            ?.takeIf { it.mutationType == MutationTypes.SET_BOOK_STATUS }
+            ?.let { mutation ->
+                runCatching {
+                    ReadwiseJson.decodeFromString(
+                        SetBookStatusMutationPayload.serializer(),
+                        mutation.payloadJson,
+                    )
+                }.getOrNull()
+            }
+        val pendingStatus: BookStatus? = when (latestBookMutation?.mutationType) {
+            MutationTypes.SET_BOOK_STATUS -> pendingStatusPayload?.status
+            MutationTypes.FINISH_BOOK -> BookStatus.FINISHED
+            MutationTypes.RESTART_BOOK -> BookStatus.READING
+            else -> if (MutationTypes.ARCHIVE_ARTICLE in pendingTypes) BookStatus.FINISHED else null
+        }
+        val hasPendingReset = latestBookMutation?.mutationType == MutationTypes.RESTART_BOOK ||
+            pendingStatusPayload?.resetProgress == true
 
         val normalizedBookShelf = when {
-            isPendingFinish -> "finished"
-            isPendingRestart -> "currently_reading"
+            pendingStatus != null -> pendingStatus.mcpShelf
             matchedBook != null -> when {
-                matchedBook.isFinished -> "finished"
-                matchedBook.isCurrentlyReading -> "currently_reading"
+                matchedBook.isDidNotFinish -> BookStatus.DID_NOT_FINISH.mcpShelf
+                matchedBook.isFinished -> BookStatus.FINISHED.mcpShelf
+                matchedBook.isCurrentlyReading -> BookStatus.READING.mcpShelf
                 else -> matchedBook.normalizedShelf
             }
             else -> local?.shelf
         }
 
         val location = when {
-            isPendingFinish -> DocumentLocations.ARCHIVE
-            isPendingRestart -> DocumentLocations.LATER
+            pendingStatus != null -> pendingStatus.targetLocation
             remote.location == DocumentLocations.ARCHIVE -> DocumentLocations.ARCHIVE
             else -> DocumentLocations.LATER
         }
@@ -367,10 +382,10 @@ internal class CatalogReconciler(
         val epubUpdatedMs = ReadwiseTimestamps.parseEpochMs(remote.updatedAt)
         val bookUpdatedMs = ReadwiseTimestamps.parseEpochMs(matchedBook?.updatedAt)
         val remoteUpdatedMs = maxOf(epubUpdatedMs, bookUpdatedMs)
-        val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes ||
-            isPendingFinish ||
-            isPendingRestart
-        val isFinishedBook = location == DocumentLocations.ARCHIVE || normalizedBookShelf == "finished"
+        val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes || pendingStatus != null
+        val isDnfBook = normalizedBookShelf == BookStatus.DID_NOT_FINISH.mcpShelf
+        val isFinishedBook = !isDnfBook && (location == DocumentLocations.ARCHIVE || normalizedBookShelf == BookStatus.FINISHED.mcpShelf)
+        val isDoneBook = isFinishedBook || isDnfBook
 
         val remoteProgress = run {
             val epubProgress = remote.readingProgress.coerceIn(0f, 1f)
@@ -386,8 +401,23 @@ internal class CatalogReconciler(
             }
         }
 
+        val latestProgressMutationId = pending
+            .lastOrNull { it.mutationType == MutationTypes.UPDATE_PROGRESS }
+            ?.id ?: Long.MIN_VALUE
+        val hasNewerPendingUpdateProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes &&
+            latestProgressMutationId > (latestBookMutation?.id ?: Long.MIN_VALUE)
         val resolvedProgress = when {
-            isPendingFinish -> 1f
+            pendingStatus == BookStatus.FINISHED -> 1f
+            hasNewerPendingUpdateProgress && local != null -> local.readingProgress
+            pendingStatus != null && hasPendingReset -> pendingStatusPayload?.targetProgress?.coerceIn(0f, 1f) ?: 0f
+            pendingStatus != null -> local?.readingProgress
+                ?: pendingStatusPayload?.targetProgress?.coerceIn(0f, 1f)
+                ?: remoteProgress
+            isDnfBook -> when {
+                MutationTypes.UPDATE_PROGRESS in pendingTypes && local != null -> local.readingProgress
+                local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remoteProgress
+                else -> local.readingProgress
+            }
             isFinishedBook && MutationTypes.UPDATE_PROGRESS !in pendingTypes -> {
                 if (local != null && local.isFinishedBook && !remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local)) {
                     local.readingProgress
@@ -395,7 +425,6 @@ internal class CatalogReconciler(
                     1f
                 }
             }
-            isPendingRestart && local == null -> 0f
             hasPendingProgress && local != null -> local.readingProgress
             local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remoteProgress
             else -> local.readingProgress
@@ -406,7 +435,7 @@ internal class CatalogReconciler(
             ?: local?.addedAtMs?.takeIf { it > 0L }
             ?: nowMs()
 
-        val remoteActivityMs = if (isFinishedBook || resolvedProgress > 0f || normalizedBookShelf == "currently_reading") {
+        val remoteActivityMs = if (isDoneBook || resolvedProgress > 0f || normalizedBookShelf == "currently_reading") {
             maxOf(
                 ReadwiseTimestamps.parseEpochMs(remote.lastMovedAt),
                 ReadwiseTimestamps.parseEpochMs(remote.lastOpenedAt),
@@ -422,9 +451,9 @@ internal class CatalogReconciler(
         val coverUrl = PlainTextSanitizer.sanitizeHttpUrl(matchedBook?.coverUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(remote.imageUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(local?.coverUrl)
-        val transitionedToFinished = local != null && !local.isFinishedBook && isFinishedBook
+        val transitionedToDone = local != null && !local.isDoneBook && isDoneBook
         val validLocalContent = local != null &&
-            !transitionedToFinished &&
+            !transitionedToDone &&
             downloadManager.hasValidLocalContent(local)
 
         val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(remote.title)
@@ -460,6 +489,9 @@ internal class CatalogReconciler(
             sortTimestampMs = sortTs,
             isFavorite = resolvedFavorite,
             tagsJson = resolvedTagsJson,
+            seriesName = local?.seriesName.orEmpty(),
+            seriesIndex = local?.seriesIndex,
+            seriesMetadataScanned = local?.seriesMetadataScanned ?: false,
         )
     }
 

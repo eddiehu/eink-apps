@@ -1,12 +1,16 @@
 package com.epod.reader.engine
 
 import com.epod.eink.artwork.ImageHeaderSniffer
+import com.epod.reader.api.RangeBytesResult
+import com.epod.reader.api.ReadwiseApiException
+import com.epod.reader.testutil.FakeReaderApi
 import com.epod.reader.testutil.ReaderTestFixtures
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1463,6 +1467,190 @@ class HtmlAndEpubParserTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `EpubParser parses Calibre EPUB2 and EPUB3 series metadata including prequels, entity decoding, and bounds`() {
+        val tempRoot = Files.createTempDirectory("epub_series_parse_test").toFile()
+        try {
+            // 1. Calibre EPUB 2 OPF with XML entities and prequel float index 0.5
+            val epub2Opf = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <package version="2.0" xmlns="http://www.idpf.org/2007/opf">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Edgedancer</dc:title>
+                    <meta name="calibre:series" content="The &quot;Stormlight&quot; Archive"/>
+                    <meta name="calibre:series_index" content="2.5"/>
+                  </metadata>
+                </package>
+            """.trimIndent()
+            val parsedEpub2Meta = EpubParser.parseOpfSeriesMetadata(epub2Opf)
+            assertEquals("The \"Stormlight\" Archive", parsedEpub2Meta.seriesName)
+            assertEquals(2.5f, parsedEpub2Meta.seriesIndex!!, 0.001f)
+
+            val epub2File = File(tempRoot, "epub2_series.epub")
+            ReaderTestFixtures.writeMinimalEpub(
+                dest = epub2File,
+                title = "Dawnshard",
+                seriesName = "The Stormlight Archive",
+                seriesIndex = 3.5f,
+                useEpub3Series = false,
+            )
+            val extracted2 = EpubParser.extractSeriesMetadata(epub2File)
+            assertNotNull(extracted2)
+            assertEquals("The Stormlight Archive", extracted2!!.seriesName)
+            assertEquals(3.5f, extracted2.seriesIndex!!, 0.001f)
+            val fullParsed2 = EpubParser.parse("doc_s2", epub2File, File(tempRoot, "assets_2"))
+            assertEquals(extracted2, fullParsed2.seriesMetadata)
+
+            // 2. EPUB 3 OPF: prefers explicit 'series' over 'set' collection
+            val epub3PreferredOpf = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Hero of Ages</dc:title>
+                    <meta property="belongs-to-collection" id="set1">Cosmere</meta>
+                    <meta refines="#set1" property="collection-type">set</meta>
+                    <meta refines="#set1" property="group-position">9</meta>
+                    <meta property="belongs-to-collection" id="ser1">Mistborn</meta>
+                    <meta refines="#ser1" property="collection-type">series</meta>
+                    <meta refines="#ser1" property="group-position">3</meta>
+                  </metadata>
+                </package>
+            """.trimIndent()
+            val parsed3Preferred = EpubParser.parseOpfSeriesMetadata(epub3PreferredOpf)
+            assertEquals("Mistborn", parsed3Preferred.seriesName)
+            assertEquals(3f, parsed3Preferred.seriesIndex!!, 0.001f)
+
+            // 3. EPUB 3 missing collection-type + group-position -> accepted; set-only fallback -> accepted
+            val missingTypeOpf = """
+                <package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+                  <metadata>
+                    <meta property="belongs-to-collection" id="col1">Foundation</meta>
+                    <meta refines="#col1" property="group-position">2</meta>
+                  </metadata>
+                </package>
+            """.trimIndent()
+            val parsedMissingType = EpubParser.parseOpfSeriesMetadata(missingTypeOpf)
+            assertEquals("Foundation", parsedMissingType.seriesName)
+            assertEquals(2f, parsedMissingType.seriesIndex!!, 0.001f)
+
+            val setFallbackOpf = """
+                <package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+                  <metadata>
+                    <meta property="belongs-to-collection" id="s1">Cosmere</meta>
+                    <meta refines="#s1" property="collection-type">set</meta>
+                    <meta refines="#s1" property="group-position">1</meta>
+                  </metadata>
+                </package>
+            """.trimIndent()
+            val parsedSetFallback = EpubParser.parseOpfSeriesMetadata(setFallbackOpf)
+            assertEquals("Cosmere", parsedSetFallback.seriesName)
+            assertEquals(1f, parsedSetFallback.seriesIndex!!, 0.001f)
+
+            // 4. Negative / NaN indices become null while keeping series name
+            val negativeIdxOpf = """
+                <package version="2.0" xmlns="http://www.idpf.org/2007/opf">
+                  <metadata>
+                    <meta name="calibre:series" content="Broken Index Series"/>
+                    <meta name="calibre:series_index" content="-1"/>
+                  </metadata>
+                </package>
+            """.trimIndent()
+            val parsedNeg = EpubParser.parseOpfSeriesMetadata(negativeIdxOpf)
+            assertEquals("Broken Index Series", parsedNeg.seriesName)
+            assertNull(parsedNeg.seriesIndex)
+
+            val epub3File = File(tempRoot, "epub3_series.epub")
+            ReaderTestFixtures.writeMinimalEpub(
+                dest = epub3File,
+                title = "The Final Empire",
+                seriesName = "Mistborn Era 1",
+                seriesIndex = 1f,
+                useEpub3Series = true,
+            )
+            val extracted3 = EpubParser.extractSeriesMetadata(epub3File)
+            assertEquals(EpubSeriesMetadata("Mistborn Era 1", 1f), extracted3)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `EpubRemoteOpfSniffer sniffs EPUB2 and EPUB3 via Range without auth leak and handles fallbacks safely`() = runTest {
+        val baseEpub2 = ReaderTestFixtures.minimalEpubBytes(
+            title = "Way of Kings",
+            seriesName = "Stormlight Archive",
+            seriesIndex = 1f,
+            useEpub3Series = false,
+        )
+        // Patch non-zero ZIP EOCD comment at end of archive to verify EOCD backward scan
+        val comment = "trailing-eocd-comment".toByteArray(StandardCharsets.UTF_8)
+        val eocdOffset = baseEpub2.size - 22
+        assertEquals(0x50.toByte(), baseEpub2[eocdOffset])
+        assertEquals(0x4b.toByte(), baseEpub2[eocdOffset + 1])
+        assertEquals(0x05.toByte(), baseEpub2[eocdOffset + 2])
+        assertEquals(0x06.toByte(), baseEpub2[eocdOffset + 3])
+        val epub2WithComment = baseEpub2.copyOf(baseEpub2.size + comment.size)
+        epub2WithComment[eocdOffset + 20] = (comment.size and 0xFF).toByte()
+        epub2WithComment[eocdOffset + 21] = ((comment.size ushr 8) and 0xFF).toByte()
+        System.arraycopy(comment, 0, epub2WithComment, baseEpub2.size, comment.size)
+
+        val epub3Bytes = ReaderTestFixtures.minimalEpubBytes(
+            title = "Words of Radiance",
+            seriesName = "Stormlight Archive",
+            seriesIndex = 2f,
+            useEpub3Series = true,
+        )
+
+        val url2 = "https://s3.example.com/books/epub2.epub"
+        val url3 = "https://s3.example.com/books/epub3.epub"
+        val corruptUrl = "https://s3.example.com/books/corrupt.epub"
+
+        val api = FakeReaderApi(
+            validToken = "secret_token",
+            binaryAssets = mutableMapOf(
+                url2 to epub2WithComment,
+                url3 to epub3Bytes,
+                corruptUrl to "not-a-zip-file".toByteArray(StandardCharsets.UTF_8),
+            ),
+            serveRangeFromBinaryAssets = true,
+        )
+        val sniffer = EpubRemoteOpfSniffer(api)
+
+        val res2 = sniffer.sniffSeriesMetadata(url2)
+        assertEquals(EpubSeriesMetadata("Stormlight Archive", 1f), res2)
+
+        val res3 = sniffer.sniffSeriesMetadata(url3)
+        assertEquals(EpubSeriesMetadata("Stormlight Archive", 2f), res3)
+
+        assertTrue("Expected multiple Range requests", api.rangeRequests.size >= 4)
+        assertTrue("Sniffer must NEVER include Readwise auth header on S3 range calls", api.rangeRequests.all { !it.third })
+
+        // Corrupt zip returns null without crashing
+        assertNull(sniffer.sniffSeriesMetadata(corruptUrl))
+
+        // HTTP 200 small-file fallback (when server ignores Range and returns full body)
+        val ok200Api = FakeReaderApi(
+            fetchRangeHandler = { _, _, _, includeAuth ->
+                assertFalse(includeAuth)
+                RangeBytesResult(statusCode = 200, bytes = epub3Bytes, totalLength = epub3Bytes.size.toLong())
+            },
+        )
+        assertEquals(
+            EpubSeriesMetadata("Stormlight Archive", 2f),
+            EpubRemoteOpfSniffer(ok200Api).sniffSeriesMetadata(url3),
+        )
+
+        // HTTP 403 propagates ReadwiseApiException so ContentDownloadManager can refresh expired S3 URL once
+        val err403Api = FakeReaderApi(
+            fetchRangeHandler = { _, _, _, _ -> throw ReadwiseApiException(403, "Expired URL") },
+        )
+        val caught403 = runCatching {
+            EpubRemoteOpfSniffer(err403Api).sniffSeriesMetadata(url3)
+        }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(caught403)
+        assertEquals(403, caught403!!.statusCode)
     }
 
     companion object {

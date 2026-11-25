@@ -48,13 +48,14 @@ class ReaderDatabaseSqliteTest {
                 ReaderDatabase.MIGRATION_3_4,
                 ReaderDatabase.MIGRATION_4_5,
                 ReaderDatabase.MIGRATION_5_6,
+                ReaderDatabase.MIGRATION_6_7,
             )
             .build()
         return db to executor
     }
 
     @Test
-    fun migrations_v1ThroughV6_preserveExistingDocumentsAndOutboxRows() = runBlocking {
+    fun migrations_v1ThroughV7_preserveExistingDocumentsAndOutboxRows() = runBlocking {
         val dbFile = File(tempDir, "migrate_v1_v6.db")
         DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
             conn.createStatement().use { st ->
@@ -135,6 +136,9 @@ class ReaderDatabaseSqliteTest {
             assertNull(migrated.sourceUrl)
             assertFalse(migrated.isFavorite)
             assertEquals("[]", migrated.tagsJson)
+            assertEquals("", migrated.seriesName)
+            assertNull(migrated.seriesIndex)
+            assertFalse(migrated.seriesMetadataScanned)
 
             val outbox = db.outboxDao().getAllOrdered()
             assertEquals(1, outbox.size)
@@ -303,6 +307,108 @@ class ReaderDatabaseSqliteTest {
             val remaining = outboxDao.getAllOrdered()
             assertEquals(310, remaining.size)
             assertTrue(remaining.all { it.mutationType == MutationTypes.UPDATE_PROGRESS })
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun v7SeriesColumnsAndDnfStatus_updateQueriesExcludeDnfFromAutoDownloadAndPreserveDnfProgress() = runBlocking {
+        val dbFile = File(tempDir, "reader_v7_series_dnf.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+
+            val wtrBook = ReaderDocumentEntity(
+                id = "b_wtr",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR Book",
+                readingProgress = 0f,
+                seriesMetadataScanned = false,
+            )
+            val readingBook = ReaderDocumentEntity(
+                id = "b_reading",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Reading Book",
+                readingProgress = 0.2f,
+                seriesMetadataScanned = true,
+            )
+            val dnfBook = ReaderDocumentEntity(
+                id = "b_dnf",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "did_not_finish",
+                title = "DNF Book",
+                readingProgress = 0.34f,
+                localCoverPath = "/covers/dnf.png",
+                isDownloaded = false,
+                seriesMetadataScanned = false,
+            )
+            val archivedDnfBook = ReaderDocumentEntity(
+                id = "b_dnf_arch",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "did_not_finish",
+                title = "Archived DNF Book",
+                readingProgress = 0.42f,
+                seriesMetadataScanned = true,
+            )
+            val finishedBook = ReaderDocumentEntity(
+                id = "b_fin",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "finished",
+                title = "Finished Book",
+                readingProgress = 0.75f,
+                seriesMetadataScanned = true,
+            )
+
+            docDao.upsertAll(listOf(wtrBook, readingBook, dnfBook, archivedDnfBook, finishedBook))
+
+            // Entity status & DNF progress invariants
+            assertEquals(BookStatus.WANT_TO_READ, wtrBook.resolvedBookStatus)
+            assertEquals(BookStatus.READING, readingBook.resolvedBookStatus)
+            assertEquals(BookStatus.DID_NOT_FINISH, dnfBook.resolvedBookStatus)
+            assertEquals(BookStatus.DID_NOT_FINISH, archivedDnfBook.resolvedBookStatus)
+            assertTrue(archivedDnfBook.isDnfBook)
+            assertFalse(archivedDnfBook.isFinishedBook)
+            assertTrue(archivedDnfBook.isDoneBook)
+            assertEquals(0.42f, archivedDnfBook.bookListProgress, 0.0001f)
+            assertTrue(finishedBook.isFinishedBook)
+            assertTrue(finishedBook.isDoneBook)
+            assertEquals(1f, finishedBook.bookListProgress, 0.0001f)
+
+            // Unstarted with >0% progress resolves to READING
+            val startedNullShelf = wtrBook.copy(shelf = null, readingProgress = 0.1f)
+            assertEquals(BookStatus.READING, startedNullShelf.resolvedBookStatus)
+
+            // Auto-download candidates exclude did_not_finish even if location != archive
+            val candidateIds = docDao.getPendingAutoDownloadCandidates().map { it.id }.toSet()
+            assertTrue("b_wtr" in candidateIds)
+            assertTrue("b_reading" in candidateIds)
+            assertFalse("b_dnf" in candidateIds)
+            assertFalse("b_dnf_arch" in candidateIds)
+            assertFalse("b_fin" in candidateIds)
+
+            // Unscanned book candidates & updateBookSeriesMetadata
+            assertEquals(setOf("b_wtr", "b_dnf"), docDao.getUnscannedBookCandidates().map { it.id }.toSet())
+
+            docDao.updateBookSeriesMetadata(
+                id = "b_wtr",
+                seriesName = "The Expanse",
+                seriesIndex = 1.5f,
+                seriesMetadataScanned = true,
+            )
+            val updatedWtr = docDao.getById("b_wtr")!!
+            assertEquals("The Expanse", updatedWtr.seriesName)
+            assertEquals(1.5f, updatedWtr.seriesIndex!!, 0.0001f)
+            assertTrue(updatedWtr.seriesMetadataScanned)
+            assertEquals(setOf("b_dnf"), docDao.getUnscannedBookCandidates().map { it.id }.toSet())
         } finally {
             db.close()
             executor.shutdownNow()

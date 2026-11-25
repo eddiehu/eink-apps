@@ -59,6 +59,11 @@ interface AppPreferences {
     val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>>
     val canLoadMoreArchiveFlow: StateFlow<Boolean>
     val canLoadMoreFeedFlow: StateFlow<Boolean>
+    val bookShelfFilterFlow: StateFlow<BookShelfFilter>
+    val bookSortOptionFlow: StateFlow<BookSortOption>
+    val bookViewModeFlow: StateFlow<BookViewMode>
+    val bookPinReadingFirstFlow: StateFlow<Boolean>
+    val bookStackSeriesFlow: StateFlow<Boolean>
 
     var lastReaderSyncIso: String?
     var lastFullSyncEpochMs: Long
@@ -149,6 +154,11 @@ interface AppPreferences {
     fun readingCharsPerMinute(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTabFlow.value[itemType] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
     fun setReadingCharsPerMinute(itemType: HomeTabKey, charsPerMinute: Float)
+    fun setBookShelfFilter(filter: BookShelfFilter)
+    fun setBookSortOption(option: BookSortOption)
+    fun setBookViewMode(mode: BookViewMode)
+    fun setBookPinReadingFirst(enabled: Boolean)
+    fun setBookStackSeries(enabled: Boolean)
     fun resetSyncState()
 
     companion object {
@@ -212,6 +222,21 @@ class SharedPrefsAppPreferences internal constructor(
     private val _canLoadMoreFeedFlow = MutableStateFlow(
         !prefs.getBoolean(KEY_FEED_HISTORY_EXHAUSTED, false),
     )
+    private val _bookShelfFilterFlow = MutableStateFlow(
+        BookShelfFilter.fromStorageKey(prefs.getString(KEY_BOOK_SHELF_FILTER, null)),
+    )
+    private val _bookSortOptionFlow = MutableStateFlow(
+        BookSortOption.fromStorageKey(prefs.getString(KEY_BOOK_SORT_OPTION, null)),
+    )
+    private val _bookViewModeFlow = MutableStateFlow(
+        BookViewMode.fromStorageKey(prefs.getString(KEY_BOOK_VIEW_MODE, null)),
+    )
+    private val _bookPinReadingFirstFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_BOOK_PIN_READING_FIRST, true),
+    )
+    private val _bookStackSeriesFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_BOOK_STACK_SERIES, true),
+    )
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -238,6 +263,11 @@ class SharedPrefsAppPreferences internal constructor(
         _readingCharsPerMinuteByTabFlow.asStateFlow()
     override val canLoadMoreArchiveFlow: StateFlow<Boolean> = _canLoadMoreArchiveFlow.asStateFlow()
     override val canLoadMoreFeedFlow: StateFlow<Boolean> = _canLoadMoreFeedFlow.asStateFlow()
+    override val bookShelfFilterFlow: StateFlow<BookShelfFilter> = _bookShelfFilterFlow.asStateFlow()
+    override val bookSortOptionFlow: StateFlow<BookSortOption> = _bookSortOptionFlow.asStateFlow()
+    override val bookViewModeFlow: StateFlow<BookViewMode> = _bookViewModeFlow.asStateFlow()
+    override val bookPinReadingFirstFlow: StateFlow<Boolean> = _bookPinReadingFirstFlow.asStateFlow()
+    override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
 
     override var lastReaderSyncIso: String?
         get() = prefs.getString(KEY_LAST_READER_SYNC_ISO, null)?.takeIf { it.isNotBlank() }
@@ -553,6 +583,31 @@ class SharedPrefsAppPreferences internal constructor(
         _readingCharsPerMinuteByTabFlow.value = _readingCharsPerMinuteByTabFlow.value + (itemType to clamped)
     }
 
+    override fun setBookShelfFilter(filter: BookShelfFilter) {
+        prefs.edit().putString(KEY_BOOK_SHELF_FILTER, filter.name).apply()
+        _bookShelfFilterFlow.value = filter
+    }
+
+    override fun setBookSortOption(option: BookSortOption) {
+        prefs.edit().putString(KEY_BOOK_SORT_OPTION, option.name).apply()
+        _bookSortOptionFlow.value = option
+    }
+
+    override fun setBookViewMode(mode: BookViewMode) {
+        prefs.edit().putString(KEY_BOOK_VIEW_MODE, mode.name).apply()
+        _bookViewModeFlow.value = mode
+    }
+
+    override fun setBookPinReadingFirst(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BOOK_PIN_READING_FIRST, enabled).apply()
+        _bookPinReadingFirstFlow.value = enabled
+    }
+
+    override fun setBookStackSeries(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BOOK_STACK_SERIES, enabled).apply()
+        _bookStackSeriesFlow.value = enabled
+    }
+
     override fun resetSyncState() {
         prefs.edit()
             .remove(KEY_POST_SESSIONS_TO_FEED)
@@ -831,6 +886,11 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_FEED_HISTORY_EXHAUSTED = "feed_history_exhausted"
         private const val KEY_OLDEST_LOADED_FEED_CUTOFF_MS = "oldest_loaded_feed_cutoff_ms"
         private const val KEY_SESSION_OWNER_TOKEN_HASH = "session_owner_token_hash"
+        private const val KEY_BOOK_SHELF_FILTER = "book_shelf_filter"
+        private const val KEY_BOOK_SORT_OPTION = "book_sort_option"
+        private const val KEY_BOOK_VIEW_MODE = "book_view_mode"
+        private const val KEY_BOOK_PIN_READING_FIRST = "book_pin_reading_first"
+        private const val KEY_BOOK_STACK_SERIES = "book_stack_series"
 
         private fun createSharedPrefs(appContext: Context): SharedPreferences =
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

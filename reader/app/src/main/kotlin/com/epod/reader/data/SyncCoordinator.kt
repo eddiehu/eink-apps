@@ -581,14 +581,14 @@ class SyncCoordinator(
                             existingLocal.isDownloaded ||
                                 !existingLocal.localContentPath.isNullOrBlank()
                             )
-                        val isNewlyFinishedBook = entity.isFinishedBook &&
+                        val isNewlyDoneBook = entity.isDoneBook &&
                             existingLocal != null &&
-                            !existingLocal.isFinishedBook
+                            !existingLocal.isDoneBook
                         val isNewlyArchivedArticle = entity.isArticle &&
                             existingLocal != null &&
                             existingLocal.location != DocumentLocations.ARCHIVE &&
                             entity.location == DocumentLocations.ARCHIVE
-                        if ((isNewlyFinishedBook || isNewlyArchivedArticle) && existingHadLocalContent) {
+                        if ((isNewlyDoneBook || isNewlyArchivedArticle) && existingHadLocalContent) {
                             downloadManager.pruneDocumentContent(entity.id, clearCover = false)
                         }
                     }
@@ -598,7 +598,7 @@ class SyncCoordinator(
                         artworkRepository.pruneOrphanedCovers(allBookIds)
                     }
 
-                    val autoDownloadCandidates = if (isFullSync) {
+                    val baseCandidates = if (isFullSync) {
                         reconcileOutcome.upserts
                     } else {
                         // Include any previously uncached local rows alongside delta upserts when Wi-Fi is available
@@ -606,6 +606,9 @@ class SyncCoordinator(
                         val extraUncached = documentDao.getPendingAutoDownloadCandidates().filter { it.id !in deltaIds }
                         reconcileOutcome.upserts + extraUncached
                     }
+                    val seenCandidateIds = baseCandidates.mapTo(HashSet()) { it.id }
+                    val unscannedBooks = documentDao.getUnscannedBookCandidates().filter { it.id !in seenCandidateIds }
+                    val autoDownloadCandidates = baseCandidates + unscannedBooks
 
                     if (isSessionValid(callerEpoch) && networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
                         runAutoDownloads(
@@ -615,6 +618,19 @@ class SyncCoordinator(
                             isInitialSync = isInitialBootstrap,
                             callerEpoch = callerEpoch,
                         )
+                    } else if (isSessionValid(callerEpoch)) {
+                        for (candidate in autoDownloadCandidates) {
+                            if (!isSessionValid(callerEpoch)) break
+                            if (
+                                candidate.isBook &&
+                                !candidate.seriesMetadataScanned &&
+                                downloadManager.hasValidLocalContent(candidate)
+                            ) {
+                                runCatching {
+                                    downloadManager.scanLocalBookSeriesMetadata(candidate)
+                                }.onFailure { if (it is CancellationException) throw it }
+                            }
+                        }
                     }
 
                     evictStaleOrExcessUnpinnedCache(
@@ -1209,12 +1225,13 @@ class SyncCoordinator(
                 if (!isSessionValid(callerEpoch)) return@withLock
                 val existing = documentDao.getById(cleanId) ?: return@withLock
                 val now = nowMs()
+                val persistedProgress = if (existing.isDnfBook) existing.readingProgress else clamped
                 documentDao.updateLocalProgress(
                     id = cleanId,
-                    readingProgress = clamped,
+                    readingProgress = persistedProgress,
                     lastReadAtMs = now,
                 )
-                if (enqueueSync && !existing.isFinishedBook) {
+                if (enqueueSync && !existing.isDoneBook) {
                     outboxProcessor.enqueueMutationLocked(
                         docId = cleanId,
                         replaceTypes = listOf(MutationTypes.UPDATE_PROGRESS),
@@ -1434,19 +1451,30 @@ class SyncCoordinator(
         }
     }
 
-    suspend fun markBookFinished(docId: String) {
+    suspend fun setBookStatus(
+        docId: String,
+        status: BookStatus,
+        preserveProgressOverride: Boolean? = null,
+    ): ReaderDocumentEntity? {
         val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
-        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
-        withContext(ioDispatcher) {
-            val closedSession = if (sessionTracker.activeDocId == cleanId) {
-                sessionTracker.closeSession(1f)
+        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return null
+        return withContext(ioDispatcher) {
+            val closedSession = if (
+                (status == BookStatus.FINISHED || status == BookStatus.DID_NOT_FINISH) &&
+                sessionTracker.activeDocId == cleanId
+            ) {
+                if (status == BookStatus.FINISHED) {
+                    sessionTracker.closeSession(1f)
+                } else {
+                    sessionTracker.closeSession()
+                }
             } else {
                 null
             }
 
-            val hadDoc = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock false
+            val updatedEntity = outboxMutex.withLock {
+                if (!isSessionValid(callerEpoch)) return@withLock null
                 if (closedSession != null) {
                     outboxProcessor.enqueueMutationLocked(
                         docId = closedSession.docId,
@@ -1455,20 +1483,54 @@ class SyncCoordinator(
                         payloadJson = ReadwiseJson.encodeToString(CompletedBookSession.serializer(), closedSession),
                     )
                 }
-                val existing = documentDao.getById(cleanId) ?: return@withLock false
+                val existing = documentDao.getById(cleanId) ?: return@withLock null
                 val now = nowMs()
-                documentDao.upsert(
-                    existing.copy(
-                        location = DocumentLocations.ARCHIVE,
-                        shelf = "finished",
-                        readingProgress = 1f,
-                        isDownloaded = false,
-                        localContentPath = null,
-                        lastReadAtMs = now,
-                        sortTimestampMs = maxOf(now, existing.addedAtMs),
-                    ),
+                val shouldResetProgress = when (status) {
+                    BookStatus.FINISHED -> true
+                    BookStatus.READING -> preserveProgressOverride == false ||
+                        (existing.isDoneBook && preserveProgressOverride != true)
+                    BookStatus.WANT_TO_READ -> preserveProgressOverride != true
+                    BookStatus.DID_NOT_FINISH -> preserveProgressOverride == false
+                }
+                val targetProgress = when (status) {
+                    BookStatus.FINISHED -> 1f
+                    BookStatus.DID_NOT_FINISH -> if (shouldResetProgress) {
+                        0f
+                    } else {
+                        (closedSession?.endProgress ?: existing.readingProgress).coerceIn(0f, 1f)
+                    }
+                    BookStatus.WANT_TO_READ -> if (shouldResetProgress) 0f else existing.readingProgress.coerceIn(0f, 1f)
+                    BookStatus.READING -> if (shouldResetProgress) 0f else existing.readingProgress.coerceIn(0f, 1f)
+                }
+                val keepLocalEpub = (status == BookStatus.READING || status == BookStatus.WANT_TO_READ) &&
+                    downloadManager.hasValidLocalContent(existing)
+                val nextLastReadAtMs = when (status) {
+                    BookStatus.FINISHED, BookStatus.DID_NOT_FINISH, BookStatus.READING -> now
+                    BookStatus.WANT_TO_READ -> if (existing.isDoneBook) now else existing.lastReadAtMs
+                }
+                val next = existing.copy(
+                    location = status.targetLocation,
+                    shelf = status.mcpShelf,
+                    readingProgress = targetProgress,
+                    isDownloaded = keepLocalEpub,
+                    localContentPath = if (keepLocalEpub) existing.localContentPath else null,
+                    lastReadAtMs = nextLastReadAtMs,
+                    sortTimestampMs = maxOf(nextLastReadAtMs, existing.addedAtMs),
                 )
-                val payload = FinishBookMutationPayload(
+                documentDao.upsert(next)
+
+                val replaceTypes = buildList {
+                    add(MutationTypes.SET_BOOK_STATUS)
+                    add(MutationTypes.FINISH_BOOK)
+                    add(MutationTypes.RESTART_BOOK)
+                    if (shouldResetProgress) {
+                        add(MutationTypes.UPDATE_PROGRESS)
+                    }
+                }
+                val payload = SetBookStatusMutationPayload(
+                    status = status,
+                    targetProgress = targetProgress,
+                    resetProgress = shouldResetProgress,
                     readwiseBookId = existing.readwiseBookId,
                     title = existing.title,
                     author = existing.author,
@@ -1476,72 +1538,47 @@ class SyncCoordinator(
                 )
                 outboxProcessor.enqueueMutationLocked(
                     docId = cleanId,
-                    replaceTypes = listOf(
-                        MutationTypes.UPDATE_PROGRESS,
-                        MutationTypes.RESTART_BOOK,
-                        MutationTypes.FINISH_BOOK,
-                    ),
-                    mutationType = MutationTypes.FINISH_BOOK,
-                    payloadJson = ReadwiseJson.encodeToString(FinishBookMutationPayload.serializer(), payload),
+                    replaceTypes = replaceTypes,
+                    mutationType = MutationTypes.SET_BOOK_STATUS,
+                    payloadJson = ReadwiseJson.encodeToString(SetBookStatusMutationPayload.serializer(), payload),
                     createdAtMs = now,
                 )
-                true
-            }
-            if (!hadDoc || !isSessionValid(callerEpoch)) return@withContext
+                next
+            } ?: return@withContext null
 
-            downloadManager.pruneDocumentContent(cleanId, clearCover = false)
+            if (!isSessionValid(callerEpoch)) return@withContext updatedEntity
+
+            if (status == BookStatus.FINISHED || status == BookStatus.DID_NOT_FINISH) {
+                downloadManager.pruneDocumentContent(cleanId, clearCover = false)
+            } else if (status == BookStatus.READING &&
+                !downloadManager.hasValidLocalContent(updatedEntity) &&
+                networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+            ) {
+                runCatching {
+                    downloadManager.downloadBookEpub(updatedEntity)
+                }.onFailure { if (it is CancellationException) throw it }
+            }
+
             flushOutboxIfIdle(callerEpoch)
+            documentDao.getById(cleanId) ?: updatedEntity
         }
     }
 
+    suspend fun markBookFinished(docId: String) {
+        setBookStatus(docId, BookStatus.FINISHED)
+    }
+
     suspend fun restartFinishedBook(docId: String) {
+        setBookStatus(docId, BookStatus.READING, preserveProgressOverride = false)
+    }
+
+    suspend fun removeBookDownload(docId: String) {
         val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
         if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
         withContext(ioDispatcher) {
-            val updated = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock null
-                val existing = documentDao.getById(cleanId) ?: return@withLock null
-                val now = nowMs()
-                val hasValidLocal = downloadManager.hasValidLocalContent(existing)
-                val next = existing.copy(
-                    location = DocumentLocations.LATER,
-                    shelf = "currently_reading",
-                    readingProgress = 0f,
-                    isDownloaded = hasValidLocal,
-                    localContentPath = if (hasValidLocal) existing.localContentPath else null,
-                    lastReadAtMs = now,
-                    sortTimestampMs = maxOf(now, existing.addedAtMs),
-                )
-                documentDao.upsert(next)
-                val payload = RestartBookMutationPayload(
-                    readwiseBookId = existing.readwiseBookId,
-                    title = existing.title,
-                    author = existing.author,
-                )
-                outboxProcessor.enqueueMutationLocked(
-                    docId = cleanId,
-                    replaceTypes = listOf(
-                        MutationTypes.FINISH_BOOK,
-                        MutationTypes.RESTART_BOOK,
-                        MutationTypes.UPDATE_PROGRESS,
-                    ),
-                    mutationType = MutationTypes.RESTART_BOOK,
-                    payloadJson = ReadwiseJson.encodeToString(RestartBookMutationPayload.serializer(), payload),
-                    createdAtMs = now,
-                )
-                next
-            } ?: return@withContext
-
-            if (isSessionValid(callerEpoch) &&
-                !downloadManager.hasValidLocalContent(updated) &&
-                networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
-            ) {
-                runCatching {
-                    downloadManager.downloadBookEpub(updated)
-                }.onFailure { if (it is CancellationException) throw it }
-            }
-            flushOutboxIfIdle(callerEpoch)
+            if (!isSessionValid(callerEpoch)) return@withContext
+            downloadManager.pruneDocumentContent(cleanId, clearCover = false)
         }
     }
 
@@ -1603,8 +1640,7 @@ class SyncCoordinator(
 
     private fun isPinnedDocument(doc: ReaderDocumentEntity): Boolean = when (doc.kind) {
         DocumentKinds.ARTICLE -> doc.location == DocumentLocations.LATER
-        DocumentKinds.BOOK -> doc.location != DocumentLocations.ARCHIVE &&
-            doc.shelf != "finished" &&
+        DocumentKinds.BOOK -> !doc.isDoneBook &&
             (doc.readingProgress > 0f || doc.shelf == "currently_reading")
         else -> false
     }
@@ -1682,10 +1718,11 @@ class SyncCoordinator(
 
                 DocumentKinds.BOOK -> {
                     val needsCover = entity.localCoverPath == null && !entity.coverUrl.isNullOrBlank()
-                    val isStartedActiveBook = !entity.isFinishedBook &&
+                    val isStartedActiveBook = !entity.isDoneBook &&
                         (entity.readingProgress > 0f || entity.shelf == "currently_reading")
                     val needsEpub = isStartedActiveBook && !downloadManager.hasValidLocalContent(entity)
-                    if (needsCover || needsEpub) {
+                    val needsSeriesScan = !entity.seriesMetadataScanned
+                    if (needsCover || needsEpub || needsSeriesScan) {
                         pendingBooks.add(entity)
                     }
                 }
@@ -1745,15 +1782,31 @@ class SyncCoordinator(
                     }
                 }.onFailure { if (it is CancellationException) throw it }
             }
-            val isStartedActiveBook = !book.isFinishedBook &&
+            val isStartedActiveBook = !book.isDoneBook &&
                 (book.readingProgress > 0f || book.shelf == "currently_reading")
-            if (isStartedActiveBook && !downloadManager.hasValidLocalContent(book)) {
+            val downloadedThisPass = if (isStartedActiveBook && !downloadManager.hasValidLocalContent(book)) {
                 runCatching {
                     downloadManager.downloadBookEpub(
                         doc = book,
                         preloadedRawSourceUrl = preloadedRawUrlById[book.id],
                     )
-                }.onFailure { if (it is CancellationException) throw it }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull() != null
+            } else {
+                false
+            }
+            if (!book.seriesMetadataScanned && !downloadedThisPass && isSessionValid(callerEpoch)) {
+                if (downloadManager.hasValidLocalContent(book)) {
+                    runCatching {
+                        downloadManager.scanLocalBookSeriesMetadata(book)
+                    }.onFailure { if (it is CancellationException) throw it }
+                } else {
+                    runCatching {
+                        downloadManager.sniffRemoteBookSeriesMetadata(
+                            doc = book,
+                            preloadedRawSourceUrl = preloadedRawUrlById[book.id],
+                        )
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
             }
             completedWork++
             _syncProgressFlow.value = SyncProgress(
