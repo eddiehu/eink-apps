@@ -182,8 +182,10 @@ class ReaderDatabaseSqliteTest {
             )
             docDao.upsertAll(listOf(activeLaterBook, finishedBook, archivedBook))
 
-            val activeBooks = docDao.observeActiveBooks().first()
-            assertEquals(listOf("b_active_1"), activeBooks.map { it.id })
+            val books = docDao.observeBooks().first()
+            assertEquals(listOf("b_archived", "b_finished", "b_active_1"), books.map { it.id })
+            assertEquals(setOf("b_active_1", "b_finished", "b_archived"), docDao.getAllBookIds().toSet())
+            assertEquals(listOf("b_archived", "b_finished"), docDao.getTopBookIds(2))
 
             // updateDownloadState: clearCover = false preserves existing localCoverPath when null is passed
             docDao.updateDownloadState(

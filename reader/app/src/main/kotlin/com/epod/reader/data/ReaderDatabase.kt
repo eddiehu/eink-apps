@@ -88,6 +88,12 @@ data class ReaderDocumentEntity(
 
     val isArchived: Boolean
         get() = location == DocumentLocations.ARCHIVE
+
+    val isFinishedBook: Boolean
+        get() = isBook && (location == DocumentLocations.ARCHIVE || shelf == "finished")
+
+    val bookListProgress: Float
+        get() = if (isFinishedBook) 1f else readingProgress.coerceIn(0f, 1f)
 }
 
 @Entity(
@@ -130,12 +136,10 @@ interface ReaderDocumentDao {
         """
         SELECT * FROM reader_documents
         WHERE kind = 'BOOK'
-          AND location != 'archive'
-          AND (shelf IS NULL OR shelf != 'finished')
         ORDER BY sortTimestampMs DESC, id ASC
         """,
     )
-    fun observeActiveBooks(): Flow<List<ReaderDocumentEntity>>
+    fun observeBooks(): Flow<List<ReaderDocumentEntity>>
 
     @Query("SELECT * FROM reader_documents WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ReaderDocumentEntity?
@@ -163,17 +167,18 @@ interface ReaderDocumentDao {
         """
         SELECT id FROM reader_documents
         WHERE kind = 'BOOK'
-          AND location != 'archive'
-          AND (shelf IS NULL OR shelf != 'finished')
         """,
     )
-    suspend fun getActiveBookIds(): List<String>
+    suspend fun getAllBookIds(): List<String>
 
     @Query(
         """
         SELECT * FROM reader_documents
         WHERE (kind = 'ARTICLE' AND location = 'later' AND isDownloaded = 0)
-           OR (kind = 'BOOK' AND location != 'archive' AND (shelf IS NULL OR shelf != 'finished'))
+           OR (kind = 'BOOK' AND (
+                 (localCoverPath IS NULL AND coverUrl IS NOT NULL AND coverUrl != '')
+                 OR (location != 'archive' AND (shelf IS NULL OR shelf != 'finished') AND isDownloaded = 0)
+              ))
         """,
     )
     suspend fun getPendingAutoDownloadCandidates(): List<ReaderDocumentEntity>
@@ -182,13 +187,11 @@ interface ReaderDocumentDao {
         """
         SELECT id FROM reader_documents
         WHERE kind = 'BOOK'
-          AND location != 'archive'
-          AND (shelf IS NULL OR shelf != 'finished')
         ORDER BY sortTimestampMs DESC, id ASC
         LIMIT :limit
         """,
     )
-    suspend fun getTopActiveBookIds(limit: Int = 4): List<String>
+    suspend fun getTopBookIds(limit: Int = 4): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ReaderDocumentEntity)

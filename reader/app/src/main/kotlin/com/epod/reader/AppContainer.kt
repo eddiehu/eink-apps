@@ -258,9 +258,9 @@ class AppContainer(context: Context) {
                     context = appContext,
                 )
             }
-            // Pre-warm monochrome cover bitmaps for the first page of active books
+            // Pre-warm monochrome cover bitmaps for the first page of books
             val topBookIds = runCatching {
-                documentDao.getTopActiveBookIds(4)
+                documentDao.getTopBookIds(4)
             }.getOrDefault(emptyList())
             for (bookId in topBookIds) {
                 artworkRepository.warmDiskCachedBitmapIfPresent(bookId)

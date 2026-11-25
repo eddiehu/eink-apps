@@ -131,10 +131,13 @@ object EInkFormatters {
     fun formatBookStatusLabel(
         doc: ReaderDocumentEntity,
         isDownloading: Boolean,
-    ): String = when {
-        isDownloading -> "DL…"
-        !doc.isDownloaded && doc.readingProgress <= 0f -> "Cloud"
-        else -> "${formatProgressPercent(doc.readingProgress)}%"
+    ): String {
+        val progress = doc.bookListProgress
+        return when {
+            isDownloading -> "DL…"
+            !doc.isDownloaded && progress <= 0f -> "Cloud"
+            else -> "${formatProgressPercent(progress)}%"
+        }
     }
 
     fun formatReaderFooterRightLabel(

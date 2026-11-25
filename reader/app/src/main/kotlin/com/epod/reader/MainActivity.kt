@@ -285,7 +285,7 @@ private fun ReaderAppShell(
                             feedSeenArticles = state.feedSeenArticles,
                             laterArticles = state.laterArticles,
                             archiveArticles = state.archiveArticles,
-                            activeBooks = state.activeBooks,
+                            books = state.books,
                             feedUnseenPage = state.feedUnseenPage,
                             feedSeenPage = state.feedSeenPage,
                             feedUnseenScrollResetGeneration = state.feedUnseenScrollResetGeneration,

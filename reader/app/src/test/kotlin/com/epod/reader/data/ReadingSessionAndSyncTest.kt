@@ -250,14 +250,19 @@ class ReadingSessionAndSyncTest {
             assertEquals(1, archiveArticles.size)
             assertFalse(archiveArticles[0].isDownloaded)
 
-            // Verify Active Books: excludes finished book & catalog-only book; auto-downloads started EPUB only!
-            val activeBooks = docDao.observeActiveBooks().first()
-            assertEquals(listOf("epub_started", "epub_unstarted"), activeBooks.map { it.id })
-            val startedBook = activeBooks.first { it.id == "epub_started" }
-            val unstartedBook = activeBooks.first { it.id == "epub_unstarted" }
+            // Verify Books: includes finished EPUBs at 100%, excludes catalog-only book; auto-downloads started EPUB only!
+            val books = docDao.observeBooks().first()
+            assertEquals(listOf("epub_started", "epub_unstarted", "epub_finished_remote"), books.map { it.id })
+            val startedBook = books.first { it.id == "epub_started" }
+            val unstartedBook = books.first { it.id == "epub_unstarted" }
+            val finishedRemoteBook = books.first { it.id == "epub_finished_remote" }
             assertTrue("Started book must auto-download", startedBook.isDownloaded)
             assertNotNull("Embedded cover extracted as fallback", startedBook.localCoverPath)
             assertFalse("Unstarted 0% book must wait for tap", unstartedBook.isDownloaded)
+            assertTrue(finishedRemoteBook.isFinishedBook)
+            assertEquals(1f, finishedRemoteBook.readingProgress, 0.001f)
+            assertEquals(1f, finishedRemoteBook.bookListProgress, 0.001f)
+            assertFalse("Finished book EPUB must not auto-download", finishedRemoteBook.isDownloaded)
 
             // Offline progress updates deduplicate in outbox and beat older remote progress until synced
             network.setState(isConnected = false)
@@ -297,9 +302,18 @@ class ReadingSessionAndSyncTest {
             sessionTracker.onPageTurn(0.15f)
             coordinator.markBookFinished("epub_unstarted")
 
-            // Verify EPUB pruned immediately, book removed from active shelf, lazy createBook + session + finish flushed!
+            // Verify EPUB pruned immediately, book stays in Books list at 100% with cover preserved, lazy createBook + session + finish flushed!
             assertFalse("Finished EPUB must be pruned from disk immediately", unstartedEpubFile.exists())
-            assertEquals(listOf("epub_started"), docDao.observeActiveBooks().first().map { it.id })
+            assertEquals(
+                listOf("epub_started", "epub_unstarted", "epub_finished_remote"),
+                docDao.observeBooks().first().map { it.id },
+            )
+            val finishedUnstarted = docDao.getById("epub_unstarted")!!
+            assertTrue(finishedUnstarted.isFinishedBook)
+            assertEquals(1f, finishedUnstarted.readingProgress, 0.001f)
+            assertEquals(1f, finishedUnstarted.bookListProgress, 0.001f)
+            assertNotNull("Cover must be preserved on book finish", finishedUnstarted.localCoverPath)
+            assertTrue("Cover file on disk must remain after finish", File(finishedUnstarted.localCoverPath!!).exists())
             assertEquals(1, fakeMcp.createdBooks.size)
             assertEquals("Book Unstarted", fakeMcp.createdBooks[0].title)
             assertEquals(1, fakeMcp.recordedSessions.size)
@@ -576,6 +590,153 @@ class ReadingSessionAndSyncTest {
             assertFalse(coordinator.syncAll(forceFullSync = true))
             coordinator.signOutAndClearLocalData()
             assertTrue(docDao.getAll().isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun syncCoordinator_includesFinishedBooksSortedByRecentActivityCachesCoversAndSupportsTapDownload() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("finished_books_test").toFile()
+        try {
+            var now = 1_800_000_000_000L // 2027-01-15
+            val authStore = InMemoryAuthStore("valid_token")
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val epubBytes = ReaderTestFixtures.minimalEpubBytes(
+                title = "Finished Tap Book",
+                chapters = listOf("Ch 1" to "<html><body><p>Finished chapter.</p></body></html>"),
+                includeNav = false,
+            )
+            val coverBytes = ReaderTestFixtures.makeValidPngHeader(120, 180)
+            val api = FakeReaderApi(
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "book_fin_recent",
+                        title = "Recently Finished",
+                        category = "epub",
+                        location = "archive",
+                        readingProgress = 0.85f,
+                        rawSourceUrl = "https://s3.example.com/fin_recent.epub",
+                        savedAt = "2026-11-01T08:00:00Z",
+                        updatedAt = "2026-11-10T08:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "book_active_mid",
+                        title = "Active Mid",
+                        category = "epub",
+                        location = "later",
+                        readingProgress = 0.40f,
+                        rawSourceUrl = "https://s3.example.com/active_mid.epub",
+                        savedAt = "2026-11-02T08:00:00Z",
+                        updatedAt = "2026-11-15T08:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "book_active_old",
+                        title = "Active Old",
+                        category = "epub",
+                        location = "later",
+                        readingProgress = 0.10f,
+                        rawSourceUrl = "https://s3.example.com/active_old.epub",
+                        savedAt = "2026-11-01T08:00:00Z",
+                        updatedAt = "2026-11-05T08:00:00Z",
+                    ),
+                ),
+                binaryAssets = mutableMapOf(
+                    "https://covers.example.com/fin_recent.jpg" to coverBytes,
+                    "https://covers.example.com/active_old.jpg" to coverBytes,
+                    "https://s3.example.com/fin_recent.epub" to epubBytes,
+                    "https://s3.example.com/active_mid.epub" to epubBytes,
+                    "https://s3.example.com/active_old.epub" to epubBytes,
+                ),
+            )
+            val mcp = FakeBooksMcpApi(
+                initialBooks = mutableListOf(
+                    ReadwiseBook(
+                        id = "rw_fin_recent",
+                        title = "Recently Finished",
+                        shelf = "finished",
+                        coverUrl = "https://covers.example.com/fin_recent.jpg",
+                        readerDocId = "book_fin_recent",
+                        updatedAt = "2026-11-18T12:00:00Z",
+                    ),
+                    ReadwiseBook(
+                        id = "rw_active_mid",
+                        title = "Active Mid",
+                        shelf = "currently_reading",
+                        readerDocId = "book_active_mid",
+                        updatedAt = "2026-11-15T08:00:00Z",
+                    ),
+                    ReadwiseBook(
+                        id = "rw_active_old",
+                        title = "Active Old",
+                        shelf = "currently_reading",
+                        coverUrl = "https://covers.example.com/active_old.jpg",
+                        readerDocId = "book_active_old",
+                        updatedAt = "2026-11-05T08:00:00Z",
+                    ),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                networkMonitor = network,
+                readerApi = api,
+                mcpApi = mcp,
+                nowMs = { now },
+            )
+            val coordinator = harness.syncCoordinator
+
+            assertTrue(coordinator.syncAll())
+            val initialOrder = docDao.observeBooks().first()
+            assertEquals(listOf("book_fin_recent", "book_active_mid", "book_active_old"), initialOrder.map { it.id })
+            val syncedFin = initialOrder[0]
+            assertFalse("Finished EPUB must not auto-download", syncedFin.isDownloaded)
+            assertNotNull("Finished book cover must auto-download", syncedFin.localCoverPath)
+            assertTrue(File(syncedFin.localCoverPath!!).exists())
+            assertEquals(1f, syncedFin.bookListProgress, 0.001f)
+
+            // Finishing the oldest book at a newer wall-clock time promotes it to top, prunes EPUB, keeps cover
+            now += 60_000L
+            assertTrue(harness.downloadManager.bookEpubFile("book_active_old").exists())
+            coordinator.markBookFinished("book_active_old")
+            assertFalse(harness.downloadManager.bookEpubFile("book_active_old").exists())
+            val orderAfterFinish = docDao.observeBooks().first()
+            assertEquals(listOf("book_active_old", "book_fin_recent", "book_active_mid"), orderAfterFinish.map { it.id })
+            val newlyFinished = orderAfterFinish[0]
+            assertEquals(1f, newlyFinished.bookListProgress, 0.001f)
+            assertNotNull(newlyFinished.localCoverPath)
+            assertTrue(File(newlyFinished.localCoverPath!!).exists())
+
+            // Full sync preserves finished book covers and taps re-download finished EPUB as unpinned cache
+            assertTrue(coordinator.syncAll(forceFullSync = true))
+            assertTrue(File(docDao.getById("book_active_old")!!.localCoverPath!!).exists())
+
+            val redownloaded = coordinator.downloadDocumentNow("book_fin_recent")
+            assertNotNull(redownloaded)
+            assertTrue(redownloaded!!.isDownloaded)
+            assertTrue(harness.downloadManager.bookEpubFile("book_fin_recent").exists())
+
+            // Incremental sync retains on-tap finished EPUB and browsing earlier chapter keeps bookListProgress at 100%
+            coordinator.recordReadingProgress("book_fin_recent", 0.25f, enqueueSync = false)
+            assertEquals(1f, docDao.getById("book_fin_recent")!!.bookListProgress, 0.001f)
+            now += 60_000L
+            assertTrue(coordinator.syncAll(forceFullSync = false))
+            assertTrue("Already-finished EPUB downloaded on tap survives incremental sync", harness.downloadManager.bookEpubFile("book_fin_recent").exists())
+
+            // clearUnpinnedCache evicts finished book EPUB while preserving pinned active book EPUB and cover
+            coordinator.clearUnpinnedCache()
+            assertFalse(harness.downloadManager.bookEpubFile("book_fin_recent").exists())
+            assertTrue(harness.downloadManager.bookEpubFile("book_active_mid").exists())
+            assertTrue(File(docDao.getById("book_fin_recent")!!.localCoverPath!!).exists())
         } finally {
             tempDir.deleteRecursively()
         }

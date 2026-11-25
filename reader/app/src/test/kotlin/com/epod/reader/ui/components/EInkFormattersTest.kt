@@ -49,6 +49,34 @@ class EInkFormattersTest {
                 isDownloading = false,
             ),
         )
+        assertEquals(
+            "100%",
+            EInkFormatters.formatBookStatusLabel(
+                baseBook.copy(shelf = "finished", isDownloaded = false, readingProgress = 0f),
+                isDownloading = false,
+            ),
+        )
+        assertEquals(
+            "100%",
+            EInkFormatters.formatBookStatusLabel(
+                baseBook.copy(shelf = "finished", isDownloaded = false, readingProgress = 0.42f),
+                isDownloading = false,
+            ),
+        )
+        assertEquals(
+            "100%",
+            EInkFormatters.formatBookStatusLabel(
+                baseBook.copy(location = DocumentLocations.ARCHIVE, isDownloaded = false, readingProgress = 0f),
+                isDownloading = false,
+            ),
+        )
+        assertEquals(
+            "DL…",
+            EInkFormatters.formatBookStatusLabel(
+                baseBook.copy(shelf = "finished", isDownloaded = false, readingProgress = 0f),
+                isDownloading = true,
+            ),
+        )
 
         val stats = StorageStats(
             cachedArticleCount = 7,

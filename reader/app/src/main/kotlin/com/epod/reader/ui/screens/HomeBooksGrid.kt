@@ -209,7 +209,7 @@ internal fun BookGridCell(
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        val progress = book.readingProgress.coerceIn(0f, 1f)
+        val progress = book.bookListProgress
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

@@ -472,14 +472,10 @@ open class InMemoryReaderDocumentDao(
                 )
         }
 
-    override fun observeActiveBooks(): Flow<List<ReaderDocumentEntity>> =
+    override fun observeBooks(): Flow<List<ReaderDocumentEntity>> =
         state.map { map ->
             map.values
-                .filter {
-                    it.kind == DocumentKinds.BOOK &&
-                        it.location != DocumentLocations.ARCHIVE &&
-                        (it.shelf == null || it.shelf != "finished")
-                }
+                .filter { it.kind == DocumentKinds.BOOK }
                 .sortedWith(
                     compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
                         .thenBy { it.id },
@@ -499,29 +495,26 @@ open class InMemoryReaderDocumentDao(
 
     override suspend fun hasAnyDocuments(): Boolean = state.value.isNotEmpty()
 
-    override suspend fun getActiveBookIds(): List<String> =
+    override suspend fun getAllBookIds(): List<String> =
         state.value.values
-            .filter {
-                it.kind == DocumentKinds.BOOK &&
-                    it.location != DocumentLocations.ARCHIVE &&
-                    (it.shelf == null || it.shelf != "finished")
-            }
+            .filter { it.kind == DocumentKinds.BOOK }
             .map { it.id }
 
     override suspend fun getPendingAutoDownloadCandidates(): List<ReaderDocumentEntity> =
         state.value.values
             .filter {
                 (it.kind == DocumentKinds.ARTICLE && it.location == DocumentLocations.LATER && !it.isDownloaded) ||
-                    (it.kind == DocumentKinds.BOOK && it.location != DocumentLocations.ARCHIVE && (it.shelf == null || it.shelf != "finished"))
+                    (
+                        it.kind == DocumentKinds.BOOK && (
+                            (it.localCoverPath == null && !it.coverUrl.isNullOrEmpty()) ||
+                                (it.location != DocumentLocations.ARCHIVE && (it.shelf == null || it.shelf != "finished") && !it.isDownloaded)
+                            )
+                        )
             }
 
-    override suspend fun getTopActiveBookIds(limit: Int): List<String> =
+    override suspend fun getTopBookIds(limit: Int): List<String> =
         state.value.values
-            .filter {
-                it.kind == DocumentKinds.BOOK &&
-                    it.location != DocumentLocations.ARCHIVE &&
-                    (it.shelf == null || it.shelf != "finished")
-            }
+            .filter { it.kind == DocumentKinds.BOOK }
             .sortedWith(
                 compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
                     .thenBy { it.id },

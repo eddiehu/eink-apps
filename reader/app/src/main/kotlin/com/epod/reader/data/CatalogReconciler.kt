@@ -373,8 +373,16 @@ internal class CatalogReconciler(
             }
         }
 
+        val isFinishedBook = location == DocumentLocations.ARCHIVE || normalizedBookShelf == "finished"
         val resolvedProgress = when {
             isPendingFinish -> 1f
+            isFinishedBook && MutationTypes.UPDATE_PROGRESS !in pendingTypes -> {
+                if (local != null && local.isFinishedBook && !remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local)) {
+                    local.readingProgress
+                } else {
+                    1f
+                }
+            }
             hasPendingProgress && local != null -> local.readingProgress
             local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remoteProgress
             else -> local.readingProgress
@@ -385,9 +393,10 @@ internal class CatalogReconciler(
             ?: local?.addedAtMs?.takeIf { it > 0L }
             ?: nowMs()
 
-        val remoteActivityMs = if (resolvedProgress > 0f || normalizedBookShelf == "currently_reading") {
+        val remoteActivityMs = if (isFinishedBook || resolvedProgress > 0f || normalizedBookShelf == "currently_reading") {
             maxOf(
                 ReadwiseTimestamps.parseEpochMs(remote.lastMovedAt),
+                ReadwiseTimestamps.parseEpochMs(remote.lastOpenedAt),
                 ReadwiseTimestamps.parseEpochMs(matchedBook?.updatedAt),
                 ReadwiseTimestamps.parseEpochMs(remote.updatedAt),
             )
@@ -400,9 +409,9 @@ internal class CatalogReconciler(
         val coverUrl = PlainTextSanitizer.sanitizeHttpUrl(matchedBook?.coverUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(remote.imageUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(local?.coverUrl)
-        val isActiveBook = location != DocumentLocations.ARCHIVE && normalizedBookShelf != "finished"
+        val transitionedToFinished = local != null && !local.isFinishedBook && isFinishedBook
         val validLocalContent = local != null &&
-            isActiveBook &&
+            !transitionedToFinished &&
             downloadManager.hasValidLocalContent(local)
 
         val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(remote.title)
@@ -428,7 +437,7 @@ internal class CatalogReconciler(
             pageCount = matchedBook?.pageCount?.takeIf { it > 0 } ?: local?.pageCount ?: 0,
             charCount = if (validLocalContent) (local?.charCount ?: 0) else 0,
             coverUrl = coverUrl,
-            localCoverPath = if (isActiveBook) local?.localCoverPath else null,
+            localCoverPath = local?.localCoverPath,
             localContentPath = if (validLocalContent) local?.localContentPath else null,
             isDownloaded = validLocalContent,
             readingProgress = resolvedProgress,

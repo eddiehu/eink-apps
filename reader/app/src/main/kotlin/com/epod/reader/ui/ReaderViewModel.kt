@@ -116,7 +116,7 @@ data class ReaderUiState(
     val sessionSeenIds: Set<String> = emptySet(),
     val laterArticles: List<ReaderDocumentEntity> = emptyList(),
     val archiveArticles: List<ReaderDocumentEntity> = emptyList(),
-    val activeBooks: List<ReaderDocumentEntity> = emptyList(),
+    val books: List<ReaderDocumentEntity> = emptyList(),
     val activeDownloads: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
     val isLoadingMoreFeed: Boolean = false,
@@ -357,7 +357,7 @@ class ReaderViewModel(
             val rawFeedFlow = documentDao.observeFeedArticles().distinctUntilChanged()
             val laterFlow = documentDao.observeArticles(DocumentLocations.LATER).distinctUntilChanged()
             val archiveFlow = documentDao.observeArticles(DocumentLocations.ARCHIVE).distinctUntilChanged()
-            val booksFlow = documentDao.observeActiveBooks().distinctUntilChanged()
+            val booksFlow = documentDao.observeBooks().distinctUntilChanged()
 
             val feedPartitionFlow = combine(
                 rawFeedFlow,
@@ -481,7 +481,7 @@ class ReaderViewModel(
             sessionSeenIds = resolvedFeed.effectiveSessionSeen,
             laterArticles = snap.later,
             archiveArticles = snap.archive,
-            activeBooks = snap.books,
+            books = snap.books,
             activeDownloads = snap.downloads,
             isSyncing = snap.syncing,
             activeDoc = updatedActiveDoc,
@@ -502,7 +502,7 @@ class ReaderViewModel(
             areListsSameExceptProgressAndTimestamps(cur.feedSeenArticles, resolvedFeed.feedSeen) &&
             areListsSameExceptProgressAndTimestamps(cur.laterArticles, snap.later) &&
             areListsSameExceptProgressAndTimestamps(cur.archiveArticles, snap.archive) &&
-            areListsSameExceptProgressAndTimestamps(cur.activeBooks, snap.books)
+            areListsSameExceptProgressAndTimestamps(cur.books, snap.books)
 
     private fun areListsSameExceptProgressAndTimestamps(
         prev: List<ReaderDocumentEntity>,

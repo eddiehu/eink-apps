@@ -396,9 +396,89 @@ class ReaderViewModelTest {
         advanceUntilIdle()
 
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
-        assertEquals("finished", harness.documentDao.getById("book_fin")?.shelf)
-        assertTrue(harness.viewModel.uiState.value.activeBooks.isEmpty())
+        val finishedBook = harness.documentDao.getById("book_fin")!!
+        assertEquals("finished", finishedBook.shelf)
+        assertTrue(finishedBook.isFinishedBook)
+        assertEquals(1f, finishedBook.bookListProgress, 0.001f)
+        assertEquals(listOf("book_fin"), harness.viewModel.uiState.value.books.map { it.id })
         assertEquals("finished", mcp.updatedShelvesByBookId["rw_fin"])
+    }
+
+    @Test
+    fun booksList_includesFinishedBooksAt100PercentSortedByRecentActivity() = runTest(testDispatcher) {
+        var now = 20_000L
+        val epubFile = File(tempDir, "books_sort.epub")
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Sort Book",
+            chapters = listOf("Chapter 1" to "<html><body><p>Body.</p></body></html>"),
+            includeNav = false,
+        )
+        val activeNewer = ReaderDocumentEntity(
+            id = "b_active_newer",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Active Newer",
+            readingProgress = 0.45f,
+            sortTimestampMs = 15_000L,
+            addedAtMs = 15_000L,
+        )
+        val finishedOlder = ReaderDocumentEntity(
+            id = "b_finished_older",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            title = "Finished Older",
+            readingProgress = 0.85f,
+            sortTimestampMs = 10_000L,
+            addedAtMs = 10_000L,
+        )
+        val activeOldest = ReaderDocumentEntity(
+            id = "b_active_oldest",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            readwiseBookId = "rw_oldest",
+            title = "Active Oldest",
+            readingProgress = 0.20f,
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            sortTimestampMs = 5_000L,
+            addedAtMs = 5_000L,
+        )
+
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(activeOldest, finishedOlder, activeNewer),
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("b_active_newer", "b_finished_older", "b_active_oldest"),
+            harness.viewModel.uiState.value.books.map { it.id },
+        )
+        assertEquals(
+            1f,
+            harness.viewModel.uiState.value.books.first { it.id == "b_finished_older" }.bookListProgress,
+            0.001f,
+        )
+
+        harness.viewModel.openDocument(activeOldest)
+        advanceUntilIdle()
+        now = 30_000L
+        harness.viewModel.requestConfirmAction()
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("b_active_oldest", "b_active_newer", "b_finished_older"),
+            harness.viewModel.uiState.value.books.map { it.id },
+        )
+        val promoted = harness.viewModel.uiState.value.books.first()
+        assertEquals("finished", promoted.shelf)
+        assertEquals(1f, promoted.bookListProgress, 0.001f)
     }
 
     @Test

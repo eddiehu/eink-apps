@@ -92,7 +92,7 @@ fun HomeScreen(
     feedSeenArticles: List<ReaderDocumentEntity> = emptyList(),
     laterArticles: List<ReaderDocumentEntity>,
     archiveArticles: List<ReaderDocumentEntity>,
-    activeBooks: List<ReaderDocumentEntity>,
+    books: List<ReaderDocumentEntity>,
     feedUnseenPage: Int = 0,
     feedSeenPage: Int = 0,
     feedUnseenScrollResetGeneration: Int = 0,
@@ -197,7 +197,7 @@ fun HomeScreen(
         ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
     )
     val booksTotalPages = ReaderViewModel.homePageCount(
-        activeBooks.size,
+        books.size,
         ReaderViewModel.BOOKS_PER_PAGE,
     )
 
@@ -250,7 +250,7 @@ fun HomeScreen(
 
                         HomeTab.BOOKS -> {
                             BasicText(
-                                text = "Books (${activeBooks.size})",
+                                text = "Books (${books.size})",
                                 style = EInkTypography.headerTitle.copy(
                                     color = colors.ink,
                                     fontFeatureSettings = "tnum",
@@ -323,7 +323,7 @@ fun HomeScreen(
             val currentListIsEmpty = when (selectedTab) {
                 HomeTab.FEED -> activeFeedItems.isEmpty()
                 HomeTab.LATER -> activeArticles.isEmpty()
-                HomeTab.BOOKS -> activeBooks.isEmpty()
+                HomeTab.BOOKS -> books.isEmpty()
             }
             val showTopSyncBanner = !currentListIsEmpty &&
                 displayedSyncProgress.active &&
@@ -641,10 +641,10 @@ fun HomeScreen(
                             HomeTab.BOOKS -> {
                                 val emptyMessage = when {
                                     !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
-                                    else -> "No active EPUB books.\nPull down to refresh."
+                                    else -> "No EPUB books.\nPull down to refresh."
                                 }
                                 if (nonEInkMode) {
-                                    if (activeBooks.isEmpty()) {
+                                    if (books.isEmpty()) {
                                         HomeTabEmptyBody(
                                             isSyncing = isSyncing,
                                             syncProgress = displayedSyncProgress,
@@ -654,13 +654,13 @@ fun HomeScreen(
                                     } else {
                                         val gridState = rememberPersistedHomeGridState(
                                             slice = HomeSlice.BOOKS,
-                                            itemCount = activeBooks.size,
+                                            itemCount = books.size,
                                             getScrollPosition = getHomeScrollPosition,
                                             getScrollGeneration = getHomeScrollGeneration,
                                             onSaveScrollPosition = onSaveHomeScrollPosition,
                                         )
                                         EInkScrollableGrid(
-                                            items = activeBooks,
+                                            items = books,
                                             columns = bookScrollColumns,
                                             state = gridState,
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
@@ -688,7 +688,7 @@ fun HomeScreen(
                                     }
                                 } else {
                                     HomePagedTabBody(
-                                        items = activeBooks,
+                                        items = books,
                                         currentPage = activePage,
                                         pageSize = ReaderViewModel.BOOKS_PER_PAGE,
                                         isSyncing = isSyncing,

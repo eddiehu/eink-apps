@@ -73,7 +73,7 @@ internal object HomePaginationHelper {
         HomeSlice.FEED_SEEN -> state.feedSeenArticles.size
         HomeSlice.LATER -> state.laterArticles.size
         HomeSlice.ARCHIVE -> state.archiveArticles.size
-        HomeSlice.BOOKS -> state.activeBooks.size
+        HomeSlice.BOOKS -> state.books.size
     }
 
     fun pageSize(

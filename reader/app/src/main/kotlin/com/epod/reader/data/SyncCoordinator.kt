@@ -571,33 +571,31 @@ class SyncCoordinator(
                         return@withLock false
                     }
 
-                    // 5. Enforce immediate prune on removed, newly-archived, or finished items & run Auto-Downloads
-                    var prunedBookOrRemoved = reconcileOutcome.removedIds.isNotEmpty()
+                    // 5. Enforce immediate prune on removed, newly-archived, or newly-finished items & run Auto-Downloads
                     for (removedId in reconcileOutcome.removedIds) {
                         downloadManager.pruneDocumentContent(removedId, clearCover = true)
                     }
                     for (entity in reconcileOutcome.upserts) {
                         val existingLocal = reconcileOutcome.existingById[entity.id]
-                        val existingHadLocalFiles = existingLocal != null && (
+                        val existingHadLocalContent = existingLocal != null && (
                             existingLocal.isDownloaded ||
-                                !existingLocal.localContentPath.isNullOrBlank() ||
-                                !existingLocal.localCoverPath.isNullOrBlank()
+                                !existingLocal.localContentPath.isNullOrBlank()
                             )
-                        val isFinishedOrArchivedBook = entity.isBook &&
-                            (entity.location == DocumentLocations.ARCHIVE || entity.shelf == "finished")
+                        val isNewlyFinishedBook = entity.isFinishedBook &&
+                            existingLocal != null &&
+                            !existingLocal.isFinishedBook
                         val isNewlyArchivedArticle = entity.isArticle &&
                             existingLocal != null &&
                             existingLocal.location != DocumentLocations.ARCHIVE &&
                             entity.location == DocumentLocations.ARCHIVE
-                        if ((isFinishedOrArchivedBook && existingHadLocalFiles) || isNewlyArchivedArticle) {
-                            downloadManager.pruneDocumentContent(entity.id, clearCover = isFinishedOrArchivedBook)
-                            if (isFinishedOrArchivedBook) prunedBookOrRemoved = true
+                        if ((isNewlyFinishedBook || isNewlyArchivedArticle) && existingHadLocalContent) {
+                            downloadManager.pruneDocumentContent(entity.id, clearCover = false)
                         }
                     }
 
-                    if (isFullSync || prunedBookOrRemoved) {
-                        val activeBookIds = documentDao.getActiveBookIds().toHashSet()
-                        artworkRepository.pruneOrphanedCovers(activeBookIds)
+                    if (isFullSync || reconcileOutcome.removedIds.isNotEmpty()) {
+                        val allBookIds = documentDao.getAllBookIds().toHashSet()
+                        artworkRepository.pruneOrphanedCovers(allBookIds)
                     }
 
                     val autoDownloadCandidates = if (isFullSync) {
@@ -1466,7 +1464,6 @@ class SyncCoordinator(
                         readingProgress = 1f,
                         isDownloaded = false,
                         localContentPath = null,
-                        localCoverPath = null,
                         lastReadAtMs = now,
                         sortTimestampMs = maxOf(now, existing.addedAtMs),
                     ),
@@ -1488,8 +1485,7 @@ class SyncCoordinator(
             }
             if (!hadDoc || !isSessionValid(callerEpoch)) return@withContext
 
-            downloadManager.pruneDocumentContent(cleanId, clearCover = true)
-            artworkRepository.removeCover(cleanId)
+            downloadManager.pruneDocumentContent(cleanId, clearCover = false)
             flushOutboxIfIdle(callerEpoch)
         }
     }
@@ -1630,11 +1626,10 @@ class SyncCoordinator(
                 }
 
                 DocumentKinds.BOOK -> {
-                    val isActiveBook = entity.location != DocumentLocations.ARCHIVE && entity.shelf != "finished"
-                    if (!isActiveBook) continue
                     val needsCover = entity.localCoverPath == null && !entity.coverUrl.isNullOrBlank()
-                    val isStartedBook = entity.readingProgress > 0f || entity.shelf == "currently_reading"
-                    val needsEpub = isStartedBook && !downloadManager.hasValidLocalContent(entity)
+                    val isStartedActiveBook = !entity.isFinishedBook &&
+                        (entity.readingProgress > 0f || entity.shelf == "currently_reading")
+                    val needsEpub = isStartedActiveBook && !downloadManager.hasValidLocalContent(entity)
                     if (needsCover || needsEpub) {
                         pendingBooks.add(entity)
                     }
@@ -1695,8 +1690,9 @@ class SyncCoordinator(
                     }
                 }.onFailure { if (it is CancellationException) throw it }
             }
-            val isStartedBook = book.readingProgress > 0f || book.shelf == "currently_reading"
-            if (isStartedBook && !downloadManager.hasValidLocalContent(book)) {
+            val isStartedActiveBook = !book.isFinishedBook &&
+                (book.readingProgress > 0f || book.shelf == "currently_reading")
+            if (isStartedActiveBook && !downloadManager.hasValidLocalContent(book)) {
                 runCatching {
                     downloadManager.downloadBookEpub(
                         doc = book,

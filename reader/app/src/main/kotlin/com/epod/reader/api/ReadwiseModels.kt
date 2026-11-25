@@ -396,6 +396,7 @@ data class ReadwiseBook(
                 "updated",
                 "updated_at",
                 "status_changed_at",
+                "finished_reading_at",
                 "last_read_at",
                 "modified_at",
                 "created",

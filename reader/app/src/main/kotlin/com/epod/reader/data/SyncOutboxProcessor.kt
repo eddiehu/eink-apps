@@ -9,6 +9,7 @@ import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseJson
 import com.epod.reader.api.ReadwiseMcpException
 import com.epod.reader.api.ReadwiseTags
+import com.epod.reader.api.ReadwiseTimestamps
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -316,6 +317,7 @@ internal class SyncOutboxProcessor(
                             bookId = resolvedBookId,
                             shelf = "finished",
                             pageCount = null,
+                            finishedReadingAt = item.createdAtMs.takeIf { it > 0L }?.let(ReadwiseTimestamps::formatEpochMs),
                         )
                     }
 
