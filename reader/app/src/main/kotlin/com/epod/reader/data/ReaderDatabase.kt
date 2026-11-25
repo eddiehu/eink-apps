@@ -197,7 +197,12 @@ interface ReaderDocumentDao {
         WHERE (kind = 'ARTICLE' AND location = 'later' AND isDownloaded = 0)
            OR (kind = 'BOOK' AND (
                  (localCoverPath IS NULL AND coverUrl IS NOT NULL AND coverUrl != '')
-                 OR (location != 'archive' AND (shelf IS NULL OR shelf NOT IN ('finished', 'did_not_finish')) AND isDownloaded = 0)
+                 OR (
+                     location != 'archive'
+                     AND (shelf IS NULL OR shelf NOT IN ('finished', 'did_not_finish'))
+                     AND (shelf = 'currently_reading' OR (readingProgress > 0 AND (shelf IS NULL OR shelf != 'want_to_read')))
+                     AND isDownloaded = 0
+                 )
               ))
         """,
     )

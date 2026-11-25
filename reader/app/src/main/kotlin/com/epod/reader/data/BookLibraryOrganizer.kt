@@ -24,9 +24,8 @@ object BookLibraryOrganizer {
     }
 
     fun matchesShelf(book: ReaderDocumentEntity, shelf: BookShelfFilter): Boolean = when (shelf) {
+        BookShelfFilter.ALL -> true
         BookShelfFilter.ACTIVE -> !book.isDoneBook
-        BookShelfFilter.READING -> book.resolvedBookStatus == BookStatus.READING
-        BookShelfFilter.WANT_TO_READ -> book.resolvedBookStatus == BookStatus.WANT_TO_READ
         BookShelfFilter.DONE -> book.isDoneBook
     }
 
@@ -249,7 +248,7 @@ object BookLibraryOrganizer {
             }
         }
 
-        if (!pinReadingFirst || shelf != BookShelfFilter.ACTIVE) {
+        if (!pinReadingFirst || shelf == BookShelfFilter.DONE) {
             return secondary
         }
         return Comparator { a, b ->

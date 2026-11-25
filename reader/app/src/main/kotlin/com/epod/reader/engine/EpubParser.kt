@@ -464,7 +464,7 @@ object EpubParser {
                     }
                 }
 
-                val propertyAttr = node.attr("property")?.trim()?.lowercase()
+                val propertyAttr = node.attr("property")?.trim()?.lowercase()?.substringAfterLast(':')
                 val refinesAttr = node.attr("refines")?.trim()?.removePrefix("#")?.trim().orEmpty()
                 when (propertyAttr) {
                     "belongs-to-collection" -> {
@@ -503,6 +503,7 @@ object EpubParser {
         var explicitEpub3Series: EpubSeriesMetadata? = null
         var implicitEpub3Series: EpubSeriesMetadata? = null
         var setFallback: EpubSeriesMetadata? = null
+        var untypedCollectionFallback: EpubSeriesMetadata? = null
 
         for (col in epub3Collections) {
             val cType = col.id?.let { collectionTypeById[it] }
@@ -523,6 +524,11 @@ object EpubParser {
                         setFallback = EpubSeriesMetadata(col.name, gPos)
                     }
                 }
+                cType == null && gPos == null -> {
+                    if (untypedCollectionFallback == null) {
+                        untypedCollectionFallback = EpubSeriesMetadata(col.name, null)
+                    }
+                }
             }
         }
 
@@ -536,6 +542,7 @@ object EpubParser {
             )
             implicitEpub3Series != null -> implicitEpub3Series
             setFallback != null -> setFallback
+            untypedCollectionFallback != null -> untypedCollectionFallback
             else -> EpubSeriesMetadata(seriesName = "", seriesIndex = null)
         }
         return if (resolved.seriesName.isEmpty()) {

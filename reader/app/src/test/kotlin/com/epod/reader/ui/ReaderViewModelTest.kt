@@ -5315,10 +5315,9 @@ class ReaderViewModelTest {
         assertEquals(BookViewMode.GRID, initialState.bookViewMode)
         assertTrue(initialState.bookPinReadingFirst)
         assertTrue(initialState.bookStackSeries)
-        // Active visible items: 1 Alpha stack + 7 Beta standalone books = 8 items
+        // Visible items: All = 10 (1 Alpha stack + 7 Beta standalone + 2 Done), Active = 8, Done = 2
+        assertEquals(10, initialState.bookShelfCounts[BookShelfFilter.ALL])
         assertEquals(8, initialState.bookShelfCounts[BookShelfFilter.ACTIVE])
-        assertEquals(1, initialState.bookShelfCounts[BookShelfFilter.READING])
-        assertEquals(8, initialState.bookShelfCounts[BookShelfFilter.WANT_TO_READ])
         assertEquals(2, initialState.bookShelfCounts[BookShelfFilter.DONE])
 
         // Pin Reading First places Alpha SeriesStack (hasReadingBook=true) at index 0

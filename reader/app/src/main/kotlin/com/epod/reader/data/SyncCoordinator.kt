@@ -611,6 +611,26 @@ class SyncCoordinator(
                     val autoDownloadCandidates = baseCandidates + unscannedBooks
 
                     if (isSessionValid(callerEpoch) && networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                        val missingRawUrlSniffCount = autoDownloadCandidates.count { candidate ->
+                            candidate.isBook &&
+                                !candidate.seriesMetadataScanned &&
+                                candidate.resolvedBookStatus != BookStatus.READING &&
+                                !downloadManager.hasValidLocalContent(candidate) &&
+                                preloadedRawUrlById[candidate.id].isNullOrBlank()
+                        }
+                        if (!isFullSync && missingRawUrlSniffCount > 1 && isSessionValid(callerEpoch)) {
+                            val epubDocs = runCatching {
+                                readerApi.listAllDocuments(
+                                    category = "epub",
+                                    withRawSourceUrl = true,
+                                )
+                            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                            epubDocs?.forEach { doc ->
+                                doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                    preloadedRawUrlById.putIfAbsent(doc.id, url)
+                                }
+                            }
+                        }
                         runAutoDownloads(
                             entities = autoDownloadCandidates,
                             preloadedHtmlById = preloadedHtmlById,
@@ -1642,8 +1662,7 @@ class SyncCoordinator(
 
     private fun isPinnedDocument(doc: ReaderDocumentEntity): Boolean = when (doc.kind) {
         DocumentKinds.ARTICLE -> doc.location == DocumentLocations.LATER
-        DocumentKinds.BOOK -> !doc.isDoneBook &&
-            (doc.readingProgress > 0f || doc.shelf == "currently_reading")
+        DocumentKinds.BOOK -> doc.resolvedBookStatus == BookStatus.READING
         else -> false
     }
 
@@ -1707,10 +1726,11 @@ class SyncCoordinator(
         isInitialSync: Boolean,
         callerEpoch: Long,
     ) {
+        val uniqueEntities = entities.distinctBy { it.id }
         val pendingArticles = ArrayList<ReaderDocumentEntity>()
-        val pendingBooks = ArrayList<ReaderDocumentEntity>()
+        val pendingBookDownloads = ArrayList<ReaderDocumentEntity>()
 
-        for (entity in entities) {
+        for (entity in uniqueEntities) {
             when (entity.kind) {
                 DocumentKinds.ARTICLE -> {
                     if (entity.location == DocumentLocations.LATER && !downloadManager.hasValidLocalContent(entity)) {
@@ -1720,104 +1740,133 @@ class SyncCoordinator(
 
                 DocumentKinds.BOOK -> {
                     val needsCover = entity.localCoverPath == null && !entity.coverUrl.isNullOrBlank()
-                    val isStartedActiveBook = !entity.isDoneBook &&
-                        (entity.readingProgress > 0f || entity.shelf == "currently_reading")
-                    val needsEpub = isStartedActiveBook && !downloadManager.hasValidLocalContent(entity)
-                    val needsSeriesScan = !entity.seriesMetadataScanned
-                    if (needsCover || needsEpub || needsSeriesScan) {
-                        pendingBooks.add(entity)
+                    val needsEpub = entity.resolvedBookStatus == BookStatus.READING &&
+                        !downloadManager.hasValidLocalContent(entity)
+                    if (needsCover || needsEpub) {
+                        pendingBookDownloads.add(entity)
                     }
                 }
             }
         }
 
-        val totalWork = pendingArticles.size + pendingBooks.size
-        if (totalWork == 0) return
-
-        var completedWork = 0
-        val downloadLabel = when {
-            pendingArticles.isNotEmpty() && pendingBooks.isNotEmpty() -> "Downloading articles & books…"
-            pendingArticles.isNotEmpty() -> "Downloading Later articles…"
-            else -> "Downloading Readwise books…"
-        }
-
-        _syncProgressFlow.value = SyncProgress(
-            active = true,
-            isInitialSync = isInitialSync,
-            message = downloadLabel,
-            completed = 0,
-            total = totalWork,
-        )
-
-        for (article in pendingArticles) {
-            if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
-                return
+        val downloadedBookIds = HashSet<String>()
+        val totalDownloadWork = pendingArticles.size + pendingBookDownloads.size
+        if (totalDownloadWork > 0) {
+            var completedWork = 0
+            val downloadLabel = when {
+                pendingArticles.isNotEmpty() && pendingBookDownloads.isNotEmpty() -> "Downloading articles & books…"
+                pendingArticles.isNotEmpty() -> "Downloading Later articles…"
+                else -> "Downloading Readwise books…"
             }
-            runCatching {
-                downloadManager.downloadArticle(
-                    doc = article,
-                    preloadedHtml = preloadedHtmlById[article.id],
-                )
-            }.onFailure { if (it is CancellationException) throw it }
-            completedWork++
+
             _syncProgressFlow.value = SyncProgress(
                 active = true,
                 isInitialSync = isInitialSync,
                 message = downloadLabel,
-                completed = completedWork,
-                total = totalWork,
+                completed = 0,
+                total = totalDownloadWork,
             )
-        }
 
-        for (book in pendingBooks) {
-            if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
-                return
-            }
-            if (book.localCoverPath == null && !book.coverUrl.isNullOrBlank()) {
+            for (article in pendingArticles) {
+                if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                    return
+                }
                 runCatching {
-                    val coverFile = artworkRepository.getOrFetchCoverFile(
-                        cacheKey = book.id,
-                        remoteUrl = book.coverUrl,
+                    downloadManager.downloadArticle(
+                        doc = article,
+                        preloadedHtml = preloadedHtmlById[article.id],
                     )
-                    if (coverFile != null && isSessionValid(callerEpoch)) {
-                        documentDao.updateLocalCoverPath(book.id, coverFile.absolutePath)
-                    }
                 }.onFailure { if (it is CancellationException) throw it }
+                completedWork++
+                _syncProgressFlow.value = SyncProgress(
+                    active = true,
+                    isInitialSync = isInitialSync,
+                    message = downloadLabel,
+                    completed = completedWork,
+                    total = totalDownloadWork,
+                )
             }
-            val isStartedActiveBook = !book.isDoneBook &&
-                (book.readingProgress > 0f || book.shelf == "currently_reading")
-            val downloadedThisPass = if (isStartedActiveBook && !downloadManager.hasValidLocalContent(book)) {
-                runCatching {
-                    downloadManager.downloadBookEpub(
-                        doc = book,
-                        preloadedRawSourceUrl = preloadedRawUrlById[book.id],
-                    )
-                }.onFailure { if (it is CancellationException) throw it }.getOrNull() != null
-            } else {
-                false
-            }
-            if (!book.seriesMetadataScanned && !downloadedThisPass && isSessionValid(callerEpoch)) {
-                if (downloadManager.hasValidLocalContent(book)) {
+
+            for (book in pendingBookDownloads) {
+                if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                    return
+                }
+                if (book.localCoverPath == null && !book.coverUrl.isNullOrBlank()) {
                     runCatching {
-                        downloadManager.scanLocalBookSeriesMetadata(book)
+                        val coverFile = artworkRepository.getOrFetchCoverFile(
+                            cacheKey = book.id,
+                            remoteUrl = book.coverUrl,
+                        )
+                        if (coverFile != null && isSessionValid(callerEpoch)) {
+                            documentDao.updateLocalCoverPath(book.id, coverFile.absolutePath)
+                        }
                     }.onFailure { if (it is CancellationException) throw it }
-                } else {
-                    runCatching {
-                        downloadManager.sniffRemoteBookSeriesMetadata(
+                }
+                if (book.resolvedBookStatus == BookStatus.READING && !downloadManager.hasValidLocalContent(book)) {
+                    val downloaded = runCatching {
+                        downloadManager.downloadBookEpub(
                             doc = book,
                             preloadedRawSourceUrl = preloadedRawUrlById[book.id],
                         )
-                    }.onFailure { if (it is CancellationException) throw it }
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                    if (downloaded?.seriesMetadataScanned == true) {
+                        downloadedBookIds.add(book.id)
+                    }
                 }
+                completedWork++
+                _syncProgressFlow.value = SyncProgress(
+                    active = true,
+                    isInitialSync = isInitialSync,
+                    message = downloadLabel,
+                    completed = completedWork,
+                    total = totalDownloadWork,
+                )
             }
-            completedWork++
+        }
+
+        val pendingSeriesScans = uniqueEntities.filter { entity ->
+            entity.isBook && !entity.seriesMetadataScanned && entity.id !in downloadedBookIds
+        }
+        if (pendingSeriesScans.isNotEmpty()) {
+            var scannedWork = 0
+            val totalScanWork = pendingSeriesScans.size
+            val seriesLabel = "Scanning book series…"
             _syncProgressFlow.value = SyncProgress(
                 active = true,
                 isInitialSync = isInitialSync,
-                message = downloadLabel,
-                completed = completedWork,
-                total = totalWork,
+                message = seriesLabel,
+                completed = 0,
+                total = totalScanWork,
             )
+
+            for (book in pendingSeriesScans) {
+                if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                    return
+                }
+                val current = documentDao.getById(book.id) ?: book
+                if (!current.seriesMetadataScanned) {
+                    if (downloadManager.hasValidLocalContent(current)) {
+                        runCatching {
+                            downloadManager.scanLocalBookSeriesMetadata(current)
+                        }.onFailure { if (it is CancellationException) throw it }
+                    } else {
+                        runCatching {
+                            downloadManager.sniffRemoteBookSeriesMetadata(
+                                doc = current,
+                                preloadedRawSourceUrl = preloadedRawUrlById[book.id],
+                            )
+                        }.onFailure { if (it is CancellationException) throw it }
+                    }
+                }
+                scannedWork++
+                _syncProgressFlow.value = SyncProgress(
+                    active = true,
+                    isInitialSync = isInitialSync,
+                    message = seriesLabel,
+                    completed = scannedWork,
+                    total = totalScanWork,
+                )
+            }
         }
     }
 

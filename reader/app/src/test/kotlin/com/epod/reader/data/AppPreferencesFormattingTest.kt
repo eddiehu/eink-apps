@@ -408,21 +408,28 @@ class AppPreferencesFormattingTest {
         assertTrue(prefs.bookPinReadingFirstFlow.value)
         assertTrue(prefs.bookStackSeriesFlow.value)
 
-        prefs.setBookShelfFilter(BookShelfFilter.WANT_TO_READ)
+        // Legacy storage keys map cleanly to the 3-shelf model
+        assertEquals(BookShelfFilter.ALL, BookShelfFilter.fromStorageKey("ALL"))
+        assertEquals(BookShelfFilter.ACTIVE, BookShelfFilter.fromStorageKey("READING"))
+        assertEquals(BookShelfFilter.ACTIVE, BookShelfFilter.fromStorageKey("WANT_TO_READ"))
+        assertEquals(BookShelfFilter.DONE, BookShelfFilter.fromStorageKey("DONE"))
+        assertEquals(BookShelfFilter.ACTIVE, BookShelfFilter.fromStorageKey("unknown"))
+
+        prefs.setBookShelfFilter(BookShelfFilter.ALL)
         prefs.setBookSortOption(BookSortOption.SERIES)
         prefs.setBookViewMode(BookViewMode.LIST)
         prefs.setBookPinReadingFirst(false)
         prefs.setBookStackSeries(false)
 
         val reloaded = SharedPrefsAppPreferences(rawPrefs)
-        assertEquals(BookShelfFilter.WANT_TO_READ, reloaded.bookShelfFilterFlow.value)
+        assertEquals(BookShelfFilter.ALL, reloaded.bookShelfFilterFlow.value)
         assertEquals(BookSortOption.SERIES, reloaded.bookSortOptionFlow.value)
         assertEquals(BookViewMode.LIST, reloaded.bookViewModeFlow.value)
         assertFalse(reloaded.bookPinReadingFirstFlow.value)
         assertFalse(reloaded.bookStackSeriesFlow.value)
 
         reloaded.resetSyncState()
-        assertEquals(BookShelfFilter.WANT_TO_READ, reloaded.bookShelfFilterFlow.value)
+        assertEquals(BookShelfFilter.ALL, reloaded.bookShelfFilterFlow.value)
         assertEquals(BookSortOption.SERIES, reloaded.bookSortOptionFlow.value)
         assertEquals(BookViewMode.LIST, reloaded.bookViewModeFlow.value)
         assertFalse(reloaded.bookPinReadingFirstFlow.value)

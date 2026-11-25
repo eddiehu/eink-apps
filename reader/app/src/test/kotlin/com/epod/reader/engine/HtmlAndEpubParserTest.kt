@@ -1561,6 +1561,30 @@ class HtmlAndEpubParserTest {
             assertEquals("Broken Index Series", parsedNeg.seriesName)
             assertNull(parsedNeg.seriesIndex)
 
+            // 5. EPUB 3 unnumbered belongs-to-collection (no collection-type or group-position) and namespace-prefixed property
+            val unnumberedEpub3Opf = """
+                <package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+                  <metadata>
+                    <meta property="belongs-to-collection">Earthsea Cycle</meta>
+                  </metadata>
+                </package>
+            """.trimIndent()
+            val parsedUnnumbered = EpubParser.parseOpfSeriesMetadata(unnumberedEpub3Opf)
+            assertEquals("Earthsea Cycle", parsedUnnumbered.seriesName)
+            assertNull(parsedUnnumbered.seriesIndex)
+
+            val prefixedEpub3Opf = """
+                <package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dcterms="http://purl.org/dc/terms/">
+                  <metadata>
+                    <meta property="dcterms:belongs-to-collection" id="ns1">Culture</meta>
+                    <meta refines="#ns1" property="dcterms:group-position">4</meta>
+                  </metadata>
+                </package>
+            """.trimIndent()
+            val parsedPrefixed = EpubParser.parseOpfSeriesMetadata(prefixedEpub3Opf)
+            assertEquals("Culture", parsedPrefixed.seriesName)
+            assertEquals(4f, parsedPrefixed.seriesIndex!!, 0.001f)
+
             val epub3File = File(tempRoot, "epub3_series.epub")
             ReaderTestFixtures.writeMinimalEpub(
                 dest = epub3File,

@@ -40,14 +40,17 @@ enum class BookStatus(
 }
 
 enum class BookShelfFilter(val label: String) {
+    ALL("All"),
     ACTIVE("Active"),
-    READING("Reading"),
-    WANT_TO_READ("Want to Read"),
     DONE("Done");
 
     companion object {
-        fun fromStorageKey(raw: String?): BookShelfFilter =
-            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: ACTIVE
+        fun fromStorageKey(raw: String?): BookShelfFilter = when (raw?.trim()?.uppercase()) {
+            "ALL" -> ALL
+            "ACTIVE", "READING", "WANT_TO_READ" -> ACTIVE
+            "DONE" -> DONE
+            else -> ACTIVE
+        }
     }
 }
 

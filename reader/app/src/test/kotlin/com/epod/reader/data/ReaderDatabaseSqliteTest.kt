@@ -329,6 +329,36 @@ class ReaderDatabaseSqliteTest {
                 readingProgress = 0f,
                 seriesMetadataScanned = false,
             )
+            val wtrProgressBook = ReaderDocumentEntity(
+                id = "b_wtr_progress",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR With Progress",
+                readingProgress = 0.42f,
+                localCoverPath = "/covers/wtr_prog.png",
+                seriesMetadataScanned = true,
+            )
+            val wtrMissingCoverBook = ReaderDocumentEntity(
+                id = "b_wtr_cover",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR Missing Cover",
+                coverUrl = "https://covers.example.com/wtr.jpg",
+                localCoverPath = null,
+                readingProgress = 0f,
+                seriesMetadataScanned = true,
+            )
+            val startedNullShelfBook = ReaderDocumentEntity(
+                id = "b_started_null",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = null,
+                title = "Started Null Shelf",
+                readingProgress = 0.1f,
+                seriesMetadataScanned = true,
+            )
             val readingBook = ReaderDocumentEntity(
                 id = "b_reading",
                 kind = DocumentKinds.BOOK,
@@ -368,10 +398,23 @@ class ReaderDatabaseSqliteTest {
                 seriesMetadataScanned = true,
             )
 
-            docDao.upsertAll(listOf(wtrBook, readingBook, dnfBook, archivedDnfBook, finishedBook))
+            docDao.upsertAll(
+                listOf(
+                    wtrBook,
+                    wtrProgressBook,
+                    wtrMissingCoverBook,
+                    startedNullShelfBook,
+                    readingBook,
+                    dnfBook,
+                    archivedDnfBook,
+                    finishedBook,
+                ),
+            )
 
             // Entity status & DNF progress invariants
             assertEquals(BookStatus.WANT_TO_READ, wtrBook.resolvedBookStatus)
+            assertEquals(BookStatus.WANT_TO_READ, wtrProgressBook.resolvedBookStatus)
+            assertEquals(BookStatus.READING, startedNullShelfBook.resolvedBookStatus)
             assertEquals(BookStatus.READING, readingBook.resolvedBookStatus)
             assertEquals(BookStatus.DID_NOT_FINISH, dnfBook.resolvedBookStatus)
             assertEquals(BookStatus.DID_NOT_FINISH, archivedDnfBook.resolvedBookStatus)
@@ -383,15 +426,12 @@ class ReaderDatabaseSqliteTest {
             assertTrue(finishedBook.isDoneBook)
             assertEquals(1f, finishedBook.bookListProgress, 0.0001f)
 
-            // Explicit want_to_read with >0% preserves WANT_TO_READ; unassigned/null shelf with >0% resolves to READING
-            val wtrWithBookmark = wtrBook.copy(shelf = "want_to_read", readingProgress = 0.42f)
-            assertEquals(BookStatus.WANT_TO_READ, wtrWithBookmark.resolvedBookStatus)
-            val startedNullShelf = wtrBook.copy(shelf = null, readingProgress = 0.1f)
-            assertEquals(BookStatus.READING, startedNullShelf.resolvedBookStatus)
-
-            // Auto-download candidates exclude did_not_finish even if location != archive
+            // Auto-download candidates match READING books (+ books missing covers) and exclude WTR (even with >0% progress) and DNF/Finished
             val candidateIds = docDao.getPendingAutoDownloadCandidates().map { it.id }.toSet()
-            assertTrue("b_wtr" in candidateIds)
+            assertFalse("b_wtr" in candidateIds)
+            assertFalse("b_wtr_progress" in candidateIds)
+            assertTrue("b_wtr_cover" in candidateIds)
+            assertTrue("b_started_null" in candidateIds)
             assertTrue("b_reading" in candidateIds)
             assertFalse("b_dnf" in candidateIds)
             assertFalse("b_dnf_arch" in candidateIds)

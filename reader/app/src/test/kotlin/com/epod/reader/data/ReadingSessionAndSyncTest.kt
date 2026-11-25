@@ -3333,4 +3333,169 @@ class ReadingSessionAndSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun syncAll_seriesScanEmitsScanningLabelSkipsWtrProgressAutoDownloadAndBatchesRawSourceUrls() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("series_scan_batch_test").toFile()
+        try {
+            val now = 1_732_000_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val prefs = InMemoryAppPreferences().apply {
+                sessionOwnerTokenHash = SyncCoordinator.hashSessionToken("valid_token")
+                hasCompletedFeedBackfill = true
+                hasCompletedTagsBackfill = true
+                lastFullSyncEpochMs = now - 3_600_000L
+                lastReaderSyncIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now - 3_600_000L)
+            }
+            val epub1Bytes = ReaderTestFixtures.minimalEpubBytes(
+                title = "WTR Progress Book",
+                seriesName = "Mistborn",
+                seriesIndex = 1f,
+                useEpub3Series = true,
+            )
+            val epub2Bytes = ReaderTestFixtures.minimalEpubBytes(
+                title = "WTR Zero Book",
+                seriesName = "Mistborn",
+                seriesIndex = 2f,
+                useEpub3Series = true,
+            )
+            val url1 = "https://s3.example.com/books/wtr_prog.epub"
+            val url2 = "https://s3.example.com/books/wtr_zero.epub"
+
+            val initialBooks = listOf(
+                ReaderDocumentEntity(
+                    id = "b_wtr_prog",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "want_to_read",
+                    title = "WTR Progress Book",
+                    readingProgress = 0.42f,
+                    localCoverPath = "/covers/b1.png",
+                    isDownloaded = false,
+                    seriesMetadataScanned = false,
+                ),
+                ReaderDocumentEntity(
+                    id = "b_wtr_zero",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "want_to_read",
+                    title = "WTR Zero Book",
+                    readingProgress = 0f,
+                    localCoverPath = "/covers/b2.png",
+                    isDownloaded = false,
+                    seriesMetadataScanned = false,
+                ),
+            )
+            val docDao = InMemoryReaderDocumentDao(initialBooks)
+            assertTrue(docDao.getPendingAutoDownloadCandidates().isEmpty())
+
+            val fetchByIdCalls = ArrayList<String>()
+            val api = FakeReaderApi(
+                validToken = "valid_token",
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "b_wtr_prog",
+                        title = "WTR Progress Book",
+                        category = "epub",
+                        location = "later",
+                        readingProgress = 0.42f,
+                        rawSourceUrl = url1,
+                        updatedAt = "2024-10-01T09:00:00Z",
+                    ),
+                    ReaderApiDocument(
+                        id = "b_wtr_zero",
+                        title = "WTR Zero Book",
+                        category = "epub",
+                        location = "later",
+                        readingProgress = 0f,
+                        rawSourceUrl = url2,
+                        updatedAt = "2024-10-01T09:00:00Z",
+                    ),
+                ),
+                binaryAssets = mutableMapOf(
+                    url1 to epub1Bytes,
+                    url2 to epub2Bytes,
+                ),
+                serveRangeFromBinaryAssets = true,
+                onFetchDocumentHook = { fetchByIdCalls.add(it) },
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                preferences = prefs,
+                readerApi = api,
+                nowMs = { now },
+            )
+
+            val observedMessages = ArrayList<String>()
+            val collector = launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+                harness.syncCoordinator.syncProgressFlow.collect { prog ->
+                    if (prog.active && prog.message.isNotEmpty()) {
+                        observedMessages.add(prog.message)
+                    }
+                }
+            }
+
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
+            collector.cancel()
+
+            // 1. Progress messages emit "Scanning book series…" and NEVER "Downloading Readwise books…"
+            assertTrue("Expected 'Scanning book series…' progress message, saw $observedMessages", "Scanning book series…" in observedMessages)
+            assertFalse("Must NOT emit 'Downloading Readwise books…' for series-only scans", "Downloading Readwise books…" in observedMessages)
+
+            // 2. Single batched listAllDocuments(category="epub", withRawSourceUrl=true) used instead of N fetchDocumentById calls
+            val epubBatchCalls = api.listCalls.filter { it.category == "epub" && it.withRawSourceUrl }
+            assertEquals(1, epubBatchCalls.size)
+            assertTrue("Expected 0 fetchDocumentById calls when batch preloaded URLs, got $fetchByIdCalls", fetchByIdCalls.isEmpty())
+
+            // 3. WTR book with >0% progress is series-scanned via Range WITHOUT downloading full .epub
+            val b1 = docDao.getById("b_wtr_prog")!!
+            val b2 = docDao.getById("b_wtr_zero")!!
+            assertTrue(b1.seriesMetadataScanned)
+            assertTrue(b2.seriesMetadataScanned)
+            assertEquals("Mistborn", b1.seriesName)
+            assertEquals(1f, b1.seriesIndex!!, 0.001f)
+            assertEquals("Mistborn", b2.seriesName)
+            assertEquals(2f, b2.seriesIndex!!, 0.001f)
+            assertFalse("Want to Read book with >0% progress must NOT auto-download .epub", b1.isDownloaded)
+            assertFalse(b2.isDownloaded)
+
+            // 4. When only 1 unscanned book needs a URL on incremental sync, batch epub list call is NOT triggered
+            api.listCalls.clear()
+            fetchByIdCalls.clear()
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = "b_wtr_single",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "want_to_read",
+                    title = "Single Unscanned",
+                    readingProgress = 0f,
+                    localCoverPath = "/covers/b3.png",
+                    isDownloaded = false,
+                    seriesMetadataScanned = false,
+                ),
+            )
+            val url3 = "https://s3.example.com/books/single.epub"
+            api.docById["b_wtr_single"] = ReaderApiDocument(
+                id = "b_wtr_single",
+                title = "Single Unscanned",
+                category = "epub",
+                location = "later",
+                rawSourceUrl = url3,
+            )
+            api.binaryAssets[url3] = epub1Bytes
+
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
+            assertTrue(api.listCalls.none { it.category == "epub" })
+            assertEquals(listOf("b_wtr_single"), fetchByIdCalls)
+            assertTrue(docDao.getById("b_wtr_single")!!.seriesMetadataScanned)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

@@ -34,7 +34,7 @@ class BookLibraryOrganizerTest {
     )
 
     @Test
-    fun shelfFiltersAndCounts_partitionActiveReadingWtrAndDoneIncludingDnf() {
+    fun shelfFiltersAndCounts_partitionAllActiveAndDoneIncludingDnf() {
         val books = listOf(
             book("r1", "Reading One", shelf = "currently_reading", progress = 0.25f),
             book("r2", "Started Unsorted", shelf = "unsorted", progress = 0.05f),
@@ -45,26 +45,19 @@ class BookLibraryOrganizerTest {
         )
 
         val counts = BookLibraryOrganizer.computeShelfCounts(books, stackSeries = true)
+        assertEquals(6, counts[BookShelfFilter.ALL])
         assertEquals(4, counts[BookShelfFilter.ACTIVE])
-        assertEquals(2, counts[BookShelfFilter.READING])
-        assertEquals(2, counts[BookShelfFilter.WANT_TO_READ])
         assertEquals(2, counts[BookShelfFilter.DONE])
 
         assertEquals(
+            setOf("r1", "r2", "w1", "w2", "f1", "d1"),
+            BookLibraryOrganizer.organize(books, BookShelfFilter.ALL, BookSortOption.TITLE, false, true)
+                .map { (it as BookLibraryItem.SingleBook).book.id }
+                .toSet(),
+        )
+        assertEquals(
             setOf("r1", "r2", "w1", "w2"),
             BookLibraryOrganizer.organize(books, BookShelfFilter.ACTIVE, BookSortOption.TITLE, false, true)
-                .map { (it as BookLibraryItem.SingleBook).book.id }
-                .toSet(),
-        )
-        assertEquals(
-            setOf("r1", "r2"),
-            BookLibraryOrganizer.organize(books, BookShelfFilter.READING, BookSortOption.TITLE, false, true)
-                .map { (it as BookLibraryItem.SingleBook).book.id }
-                .toSet(),
-        )
-        assertEquals(
-            setOf("w1", "w2"),
-            BookLibraryOrganizer.organize(books, BookShelfFilter.WANT_TO_READ, BookSortOption.TITLE, false, true)
                 .map { (it as BookLibraryItem.SingleBook).book.id }
                 .toSet(),
         )
@@ -91,9 +84,8 @@ class BookLibraryOrganizerTest {
         )
 
         val counts = BookLibraryOrganizer.computeShelfCounts(books, stackSeries = true)
+        assertEquals(3, counts[BookShelfFilter.ALL]) // The Expanse stack + Done Saga stack + Solo Entry
         assertEquals(2, counts[BookShelfFilter.ACTIVE]) // The Expanse stack + Solo Entry
-        assertEquals(1, counts[BookShelfFilter.READING]) // The Expanse stack
-        assertEquals(2, counts[BookShelfFilter.WANT_TO_READ]) // The Expanse stack + Solo Entry
         assertEquals(2, counts[BookShelfFilter.DONE]) // The Expanse stack + Done Saga stack
 
         val activeItems = BookLibraryOrganizer.organize(
@@ -155,9 +147,17 @@ class BookLibraryOrganizerTest {
 
         val library = listOf(aReadingOld, bWtrArticle, cWtrAn, dWtrNoAuthor, s2, s1)
 
-        // 1. Pin Reading First on ACTIVE shelf puts Reading item first even under TITLE sort
+        // 1. Pin Reading First on ACTIVE and ALL shelves puts Reading item first even under TITLE sort
         val pinnedTitle = BookLibraryOrganizer.organize(library, BookShelfFilter.ACTIVE, BookSortOption.TITLE, pinReadingFirst = true, stackSeries = true)
         assertEquals("book:a_read", pinnedTitle.first().stableKey)
+        val withDone = library + listOf(
+            book("fin", "Aardvark Fin", shelf = "finished", location = DocumentLocations.ARCHIVE, lastReadAtMs = 99_000L),
+            book("dnf", "Dnf", shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, progress = 0.2f, lastReadAtMs = 100_000L),
+        )
+        val pinnedAllTitle = BookLibraryOrganizer.organize(withDone, BookShelfFilter.ALL, BookSortOption.TITLE, pinReadingFirst = true, stackSeries = true)
+        assertEquals("book:a_read", pinnedAllTitle.first().stableKey)
+        val pinnedDoneTitle = BookLibraryOrganizer.organize(withDone, BookShelfFilter.DONE, BookSortOption.TITLE, pinReadingFirst = true, stackSeries = true)
+        assertEquals(listOf("book:fin", "book:dnf"), pinnedDoneTitle.map { it.stableKey })
 
         // 2. TITLE sort without pinning strips leading "The "/"An "
         val unpinnedTitle = BookLibraryOrganizer.organize(library, BookShelfFilter.ACTIVE, BookSortOption.TITLE, pinReadingFirst = false, stackSeries = true)
@@ -197,10 +197,6 @@ class BookLibraryOrganizerTest {
         )
 
         // 7. STATUS sort (READING -> WANT_TO_READ -> FINISHED -> DID_NOT_FINISH)
-        val withDone = library + listOf(
-            book("fin", "Fin", shelf = "finished", location = DocumentLocations.ARCHIVE, lastReadAtMs = 99_000L),
-            book("dnf", "Dnf", shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, progress = 0.2f, lastReadAtMs = 100_000L),
-        )
         val statusSort = BookLibraryOrganizer.organize(withDone, BookShelfFilter.DONE, BookSortOption.STATUS, pinReadingFirst = true, stackSeries = true)
         assertEquals(listOf("book:fin", "book:dnf"), statusSort.map { it.stableKey })
         val activeStatusSort = BookLibraryOrganizer.organize(library, BookShelfFilter.ACTIVE, BookSortOption.STATUS, pinReadingFirst = false, stackSeries = true)

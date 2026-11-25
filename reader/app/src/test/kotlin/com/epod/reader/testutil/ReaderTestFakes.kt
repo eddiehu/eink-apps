@@ -24,6 +24,7 @@ import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
+import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
@@ -546,12 +547,7 @@ open class InMemoryReaderDocumentDao(
                     (
                         it.kind == DocumentKinds.BOOK && (
                             (it.localCoverPath == null && !it.coverUrl.isNullOrEmpty()) ||
-                                (
-                                    it.location != DocumentLocations.ARCHIVE &&
-                                        it.shelf != "finished" &&
-                                        it.shelf != "did_not_finish" &&
-                                        !it.isDownloaded
-                                    )
+                                (it.resolvedBookStatus == BookStatus.READING && !it.isDownloaded)
                             )
                         )
             }

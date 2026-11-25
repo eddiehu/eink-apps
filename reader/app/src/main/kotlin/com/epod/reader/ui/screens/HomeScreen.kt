@@ -785,11 +785,9 @@ fun HomeScreen(
                             HomeTab.BOOKS -> {
                                 val emptyMessage = when {
                                     !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
-                                    books.isEmpty() -> "No EPUB books.\nPull down to refresh."
-                                    bookShelfFilter == BookShelfFilter.READING -> "No books currently reading."
-                                    bookShelfFilter == BookShelfFilter.WANT_TO_READ -> "No books in Want to Read."
+                                    books.isEmpty() || bookShelfFilter == BookShelfFilter.ALL -> "No EPUB books.\nPull down to refresh."
                                     bookShelfFilter == BookShelfFilter.DONE -> "No finished or DNF books."
-                                    else -> "No active books.\nCheck Done shelf or pull down to refresh."
+                                    else -> "No active books.\nCheck All or Done shelf, or pull down to refresh."
                                 }
                                 val onBooksTabPageChange = if (isInsideSeriesStack) {
                                     onSeriesBooksPageChange
