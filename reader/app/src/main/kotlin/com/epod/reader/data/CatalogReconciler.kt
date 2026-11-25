@@ -338,11 +338,17 @@ internal class CatalogReconciler(
         pending: List<OutboxMutationEntity>,
     ): ReaderDocumentEntity {
         val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
-        val isPendingFinish = MutationTypes.FINISH_BOOK in pendingTypes ||
-            MutationTypes.ARCHIVE_ARTICLE in pendingTypes
+        val latestBookMutation = pending.lastOrNull {
+            it.mutationType == MutationTypes.FINISH_BOOK ||
+                it.mutationType == MutationTypes.RESTART_BOOK
+        }?.mutationType
+        val isPendingRestart = latestBookMutation == MutationTypes.RESTART_BOOK
+        val isPendingFinish = latestBookMutation == MutationTypes.FINISH_BOOK ||
+            (!isPendingRestart && MutationTypes.ARCHIVE_ARTICLE in pendingTypes)
 
         val normalizedBookShelf = when {
             isPendingFinish -> "finished"
+            isPendingRestart -> "currently_reading"
             matchedBook != null -> when {
                 matchedBook.isFinished -> "finished"
                 matchedBook.isCurrentlyReading -> "currently_reading"
@@ -353,6 +359,7 @@ internal class CatalogReconciler(
 
         val location = when {
             isPendingFinish -> DocumentLocations.ARCHIVE
+            isPendingRestart -> DocumentLocations.LATER
             remote.location == DocumentLocations.ARCHIVE -> DocumentLocations.ARCHIVE
             else -> DocumentLocations.LATER
         }
@@ -360,11 +367,17 @@ internal class CatalogReconciler(
         val epubUpdatedMs = ReadwiseTimestamps.parseEpochMs(remote.updatedAt)
         val bookUpdatedMs = ReadwiseTimestamps.parseEpochMs(matchedBook?.updatedAt)
         val remoteUpdatedMs = maxOf(epubUpdatedMs, bookUpdatedMs)
-        val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes || isPendingFinish
+        val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes ||
+            isPendingFinish ||
+            isPendingRestart
+        val isFinishedBook = location == DocumentLocations.ARCHIVE || normalizedBookShelf == "finished"
 
         val remoteProgress = run {
             val epubProgress = remote.readingProgress.coerceIn(0f, 1f)
-            val mcpProgress = matchedBook?.progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+            val mcpProgress = matchedBook?.progress
+                ?.takeIf { it.isFinite() }
+                ?.coerceIn(0f, 1f)
+                ?.takeUnless { !isFinishedBook && it >= 1f && epubProgress < 1f }
             when {
                 mcpProgress == null -> epubProgress
                 bookUpdatedMs > 0L && bookUpdatedMs >= epubUpdatedMs -> mcpProgress
@@ -373,7 +386,6 @@ internal class CatalogReconciler(
             }
         }
 
-        val isFinishedBook = location == DocumentLocations.ARCHIVE || normalizedBookShelf == "finished"
         val resolvedProgress = when {
             isPendingFinish -> 1f
             isFinishedBook && MutationTypes.UPDATE_PROGRESS !in pendingTypes -> {
@@ -383,6 +395,7 @@ internal class CatalogReconciler(
                     1f
                 }
             }
+            isPendingRestart && local == null -> 0f
             hasPendingProgress && local != null -> local.readingProgress
             local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remoteProgress
             else -> local.readingProgress

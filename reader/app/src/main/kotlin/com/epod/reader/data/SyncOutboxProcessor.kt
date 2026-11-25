@@ -30,6 +30,13 @@ internal data class FinishBookMutationPayload(
 )
 
 @Serializable
+internal data class RestartBookMutationPayload(
+    val readwiseBookId: String? = null,
+    val title: String = "",
+    val author: String = "",
+)
+
+@Serializable
 internal data class SetFavoriteMutationPayload(
     val isFavorite: Boolean,
     val fallbackTags: List<String> = emptyList(),
@@ -100,13 +107,24 @@ internal class SyncOutboxProcessor(
             val latestProgressIdByDoc = HashMap<String, Long>()
             val latestSeenIdByDoc = HashMap<String, Long>()
             val latestFavoriteIdByDoc = HashMap<String, Long>()
+            val latestBookStatusIdByDoc = HashMap<String, Long>()
             val latestTerminalStatusIdByDoc = HashMap<String, Long>()
             for (item in rawQueue) {
                 when (item.mutationType) {
                     MutationTypes.UPDATE_PROGRESS -> latestProgressIdByDoc[item.docId] = item.id
                     MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> latestSeenIdByDoc[item.docId] = item.id
                     MutationTypes.SET_FAVORITE -> latestFavoriteIdByDoc[item.docId] = item.id
-                    MutationTypes.ARCHIVE_ARTICLE, MutationTypes.FINISH_BOOK -> {
+                    MutationTypes.FINISH_BOOK, MutationTypes.RESTART_BOOK -> {
+                        val prevBookId = latestBookStatusIdByDoc[item.docId]
+                        if (prevBookId == null || item.id > prevBookId) {
+                            latestBookStatusIdByDoc[item.docId] = item.id
+                        }
+                        val prevTermId = latestTerminalStatusIdByDoc[item.docId]
+                        if (prevTermId == null || item.id > prevTermId) {
+                            latestTerminalStatusIdByDoc[item.docId] = item.id
+                        }
+                    }
+                    MutationTypes.ARCHIVE_ARTICLE -> {
                         val prevId = latestTerminalStatusIdByDoc[item.docId]
                         if (prevId == null || item.id > prevId) {
                             latestTerminalStatusIdByDoc[item.docId] = item.id
@@ -136,6 +154,12 @@ internal class SyncOutboxProcessor(
                     }
                     MutationTypes.SET_FAVORITE -> {
                         if (latestFavoriteIdByDoc[item.docId] != item.id) {
+                            supersededIds.add(item.id)
+                            continue
+                        }
+                    }
+                    MutationTypes.FINISH_BOOK, MutationTypes.RESTART_BOOK -> {
+                        if (latestBookStatusIdByDoc[item.docId] != item.id) {
                             supersededIds.add(item.id)
                             continue
                         }
@@ -318,6 +342,37 @@ internal class SyncOutboxProcessor(
                             shelf = "finished",
                             pageCount = null,
                             finishedReadingAt = item.createdAtMs.takeIf { it > 0L }?.let(ReadwiseTimestamps::formatEpochMs),
+                        )
+                    }
+
+                    MutationTypes.RESTART_BOOK -> {
+                        readerApi.updateDocument(
+                            docId = item.docId,
+                            readingProgress = 0f,
+                            location = DocumentLocations.LATER,
+                        )
+                        val payload = runCatching {
+                            ReadwiseJson.decodeFromString(
+                                RestartBookMutationPayload.serializer(),
+                                item.payloadJson,
+                            )
+                        }.getOrDefault(RestartBookMutationPayload())
+                        val localDoc = outboxMutex.withLock { documentDao.getById(item.docId) }
+                        val resolvedBookId = resolveOrCreateReadwiseBookId(
+                            docId = item.docId,
+                            explicitBookId = payload.readwiseBookId ?: localDoc?.readwiseBookId,
+                            title = payload.title.ifBlank { localDoc?.title.orEmpty() },
+                            author = payload.author.ifBlank { localDoc?.author.orEmpty() },
+                            callerEpoch = callerEpoch,
+                            mcpBooksLoader = ::getOrLoadMcpBooks,
+                        )
+                        if (resolvedBookId.isNullOrBlank()) {
+                            throw ReadwiseMcpException(-1, "Could not resolve Readwise Book ID for ${item.docId}")
+                        }
+                        booksMcpApi.updateBook(
+                            bookId = resolvedBookId,
+                            shelf = "currently_reading",
+                            pageCount = null,
                         )
                     }
 

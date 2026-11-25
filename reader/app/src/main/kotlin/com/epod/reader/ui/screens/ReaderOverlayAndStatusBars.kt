@@ -50,6 +50,7 @@ import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.HeartGlyph
+import com.epod.reader.ui.components.RestartGlyph
 import com.epod.reader.ui.components.TocListGlyph
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -141,6 +142,7 @@ internal fun FinalPageInlineActionBar(
 ) {
     val colors = EInkTheme.colors
     val buttonLabel = when {
+        doc.isFinishedBook -> "Read Again"
         doc.isBook -> "Mark Book Finished"
         doc.isArchived -> "Move to Later"
         else -> "Archive Article"
@@ -206,15 +208,13 @@ internal fun FinalPageInlineActionBar(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                if (!doc.isFinishedBook) {
-                    EInkButton(
-                        text = buttonLabel,
-                        onClick = onCompleteAction,
-                        filled = false,
-                        minHeight = 40.dp,
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                    )
-                }
+                EInkButton(
+                    text = buttonLabel,
+                    onClick = onCompleteAction,
+                    filled = false,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                )
             }
         }
     }
@@ -390,9 +390,10 @@ internal fun ReaderBottomOverlayBar(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-            } else if (doc?.isFinishedBook != true) {
+            } else {
                 EInkIconButton(
                     contentDescription = when {
+                        doc?.isFinishedBook == true -> "Read book again"
                         doc?.isBook == true -> "Mark book finished"
                         doc?.isArchived == true -> "Move article to Later"
                         else -> "Archive article"
@@ -402,10 +403,17 @@ internal fun ReaderBottomOverlayBar(
                     buttonSize = 40.dp,
                     modifier = Modifier.size(40.dp),
                 ) { fgColor ->
-                    CheckmarkGlyph(
-                        color = fgColor,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    if (doc?.isFinishedBook == true) {
+                        RestartGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        CheckmarkGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -687,7 +695,9 @@ private fun confirmPromptLabel(
     ConfirmAction.ARCHIVE_ARTICLE -> "Archive?"
     ConfirmAction.MOVE_TO_LATER -> "Move to Later?"
     ConfirmAction.FINISH_BOOK -> "Mark Finished?"
+    ConfirmAction.READ_BOOK_AGAIN -> "Read Again?"
     ConfirmAction.NONE -> when {
+        doc.isFinishedBook -> "Read Again?"
         doc.isBook -> "Mark Finished?"
         doc.isArchived -> "Move to Later?"
         else -> "Archive?"

@@ -90,6 +90,7 @@ enum class ConfirmAction {
     ARCHIVE_ARTICLE,
     MOVE_TO_LATER,
     FINISH_BOOK,
+    READ_BOOK_AGAIN,
 }
 
 data class LoginUiState(
@@ -1302,11 +1303,12 @@ class ReaderViewModel(
 
     fun requestConfirmAction(action: ConfirmAction? = null) {
         val doc = _uiState.value.activeDoc ?: return
-        val resolved = if (doc.isFinishedBook && (action == null || action == ConfirmAction.FINISH_BOOK)) {
-            ConfirmAction.NONE
-        } else {
-            action ?: defaultConfirmActionFor(doc)
+        if ((doc.isFinishedBook && action == ConfirmAction.FINISH_BOOK) ||
+            (!doc.isFinishedBook && action == ConfirmAction.READ_BOOK_AGAIN)
+        ) {
+            return
         }
+        val resolved = action ?: defaultConfirmActionFor(doc)
         if (resolved == ConfirmAction.NONE) return
         _uiState.update {
             it.copy(
@@ -1324,7 +1326,16 @@ class ReaderViewModel(
         val state = _uiState.value
         val doc = state.activeDoc ?: return
         val action = state.confirmAction.takeIf { it != ConfirmAction.NONE } ?: defaultConfirmActionFor(doc)
-        if (action == ConfirmAction.NONE || (action == ConfirmAction.FINISH_BOOK && doc.isFinishedBook)) return
+        if (action == ConfirmAction.NONE ||
+            (action == ConfirmAction.FINISH_BOOK && doc.isFinishedBook) ||
+            (action == ConfirmAction.READ_BOOK_AGAIN && !doc.isFinishedBook)
+        ) {
+            return
+        }
+        if (action == ConfirmAction.READ_BOOK_AGAIN) {
+            restartActiveFinishedBook(doc)
+            return
+        }
         cancelReaderJobsAndCaches()
         resetReaderToHomeState()
 
@@ -1333,12 +1344,58 @@ class ReaderViewModel(
                 ConfirmAction.ARCHIVE_ARTICLE -> syncCoordinator.archiveArticle(doc.id)
                 ConfirmAction.MOVE_TO_LATER -> syncCoordinator.moveArticleToLater(doc.id)
                 ConfirmAction.FINISH_BOOK -> syncCoordinator.markBookFinished(doc.id)
-                ConfirmAction.NONE -> Unit
+                ConfirmAction.READ_BOOK_AGAIN,
+                ConfirmAction.NONE,
+                -> Unit
             }
             val currentRoute = _uiState.value.route
             if (currentRoute == AppRoute.Settings || currentRoute == AppRoute.DevSettings) {
                 refreshStorageStats()
             }
+        }
+    }
+
+    private fun restartActiveFinishedBook(doc: ReaderDocumentEntity) {
+        sessionController.cancelTimersAndPace()
+        anchoredCharOffset = 0
+        val now = nowMs()
+        val restartedDoc = doc.copy(
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            readingProgress = 0f,
+            lastReadAtMs = now,
+            sortTimestampMs = maxOf(now, doc.addedAtMs),
+        )
+        _uiState.update { cur ->
+            if (cur.activeDoc?.id != doc.id) {
+                cur
+            } else {
+                cur.copy(
+                    activeDoc = restartedDoc,
+                    currentReaderPage = 0,
+                    anchoredProgress = 0f,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                ).withResolvedReaderModes()
+            }
+        }
+        val updatedState = _uiState.value
+        sessionController.ensureBookSessionActive(updatedState)
+        val paginated = updatedState.paginatedDocument
+        if (paginated != null && updatedState.activeDoc?.id == doc.id) {
+            sessionController.onPaginationDisplayed(
+                parsedDocId = doc.id,
+                activeDoc = updatedState.activeDoc,
+                resolvedPage = 0,
+                spreadChars = spreadCharCount(paginated, 0, updatedState.isEffectiveDualPane),
+                state = updatedState,
+            )
+        } else {
+            sessionController.notifyReaderVisibilityChanged(updatedState)
+        }
+        viewModelScope.launch {
+            syncCoordinator.restartFinishedBook(doc.id)
         }
     }
 
@@ -1828,14 +1885,24 @@ class ReaderViewModel(
         currentActive: ReaderDocumentEntity?,
         loaded: ReaderDocumentEntity,
     ): ReaderDocumentEntity {
-        val resolved = if (currentActive != null &&
-            currentActive.id == loaded.id &&
-            currentActive.location == DocumentLocations.LATER &&
-            loaded.isFeed
-        ) {
-            loaded.copy(location = DocumentLocations.LATER, isSeen = true)
-        } else {
-            loaded
+        val resolved = when {
+            currentActive != null &&
+                currentActive.id == loaded.id &&
+                currentActive.location == DocumentLocations.LATER &&
+                loaded.isFeed -> {
+                loaded.copy(location = DocumentLocations.LATER, isSeen = true)
+            }
+            currentActive != null &&
+                currentActive.id == loaded.id &&
+                !currentActive.isFinishedBook &&
+                loaded.isFinishedBook -> {
+                loaded.copy(
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    readingProgress = currentActive.readingProgress,
+                )
+            }
+            else -> loaded
         }
         return favoriteMutationQueue.applyOverrideIfActive(resolved)
     }
@@ -1850,7 +1917,7 @@ class ReaderViewModel(
     )
 
     private fun defaultConfirmActionFor(doc: ReaderDocumentEntity): ConfirmAction = when {
-        doc.isFinishedBook -> ConfirmAction.NONE
+        doc.isFinishedBook -> ConfirmAction.READ_BOOK_AGAIN
         doc.isBook -> ConfirmAction.FINISH_BOOK
         doc.isArchived -> ConfirmAction.MOVE_TO_LATER
         else -> ConfirmAction.ARCHIVE_ARTICLE

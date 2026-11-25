@@ -542,13 +542,15 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
 
-        // Finish confirmation and action must be suppressed on already-finished books
-        harness.viewModel.requestConfirmAction()
+        // Finish confirmation is suppressed on already-finished books; default confirmation is READ_BOOK_AGAIN and cancelable
+        harness.viewModel.requestConfirmAction(ConfirmAction.FINISH_BOOK)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.confirmPendingAction()
-        advanceUntilIdle()
+        harness.viewModel.requestConfirmAction()
+        assertEquals(ConfirmAction.READ_BOOK_AGAIN, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.cancelConfirmAction()
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         assertEquals(AppRoute.Reader("book_fin_reopen"), harness.viewModel.uiState.value.route)
-        assertTrue("Reopened finished EPUB must not be pruned by finish action", epubFile.exists())
+        assertTrue("Reopened finished EPUB must not be pruned", epubFile.exists())
 
         // Browse back to page 0, spend 90s, background and close back to Home
         harness.viewModel.goToReaderPage(0)
@@ -572,6 +574,129 @@ class ReaderViewModelTest {
             harness.viewModel.uiState.value.books.map { it.id },
         )
         assertEquals(1f, harness.viewModel.uiState.value.books.first().bookListProgress, 0.001f)
+    }
+
+    @Test
+    fun readAgainOnFinishedBook_restartsInPlaceToPageZeroAndResumesSessionTracking() = runTest(testDispatcher) {
+        var now = 50_000L
+        val epubFile = File(tempDir, "read_again.epub")
+        val longBody = (1..140).joinToString(" ") { "RestartChapterWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Restart Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$longBody</p></body></html>",
+                "Chapter 2" to "<html><body><h1>Chapter 2</h1><p>$longBody</p></body></html>",
+            ),
+            includeNav = true,
+        )
+        val finishedTwoStep = ReaderDocumentEntity(
+            id = "book_fin_2step",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            readwiseBookId = "rw_fin_2step",
+            title = "Restart Book 2-Step",
+            readingProgress = 1f,
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            sortTimestampMs = 5_000L,
+            addedAtMs = 5_000L,
+        )
+        val finishedDirect = finishedTwoStep.copy(
+            id = "book_fin_direct",
+            readwiseBookId = "rw_fin_direct",
+            title = "Restart Book Direct",
+            sortTimestampMs = 15_000L,
+            addedAtMs = 15_000L,
+        )
+        val activeMiddle = ReaderDocumentEntity(
+            id = "book_active_mid",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Active Mid",
+            readingProgress = 0.5f,
+            sortTimestampMs = 10_000L,
+            addedAtMs = 10_000L,
+        )
+        val api = FakeReaderApi(validToken = "tok")
+        val mcp = FakeBooksMcpApi()
+        val sessionTracker = ReadingSessionTracker(nowMs = { now })
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            mcpApi = mcp,
+            initialDocs = listOf(finishedTwoStep, activeMiddle, finishedDirect),
+            sessionTracker = sessionTracker,
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        // 1. Open finished book on final page -> 2-step overlay confirm Read Again -> stays open at page 1 (0%)
+        harness.viewModel.openDocument(finishedTwoStep)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.currentReaderPage > 0)
+
+        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.requestConfirmAction()
+        assertEquals(ConfirmAction.READ_BOOK_AGAIN, harness.viewModel.uiState.value.confirmAction)
+        now = 60_000L
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+
+        val stateAfter2Step = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Reader("book_fin_2step"), stateAfter2Step.route)
+        assertEquals(0, stateAfter2Step.currentReaderPage)
+        assertEquals(0f, stateAfter2Step.anchoredProgress, 0.0001f)
+        assertFalse(stateAfter2Step.showOverlay)
+        assertEquals(ConfirmAction.NONE, stateAfter2Step.confirmAction)
+        assertFalse(stateAfter2Step.activeDoc!!.isFinishedBook)
+        assertEquals(DocumentLocations.LATER, stateAfter2Step.activeDoc!!.location)
+        assertEquals("currently_reading", stateAfter2Step.activeDoc!!.shelf)
+        assertTrue(epubFile.exists())
+        assertEquals("later", api.updatedLocations["book_fin_2step"])
+        assertEquals(0f, api.updatedProgress["book_fin_2step"]!!, 0.0001f)
+        assertEquals("currently_reading", mcp.updatedShelvesByBookId["rw_fin_2step"])
+        assertEquals("book_fin_2step", stateAfter2Step.books.first().id)
+        assertEquals(0f, stateAfter2Step.books.first().bookListProgress, 0.0001f)
+
+        // Reading >=60s after restarting and closing records session and syncs new progress upstream
+        now += 75_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertTrue(api.updatedProgress["book_fin_2step"]!! > 0f)
+        assertEquals(1, mcp.recordedSessions.size)
+        assertEquals("rw_fin_2step", mcp.recordedSessions[0].bookId)
+        assertEquals(75, mcp.recordedSessions[0].durationSeconds)
+
+        // 2. 1-tap final-page Read Again button executes directly without prior requestConfirmAction()
+        harness.viewModel.openDocument(finishedDirect)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.currentReaderPage > 0)
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+
+        now += 10_000L
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+
+        val stateAfterDirect = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Reader("book_fin_direct"), stateAfterDirect.route)
+        assertEquals(0, stateAfterDirect.currentReaderPage)
+        assertEquals(0f, stateAfterDirect.anchoredProgress, 0.0001f)
+        assertEquals("later", api.updatedLocations["book_fin_direct"])
+        assertEquals(0f, api.updatedProgress["book_fin_direct"]!!, 0.0001f)
+        assertEquals("currently_reading", mcp.updatedShelvesByBookId["rw_fin_direct"])
+        assertEquals("book_fin_direct", stateAfterDirect.books.first().id)
+        assertEquals(0f, stateAfterDirect.books.first().bookListProgress, 0.0001f)
     }
 
     @Test

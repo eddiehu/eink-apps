@@ -801,6 +801,138 @@ class ReadingSessionAndSyncTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun syncCoordinator_restartFinishedBookPinsEpubDeduplicatesOutboxAndIgnoresStaleMcpProgress() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("restart_book_sync_test").toFile()
+        try {
+            var now = 1_800_000_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val epubBytes = ReaderTestFixtures.minimalEpubBytes(
+                title = "Restart Book",
+                chapters = listOf("Ch 1" to "<html><body><p>Restart body.</p></body></html>"),
+                includeNav = false,
+            )
+            val api = FakeReaderApi(
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "book_restart",
+                        title = "Restart Book",
+                        author = "Author R",
+                        category = "epub",
+                        location = "archive",
+                        readingProgress = 1f,
+                        rawSourceUrl = "https://s3.example.com/restart.epub",
+                        savedAt = "2026-11-01T08:00:00Z",
+                        updatedAt = "2026-11-10T08:00:00Z",
+                    ),
+                ),
+                binaryAssets = mutableMapOf("https://s3.example.com/restart.epub" to epubBytes),
+            )
+            val mcp = FakeBooksMcpApi(
+                initialBooks = mutableListOf(
+                    ReadwiseBook(
+                        id = "rw_restart",
+                        title = "Restart Book",
+                        author = "Author R",
+                        shelf = "finished",
+                        progress = 1.0f,
+                        readerDocId = "book_restart",
+                        updatedAt = "2026-11-10T08:00:00Z",
+                    ),
+                ),
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                networkMonitor = network,
+                readerApi = api,
+                mcpApi = mcp,
+                nowMs = { now },
+            )
+            val coordinator = harness.syncCoordinator
+
+            // 1. Initial sync -> finished book on tap downloads EPUB -> restartFinishedBook pins it & syncs
+            assertTrue(coordinator.syncAll())
+            assertNotNull(coordinator.downloadDocumentNow("book_restart"))
+            assertTrue(harness.downloadManager.bookEpubFile("book_restart").exists())
+
+            now += 60_000L
+            coordinator.restartFinishedBook("book_restart")
+            val restarted = docDao.getById("book_restart")!!
+            assertFalse(restarted.isFinishedBook)
+            assertEquals(DocumentLocations.LATER, restarted.location)
+            assertEquals("currently_reading", restarted.shelf)
+            assertEquals(0f, restarted.readingProgress, 0.0001f)
+            assertEquals(0f, restarted.bookListProgress, 0.0001f)
+            assertTrue(restarted.isDownloaded)
+            assertEquals("later", api.updatedLocations["book_restart"])
+            assertEquals(0f, api.updatedProgress["book_restart"]!!, 0.0001f)
+            assertEquals("currently_reading", mcp.updatedShelvesByBookId["rw_restart"])
+
+            // Promoted to pinned storage: clearUnpinnedCache preserves restarted EPUB
+            coordinator.clearUnpinnedCache()
+            assertTrue("Restarted book EPUB must be pinned", harness.downloadManager.bookEpubFile("book_restart").exists())
+
+            // 2. Offline FINISH_BOOK -> RESTART_BOOK -> newer UPDATE_PROGRESS deduplicates cleanly and survives sync
+            network.setState(isConnected = false)
+            now += 10_000L
+            coordinator.markBookFinished("book_restart")
+            assertFalse(harness.downloadManager.bookEpubFile("book_restart").exists())
+
+            now += 10_000L
+            coordinator.restartFinishedBook("book_restart")
+            now += 10_000L
+            coordinator.recordReadingProgress("book_restart", 0.15f, enqueueSync = true)
+
+            val queuedTypes = outboxDao.getAllOrdered().map { it.mutationType }
+            assertEquals(listOf(MutationTypes.RESTART_BOOK, MutationTypes.UPDATE_PROGRESS), queuedTypes)
+            val localOffline = docDao.getById("book_restart")!!
+            assertFalse(localOffline.isFinishedBook)
+            assertEquals(0.15f, localOffline.readingProgress, 0.001f)
+
+            // 3. Reconnect & sync where MCP still reports stale progress=1.0 on currently_reading while Reader EPUB has 0.15
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            val afterRestartIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now + 60_000L)
+            api.epubDocs = listOf(
+                ReaderApiDocument(
+                    id = "book_restart",
+                    title = "Restart Book",
+                    author = "Author R",
+                    category = "epub",
+                    location = "later",
+                    readingProgress = 0.15f,
+                    rawSourceUrl = "https://s3.example.com/restart.epub",
+                    savedAt = "2026-11-01T08:00:00Z",
+                    updatedAt = afterRestartIso,
+                ),
+            )
+            mcp.initialBooks[0] = mcp.initialBooks[0].copy(
+                shelf = "currently_reading",
+                progress = 1.0f,
+                updatedAt = afterRestartIso,
+            )
+            now += 120_000L
+            assertTrue(coordinator.syncAll())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            val syncedRestarted = docDao.getById("book_restart")!!
+            assertFalse(syncedRestarted.isFinishedBook)
+            assertEquals(0.15f, syncedRestarted.readingProgress, 0.001f)
+            assertEquals(0.15f, syncedRestarted.bookListProgress, 0.001f)
+            assertTrue("Restarted active book EPUB auto-downloads on sync", harness.downloadManager.bookEpubFile("book_restart").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun downloadManager_skipsMeteredWifiOnlyRefreshesExpiredS3UrlAndRejectsCorruptEpub() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("dl_policy_test").toFile()

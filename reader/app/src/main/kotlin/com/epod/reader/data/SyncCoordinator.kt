@@ -1476,7 +1476,11 @@ class SyncCoordinator(
                 )
                 outboxProcessor.enqueueMutationLocked(
                     docId = cleanId,
-                    replaceTypes = listOf(MutationTypes.UPDATE_PROGRESS),
+                    replaceTypes = listOf(
+                        MutationTypes.UPDATE_PROGRESS,
+                        MutationTypes.RESTART_BOOK,
+                        MutationTypes.FINISH_BOOK,
+                    ),
                     mutationType = MutationTypes.FINISH_BOOK,
                     payloadJson = ReadwiseJson.encodeToString(FinishBookMutationPayload.serializer(), payload),
                     createdAtMs = now,
@@ -1486,6 +1490,57 @@ class SyncCoordinator(
             if (!hadDoc || !isSessionValid(callerEpoch)) return@withContext
 
             downloadManager.pruneDocumentContent(cleanId, clearCover = false)
+            flushOutboxIfIdle(callerEpoch)
+        }
+    }
+
+    suspend fun restartFinishedBook(docId: String) {
+        val callerEpoch = authSessionEpoch.get()
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
+        withContext(ioDispatcher) {
+            val updated = outboxMutex.withLock {
+                if (!isSessionValid(callerEpoch)) return@withLock null
+                val existing = documentDao.getById(cleanId) ?: return@withLock null
+                val now = nowMs()
+                val hasValidLocal = downloadManager.hasValidLocalContent(existing)
+                val next = existing.copy(
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    readingProgress = 0f,
+                    isDownloaded = hasValidLocal,
+                    localContentPath = if (hasValidLocal) existing.localContentPath else null,
+                    lastReadAtMs = now,
+                    sortTimestampMs = maxOf(now, existing.addedAtMs),
+                )
+                documentDao.upsert(next)
+                val payload = RestartBookMutationPayload(
+                    readwiseBookId = existing.readwiseBookId,
+                    title = existing.title,
+                    author = existing.author,
+                )
+                outboxProcessor.enqueueMutationLocked(
+                    docId = cleanId,
+                    replaceTypes = listOf(
+                        MutationTypes.FINISH_BOOK,
+                        MutationTypes.RESTART_BOOK,
+                        MutationTypes.UPDATE_PROGRESS,
+                    ),
+                    mutationType = MutationTypes.RESTART_BOOK,
+                    payloadJson = ReadwiseJson.encodeToString(RestartBookMutationPayload.serializer(), payload),
+                    createdAtMs = now,
+                )
+                next
+            } ?: return@withContext
+
+            if (isSessionValid(callerEpoch) &&
+                !downloadManager.hasValidLocalContent(updated) &&
+                networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+            ) {
+                runCatching {
+                    downloadManager.downloadBookEpub(updated)
+                }.onFailure { if (it is CancellationException) throw it }
+            }
             flushOutboxIfIdle(callerEpoch)
         }
     }

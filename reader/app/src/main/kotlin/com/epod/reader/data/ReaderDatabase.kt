@@ -36,6 +36,7 @@ object MutationTypes {
     const val MARK_SEEN = "MARK_SEEN"
     const val MARK_UNSEEN = "MARK_UNSEEN"
     const val FINISH_BOOK = "FINISH_BOOK"
+    const val RESTART_BOOK = "RESTART_BOOK"
     const val CREATE_BOOK_SESSION = "CREATE_BOOK_SESSION"
     const val SET_FAVORITE = "SET_FAVORITE"
 }
