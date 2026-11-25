@@ -1,7 +1,10 @@
 package com.epod.podcasts.api
 
+import com.epod.podcasts.data.ChapterTextDecoding
 import java.io.IOException
 import java.io.InputStream
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -289,10 +292,16 @@ class PocketCastsApiClient(
                     }
                     return@withContext emptyList()
                 }
-                decodeBoundedJsonStreamOrNull<RawChaptersResponse>(
-                    body = response.body,
-                    maxBytes = maxApiJsonBytes,
-                )?.chapters.orEmpty()
+                val body = response.body ?: return@withContext emptyList()
+                val declared = ChapterTextDecoding.resolveDeclaredCharset(body.contentType()?.charset())
+                val rawBytes = body.readBoundedBytes(maxApiJsonBytes)
+                val jsonText = if (declared != null && declared != StandardCharsets.UTF_8) {
+                    ChapterTextDecoding.remapC1Controls(String(rawBytes, declared))
+                } else {
+                    ChapterTextDecoding.decodeUtf8OrWindows1252(rawBytes)
+                }
+                if (jsonText.isBlank()) return@withContext emptyList()
+                json.decodeFromString<RawChaptersResponse>(jsonText).chapters.orEmpty()
             }
         }
 
@@ -384,7 +393,14 @@ class PocketCastsApiClient(
 
         val remainingBudget = (maxBytes - skippedWhitespaceBytes).coerceAtLeast(0L)
         val boundedStream = BoundedInputStream(source.inputStream(), remainingBudget)
-        return json.decodeFromStream<T>(boundedStream)
+        val declared = ChapterTextDecoding.resolveDeclaredCharset(body.contentType()?.charset())
+        return if (declared != null && declared != StandardCharsets.UTF_8) {
+            val text = InputStreamReader(boundedStream, declared).use { it.readText() }
+            val sanitized = ChapterTextDecoding.remapC1Controls(text)
+            if (sanitized.isBlank()) null else json.decodeFromString<T>(sanitized)
+        } else {
+            json.decodeFromStream<T>(boundedStream)
+        }
     }
 
     private fun parseApiError(statusCode: Int, rawBody: String): PocketCastsApiException {

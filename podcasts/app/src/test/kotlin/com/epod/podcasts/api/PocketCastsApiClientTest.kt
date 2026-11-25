@@ -2,6 +2,7 @@ package com.epod.podcasts.api
 
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import java.io.IOException
+import java.nio.charset.Charset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -625,4 +626,73 @@ class PocketCastsApiClientTest {
             client.podcastArtworkUrl("..", 480),
         )
     }
+
+    @Test
+    fun `fetchChaptersJson and showNotes decode Windows-1252 and ISO-8859-1 payloads without U+FFFD while enforcing maxApiJsonBytes`() =
+        runTest {
+            val authStore = InMemoryAuthStore()
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = PocketCastsApiClient(
+                authStore = authStore,
+                apiBaseUrl = baseUrl,
+                cacheBaseUrl = baseUrl,
+                staticBaseUrl = baseUrl,
+                maxApiJsonBytes = 256L,
+            )
+
+            val cp1252 = Charset.forName("windows-1252")
+            val payloadBytes =
+                """{"chapters":[{"startTime":0.0,"title":"The NBA’s East–West Imbalance"}]}"""
+                    .toByteArray(cp1252)
+
+            // 1. Default application/json (no charset) containing raw Windows-1252 bytes
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "application/json")
+                    .setBody(Buffer().write(payloadBytes)),
+            )
+            val chaptersNoCharset = client.fetchChaptersJson(server.url("/ch-cp1252.json").toString())
+            assertEquals("The NBA\u2019s East\u2013West Imbalance", chaptersNoCharset.single().title)
+
+            // 2. Declared charset=iso-8859-1 treated as Windows-1252 per WHATWG
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "application/json; charset=iso-8859-1")
+                    .setBody(Buffer().write(payloadBytes)),
+            )
+            val chaptersIso = client.fetchChaptersJson(server.url("/ch-iso.json").toString())
+            assertEquals("The NBA\u2019s East\u2013West Imbalance", chaptersIso.single().title)
+
+            // 3. Declared charset=iso-8859-1 in show notes response
+            val showNotesBytes =
+                """{"podcast":{"episodes":[{"uuid":"ep-iso","show_notes":"<p>Adam’s Notes</p>","chapters":[{"startTime":0.0,"title":"NBA’s Best"}]}]}}"""
+                    .toByteArray(cp1252)
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "application/json; charset=iso-8859-1")
+                    .setBody(Buffer().write(showNotesBytes)),
+            )
+            val showNotes = client.fetchPodcastShowNotes("pod-iso")
+            val epIso = showNotes?.findEpisode("ep-iso")
+            assertEquals("<p>Adam\u2019s Notes</p>", epIso?.showNotes)
+            assertEquals("NBA\u2019s Best", epIso?.chapters?.single()?.title)
+
+            // 4. Size limit still enforced on Windows-1252 chapters payload
+            val oversized = Buffer().write(
+                """{"chapters":[{"startTime":0.0,"title":"${"A".repeat(300)}"}]}""".toByteArray(cp1252),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "application/json; charset=iso-8859-1")
+                    .setBody(oversized),
+            )
+            val err = runCatching {
+                client.fetchChaptersJson(server.url("/ch-oversized.json").toString())
+            }.exceptionOrNull()
+            assertTrue(err is IOException)
+        }
 }

@@ -13,6 +13,7 @@ import com.epod.podcasts.ui.screens.sliceBlockRangeWithTimestamps
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import kotlinx.coroutines.test.runTest
@@ -1027,5 +1028,277 @@ class ChapterExtractorAndShowNotesTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `decodes Windows-1252 smart punctuation in ID3 encoding 0, mis-tagged encoding 3, unsync, and MP4 chpl without U+FFFD`() {
+        val cp1252 = Charset.forName("windows-1252")
+
+        // 1. ID3v2.3 with encoding=0 CP1252, mis-tagged encoding=3 CP1252, and trailing bytes after null terminator
+        val chapEnc0Payload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("chp0\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(0)
+            out.writeInt(60_000)
+            out.writeInt(-1)
+            out.writeInt(-1)
+            val titleBytes = byteArrayOf(0) +
+                "The NBA\u2019s East\u2013West Imbalance".toByteArray(cp1252) +
+                byteArrayOf(0) +
+                "GARBAGE".toByteArray(StandardCharsets.ISO_8859_1)
+            out.write(id3v23Frame("TIT2", titleBytes))
+        }.toByteArray()
+
+        val chapMisTaggedUtf8Payload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("chp1\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(60_000)
+            out.writeInt(120_000)
+            out.writeInt(-1)
+            out.writeInt(-1)
+            val titleBytes = byteArrayOf(3) +
+                "A Warriors Fan\u2019s Birth \u2014 Part 2".toByteArray(cp1252)
+            out.write(id3v23Frame("TIT2", titleBytes))
+        }.toByteArray()
+
+        val id3v23Chapters = BinaryMediaChapterParser.parseBytes(
+            "ep-cp1252",
+            buildId3v23Tag(
+                listOf(
+                    id3v23Frame("CHAP", chapEnc0Payload),
+                    id3v23Frame("CHAP", chapMisTaggedUtf8Payload),
+                ),
+            ),
+        )
+        assertEquals(2, id3v23Chapters.size)
+        assertEquals("The NBA\u2019s East\u2013West Imbalance", id3v23Chapters[0].title)
+        assertEquals("A Warriors Fan\u2019s Birth \u2014 Part 2", id3v23Chapters[1].title)
+        assertTrue(id3v23Chapters.none { '\uFFFD' in it.title })
+
+        // 2. ID3v2.3 tag-level unsynchronisation (flags = 0x80) with unsynced UTF-16LE BOM (FF 00 FE)
+        val rawV23Body = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            val chapPayload = ByteArrayOutputStream().apply {
+                val cOut = DataOutputStream(this)
+                cOut.write("u0\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+                cOut.writeInt(0)
+                cOut.writeInt(30_000)
+                cOut.writeInt(-1)
+                cOut.writeInt(-1)
+                val tit2Payload = byteArrayOf(1, 0xFF.toByte(), 0xFE.toByte()) +
+                    "Adam\u2019s All-GOAT Team".toByteArray(StandardCharsets.UTF_16LE)
+                cOut.write(id3v23Frame("TIT2", tit2Payload))
+            }.toByteArray()
+            out.write(id3v23Frame("CHAP", chapPayload))
+        }.toByteArray()
+        val unsyncTagBody = applyId3Unsync(rawV23Body)
+        assertTrue(unsyncTagBody.size > rawV23Body.size)
+        val unsyncV23Chapters = BinaryMediaChapterParser.parseBytes(
+            "ep-unsync-v23",
+            buildId3Tag(majorVersion = 3, flags = 0x80, frames = listOf(unsyncTagBody)),
+        )
+        assertEquals("Adam\u2019s All-GOAT Team", unsyncV23Chapters.single().title)
+
+        // 3. ID3v2.4 with frame-level unsync (0x02) + data-length indicator (0x01) + non-synchsafe uint32 CHAP size
+        val paddedTitle = "Andrew\u2019s All-GOAT Team".padEnd(240, ' ')
+        val v24Tit2Payload = byteArrayOf(1, 0xFF.toByte(), 0xFE.toByte()) +
+            paddedTitle.toByteArray(StandardCharsets.UTF_16LE)
+        val v24ChapPayload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("c4\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(10_000)
+            out.writeInt(40_000)
+            out.writeInt(-1)
+            out.writeInt(-1)
+            // Data length indicator (4 bytes) + frame flags 0x0003 (unsync + data length)
+            val unsyncTit2 = applyId3Unsync(v24Tit2Payload)
+            out.write("TIT2".toByteArray(StandardCharsets.ISO_8859_1))
+            val tit2FrameSize = 4 + unsyncTit2.size
+            out.writeByte((tit2FrameSize ushr 21) and 0x7F)
+            out.writeByte((tit2FrameSize ushr 14) and 0x7F)
+            out.writeByte((tit2FrameSize ushr 7) and 0x7F)
+            out.writeByte(tit2FrameSize and 0x7F)
+            out.writeShort(0x0003)
+            out.writeInt(v24Tit2Payload.size)
+            out.write(unsyncTit2)
+        }.toByteArray()
+        assertTrue(v24ChapPayload.size >= 256)
+        // Encode CHAP size as raw 32-bit uint (non-synchsafe!) followed by a second CHAP frame
+        val nonSynchChapFrame = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("CHAP".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(v24ChapPayload.size) // non-synchsafe!
+            out.writeShort(0)
+            out.write(v24ChapPayload)
+        }.toByteArray()
+        val secondChapPayload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("c5\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(40_000)
+            out.writeInt(70_000)
+            out.writeInt(-1)
+            out.writeInt(-1)
+            out.write(id3v24Frame("TIT2", byteArrayOf(3) + "Closing".toByteArray(StandardCharsets.UTF_8)))
+        }.toByteArray()
+        val v24Chapters = BinaryMediaChapterParser.parseBytes(
+            "ep-v24-nonsynch",
+            buildId3Tag(
+                majorVersion = 4,
+                flags = 0,
+                frames = listOf(nonSynchChapFrame, id3v24Frame("CHAP", secondChapPayload)),
+            ),
+        )
+        assertEquals(2, v24Chapters.size)
+        assertEquals("Andrew\u2019s All-GOAT Team", v24Chapters[0].title)
+        assertEquals("Closing", v24Chapters[1].title)
+
+        // 4. MP4 chpl box with Windows-1252 bytes alongside valid UTF-8 title
+        val chplMixed = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.writeByte(1)
+            out.writeByte(0)
+            out.writeByte(0)
+            out.writeByte(0)
+            out.writeInt(0)
+            out.writeByte(2)
+
+            val t0 = "The NBA\u2019s Best".toByteArray(cp1252)
+            out.writeLong(0L)
+            out.writeByte(t0.size)
+            out.write(t0)
+
+            val t1 = "East\u2013West Debate".toByteArray(StandardCharsets.UTF_8)
+            out.writeLong(300_000_000L)
+            out.writeByte(t1.size)
+            out.write(t1)
+        }.toByteArray()
+        val ftyp = mp4Box("ftyp", "M4A \u0000\u0000\u0000\u0000M4A mp42".toByteArray(StandardCharsets.ISO_8859_1))
+        val mp4Chapters = BinaryMediaChapterParser.parseBytes(
+            "ep-mp4-mixed",
+            ftyp + mp4Box("moov", mp4Box("udta", mp4Box("chpl", chplMixed))),
+        )
+        assertEquals(listOf("The NBA\u2019s Best", "East\u2013West Debate"), mp4Chapters.map { it.title })
+    }
+
+    @Test
+    fun `ChapterExtractor repairs U+FFFD Tier 1 chapters from clean embedded audio and ShowNotesParser remaps C1 entities`() =
+        runTest {
+            val tmpDir = Files.createTempDirectory("epod-chap-repair-test").toFile()
+            try {
+                val cp1252 = Charset.forName("windows-1252")
+                val cp1252Chap = ByteArrayOutputStream().apply {
+                    val out = DataOutputStream(this)
+                    out.write("chp0\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+                    out.writeInt(0)
+                    out.writeInt(60_000)
+                    out.writeInt(-1)
+                    out.writeInt(-1)
+                    out.write(
+                        id3v23Frame(
+                            "TIT2",
+                            byteArrayOf(0) + "The NBA\u2019s Best Teammates".toByteArray(cp1252),
+                        ),
+                    )
+                }.toByteArray()
+                val mp3File = File(tmpDir, "ep-repair.audio").apply {
+                    writeBytes(buildId3v23Tag(listOf(id3v23Frame("CHAP", cp1252Chap))))
+                }
+
+                // Case A: Tier 1 arrives with U+FFFD first, then download finishes and triggers extractEmbeddedFromAudioFile
+                val localStore = InMemoryPodcastLocalStore()
+                val apiWithCorruptJson = FakePocketCastsApi().apply {
+                    showNotesResponse = ShowNotesResponse(
+                        ShowNotesPodcastDto(
+                            episodes = listOf(
+                                ShowNotesEpisodeDto(
+                                    uuid = "ep-1",
+                                    showNotes = "<p>Notes</p>",
+                                    chapters = listOf(
+                                        PodcastIndexChapterDto(
+                                            startTime = 0.0,
+                                            endTime = 60.0,
+                                            title = "The NBA\uFFFDs Best Teammates",
+                                            url = "https://example.com/ch0",
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    )
+                }
+                val extractor = ChapterExtractor(apiWithCorruptJson, localStore)
+                val episodeBeforeDl = QueuedEpisodeEntity(
+                    uuid = "ep-1",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                )
+                val initial = extractor.loadNotesAndChapters(episodeBeforeDl)
+                assertEquals("The NBA\uFFFDs Best Teammates", initial.chapters.single().title)
+
+                val repairedAfterDl = extractor.extractEmbeddedFromAudioFile("ep-1", mp3File)
+                assertEquals("The NBA\u2019s Best Teammates", repairedAfterDl.single().title)
+                assertEquals("https://example.com/ch0", repairedAfterDl.single().url)
+                assertEquals(ChapterSource.PODCAST_INDEX_JSON, repairedAfterDl.single().source)
+
+                // Case B: Pre-existing stale U+FFFD chapters in SQLite are repaired when Chapters opens with downloaded audio
+                val staleStore = InMemoryPodcastLocalStore()
+                staleStore.saveShowNotes(mapOf("ep-stale" to "<p>Cached</p>"))
+                staleStore.replaceChapters(
+                    "ep-stale",
+                    listOf(
+                        ChapterEntity(
+                            episodeUuid = "ep-stale",
+                            chapterIndex = 0,
+                            startTimeMs = 0L,
+                            endTimeMs = 60_000L,
+                            title = "The NBA\uFFFDs Best Teammates",
+                            url = "https://example.com/stale",
+                            source = ChapterSource.PODCAST_INDEX_JSON,
+                        ),
+                    ),
+                )
+                val staleExtractor = ChapterExtractor(FakePocketCastsApi(), staleStore)
+                val reopened = staleExtractor.loadNotesAndChapters(
+                    QueuedEpisodeEntity(
+                        uuid = "ep-stale",
+                        queuePosition = 0,
+                        podcastUuid = "pod-1",
+                        localAudioPath = mp3File.absolutePath,
+                        downloadStatus = DownloadStatus.DOWNLOADED,
+                    ),
+                )
+                assertEquals("The NBA\u2019s Best Teammates", reopened.chapters.single().title)
+                assertEquals("https://example.com/stale", reopened.chapters.single().url)
+                assertEquals(
+                    "The NBA\u2019s Best Teammates",
+                    staleStore.getChapters("ep-stale").single().title,
+                )
+
+                // Case C: ShowNotesParser decodes Windows-1252 numeric entities cleanly
+                val parsedNotes = ShowNotesParser.parse(
+                    "<p>Michael&#146;s &#x92;quote&#x94; &#150; recap &#151; end</p>",
+                )
+                assertEquals(
+                    "Michael\u2019s \u2019quote\u201D \u2013 recap \u2014 end",
+                    parsedNotes.plainText,
+                )
+            } finally {
+                tmpDir.deleteRecursively()
+            }
+        }
+
+    private fun applyId3Unsync(bytes: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(bytes.size)
+        for (i in bytes.indices) {
+            val b = bytes[i].toInt() and 0xFF
+            out.write(b)
+            if (b == 0xFF && i + 1 < bytes.size) {
+                val next = bytes[i + 1].toInt() and 0xFF
+                if (next == 0x00 || next >= 0xE0) {
+                    out.write(0x00)
+                }
+            }
+        }
+        return out.toByteArray()
     }
 }

@@ -2,7 +2,6 @@ package com.epod.podcasts.data
 
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 
 /**
@@ -78,15 +77,27 @@ object BinaryMediaChapterParser {
         if (majorVersion != 3 && majorVersion != 4) return emptyList()
 
         val flags = header[5].toInt() and 0xFF
+        val tagUnsynchronized = (flags and 0x80) != 0
         val tagBodySize = decodeSynchsafeInt(header, 6)
         if (tagBodySize <= 0) return emptyList()
 
-        val tagEnd = minOf(10L + tagBodySize.toLong(), source.length)
+        var scanSource: SeekableByteSource = source
+        var tagEnd = minOf(10L + tagBodySize.toLong(), source.length)
         var cursor = 10L
+        var effectiveTagUnsync = tagUnsynchronized
+
+        if (majorVersion == 3 && tagUnsynchronized && (tagEnd - cursor) in 1L..MAX_SINGLE_FRAME_BYTES) {
+            val rawTagBody = source.readBytesAt(cursor, (tagEnd - cursor).toInt())
+            val deunsynced = removeUnsynchronization(rawTagBody)
+            scanSource = ByteArrayByteSource(deunsynced)
+            cursor = 0L
+            tagEnd = deunsynced.size.toLong()
+            effectiveTagUnsync = false
+        }
 
         // Skip optional ID3v2 extended header if flag bit 6 (0x40) is set
         if ((flags and 0x40) != 0 && tagEnd - cursor >= 4L) {
-            val extSizeBytes = source.readBytesAt(cursor, 4)
+            val extSizeBytes = scanSource.readBytesAt(cursor, 4)
             if (extSizeBytes.size < 4) return emptyList()
             val extTotal: Long = if (majorVersion == 4) {
                 decodeSynchsafeInt(extSizeBytes, 0).toLong()
@@ -104,33 +115,66 @@ object BinaryMediaChapterParser {
 
         while (tagEnd - cursor >= 10L) {
             if (++stepCounter[0] > MAX_CONTAINER_SCAN_STEPS) break
-            val frameHeader = source.readBytesAt(cursor, 10)
+            val frameHeader = scanSource.readBytesAt(cursor, 10)
             if (frameHeader.size < 10 || frameHeader[0] == 0.toByte()) {
                 // Reached ID3 padding
                 break
             }
             val frameId = String(frameHeader, 0, 4, StandardCharsets.ISO_8859_1)
-            val frameSize = if (majorVersion == 4) {
-                decodeSynchsafeInt(frameHeader, 4).toLong()
-            } else {
-                readUint32Be(frameHeader, 4)
-            }
-            val remainingTagBytes = tagEnd - cursor - 10L
+            val payloadStart = cursor + 10L
+            val remainingTagBytes = tagEnd - payloadStart
+            val frameSize = resolveId3FrameSize(
+                frameHeader = frameHeader,
+                majorVersion = majorVersion,
+                source = scanSource,
+                payloadStart = payloadStart,
+                containerEnd = tagEnd,
+            )
             if (frameSize <= 0L || frameSize > remainingTagBytes) {
                 break
             }
 
-            val payloadStart = cursor + 10L
             if (frameId == "CHAP" && frameSize <= MAX_CHAP_FRAME_BYTES) {
-                parseSingleChapPayload(
-                    source = source,
-                    payloadStart = payloadStart,
-                    frameSize = frameSize,
-                    majorVersion = majorVersion,
-                    stepCounter = stepCounter,
-                )?.let(rawChapters::add)
-                if (rawChapters.size >= ChapterExtractor.MAX_CHAPTER_COUNT) {
-                    break
+                val frameFlags = ((frameHeader[8].toInt() and 0xFF) shl 8) or (frameHeader[9].toInt() and 0xFF)
+                val isCompressedOrEncrypted = if (majorVersion == 4) {
+                    (frameFlags and 0x000C) != 0
+                } else {
+                    (frameFlags and 0x00C0) != 0
+                }
+                if (!isCompressedOrEncrypted) {
+                    val headerSkip = id3FrameExtraHeaderBytes(
+                        majorVersion = majorVersion,
+                        frameFlags = frameFlags,
+                    )
+                    val chapBodyStart = payloadStart + headerSkip
+                    val chapBodyLen = frameSize - headerSkip
+                    val frameIsUnsync = effectiveTagUnsync || (majorVersion == 4 && (frameFlags and 0x0002) != 0)
+                    if (chapBodyLen > 0L) {
+                        if (frameIsUnsync && chapBodyLen <= MAX_SINGLE_FRAME_BYTES) {
+                            val rawChap = scanSource.readBytesAt(chapBodyStart, chapBodyLen.toInt())
+                            val deunsyncedChap = removeUnsynchronization(rawChap)
+                            parseSingleChapPayload(
+                                source = ByteArrayByteSource(deunsyncedChap),
+                                payloadStart = 0L,
+                                frameSize = deunsyncedChap.size.toLong(),
+                                majorVersion = majorVersion,
+                                stepCounter = stepCounter,
+                                unsyncSubframes = false,
+                            )?.let(rawChapters::add)
+                        } else {
+                            parseSingleChapPayload(
+                                source = scanSource,
+                                payloadStart = chapBodyStart,
+                                frameSize = chapBodyLen,
+                                majorVersion = majorVersion,
+                                stepCounter = stepCounter,
+                                unsyncSubframes = frameIsUnsync,
+                            )?.let(rawChapters::add)
+                        }
+                        if (rawChapters.size >= ChapterExtractor.MAX_CHAPTER_COUNT) {
+                            break
+                        }
+                    }
                 }
             }
             cursor += 10L + frameSize
@@ -164,6 +208,7 @@ object BinaryMediaChapterParser {
         frameSize = payload.size.toLong(),
         majorVersion = majorVersion,
         stepCounter = stepCounter,
+        unsyncSubframes = false,
     )
 
     private fun parseSingleChapPayload(
@@ -172,6 +217,7 @@ object BinaryMediaChapterParser {
         frameSize: Long,
         majorVersion: Int,
         stepCounter: IntArray,
+        unsyncSubframes: Boolean,
     ): RawChapter? {
         val frameEnd = payloadStart + frameSize
         if (frameSize < 17L || frameEnd > source.length) return null
@@ -203,40 +249,62 @@ object BinaryMediaChapterParser {
             val subHeader = source.readBytesAt(subCursor, 10)
             if (subHeader.size < 10 || subHeader[0] == 0.toByte()) break
             val subId = String(subHeader, 0, 4, StandardCharsets.ISO_8859_1)
-            val subSize = if (majorVersion == 4) {
-                decodeSynchsafeInt(subHeader, 4).toLong()
-            } else {
-                readUint32Be(subHeader, 4)
-            }
-            val remaining = frameEnd - subCursor - 10L
+            val subPayloadStart = subCursor + 10L
+            val remaining = frameEnd - subPayloadStart
+            val subSize = resolveId3FrameSize(
+                frameHeader = subHeader,
+                majorVersion = majorVersion,
+                source = source,
+                payloadStart = subPayloadStart,
+                containerEnd = frameEnd,
+            )
             if (subSize <= 0L || subSize > remaining) break
 
-            val subPayloadStart = subCursor + 10L
-            when (subId) {
-                "TIT2" -> {
-                    val readLen = minOf(subSize, MAX_TEXT_SUBFRAME_BYTES.toLong()).toInt()
-                    val subBytes = source.readBytesAt(subPayloadStart, readLen)
-                    title = decodeId3TextFrame(subBytes, 0, subBytes.size)
-                        .take(ChapterExtractor.MAX_CHAPTER_TITLE_CHARS)
-                }
-                "WXXX" -> {
-                    if (subSize <= MAX_TEXT_SUBFRAME_BYTES.toLong()) {
-                        val subBytes = source.readBytesAt(subPayloadStart, subSize.toInt())
-                        url = decodeId3WxxxFrame(subBytes, 0, subBytes.size)
-                            ?.takeIf { it.length <= ChapterExtractor.MAX_CHAPTER_URL_CHARS }
-                    } else {
-                        url = null
+            val subFlags = ((subHeader[8].toInt() and 0xFF) shl 8) or (subHeader[9].toInt() and 0xFF)
+            val subCompressedOrEncrypted = if (majorVersion == 4) {
+                (subFlags and 0x000C) != 0
+            } else {
+                (subFlags and 0x00C0) != 0
+            }
+            if (!subCompressedOrEncrypted) {
+                val subExtraSkip = id3FrameExtraHeaderBytes(
+                    majorVersion = majorVersion,
+                    frameFlags = subFlags,
+                )
+                val subBodyStart = subPayloadStart + subExtraSkip
+                val subBodySize = subSize - subExtraSkip
+                val subIsUnsync = unsyncSubframes || (majorVersion == 4 && (subFlags and 0x0002) != 0)
+                if (subBodySize > 0L) {
+                    when (subId) {
+                        "TIT2" -> {
+                            val readLen = minOf(subBodySize, MAX_TEXT_SUBFRAME_BYTES.toLong()).toInt()
+                            val rawBytes = source.readBytesAt(subBodyStart, readLen)
+                            val subBytes = if (subIsUnsync) removeUnsynchronization(rawBytes) else rawBytes
+                            title = decodeId3TextFrame(subBytes, 0, subBytes.size)
+                                .take(ChapterExtractor.MAX_CHAPTER_TITLE_CHARS)
+                        }
+                        "WXXX" -> {
+                            if (subBodySize <= MAX_TEXT_SUBFRAME_BYTES.toLong()) {
+                                val rawBytes = source.readBytesAt(subBodyStart, subBodySize.toInt())
+                                val subBytes = if (subIsUnsync) removeUnsynchronization(rawBytes) else rawBytes
+                                url = decodeId3WxxxFrame(subBytes, 0, subBytes.size)
+                                    ?.takeIf { it.length <= ChapterExtractor.MAX_CHAPTER_URL_CHARS }
+                            } else {
+                                url = null
+                            }
+                        }
+                        "WOAR", "WPAY", "WOAF", "WORS" -> {
+                            if (url == null && subBodySize <= MAX_TEXT_SUBFRAME_BYTES.toLong()) {
+                                val rawBytes = source.readBytesAt(subBodyStart, subBodySize.toInt())
+                                val subBytes = if (subIsUnsync) removeUnsynchronization(rawBytes) else rawBytes
+                                url = String(subBytes, 0, subBytes.size, StandardCharsets.ISO_8859_1)
+                                    .trim { it <= ' ' || it == '\u0000' }
+                                    .takeIf { it.isNotBlank() && it.length <= ChapterExtractor.MAX_CHAPTER_URL_CHARS }
+                            }
+                        }
+                        // Non-text sub-frames such as `APIC` chapter artwork are skipped cleanly via `subCursor += 10L + subSize`
                     }
                 }
-                "WOAR", "WPAY", "WOAF", "WORS" -> {
-                    if (url == null && subSize <= MAX_TEXT_SUBFRAME_BYTES.toLong()) {
-                        val subBytes = source.readBytesAt(subPayloadStart, subSize.toInt())
-                        url = String(subBytes, 0, subBytes.size, StandardCharsets.ISO_8859_1)
-                            .trim { it <= ' ' || it == '\u0000' }
-                            .takeIf { it.isNotBlank() && it.length <= ChapterExtractor.MAX_CHAPTER_URL_CHARS }
-                    }
-                }
-                // Non-text sub-frames such as `APIC` chapter artwork are skipped cleanly via `subCursor += 10L + subSize`
             }
             subCursor += 10L + subSize
         }
@@ -254,14 +322,52 @@ object BinaryMediaChapterParser {
         val encoding = data[offset].toInt() and 0xFF
         val textOffset = offset + 1
         val textLen = length - 1
-        val charset: Charset = when (encoding) {
-            0 -> StandardCharsets.ISO_8859_1
-            1 -> StandardCharsets.UTF_16
-            2 -> StandardCharsets.UTF_16BE
-            3 -> StandardCharsets.UTF_8
-            else -> StandardCharsets.UTF_8
+        val textEnd = textOffset + textLen
+        val terminatorPos = indexOfId3Terminator(data, textOffset, textEnd, encoding)
+        val sliceLen = (terminatorPos - textOffset).coerceAtLeast(0)
+        if (sliceLen == 0) return ""
+
+        val decoded = when (encoding) {
+            0 -> ChapterTextDecoding.remapC1Controls(
+                String(data, textOffset, sliceLen, ChapterTextDecoding.WINDOWS_1252),
+            )
+            1 -> {
+                val evenLen = sliceLen and -2
+                if (evenLen <= 0) {
+                    ""
+                } else {
+                    val hasBom = evenLen >= 2 && (
+                        (data[textOffset] == 0xFF.toByte() && data[textOffset + 1] == 0xFE.toByte()) ||
+                            (data[textOffset] == 0xFE.toByte() && data[textOffset + 1] == 0xFF.toByte())
+                        )
+                    val utf16Text = if (hasBom) {
+                        String(data, textOffset, evenLen, StandardCharsets.UTF_16)
+                    } else if (evenLen >= 2 && data[textOffset] != 0.toByte() && data[textOffset + 1] == 0.toByte()) {
+                        String(data, textOffset, evenLen, StandardCharsets.UTF_16LE)
+                    } else {
+                        String(data, textOffset, evenLen, StandardCharsets.UTF_16)
+                    }
+                    ChapterTextDecoding.remapC1Controls(utf16Text)
+                }
+            }
+            2 -> {
+                val evenLen = sliceLen and -2
+                if (evenLen <= 0) {
+                    ""
+                } else {
+                    ChapterTextDecoding.remapC1Controls(
+                        String(data, textOffset, evenLen, StandardCharsets.UTF_16BE),
+                    )
+                }
+            }
+            else -> ChapterTextDecoding.decodeUtf8OrWindows1252(
+                bytes = data,
+                offset = textOffset,
+                length = sliceLen,
+                allowTrailingTruncate = length >= MAX_TEXT_SUBFRAME_BYTES,
+            )
         }
-        return String(data, textOffset, textLen, charset)
+        return decoded
             .trimEnd('\u0000')
             .trim()
     }
@@ -269,32 +375,134 @@ object BinaryMediaChapterParser {
     private fun decodeId3WxxxFrame(data: ByteArray, offset: Int, length: Int): String? {
         if (length <= 2) return null
         val encoding = data[offset].toInt() and 0xFF
-        var pos = offset + 1
+        val descStart = offset + 1
         val end = offset + length
-
-        // Skip null-terminated description according to encoding width (1 byte for 0/3, 2 bytes for 1/2)
-        if (encoding == 1 || encoding == 2) {
-            while (pos + 1 < end) {
-                if (data[pos] == 0.toByte() && data[pos + 1] == 0.toByte()) {
-                    pos += 2
-                    break
-                }
-                pos += 2
-            }
-        } else {
-            while (pos < end) {
-                if (data[pos] == 0.toByte()) {
-                    pos += 1
-                    break
-                }
-                pos += 1
-            }
-        }
-        if (pos >= end) return null
-        return String(data, pos, end - pos, StandardCharsets.ISO_8859_1)
+        val descEnd = indexOfId3Terminator(data, descStart, end, encoding)
+        val delimiterLen = if (encoding == 1 || encoding == 2) 2 else 1
+        val urlStart = descEnd + delimiterLen
+        if (urlStart >= end) return null
+        val urlEnd = indexOfId3Terminator(data, urlStart, end, 0)
+        if (urlEnd <= urlStart) return null
+        return String(data, urlStart, urlEnd - urlStart, StandardCharsets.ISO_8859_1)
             .trimEnd('\u0000')
             .trim()
             .takeIf { it.isNotBlank() }
+    }
+
+    private fun indexOfId3Terminator(
+        data: ByteArray,
+        start: Int,
+        end: Int,
+        encoding: Int,
+    ): Int {
+        if (encoding == 1 || encoding == 2) {
+            var pos = start
+            while (pos + 1 < end) {
+                if (data[pos] == 0.toByte() && data[pos + 1] == 0.toByte()) {
+                    return pos
+                }
+                pos += 2
+            }
+            return end
+        }
+        for (pos in start until end) {
+            if (data[pos] == 0.toByte()) {
+                return pos
+            }
+        }
+        return end
+    }
+
+    private fun id3FrameExtraHeaderBytes(
+        majorVersion: Int,
+        frameFlags: Int,
+    ): Long {
+        var skip = 0L
+        if (majorVersion == 4) {
+            if ((frameFlags and 0x0040) != 0) skip += 1L
+            if ((frameFlags and 0x0001) != 0) skip += 4L
+        } else if (majorVersion == 3) {
+            if ((frameFlags and 0x0020) != 0) skip += 1L
+        }
+        return skip
+    }
+
+    private fun resolveId3FrameSize(
+        frameHeader: ByteArray,
+        majorVersion: Int,
+        source: SeekableByteSource,
+        payloadStart: Long,
+        containerEnd: Long,
+    ): Long {
+        if (majorVersion != 4) {
+            return readUint32Be(frameHeader, 4)
+        }
+        val hasHighBit = ((frameHeader[4].toInt() or frameHeader[5].toInt() or
+            frameHeader[6].toInt() or frameHeader[7].toInt()) and 0x80) != 0
+        val uint32Size = readUint32Be(frameHeader, 4)
+        if (hasHighBit) {
+            return uint32Size
+        }
+        val synchSize = decodeSynchsafeInt(frameHeader, 4).toLong()
+        if (synchSize == uint32Size) {
+            return synchSize
+        }
+        val remaining = containerEnd - payloadStart
+        val synchValid = synchSize in 1L..remaining &&
+            isValidId3BoundaryAt(source, payloadStart + synchSize, containerEnd)
+        val uint32Valid = uint32Size in 1L..remaining &&
+            isValidId3BoundaryAt(source, payloadStart + uint32Size, containerEnd)
+        return if (!synchValid && uint32Valid) uint32Size else synchSize
+    }
+
+    private fun isValidId3BoundaryAt(
+        source: SeekableByteSource,
+        pos: Long,
+        containerEnd: Long,
+    ): Boolean {
+        if (pos == containerEnd) return true
+        val rem = containerEnd - pos
+        if (rem < 1L) return false
+        val probe = source.readBytesAt(pos, minOf(4L, rem).toInt())
+        if (probe.isEmpty()) return false
+        if (probe[0] == 0.toByte()) return true
+        if (rem < 10L || probe.size < 4) return false
+        return probe.all { b ->
+            val v = b.toInt() and 0xFF
+            (v in 'A'.code..'Z'.code) || (v in '0'.code..'9'.code)
+        }
+    }
+
+    internal fun removeUnsynchronization(
+        bytes: ByteArray,
+        offset: Int = 0,
+        length: Int = bytes.size - offset,
+    ): ByteArray {
+        if (length <= 0 || offset < 0 || offset + length > bytes.size) return ByteArray(0)
+        val end = offset + length
+        var hasUnsync = false
+        for (i in offset until end - 1) {
+            if (bytes[i] == 0xFF.toByte() && bytes[i + 1] == 0.toByte()) {
+                hasUnsync = true
+                break
+            }
+        }
+        if (!hasUnsync) {
+            return if (offset == 0 && length == bytes.size) bytes else bytes.copyOfRange(offset, end)
+        }
+        val out = ByteArray(length)
+        var outIdx = 0
+        var i = offset
+        while (i < end) {
+            val b = bytes[i]
+            out[outIdx++] = b
+            if (b == 0xFF.toByte() && i + 1 < end && bytes[i + 1] == 0.toByte()) {
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return out.copyOf(outIdx)
     }
 
     // =========================================================================
@@ -414,8 +622,8 @@ object BinaryMediaChapterParser {
             cursor += 1
             if (payload.size - cursor < titleLen) break
 
-            val title = String(payload, cursor, titleLen, StandardCharsets.UTF_8)
-                .trim()
+            val title = ChapterTextDecoding.decodeUtf8OrWindows1252(payload, cursor, titleLen)
+                .trim { it <= ' ' || it == '\u0000' }
                 .take(ChapterExtractor.MAX_CHAPTER_TITLE_CHARS)
             cursor += titleLen
 

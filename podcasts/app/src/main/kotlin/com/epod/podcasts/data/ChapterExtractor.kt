@@ -3,6 +3,7 @@ package com.epod.podcasts.data
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,12 @@ class ChapterExtractor(
                     if (dto != null && !dto.chapters.isNullOrEmpty()) {
                         val siblingChapters = mapPodcastIndexChapters(siblingUuid, dto.chapters)
                         if (siblingChapters.isNotEmpty()) {
-                            localStore.replaceChapters(siblingUuid, siblingChapters)
+                            val existingSibling = localStore.getChapters(siblingUuid)
+                            val resolvedSibling = reconcileChaptersPreferringCleanTitles(
+                                primary = siblingChapters,
+                                fallback = existingSibling,
+                            )
+                            localStore.replaceChapters(siblingUuid, resolvedSibling)
                         }
                     }
                 }
@@ -106,8 +112,25 @@ class ChapterExtractor(
                     }
 
                     if (bestMappedTier1.isNotEmpty()) {
-                        localStore.replaceChapters(episode.uuid, bestMappedTier1)
-                        cachedChapters = bestMappedTier1
+                        var resolvedTier1 = reconcileChaptersPreferringCleanTitles(
+                            primary = bestMappedTier1,
+                            fallback = cachedChapters,
+                        )
+                        if (resolvedTier1.any { ChapterTextDecoding.hasCorruptedChapterText(it.title) }) {
+                            val localPath = localStore.getEpisode(episode.uuid)?.localAudioPath ?: episode.localAudioPath
+                            val audioFile = localPath?.takeIf { it.isNotBlank() }?.let(::File)
+                            if (audioFile != null) {
+                                val embedded = BinaryMediaChapterParser.parseFile(episode.uuid, audioFile)
+                                if (embedded.isNotEmpty()) {
+                                    resolvedTier1 = reconcileChaptersPreferringCleanTitles(
+                                        primary = resolvedTier1,
+                                        fallback = embedded,
+                                    )
+                                }
+                            }
+                        }
+                        localStore.replaceChapters(episode.uuid, resolvedTier1)
+                        cachedChapters = resolvedTier1
                     }
                 }
 
@@ -125,8 +148,10 @@ class ChapterExtractor(
             }
         }
 
-        // Tier 2 fallback: parse embedded ID3v2 CHAP / MP4 chpl directly from local .audio file
-        if (cachedChapters.isEmpty()) {
+        // Tier 2 fallback or repair: parse embedded ID3v2 CHAP / MP4 chpl directly from local .audio file
+        if (cachedChapters.isEmpty() ||
+            cachedChapters.any { ChapterTextDecoding.hasCorruptedChapterText(it.title) }
+        ) {
             val localPath = localStore.getEpisode(episode.uuid)?.localAudioPath ?: episode.localAudioPath
             if (!localPath.isNullOrBlank()) {
                 val embedded = extractEmbeddedFromAudioFile(episode.uuid, File(localPath))
@@ -146,22 +171,78 @@ class ChapterExtractor(
 
     /**
      * Invoked automatically when `EpisodeDownloadManager` finishes saving `{uuid}.audio`.
-     * Extracts Tier 2 embedded chapters only if Tier 1 Podcasting 2.0 chapters aren't already cached.
+     * Extracts Tier 2 embedded chapters when Tier 1 chapters are absent or contain encoding
+     * corruption (`U+FFFD` / C1 controls) that clean embedded titles can repair.
      */
     suspend fun extractEmbeddedFromAudioFile(
         episodeUuid: String,
         audioFile: File,
     ): List<ChapterEntity> = withContext(ioDispatcher) {
         val existing = localStore.getChapters(episodeUuid)
-        if (existing.any { it.source == ChapterSource.PODCAST_INDEX_JSON }) {
+        val hasJson = existing.any { it.source == ChapterSource.PODCAST_INDEX_JSON }
+        val hasCorrupted = existing.any { ChapterTextDecoding.hasCorruptedChapterText(it.title) }
+        if (hasJson && !hasCorrupted) {
             return@withContext existing
         }
         val parsed = BinaryMediaChapterParser.parseFile(episodeUuid, audioFile)
-        if (parsed.isNotEmpty()) {
-            localStore.replaceChapters(episodeUuid, parsed)
-            parsed
+        if (parsed.isEmpty()) {
+            return@withContext existing
+        }
+        val resolved = if (hasJson) {
+            reconcileChaptersPreferringCleanTitles(
+                primary = existing,
+                fallback = parsed,
+            )
         } else {
-            existing
+            parsed
+        }
+        if (resolved != existing) {
+            localStore.replaceChapters(episodeUuid, resolved)
+        }
+        resolved
+    }
+
+    internal fun reconcileChaptersPreferringCleanTitles(
+        primary: List<ChapterEntity>,
+        fallback: List<ChapterEntity>,
+    ): List<ChapterEntity> {
+        if (primary.isEmpty()) return fallback
+        if (fallback.isEmpty() || primary.none { ChapterTextDecoding.hasCorruptedChapterText(it.title) }) {
+            return primary
+        }
+        val cleanFallback = fallback.filter { !ChapterTextDecoding.hasCorruptedChapterText(it.title) }
+        val sameSize = primary.size == fallback.size
+        val repaired = primary.map { ch ->
+            if (!ChapterTextDecoding.hasCorruptedChapterText(ch.title)) {
+                ch
+            } else {
+                val byTime = cleanFallback
+                    .filter { abs(it.startTimeMs - ch.startTimeMs) <= 2_000L }
+                    .minByOrNull { abs(it.startTimeMs - ch.startTimeMs) }
+                val match = byTime ?: if (sameSize) {
+                    fallback.getOrNull(ch.chapterIndex)?.takeIf { fb ->
+                        !ChapterTextDecoding.hasCorruptedChapterText(fb.title) &&
+                            abs(fb.startTimeMs - ch.startTimeMs) <= 5_000L
+                    }
+                } else {
+                    null
+                }
+                if (match != null) {
+                    ch.copy(
+                        title = match.title,
+                        url = ch.url ?: match.url,
+                    )
+                } else {
+                    ch
+                }
+            }
+        }
+        val repairedCorruptCount = repaired.count { ChapterTextDecoding.hasCorruptedChapterText(it.title) }
+        val fallbackCorruptCount = fallback.count { ChapterTextDecoding.hasCorruptedChapterText(it.title) }
+        return if (repairedCorruptCount > fallbackCorruptCount && fallback.size * 2 >= primary.size) {
+            fallback
+        } else {
+            repaired
         }
     }
 
@@ -180,6 +261,7 @@ class ChapterExtractor(
             val explicitEndMs = dto.endTime?.takeIf { it > dto.startTime }?.let { (it * 1000.0).roundToLong() }
             val nextStartMs = filtered.getOrNull(idx + 1)?.let { (it.startTime * 1000.0).roundToLong() }
             val safeTitle = dto.title
+                ?.let(ChapterTextDecoding::remapC1Controls)
                 ?.trim()
                 ?.take(MAX_CHAPTER_TITLE_CHARS)
                 ?.takeUnless { it.isBlank() }

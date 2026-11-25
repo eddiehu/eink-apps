@@ -71,7 +71,7 @@ object ShowNotesParser {
         val capped = capHtml(rawHtml)
         val hasHtmlTags = containsHtmlTags(capped)
         val scanned = scanHtmlLinearly(capped, hasHtmlTags = hasHtmlTags)
-        val decoded = decodeHtmlEntities(scanned)
+        val decoded = ChapterTextDecoding.remapC1Controls(decodeHtmlEntities(scanned))
 
         val rawLines = decoded.split('\n')
         val blocks = mutableListOf<ShowNotesBlock>()
@@ -424,7 +424,7 @@ object ShowNotesParser {
                 decGroup != null -> {
                     val codePoint = decGroup.toIntOrNull()
                     if (codePoint != null && isValidUnicodeCodePoint(codePoint)) {
-                        String(Character.toChars(codePoint))
+                        String(Character.toChars(ChapterTextDecoding.remapC1CodePoint(codePoint)))
                     } else {
                         m.value
                     }
@@ -432,7 +432,7 @@ object ShowNotesParser {
                 hexGroup != null -> {
                     val codePoint = hexGroup.toIntOrNull(16)
                     if (codePoint != null && isValidUnicodeCodePoint(codePoint)) {
-                        String(Character.toChars(codePoint))
+                        String(Character.toChars(ChapterTextDecoding.remapC1CodePoint(codePoint)))
                     } else {
                         m.value
                     }
