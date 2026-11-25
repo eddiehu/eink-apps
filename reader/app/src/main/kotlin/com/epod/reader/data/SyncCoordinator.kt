@@ -1207,14 +1207,14 @@ class SyncCoordinator(
         withContext(ioDispatcher) {
             outboxMutex.withLock {
                 if (!isSessionValid(callerEpoch)) return@withLock
-                documentDao.getById(cleanId) ?: return@withLock
+                val existing = documentDao.getById(cleanId) ?: return@withLock
                 val now = nowMs()
                 documentDao.updateLocalProgress(
                     id = cleanId,
                     readingProgress = clamped,
                     lastReadAtMs = now,
                 )
-                if (enqueueSync) {
+                if (enqueueSync && !existing.isFinishedBook) {
                     outboxProcessor.enqueueMutationLocked(
                         docId = cleanId,
                         replaceTypes = listOf(MutationTypes.UPDATE_PROGRESS),

@@ -1302,7 +1302,12 @@ class ReaderViewModel(
 
     fun requestConfirmAction(action: ConfirmAction? = null) {
         val doc = _uiState.value.activeDoc ?: return
-        val resolved = action ?: defaultConfirmActionFor(doc)
+        val resolved = if (doc.isFinishedBook && (action == null || action == ConfirmAction.FINISH_BOOK)) {
+            ConfirmAction.NONE
+        } else {
+            action ?: defaultConfirmActionFor(doc)
+        }
+        if (resolved == ConfirmAction.NONE) return
         _uiState.update {
             it.copy(
                 confirmAction = resolved,
@@ -1319,6 +1324,7 @@ class ReaderViewModel(
         val state = _uiState.value
         val doc = state.activeDoc ?: return
         val action = state.confirmAction.takeIf { it != ConfirmAction.NONE } ?: defaultConfirmActionFor(doc)
+        if (action == ConfirmAction.NONE || (action == ConfirmAction.FINISH_BOOK && doc.isFinishedBook)) return
         cancelReaderJobsAndCaches()
         resetReaderToHomeState()
 
@@ -1844,6 +1850,7 @@ class ReaderViewModel(
     )
 
     private fun defaultConfirmActionFor(doc: ReaderDocumentEntity): ConfirmAction = when {
+        doc.isFinishedBook -> ConfirmAction.NONE
         doc.isBook -> ConfirmAction.FINISH_BOOK
         doc.isArchived -> ConfirmAction.MOVE_TO_LATER
         else -> ConfirmAction.ARCHIVE_ARTICLE

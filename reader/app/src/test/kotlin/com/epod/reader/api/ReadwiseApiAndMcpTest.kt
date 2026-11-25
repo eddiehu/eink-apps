@@ -1327,6 +1327,25 @@ class ReadwiseApiAndMcpTest {
         assertTrue(apiErr.message!!.length <= 250)
     }
 
+    @Test
+    fun readwiseBook_fromJsonObject_fallsBackToFinishedReadingAtForUpdatedAt() {
+        val json = ReadwiseJson.parseToJsonElement(
+            """
+            {
+              "id": 77,
+              "title": "Finished Timestamp Fallback",
+              "status": "finished",
+              "finished_reading_at": "2026-11-20T18:45:00Z"
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val book = ReadwiseBook.fromJsonObject(json)
+        assertNotNull(book)
+        assertTrue(book!!.isFinished)
+        assertEquals("2026-11-20T18:45:00Z", book.updatedAt)
+    }
+
     companion object {
         private lateinit var server: MockWebServer
         private lateinit var okHttp: OkHttpClient

@@ -69,12 +69,12 @@ internal class ReaderSessionController(
                 syncCoordinator.recordReadingProgress(
                     docId = previousDoc.id,
                     progress = previousAnchoredProgress,
-                    enqueueSync = true,
+                    enqueueSync = !previousDoc.isFinishedBook,
                 )
             }
         }
 
-        val closedPrevSession = if (doc.kind == DocumentKinds.BOOK) {
+        val closedPrevSession = if (doc.kind == DocumentKinds.BOOK && !doc.isFinishedBook) {
             sessionTracker.onBookOpened(
                 docId = doc.id,
                 readwiseBookId = doc.readwiseBookId,
@@ -106,6 +106,7 @@ internal class ReaderSessionController(
         if (activeDoc != null &&
             activeDoc.id == parsedDocId &&
             activeDoc.isBook &&
+            !activeDoc.isFinishedBook &&
             !activeDoc.readwiseBookId.isNullOrBlank()
         ) {
             sessionTracker.updateBookMetadata(activeDoc.readwiseBookId, activeDoc.pageCount.takeIf { it > 0 })
@@ -147,7 +148,7 @@ internal class ReaderSessionController(
             )
         }
 
-        if (doc.isBook) {
+        if (doc.isBook && !doc.isFinishedBook) {
             val splitSession = sessionTracker.onPageTurn(newProgress)
             if (splitSession != null) {
                 scope.launch { syncCoordinator.recordCompletedSession(splitSession) }
@@ -169,7 +170,7 @@ internal class ReaderSessionController(
 
     fun ensureBookSessionActive(state: ReaderUiState) {
         val doc = state.activeDoc ?: return
-        if (doc.isBook && sessionTracker.activeDocId != doc.id) {
+        if (doc.isBook && !doc.isFinishedBook && sessionTracker.activeDocId != doc.id) {
             val closedPrev = sessionTracker.onBookOpened(
                 docId = doc.id,
                 readwiseBookId = doc.readwiseBookId,
@@ -245,14 +246,17 @@ internal class ReaderSessionController(
         }
         if (state.route.isDocumentSessionRoute() && doc != null) {
             val progress = state.anchoredProgress
+            val shouldSyncProgress = !doc.isFinishedBook
             scope.launch {
-                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = true)
+                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = shouldSyncProgress)
                 if (closedSession != null) {
                     syncCoordinator.recordCompletedSession(closedSession)
                 }
-                syncCoordinator.flushOutbox()
+                if (shouldSyncProgress || closedSession != null) {
+                    syncCoordinator.flushOutbox()
+                }
             }
-            return true
+            return shouldSyncProgress || closedSession != null
         } else if (closedSession != null) {
             scope.launch {
                 syncCoordinator.recordCompletedSession(closedSession)
@@ -265,14 +269,15 @@ internal class ReaderSessionController(
 
     fun closeDocumentSessionAndFlush(doc: ReaderDocumentEntity?, progress: Float) {
         val closedSession = sessionTracker.closeSession(progress)
+        val shouldSyncProgress = doc != null && !doc.isFinishedBook
         scope.launch {
             if (doc != null) {
-                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = true)
+                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = shouldSyncProgress)
             }
             if (closedSession != null) {
                 syncCoordinator.recordCompletedSession(closedSession)
             }
-            if (doc != null || closedSession != null) {
+            if (shouldSyncProgress || closedSession != null) {
                 syncCoordinator.flushOutbox()
             }
         }
@@ -297,7 +302,11 @@ internal class ReaderSessionController(
         if (closed != null || (activeDoc != null && hadPendingProgress)) {
             appScope?.launch {
                 if (activeDoc != null) {
-                    syncCoordinator.recordReadingProgress(activeDoc.id, progress, enqueueSync = true)
+                    syncCoordinator.recordReadingProgress(
+                        activeDoc.id,
+                        progress,
+                        enqueueSync = !activeDoc.isFinishedBook,
+                    )
                 }
                 if (closed != null) {
                     syncCoordinator.recordCompletedSession(closed)

@@ -648,6 +648,7 @@ class ReadingSessionAndSyncTest {
                 ),
                 binaryAssets = mutableMapOf(
                     "https://covers.example.com/fin_recent.jpg" to coverBytes,
+                    "https://covers.example.com/active_mid.jpg" to coverBytes,
                     "https://covers.example.com/active_old.jpg" to coverBytes,
                     "https://s3.example.com/fin_recent.epub" to epubBytes,
                     "https://s3.example.com/active_mid.epub" to epubBytes,
@@ -668,6 +669,7 @@ class ReadingSessionAndSyncTest {
                         id = "rw_active_mid",
                         title = "Active Mid",
                         shelf = "currently_reading",
+                        coverUrl = "https://covers.example.com/active_mid.jpg",
                         readerDocId = "book_active_mid",
                         updatedAt = "2026-11-15T08:00:00Z",
                     ),
@@ -706,9 +708,14 @@ class ReadingSessionAndSyncTest {
 
             // Finishing the oldest book at a newer wall-clock time promotes it to top, prunes EPUB, keeps cover
             now += 60_000L
+            val finishTimestampMs = now
             assertTrue(harness.downloadManager.bookEpubFile("book_active_old").exists())
             coordinator.markBookFinished("book_active_old")
             assertFalse(harness.downloadManager.bookEpubFile("book_active_old").exists())
+            assertEquals(
+                com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(finishTimestampMs),
+                mcp.updatedFinishedReadingAtByBookId["rw_active_old"],
+            )
             val orderAfterFinish = docDao.observeBooks().first()
             assertEquals(listOf("book_active_old", "book_fin_recent", "book_active_mid"), orderAfterFinish.map { it.id })
             val newlyFinished = orderAfterFinish[0]
@@ -726,7 +733,11 @@ class ReadingSessionAndSyncTest {
             assertTrue(harness.downloadManager.bookEpubFile("book_fin_recent").exists())
 
             // Incremental sync retains on-tap finished EPUB and browsing earlier chapter keeps bookListProgress at 100%
-            coordinator.recordReadingProgress("book_fin_recent", 0.25f, enqueueSync = false)
+            coordinator.recordReadingProgress("book_fin_recent", 0.25f, enqueueSync = true)
+            assertTrue(
+                "Browsing finished book must never enqueue UPDATE_PROGRESS",
+                outboxDao.getAllOrdered().none { it.docId == "book_fin_recent" && it.mutationType == MutationTypes.UPDATE_PROGRESS },
+            )
             assertEquals(1f, docDao.getById("book_fin_recent")!!.bookListProgress, 0.001f)
             now += 60_000L
             assertTrue(coordinator.syncAll(forceFullSync = false))
@@ -737,6 +748,52 @@ class ReadingSessionAndSyncTest {
             assertFalse(harness.downloadManager.bookEpubFile("book_fin_recent").exists())
             assertTrue(harness.downloadManager.bookEpubFile("book_active_mid").exists())
             assertTrue(File(docDao.getById("book_fin_recent")!!.localCoverPath!!).exists())
+
+            // Incremental sync where active book is marked finished solely via MCP (without Reader deltaDocs)
+            // prunes EPUB immediately while preserving its cached cover
+            val midCoverPath = docDao.getById("book_active_mid")!!.localCoverPath!!
+            assertTrue(File(midCoverPath).exists())
+            api.epubDocs = emptyList()
+            val midIdx = mcp.initialBooks.indexOfFirst { it.id == "rw_active_mid" }
+            mcp.initialBooks[midIdx] = mcp.initialBooks[midIdx].copy(
+                shelf = "finished",
+                updatedAt = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now + 30_000L),
+            )
+            now += 60_000L
+            assertTrue(coordinator.syncAll(forceFullSync = false))
+            assertFalse("MCP-only active->finished transition must prune EPUB", harness.downloadManager.bookEpubFile("book_active_mid").exists())
+            val mcpFinishedMid = docDao.getById("book_active_mid")!!
+            assertTrue(mcpFinishedMid.isFinishedBook)
+            assertEquals(1f, mcpFinishedMid.bookListProgress, 0.001f)
+            assertTrue("Cover must remain on disk after MCP-only finish", File(mcpFinishedMid.localCoverPath!!).exists())
+
+            // Remote transition back from finished (isFinishedBook: true -> false) restores progress and EPUB auto-download
+            val unfinishIso = com.epod.reader.api.ReadwiseTimestamps.formatEpochMs(now + 30_000L)
+            api.epubDocs = listOf(
+                ReaderApiDocument(
+                    id = "book_active_mid",
+                    title = "Active Mid",
+                    category = "epub",
+                    location = "later",
+                    readingProgress = 0.35f,
+                    rawSourceUrl = "https://s3.example.com/active_mid.epub",
+                    savedAt = "2026-11-02T08:00:00Z",
+                    updatedAt = unfinishIso,
+                ),
+            )
+            mcp.initialBooks[midIdx] = mcp.initialBooks[midIdx].copy(
+                shelf = "currently_reading",
+                progress = 0.35f,
+                updatedAt = unfinishIso,
+            )
+            now += 60_000L
+            assertTrue(coordinator.syncAll(forceFullSync = false))
+            val unretiredMid = docDao.getById("book_active_mid")!!
+            assertFalse(unretiredMid.isFinishedBook)
+            assertEquals(0.35f, unretiredMid.readingProgress, 0.001f)
+            assertEquals(0.35f, unretiredMid.bookListProgress, 0.001f)
+            assertTrue(unretiredMid.isDownloaded)
+            assertTrue(harness.downloadManager.bookEpubFile("book_active_mid").exists())
         } finally {
             tempDir.deleteRecursively()
         }

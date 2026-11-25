@@ -187,6 +187,58 @@ class ReaderDatabaseSqliteTest {
             assertEquals(setOf("b_active_1", "b_finished", "b_archived"), docDao.getAllBookIds().toSet())
             assertEquals(listOf("b_archived", "b_finished"), docDao.getTopBookIds(2))
 
+            // getPendingAutoDownloadCandidates includes finished books missing covers when coverUrl is non-empty,
+            // and excludes finished books that already have localCoverPath or lack coverUrl.
+            docDao.upsertAll(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "b_fin_uncached_cover",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.ARCHIVE,
+                        shelf = "finished",
+                        title = "Finished Missing Cover",
+                        coverUrl = "https://covers.example.com/fin.jpg",
+                        localCoverPath = null,
+                        isDownloaded = false,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "b_fin_cached_cover",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.ARCHIVE,
+                        shelf = "finished",
+                        title = "Finished Cached Cover",
+                        coverUrl = "https://covers.example.com/fin2.jpg",
+                        localCoverPath = "/covers/fin2.png",
+                        isDownloaded = false,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "b_fin_no_cover",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        shelf = "finished",
+                        title = "Finished No Cover",
+                        coverUrl = null,
+                        localCoverPath = null,
+                        isDownloaded = false,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "b_fin_empty_cover",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        shelf = "finished",
+                        title = "Finished Empty Cover",
+                        coverUrl = "",
+                        localCoverPath = null,
+                        isDownloaded = false,
+                    ),
+                ),
+            )
+            val candidateIds = docDao.getPendingAutoDownloadCandidates().map { it.id }.toSet()
+            assertTrue("b_fin_uncached_cover" in candidateIds)
+            assertFalse("b_fin_cached_cover" in candidateIds)
+            assertFalse("b_fin_no_cover" in candidateIds)
+            assertFalse("b_fin_empty_cover" in candidateIds)
+
             // updateDownloadState: clearCover = false preserves existing localCoverPath when null is passed
             docDao.updateDownloadState(
                 id = "b_active_1",

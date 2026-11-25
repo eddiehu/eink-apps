@@ -1119,6 +1119,7 @@ class FakeBooksMcpApi(
     val updatedShelves = ArrayList<Pair<String, String?>>()
     val updatedPageCounts = ArrayList<Pair<String, Int?>>()
     val updatedShelvesByBookId = HashMap<String, String>()
+    val updatedFinishedReadingAtByBookId = HashMap<String, String>()
     val recordedSessions = ArrayList<BookSessionPayload>()
     var failListBooksException: Exception? = null
     var failCreateBookException: Exception? = null
@@ -1153,6 +1154,7 @@ class FakeBooksMcpApi(
         updatedShelves.add(bookId to shelf)
         updatedPageCounts.add(bookId to pageCount)
         if (shelf != null) updatedShelvesByBookId[bookId] = shelf
+        if (finishedReadingAt != null) updatedFinishedReadingAtByBookId[bookId] = finishedReadingAt
         val idx = initialBooks.indexOfFirst { it.id == bookId }
         if (idx >= 0) {
             val updated = initialBooks[idx].copy(

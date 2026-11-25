@@ -482,6 +482,99 @@ class ReaderViewModelTest {
     }
 
     @Test
+    fun reopeningFinishedBook_suppressesFinishActionAndKeepsRemoteProgressUntouched() = runTest(testDispatcher) {
+        var now = 20_000L
+        val epubFile = File(tempDir, "reopen_finished.epub")
+        val longBody = (1..120).joinToString(" ") { "FinishedChapterWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Reopen Finished Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$longBody</p></body></html>",
+                "Chapter 2" to "<html><body><h1>Chapter 2</h1><p>$longBody</p></body></html>",
+            ),
+            includeNav = true,
+        )
+        val finishedBook = ReaderDocumentEntity(
+            id = "book_fin_reopen",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            readwiseBookId = "rw_fin_reopen",
+            title = "Reopen Finished Book",
+            readingProgress = 1f,
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            sortTimestampMs = 5_000L,
+            addedAtMs = 5_000L,
+        )
+        val activeOther = ReaderDocumentEntity(
+            id = "book_active_other",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Active Other",
+            readingProgress = 0.5f,
+            sortTimestampMs = 10_000L,
+            addedAtMs = 10_000L,
+        )
+        val api = FakeReaderApi(validToken = "tok")
+        val mcp = FakeBooksMcpApi()
+        val sessionTracker = ReadingSessionTracker(nowMs = { now })
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            mcpApi = mcp,
+            initialDocs = listOf(finishedBook, activeOther),
+            sessionTracker = sessionTracker,
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("book_active_other", "book_fin_reopen"),
+            harness.viewModel.uiState.value.books.map { it.id },
+        )
+
+        harness.viewModel.openDocument(finishedBook)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
+
+        // Finish confirmation and action must be suppressed on already-finished books
+        harness.viewModel.requestConfirmAction()
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Reader("book_fin_reopen"), harness.viewModel.uiState.value.route)
+        assertTrue("Reopened finished EPUB must not be pruned by finish action", epubFile.exists())
+
+        // Browse back to page 0, spend 90s, background and close back to Home
+        harness.viewModel.goToReaderPage(0)
+        assertTrue(harness.viewModel.uiState.value.anchoredProgress < 1f)
+        now += 90_000L
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        now += 10_000L
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        // Remote progress and MCP sessions/shelves must never be overwritten when browsing a finished book
+        assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+        assertTrue(api.updatedProgress.isEmpty())
+        assertTrue(mcp.recordedSessions.isEmpty())
+        assertTrue(mcp.updatedShelves.isEmpty())
+
+        // Local activity promotes the browsed finished book to the top while keeping Books meter at 100%
+        assertEquals(
+            listOf("book_fin_reopen", "book_active_other"),
+            harness.viewModel.uiState.value.books.map { it.id },
+        )
+        assertEquals(1f, harness.viewModel.uiState.value.books.first().bookListProgress, 0.001f)
+    }
+
+    @Test
     fun confirmPendingAction_withoutPriorRequestExecutesDefaultActionDirectly() = runTest(testDispatcher) {
         val laterHtmlFile = File(tempDir, "direct_later.html").apply {
             writeText("<html><body><p>Direct archive body.</p></body></html>")

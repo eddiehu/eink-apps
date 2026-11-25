@@ -206,13 +206,15 @@ internal fun FinalPageInlineActionBar(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                EInkButton(
-                    text = buttonLabel,
-                    onClick = onCompleteAction,
-                    filled = false,
-                    minHeight = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                )
+                if (!doc.isFinishedBook) {
+                    EInkButton(
+                        text = buttonLabel,
+                        onClick = onCompleteAction,
+                        filled = false,
+                        minHeight = 40.dp,
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
     }
@@ -388,7 +390,7 @@ internal fun ReaderBottomOverlayBar(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-            } else {
+            } else if (doc?.isFinishedBook != true) {
                 EInkIconButton(
                     contentDescription = when {
                         doc?.isBook == true -> "Mark book finished"
