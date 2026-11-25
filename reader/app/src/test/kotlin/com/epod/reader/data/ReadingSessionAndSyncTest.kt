@@ -925,7 +925,36 @@ class ReadingSessionAndSyncTest {
             assertFalse(syncedRestarted.isFinishedBook)
             assertEquals(0.15f, syncedRestarted.readingProgress, 0.001f)
             assertEquals(0.15f, syncedRestarted.bookListProgress, 0.001f)
-            assertTrue("Restarted active book EPUB auto-downloads on sync", harness.downloadManager.bookEpubFile("book_restart").exists())
+            assertEquals("Restarted active book EPUB auto-downloads on sync", true, harness.downloadManager.bookEpubFile("book_restart").exists())
+
+            // 4. Offline UPDATE_PROGRESS -> RESTART_BOOK supersedes older progress, and RESTART_BOOK -> FINISH_BOOK supersedes restart
+            network.setState(isConnected = false)
+            now += 10_000L
+            coordinator.recordReadingProgress("book_restart", 0.42f, enqueueSync = true)
+            assertEquals(listOf(MutationTypes.UPDATE_PROGRESS), outboxDao.getAllOrdered().map { it.mutationType })
+
+            now += 10_000L
+            coordinator.restartFinishedBook("book_restart")
+            assertEquals(
+                "RESTART_BOOK must supersede older UPDATE_PROGRESS",
+                listOf(MutationTypes.RESTART_BOOK),
+                outboxDao.getAllOrdered().map { it.mutationType },
+            )
+
+            now += 10_000L
+            coordinator.markBookFinished("book_restart")
+            assertFalse("FINISH_BOOK after RESTART_BOOK must prune EPUB", harness.downloadManager.bookEpubFile("book_restart").exists())
+            assertEquals(
+                "FINISH_BOOK must supersede prior RESTART_BOOK",
+                listOf(MutationTypes.FINISH_BOOK),
+                outboxDao.getAllOrdered().map { it.mutationType },
+            )
+
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            assertTrue(coordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertEquals("finished", mcp.updatedShelvesByBookId["rw_restart"])
+            assertEquals("archive", api.updatedLocations["book_restart"])
         } finally {
             tempDir.deleteRecursively()
         }

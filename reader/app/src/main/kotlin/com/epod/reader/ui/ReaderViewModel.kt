@@ -1356,6 +1356,10 @@ class ReaderViewModel(
     }
 
     private fun restartActiveFinishedBook(doc: ReaderDocumentEntity) {
+        val wasPaginating = paginateJob?.isActive == true
+        paginateJob?.cancel()
+        paginateJob = null
+        lastPaginationRequestKey = null
         sessionController.cancelTimersAndPace()
         anchoredCharOffset = 0
         val now = nowMs()
@@ -1381,6 +1385,9 @@ class ReaderViewModel(
             }
         }
         val updatedState = _uiState.value
+        if (wasPaginating || updatedState.paginatedDocument == null) {
+            repaginateLastViewportIfOpen()
+        }
         sessionController.ensureBookSessionActive(updatedState)
         val paginated = updatedState.paginatedDocument
         if (paginated != null && updatedState.activeDoc?.id == doc.id) {

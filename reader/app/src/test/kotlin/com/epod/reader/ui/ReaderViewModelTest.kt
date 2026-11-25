@@ -697,6 +697,41 @@ class ReaderViewModelTest {
         assertEquals("currently_reading", mcp.updatedShelvesByBookId["rw_fin_direct"])
         assertEquals("book_fin_direct", stateAfterDirect.books.first().id)
         assertEquals(0f, stateAfterDirect.books.first().bookListProgress, 0.0001f)
+
+        // 3. READ_BOOK_AGAIN confirm request on an active (unfinished) book must stay NONE
+        harness.viewModel.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        // 4. Restarting while an initial paginateJob is in flight must stay on page 0 (0%) once pagination completes
+        val finishedInFlight = finishedTwoStep.copy(
+            id = "book_fin_inflight",
+            readwiseBookId = "rw_fin_inflight",
+            title = "Restart In-Flight",
+            readingProgress = 1f,
+        )
+        harness.documentDao.upsert(finishedInFlight)
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(finishedInFlight)
+        // Wait for loadDocumentJob to parse without running pagination yet, then kick off paginateReaderViewport
+        while (harness.viewModel.uiState.value.parsedDocument == null) {
+            testScheduler.runCurrent()
+        }
+        // Start pagination (anchoredProgress = 1f) and restart BEFORE the in-flight paginateJob settles
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.requestConfirmAction()
+        assertEquals(ConfirmAction.READ_BOOK_AGAIN, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+
+        val stateInFlight = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Reader("book_fin_inflight"), stateInFlight.route)
+        assertNotNull(stateInFlight.paginatedDocument)
+        assertEquals(0, stateInFlight.currentReaderPage)
+        assertEquals(0f, stateInFlight.anchoredProgress, 0.0001f)
     }
 
     @Test
