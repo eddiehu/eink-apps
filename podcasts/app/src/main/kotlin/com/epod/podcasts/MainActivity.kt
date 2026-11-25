@@ -2,6 +2,7 @@ package com.epod.podcasts
 
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.autofill.AutofillManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -13,9 +14,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -109,8 +114,20 @@ private fun PodcastsAppShell(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val artworkBitmap by viewModel.artworkBitmapFlow.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val view = LocalView.current
     val isScreenInteractive = rememberIsScreenInteractive()
     val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
+    var previousRoute by remember { mutableStateOf(state.route) }
+
+    // Commit Android Autofill session when sign-in transitions away from LoginScreen
+    LaunchedEffect(state.route, state.isLoggedIn) {
+        if (shouldCommitAutofillOnRouteChange(previousRoute, state.route, state.isLoggedIn)) {
+            runCatching {
+                view.context.getSystemService(AutofillManager::class.java)?.commit()
+            }
+        }
+        previousRoute = state.route
+    }
 
     // Report exact Time-To-Full-Display once the first UI frame completes layout & composition
     LaunchedEffect(Unit) {
@@ -358,6 +375,12 @@ private fun PodcastsAppShell(
         }
     }
 }
+
+internal fun shouldCommitAutofillOnRouteChange(
+    previousRoute: AppRoute,
+    currentRoute: AppRoute,
+    isLoggedIn: Boolean,
+): Boolean = isLoggedIn && previousRoute == AppRoute.Login && currentRoute != AppRoute.Login
 
 internal fun shouldPollPlaybackPosition(
     isScreenInteractive: Boolean,

@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkAutofillType
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkTextField
 import com.epod.eink.ui.theme.EInkTheme
@@ -96,6 +97,7 @@ fun LoginScreen(
                 autoCorrectEnabled = false,
                 imeAction = ImeAction.Next,
             ),
+            autofillTypes = listOf(EInkAutofillType.EmailAddress, EInkAutofillType.Username),
         )
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -128,6 +130,8 @@ fun LoginScreen(
                     imeAction = ImeAction.Done,
                 ),
                 onKeyboardAction = KeyboardActionHandler { submitSignIn() },
+                autofillTypes = listOf(EInkAutofillType.Password),
+                isPassword = !passwordVisible,
                 modifier = Modifier.weight(1f),
             )
             EInkButton(

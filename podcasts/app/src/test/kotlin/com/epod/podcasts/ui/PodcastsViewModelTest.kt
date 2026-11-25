@@ -13,6 +13,7 @@ import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.OpenTypeTableSniffer
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.podcasts.shouldCommitAutofillOnRouteChange
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_GAP_COUNT
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
@@ -1366,6 +1367,52 @@ class PodcastsViewModelTest {
         }
         for ((_, data) in tables) out.write(data)
         return out.toByteArray()
+    }
+
+    @Test
+    fun `shouldCommitAutofillOnRouteChange commits only on signed-in transition out of Login`() {
+        assertTrue(
+            shouldCommitAutofillOnRouteChange(
+                previousRoute = AppRoute.Login,
+                currentRoute = AppRoute.Queue,
+                isLoggedIn = true,
+            ),
+        )
+        assertTrue(
+            shouldCommitAutofillOnRouteChange(
+                previousRoute = AppRoute.Login,
+                currentRoute = AppRoute.NowPlaying,
+                isLoggedIn = true,
+            ),
+        )
+        assertFalse(
+            shouldCommitAutofillOnRouteChange(
+                previousRoute = AppRoute.Login,
+                currentRoute = AppRoute.Login,
+                isLoggedIn = false,
+            ),
+        )
+        assertFalse(
+            shouldCommitAutofillOnRouteChange(
+                previousRoute = AppRoute.Login,
+                currentRoute = AppRoute.Login,
+                isLoggedIn = true,
+            ),
+        )
+        assertFalse(
+            shouldCommitAutofillOnRouteChange(
+                previousRoute = AppRoute.Settings(),
+                currentRoute = AppRoute.Login,
+                isLoggedIn = false,
+            ),
+        )
+        assertFalse(
+            shouldCommitAutofillOnRouteChange(
+                previousRoute = AppRoute.Queue,
+                currentRoute = AppRoute.NowPlaying,
+                isLoggedIn = true,
+            ),
+        )
     }
 
     private fun allocateTestBitmap(): Bitmap {
