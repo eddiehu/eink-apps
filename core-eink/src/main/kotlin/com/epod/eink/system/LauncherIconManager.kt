@@ -332,10 +332,17 @@ object LauncherIconManager {
             }
 
             if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-                // Disable non-target aliases first inside a single PackageManagerService batch so
-                // launchers iterating EXTRA_CHANGED_COMPONENT_NAME_LIST evict old aliases before
-                // inserting the new one, while holding the PM lock so 0-enabled is never observable.
+                // Enable target alias FIRST inside the atomic PackageManagerService batch so
+                // EXTRA_CHANGED_COMPONENT_NAME (components[0]) points to the newly enabled alias
+                // and 0-enabled is never transiently observable even mid-loop on OEM PMS hooks.
                 val atomicChanges = buildList {
+                    add(
+                        Triple(
+                            targetComp,
+                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                            PackageManager.DONT_KILL_APP,
+                        ),
+                    )
                     for (comp in enabledNonTargetComps) {
                         add(
                             Triple(
@@ -345,13 +352,6 @@ object LauncherIconManager {
                             ),
                         )
                     }
-                    add(
-                        Triple(
-                            targetComp,
-                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                            PackageManager.DONT_KILL_APP,
-                        ),
-                    )
                 }
                 try {
                     ops.setComponentEnabledSettingsAtomic(atomicChanges)

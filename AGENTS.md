@@ -29,7 +29,7 @@
 - **Cold Start**: Keep `Application.onCreate()` non-blocking (`AppContainer.prewarmAsync()` on `Dispatchers.IO`) and preserve `reportFullyDrawn()` after first frame in `MainActivity`.
 - **Auth Token Safety**: `AuthStore` uses `EncryptedSharedPreferences` with Keystore corruption recovery (`delete` + recreate) and `EphemeralMemorySharedPreferences` fallback—**never** fall back to plaintext disk prefs.
 - **Unified Signing**: Both `debug` and `release` builds use the shared `epod` signing config (`keystore.properties` or `EPOD_KEYSTORE_*`) so local `adb` builds and Obtainium releases upgrade seamlessly.
-- **Launcher Icon Switching (`LauncherIconManager`)**: Call `install(app)` in `Application.onCreate()`, `scheduleApply` on tap (defers `DONT_KILL_APP` `setComponentEnabledSettings` API 33+ / enable-first API 28–32 until foreground stop), and `reconcileOnStartup`; ship `anydpi-v26` + 5-density PNGs for all 6 aliases.
+- **Launcher Icon Switching (`LauncherIconManager`)**: Call `install(app)` in `Application.onCreate()`, `scheduleApply` on tap (defers enable-first `DONT_KILL_APP` `setComponentEnabledSettings` API 33+ / sequential API 28–32 until foreground stop), and `reconcileOnStartup`; ship `anydpi-v26` + 5-density PNGs for all 6 aliases.
 
 ## Unit-Test Patterns
 - Constructor-inject `CoroutineDispatcher`, clock lambdas (`nowMs`/`clockMs`), and `OkHttpClient`/`Call.Factory`. Never call `runBlocking` inside a single-threaded `StandardTestDispatcher` test (use a manually queued `CoroutineDispatcher` gate); `Test` tasks enforce a 2-minute timeout, and headless `--no-daemon` runs should pass `-Dkotlin.compiler.execution.strategy=in-process`.
