@@ -16,6 +16,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.AppContainer
 import com.epod.reader.api.ReaderApi
+import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookLibraryItem
@@ -1050,6 +1051,32 @@ class ReaderViewModel(
     fun removeBookDownload(docId: String) {
         viewModelScope.launch {
             syncCoordinator.removeBookDownload(docId)
+        }
+    }
+
+    fun toggleBookFavorite(docId: String) {
+        val book = _uiState.value.selectedBookForDetails?.takeIf { it.id == docId }
+            ?: _uiState.value.books.firstOrNull { it.id == docId }
+            ?: return
+        val nextFavorite = !book.isFavorite
+        val nextTagsJson = ReadwiseTags.encodeTagsJson(
+            ReadwiseTags.withFavoriteTag(
+                ReadwiseTags.decodeTagsJson(book.tagsJson),
+                nextFavorite,
+            ),
+        )
+        _uiState.update { cur ->
+            val updatedBooks = cur.books.map {
+                if (it.id == docId) it.copy(isFavorite = nextFavorite, tagsJson = nextTagsJson) else it
+            }
+            cur.copy(
+                selectedBookForDetails = cur.selectedBookForDetails?.let {
+                    if (it.id == docId) it.copy(isFavorite = nextFavorite, tagsJson = nextTagsJson) else it
+                },
+            ).withOrganizedBooks(updatedBooks)
+        }
+        viewModelScope.launch {
+            syncCoordinator.setDocumentFavorite(docId, nextFavorite)
         }
     }
 

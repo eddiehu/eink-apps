@@ -1,5 +1,6 @@
 package com.epod.reader.ui.components
 
+import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.StorageStats
@@ -128,15 +129,27 @@ object EInkFormatters {
         return (estimatedChars / safeCpm).roundToInt().coerceAtLeast(1)
     }
 
+    fun formatSeriesIndexLabel(seriesIndex: Float?): String {
+        val valid = seriesIndex?.takeIf { it.isFinite() && it >= 0f } ?: return ""
+        val formatted = String.format(Locale.US, "%.3f", valid)
+            .trimEnd('0')
+            .trimEnd('.')
+            .ifEmpty { "0" }
+        return "#$formatted"
+    }
+
     fun formatBookStatusLabel(
         doc: ReaderDocumentEntity,
         isDownloading: Boolean,
     ): String {
         val progress = doc.bookListProgress
+        val pct = formatProgressPercent(progress)
         return when {
             isDownloading -> "DL…"
+            doc.isDnfBook -> if (progress > 0f) "DNF · ${pct}%" else "DNF"
             !doc.isDownloaded && progress <= 0f -> "Cloud"
-            else -> "${formatProgressPercent(progress)}%"
+            doc.resolvedBookStatus == BookStatus.WANT_TO_READ && progress > 0f -> "WTR · ${pct}%"
+            else -> "${pct}%"
         }
     }
 

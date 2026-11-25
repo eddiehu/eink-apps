@@ -6,9 +6,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.PowerManager
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -170,6 +172,34 @@ fun Modifier.eInkClickable(
         indication = null,
         enabled = enabled,
         role = role,
+        onClick = onClick,
+    )
+}
+
+/**
+ * Zero-ripple, zero-animation combined clickable modifier for E-Ink screens.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.eInkCombinedClickable(
+    enabled: Boolean = true,
+    role: Role? = Role.Button,
+    contentDescription: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+): Modifier {
+    val interactionSource = remember { MutableInteractionSource() }
+    val semanticModifier = if (contentDescription != null) {
+        this.semantics { this.contentDescription = contentDescription }
+    } else {
+        this
+    }
+    return semanticModifier.combinedClickable(
+        interactionSource = interactionSource,
+        indication = null,
+        enabled = enabled,
+        role = role,
+        onLongClick = onLongClick,
         onClick = onClick,
     )
 }

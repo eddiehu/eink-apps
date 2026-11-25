@@ -1,0 +1,294 @@
+package com.epod.reader.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.BookStatus
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.HeartGlyph
+
+@Composable
+internal fun BookDetailsSheet(
+    book: ReaderDocumentEntity,
+    isDownloading: Boolean,
+    onSetStatus: (String, BookStatus) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onOpenBook: (ReaderDocumentEntity) -> Unit,
+    onDownloadBook: (String) -> Unit,
+    onRemoveDownload: (String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    BackHandler(enabled = true, onBack = onDismiss)
+
+    val seriesIdx = EInkFormatters.formatSeriesIndexLabel(book.seriesIndex)
+    val seriesSegment = book.seriesName.trim()
+        .takeIf { it.isNotEmpty() }
+        ?.let { name -> if (seriesIdx.isNotEmpty()) "$name $seriesIdx" else name }
+    val primaryMeta = listOfNotNull(
+        book.author.trim().takeIf { it.isNotEmpty() },
+        seriesSegment,
+    ).joinToString(" · ")
+
+    val pct = EInkFormatters.formatProgressPercent(book.bookListProgress)
+    val statusSegment = when (book.resolvedBookStatus) {
+        BookStatus.FINISHED -> "Finished"
+        BookStatus.DID_NOT_FINISH -> "DNF · $pct%"
+        BookStatus.READING -> "$pct% read"
+        BookStatus.WANT_TO_READ -> if (book.bookListProgress > 0f) "WTR · $pct%" else "0% read"
+    }
+    val downloadSegment = when {
+        isDownloading -> "Downloading…"
+        book.isDownloaded -> "Downloaded"
+        else -> "Cloud"
+    }
+    val secondaryMeta = listOfNotNull(
+        book.pageCount.takeIf { it > 0 }?.let { "$it pages" },
+        statusSegment,
+        downloadSegment,
+    ).joinToString(" · ")
+
+    val currentStatus = book.resolvedBookStatus
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures { onDismiss() }
+            },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .background(colors.background)
+                .pointerInput(Unit) {
+                    detectTapGestures { /* Consume taps inside sheet */ }
+                },
+        ) {
+            EInkDivider(thickness = 2.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        BasicText(
+                            text = book.title.ifBlank { "Untitled Book" },
+                            style = EInkTypography.heading.copy(color = colors.ink),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (primaryMeta.isNotEmpty()) {
+                            BasicText(
+                                text = primaryMeta,
+                                style = EInkTypography.caption.copy(
+                                    color = colors.ink,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicText(
+                            text = secondaryMeta,
+                            style = EInkTypography.caption.copy(
+                                color = colors.ink,
+                                fontWeight = FontWeight.Normal,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    EInkIconButton(
+                        contentDescription = if (book.isFavorite) "Remove from favorites" else "Add to favorites",
+                        onClick = { onToggleFavorite(book.id) },
+                        buttonSize = 36.dp,
+                        modifier = Modifier.size(36.dp),
+                    ) { fgColor ->
+                        HeartGlyph(
+                            filled = book.isFavorite,
+                            color = fgColor,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+
+                EInkDivider(thickness = 1.dp)
+
+                BasicText(
+                    text = "STATUS",
+                    style = EInkTypography.caption.copy(
+                        color = colors.ink,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 1,
+                )
+
+                val statusRows = listOf(
+                    BookStatus.WANT_TO_READ to BookStatus.READING,
+                    BookStatus.FINISHED to BookStatus.DID_NOT_FINISH,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for ((leftStatus, rightStatus) in statusRows) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BookStatusChoiceButton(
+                                status = leftStatus,
+                                selected = currentStatus == leftStatus,
+                                onClick = { onSetStatus(book.id, leftStatus) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            BookStatusChoiceButton(
+                                status = rightStatus,
+                                selected = currentStatus == rightStatus,
+                                onClick = { onSetStatus(book.id, rightStatus) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                EInkDivider(thickness = 1.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    EInkButton(
+                        text = "Open Book",
+                        onClick = { onOpenBook(book) },
+                        filled = true,
+                        minHeight = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.weight(1f),
+                    )
+                    EInkButton(
+                        text = when {
+                            isDownloading -> "Downloading…"
+                            book.isDownloaded -> "Remove Download"
+                            else -> "Download"
+                        },
+                        onClick = {
+                            if (book.isDownloaded) {
+                                onRemoveDownload(book.id)
+                            } else {
+                                onDownloadBook(book.id)
+                            }
+                        },
+                        filled = false,
+                        enabled = !isDownloading,
+                        minHeight = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookStatusChoiceButton(
+    status: BookStatus,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    EInkButton(
+        text = status.label,
+        onClick = onClick,
+        filled = selected,
+        minHeight = 40.dp,
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+        contentDescription = "${status.label}${if (selected) ", selected" else ""}",
+        modifier = modifier,
+    )
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+private fun BookDetailsSheetKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EInkTheme.colors.background),
+        ) {
+            BookDetailsSheet(
+                book = ReaderDocumentEntity(
+                    id = "preview_book",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Leviathan Wakes",
+                    author = "James S. A. Corey",
+                    seriesName = "The Expanse",
+                    seriesIndex = 1f,
+                    pageCount = 560,
+                    readingProgress = 0.42f,
+                    isDownloaded = true,
+                    isFavorite = true,
+                ),
+                isDownloading = false,
+                onSetStatus = { _, _ -> },
+                onToggleFavorite = {},
+                onOpenBook = {},
+                onDownloadBook = {},
+                onRemoveDownload = {},
+                onDismiss = {},
+            )
+        }
+    }
+}

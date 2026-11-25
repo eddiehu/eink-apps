@@ -192,3 +192,66 @@ internal fun computeAdaptiveFeedRowsPerPage(
     val fit = ((availableHeightDp + 1f) / (minSlotDp + 1f)).toInt()
     return fit.coerceIn(2, maxRows)
 }
+
+internal data class BookListRowLayoutSpec(
+    val slotHeightDp: Float,
+    val titleMaxLines: Int,
+    val verticalPaddingDp: Float,
+    val rowGapDp: Float,
+)
+
+internal fun computeBookListRowLayout(
+    availableHeightDp: Float,
+    fontScale: Float = 1f,
+    rowsPerPage: Int = ReaderViewModel.BOOKS_LIST_PER_PAGE,
+): BookListRowLayoutSpec {
+    val safeRows = rowsPerPage.coerceAtLeast(1)
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    val dividerTotalDp = (safeRows - 1).toFloat()
+    val slotHeightDp = ((availableHeightDp - dividerTotalDp) / safeRows.toFloat()).coerceAtLeast(0f)
+    // 2 lines of EInkTypography.rowTitle (2 * 20sp = 40sp) + 1 line of caption (17sp) = 57sp
+    val twoLineTextDp = 57f * safeScale
+    return when {
+        slotHeightDp >= twoLineTextDp + 15f -> BookListRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            verticalPaddingDp = 6f,
+            rowGapDp = 3f,
+        )
+        slotHeightDp >= twoLineTextDp + 10f -> BookListRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            verticalPaddingDp = 4f,
+            rowGapDp = 2f,
+        )
+        slotHeightDp >= twoLineTextDp + 6f -> BookListRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            verticalPaddingDp = 2f,
+            rowGapDp = 2f,
+        )
+        slotHeightDp >= twoLineTextDp + 3f -> BookListRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            verticalPaddingDp = 1f,
+            rowGapDp = 1f,
+        )
+        else -> BookListRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 1,
+            verticalPaddingDp = 2f,
+            rowGapDp = 2f,
+        )
+    }
+}
+
+internal fun computeAdaptiveBookListRowsPerPage(
+    availableHeightDp: Float,
+    fontScale: Float = 1f,
+): Int {
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    // 1 line title (20sp) + 1 line meta (17sp) + min gaps/padding (6dp)
+    val minSlotDp = 37f * safeScale + 6f
+    val fit = ((availableHeightDp + 1f) / (minSlotDp + 1f)).toInt()
+    return fit.coerceIn(2, ReaderViewModel.BOOKS_LIST_PER_PAGE)
+}

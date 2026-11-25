@@ -1,6 +1,7 @@
 package com.epod.reader.ui.screens
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,20 +50,31 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.epod.eink.ui.components.BackArrowGlyph
+import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkSegmentedToggle
+import com.epod.eink.ui.components.EInkSelectButton
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.reader.data.BookLibraryItem
+import com.epod.reader.data.BookShelfFilter
+import com.epod.reader.data.BookSortOption
+import com.epod.reader.data.BookStatus
+import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -74,6 +87,7 @@ import com.epod.reader.ui.HomeSlice
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.SortArrowsGlyph
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +107,20 @@ fun HomeScreen(
     laterArticles: List<ReaderDocumentEntity>,
     archiveArticles: List<ReaderDocumentEntity>,
     books: List<ReaderDocumentEntity>,
+    organizedBooks: List<BookLibraryItem> = books.map { BookLibraryItem.SingleBook(it) },
+    openedSeriesBooks: List<ReaderDocumentEntity> = emptyList(),
+    bookShelfFilter: BookShelfFilter = BookShelfFilter.ACTIVE,
+    bookSortOption: BookSortOption = BookSortOption.RECENT_ACTIVITY,
+    bookViewMode: BookViewMode = BookViewMode.GRID,
+    bookPinReadingFirst: Boolean = true,
+    bookStackSeries: Boolean = true,
+    openedSeriesKey: String? = null,
+    seriesBooksPage: Int = 0,
+    bookShelfCounts: Map<BookShelfFilter, Int> = BookShelfFilter.entries.associateWith {
+        if (it == BookShelfFilter.ACTIVE) books.size else 0
+    },
+    selectedBookForDetails: ReaderDocumentEntity? = null,
+    showBooksSortSheet: Boolean = false,
     feedUnseenPage: Int = 0,
     feedSeenPage: Int = 0,
     feedUnseenScrollResetGeneration: Int = 0,
@@ -125,6 +153,21 @@ fun HomeScreen(
     onArchivePageChange: (Int) -> Unit,
     onAdvancePastFinalArchivePage: () -> Unit = {},
     onBooksPageChange: (Int) -> Unit,
+    onSeriesBooksPageChange: (Int) -> Unit = {},
+    onSelectBookShelfFilter: (BookShelfFilter) -> Unit = {},
+    onSelectBookSortOption: (BookSortOption) -> Unit = {},
+    onSelectBookViewMode: (BookViewMode) -> Unit = {},
+    onSetBookPinReadingFirst: (Boolean) -> Unit = {},
+    onSetBookStackSeries: (Boolean) -> Unit = {},
+    onSetBooksSortSheetVisible: (Boolean) -> Unit = {},
+    onOpenSeriesStack: (String) -> Unit = {},
+    onCloseSeriesStack: () -> Unit = {},
+    onOpenBookDetails: (String) -> Unit = {},
+    onCloseBookDetails: () -> Unit = {},
+    onSetBookStatus: (String, BookStatus) -> Unit = { _, _ -> },
+    onToggleBookFavorite: (String) -> Unit = {},
+    onDownloadBook: (String) -> Unit = {},
+    onRemoveBookDownload: (String) -> Unit = {},
     onResetPageToZero: () -> Unit,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -196,74 +239,175 @@ fun HomeScreen(
         activeArticles.size,
         ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
     )
+    val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && openedSeriesKey != null
+    val activeBookLibraryItems = remember(selectedTab, openedSeriesBooks, openedSeriesKey, organizedBooks) {
+        if (selectedTab == HomeTab.BOOKS && openedSeriesKey != null) {
+            openedSeriesBooks.map { BookLibraryItem.SingleBook(book = it, seriesKey = openedSeriesKey) }
+        } else {
+            organizedBooks
+        }
+    }
+    val booksPageSize = HomePaginationHelper.booksPageSize(bookViewMode)
     val booksTotalPages = ReaderViewModel.homePageCount(
-        books.size,
-        ReaderViewModel.BOOKS_PER_PAGE,
+        activeBookLibraryItems.size,
+        booksPageSize,
     )
+    val currentBooksPage = if (isInsideSeriesStack) seriesBooksPage else booksPage
 
     val (activePage, activeTotalPages) = when (selectedTab) {
         HomeTab.FEED -> currentFeedPage.coerceIn(0, feedTotalPages - 1) to feedTotalPages
         HomeTab.LATER -> currentArticlePage.coerceIn(0, articlesTotalPages - 1) to articlesTotalPages
-        HomeTab.BOOKS -> booksPage.coerceIn(0, booksTotalPages - 1) to booksTotalPages
+        HomeTab.BOOKS -> currentBooksPage.coerceIn(0, booksTotalPages - 1) to booksTotalPages
     }
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
+    val pickerState = rememberEInkPickerState()
+    LaunchedEffect(selectedTab, showBooksSortSheet, openedSeriesKey, selectedBookForDetails) {
+        pickerState.dismiss()
+    }
+
+    BackHandler(enabled = selectedTab == HomeTab.BOOKS && openedSeriesKey != null) {
+        onCloseSeriesStack()
+    }
+
+    EInkPickerHost(
+        pickerState = pickerState,
+        modifier = modifier,
     ) {
-        val outerWidthDp = maxWidth.value
-        val useEqualToggleWeights = shouldUseEqualHomeToggleWeights(
-            maxWidthDp = outerWidthDp,
-            fontScale = LocalDensity.current.fontScale,
-        )
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background),
+        ) {
+            val outerWidthDp = maxWidth.value
+            val useEqualToggleWeights = shouldUseEqualHomeToggleWeights(
+                maxWidthDp = outerWidthDp,
+                fontScale = LocalDensity.current.fontScale,
+            )
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            EInkTopBar(
-                leftContent = {
-                    when (selectedTab) {
-                        HomeTab.FEED -> {
-                            HomeTopSegmentedToggle(
-                                options = listOf("Unseen", "Seen"),
-                                selectedIndex = if (feedFilter == FeedFilter.UNSEEN) 0 else 1,
-                                useEqualWeights = useEqualToggleWeights,
-                                onSelect = { idx ->
-                                    onSelectFeedFilter(
-                                        if (idx == 0) FeedFilter.UNSEEN else FeedFilter.SEEN,
+            Column(modifier = Modifier.fillMaxSize()) {
+                EInkTopBar(
+                    leftContent = {
+                        when (selectedTab) {
+                            HomeTab.FEED -> {
+                                HomeTopSegmentedToggle(
+                                    options = listOf("Unseen", "Seen"),
+                                    selectedIndex = if (feedFilter == FeedFilter.UNSEEN) 0 else 1,
+                                    useEqualWeights = useEqualToggleWeights,
+                                    onSelect = { idx ->
+                                        onSelectFeedFilter(
+                                            if (idx == 0) FeedFilter.UNSEEN else FeedFilter.SEEN,
+                                        )
+                                    },
+                                )
+                            }
+
+                            HomeTab.LATER -> {
+                                HomeTopSegmentedToggle(
+                                    options = listOf("Later", "Archive"),
+                                    selectedIndex = if (articleFilter == ArticleFilter.LATER) 0 else 1,
+                                    useEqualWeights = useEqualToggleWeights,
+                                    onSelect = { idx ->
+                                        onSelectArticleFilter(
+                                            if (idx == 0) ArticleFilter.LATER else ArticleFilter.ARCHIVE,
+                                        )
+                                    },
+                                )
+                            }
+
+                            HomeTab.BOOKS -> {
+                                if (isInsideSeriesStack) {
+                                    val seriesTitle = openedSeriesBooks
+                                        .firstOrNull { it.seriesName.isNotBlank() }
+                                        ?.seriesName
+                                        ?.trim()
+                                        .orEmpty()
+                                        .ifBlank { "Series" }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        EInkIconButton(
+                                            contentDescription = "Back to Books",
+                                            onClick = onCloseSeriesStack,
+                                            buttonSize = 32.dp,
+                                            modifier = Modifier.size(32.dp),
+                                        ) { fgColor ->
+                                            BackArrowGlyph(
+                                                color = fgColor,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        BasicText(
+                                            text = "$seriesTitle (${openedSeriesBooks.size})",
+                                            style = EInkTypography.headerTitle.copy(
+                                                color = colors.ink,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                } else {
+                                    val shelfPickerId = "books_shelf_filter"
+                                    val shelfCount = bookShelfCounts[bookShelfFilter] ?: 0
+                                    val shelfPickerItemStyle = EInkTypography.button.copy(
+                                        fontFeatureSettings = "tnum",
                                     )
-                                },
-                            )
-                        }
-
-                        HomeTab.LATER -> {
-                            HomeTopSegmentedToggle(
-                                options = listOf("Later", "Archive"),
-                                selectedIndex = if (articleFilter == ArticleFilter.LATER) 0 else 1,
-                                useEqualWeights = useEqualToggleWeights,
-                                onSelect = { idx ->
-                                    onSelectArticleFilter(
-                                        if (idx == 0) ArticleFilter.LATER else ArticleFilter.ARCHIVE,
+                                    EInkSelectButton(
+                                        selectedLabel = "${bookShelfFilter.label} ($shelfCount)",
+                                        isOpen = pickerState.activePicker?.id == shelfPickerId,
+                                        minHeight = 32.dp,
+                                        textStyle = EInkTypography.caption.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        pickerId = shelfPickerId,
+                                        contentDescription = "Shelf: ${bookShelfFilter.label} ($shelfCount)",
+                                        onClick = {
+                                            val shelves = BookShelfFilter.entries
+                                            pickerState.toggle(
+                                                EInkActivePicker(
+                                                    id = shelfPickerId,
+                                                    title = "Books Shelf",
+                                                    items = shelves.map { shelf ->
+                                                        val count = bookShelfCounts[shelf] ?: 0
+                                                        EInkPickerItem(
+                                                            key = shelf.name,
+                                                            label = "${shelf.label} ($count)",
+                                                            textStyleOverride = shelfPickerItemStyle,
+                                                            trailingSampleText = "",
+                                                        )
+                                                    },
+                                                    selectedIndex = shelves.indexOf(bookShelfFilter).coerceAtLeast(0),
+                                                    columns = 1,
+                                                    pageSize = shelves.size,
+                                                    onSelectIndex = { idx ->
+                                                        shelves.getOrNull(idx)?.let(onSelectBookShelfFilter)
+                                                    },
+                                                ),
+                                            )
+                                        },
                                     )
-                                },
-                            )
+                                }
+                            }
                         }
-
-                        HomeTab.BOOKS -> {
-                            BasicText(
-                                text = "Books (${books.size})",
-                                style = EInkTypography.headerTitle.copy(
-                                    color = colors.ink,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 2.dp),
-                            )
+                    },
+                    rightContent = {
+                        if (selectedTab == HomeTab.BOOKS && !isInsideSeriesStack) {
+                            EInkIconButton(
+                                contentDescription = "Sort and view options",
+                                onClick = { onSetBooksSortSheetVisible(!showBooksSortSheet) },
+                                filled = showBooksSortSheet,
+                                buttonSize = 32.dp,
+                                modifier = Modifier.size(32.dp),
+                            ) { fgColor ->
+                                SortArrowsGlyph(
+                                    color = fgColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
-                    }
-                },
-                rightContent = {
-                    if (!nonEInkMode && activeTotalPages > 1) {
+                        if (!nonEInkMode && activeTotalPages > 1) {
                         EInkButton(
                             text = "${activePage + 1} / $activeTotalPages",
                             onClick = onResetPageToZero,
@@ -323,7 +467,7 @@ fun HomeScreen(
             val currentListIsEmpty = when (selectedTab) {
                 HomeTab.FEED -> activeFeedItems.isEmpty()
                 HomeTab.LATER -> activeArticles.isEmpty()
-                HomeTab.BOOKS -> books.isEmpty()
+                HomeTab.BOOKS -> activeBookLibraryItems.isEmpty()
             }
             val showTopSyncBanner = !currentListIsEmpty &&
                 displayedSyncProgress.active &&
@@ -641,61 +785,115 @@ fun HomeScreen(
                             HomeTab.BOOKS -> {
                                 val emptyMessage = when {
                                     !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
-                                    else -> "No EPUB books.\nPull down to refresh."
+                                    books.isEmpty() -> "No EPUB books.\nPull down to refresh."
+                                    bookShelfFilter == BookShelfFilter.READING -> "No books currently reading."
+                                    bookShelfFilter == BookShelfFilter.WANT_TO_READ -> "No books in Want to Read."
+                                    bookShelfFilter == BookShelfFilter.DONE -> "No finished or DNF books."
+                                    else -> "No active books.\nCheck Done shelf or pull down to refresh."
+                                }
+                                val onBooksTabPageChange = if (isInsideSeriesStack) {
+                                    onSeriesBooksPageChange
+                                } else {
+                                    onBooksPageChange
                                 }
                                 if (nonEInkMode) {
-                                    if (books.isEmpty()) {
+                                    if (activeBookLibraryItems.isEmpty()) {
                                         HomeTabEmptyBody(
                                             isSyncing = isSyncing,
                                             syncProgress = displayedSyncProgress,
                                             syncingMessage = "Syncing Readwise books…",
                                             emptyMessage = emptyMessage,
                                         )
+                                    } else if (bookViewMode == BookViewMode.LIST) {
+                                        key(selectedTab, bookShelfFilter, bookViewMode, openedSeriesKey) {
+                                            val listState = rememberPersistedHomeListState(
+                                                slice = HomeSlice.BOOKS,
+                                                itemCount = activeBookLibraryItems.size,
+                                                resetKey = 0,
+                                                getScrollPosition = getHomeScrollPosition,
+                                                getScrollGeneration = getHomeScrollGeneration,
+                                                onSaveScrollPosition = onSaveHomeScrollPosition,
+                                            )
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.TopCenter,
+                                            ) {
+                                                EInkScrollableList(
+                                                    items = activeBookLibraryItems,
+                                                    state = listState,
+                                                    key = { _, item -> item.stableKey },
+                                                    onPullToRefresh = {
+                                                        refreshToastTrigger++
+                                                        onSyncNow()
+                                                    },
+                                                    modifier = Modifier
+                                                        .widthIn(max = 680.dp)
+                                                        .fillMaxSize(),
+                                                ) { _, item ->
+                                                    BookListRow(
+                                                        item = item,
+                                                        activeDownloads = activeDownloads,
+                                                        isInsideSeriesStack = isInsideSeriesStack,
+                                                        titleMaxLines = 2,
+                                                        verticalPadding = 10.dp,
+                                                        rowGap = 3.dp,
+                                                        onOpenDocument = onOpenDocument,
+                                                        onOpenSeriesStack = onOpenSeriesStack,
+                                                        onOpenBookDetails = onOpenBookDetails,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                }
+                                            }
+                                        }
                                     } else {
-                                        val gridState = rememberPersistedHomeGridState(
-                                            slice = HomeSlice.BOOKS,
-                                            itemCount = books.size,
-                                            getScrollPosition = getHomeScrollPosition,
-                                            getScrollGeneration = getHomeScrollGeneration,
-                                            onSaveScrollPosition = onSaveHomeScrollPosition,
-                                        )
-                                        EInkScrollableGrid(
-                                            items = books,
-                                            columns = bookScrollColumns,
-                                            state = gridState,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                                            key = { _, book -> book.id },
-                                            onPullToRefresh = {
-                                                refreshToastTrigger++
-                                                onSyncNow()
-                                            },
-                                            modifier = Modifier.fillMaxSize(),
-                                        ) { _, book ->
-                                            key(book.id, nonEInkMode) {
-                                                BookGridCell(
-                                                    book = book,
-                                                    nonEInkMode = nonEInkMode,
-                                                    isDownloading = book.id in activeDownloads,
-                                                    scrollable = true,
-                                                    onClick = { onOpenDocument(book) },
-                                                    peekCachedCover = peekCachedCover,
-                                                    loadCoverBitmap = loadCoverBitmap,
-                                                )
+                                        key(selectedTab, bookShelfFilter, bookViewMode, openedSeriesKey) {
+                                            val gridState = rememberPersistedHomeGridState(
+                                                slice = HomeSlice.BOOKS,
+                                                itemCount = activeBookLibraryItems.size,
+                                                getScrollPosition = getHomeScrollPosition,
+                                                getScrollGeneration = getHomeScrollGeneration,
+                                                onSaveScrollPosition = onSaveHomeScrollPosition,
+                                            )
+                                            EInkScrollableGrid(
+                                                items = activeBookLibraryItems,
+                                                columns = bookScrollColumns,
+                                                state = gridState,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                key = { _, item -> item.stableKey },
+                                                onPullToRefresh = {
+                                                    refreshToastTrigger++
+                                                    onSyncNow()
+                                                },
+                                                modifier = Modifier.fillMaxSize(),
+                                            ) { _, item ->
+                                                key(item.stableKey, nonEInkMode) {
+                                                    BookGridItemCell(
+                                                        item = item,
+                                                        nonEInkMode = nonEInkMode,
+                                                        activeDownloads = activeDownloads,
+                                                        onOpenDocument = onOpenDocument,
+                                                        onOpenSeriesStack = onOpenSeriesStack,
+                                                        onOpenBookDetails = onOpenBookDetails,
+                                                        peekCachedCover = peekCachedCover,
+                                                        loadCoverBitmap = loadCoverBitmap,
+                                                        scrollable = true,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 } else {
                                     HomePagedTabBody(
-                                        items = books,
+                                        items = activeBookLibraryItems,
                                         currentPage = activePage,
-                                        pageSize = ReaderViewModel.BOOKS_PER_PAGE,
+                                        pageSize = booksPageSize,
                                         isSyncing = isSyncing,
                                         syncProgress = displayedSyncProgress,
                                         syncingMessage = "Syncing Readwise books…",
                                         emptyMessage = emptyMessage,
-                                        onPageChange = onBooksPageChange,
+                                        onPageChange = onBooksTabPageChange,
                                     ) { pageItems ->
                                         Box(
                                             modifier = Modifier.fillMaxSize(),
@@ -706,14 +904,31 @@ fun HomeScreen(
                                                     .widthIn(max = 680.dp)
                                                     .fillMaxSize(),
                                             ) {
-                                                BooksTwoByTwoGridPage(
-                                                    books = pageItems,
-                                                    nonEInkMode = nonEInkMode,
-                                                    activeDownloads = activeDownloads,
-                                                    onOpenDocument = onOpenDocument,
-                                                    peekCachedCover = peekCachedCover,
-                                                    loadCoverBitmap = loadCoverBitmap,
-                                                )
+                                                when (bookViewMode) {
+                                                    BookViewMode.GRID -> {
+                                                        BooksTwoByTwoGridPage(
+                                                            items = pageItems,
+                                                            nonEInkMode = nonEInkMode,
+                                                            activeDownloads = activeDownloads,
+                                                            onOpenDocument = onOpenDocument,
+                                                            onOpenSeriesStack = onOpenSeriesStack,
+                                                            onOpenBookDetails = onOpenBookDetails,
+                                                            peekCachedCover = peekCachedCover,
+                                                            loadCoverBitmap = loadCoverBitmap,
+                                                        )
+                                                    }
+
+                                                    BookViewMode.LIST -> {
+                                                        BooksSixRowListPage(
+                                                            items = pageItems,
+                                                            activeDownloads = activeDownloads,
+                                                            isInsideSeriesStack = isInsideSeriesStack,
+                                                            onOpenDocument = onOpenDocument,
+                                                            onOpenSeriesStack = onOpenSeriesStack,
+                                                            onOpenBookDetails = onOpenBookDetails,
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -751,6 +966,38 @@ fun HomeScreen(
                 onSelectTab = onSelectTab,
             )
         }
+
+        if (selectedTab == HomeTab.BOOKS && showBooksSortSheet && !isInsideSeriesStack) {
+            BooksSortAndViewSheet(
+                sortOption = bookSortOption,
+                viewMode = bookViewMode,
+                pinReadingFirst = bookPinReadingFirst,
+                stackSeries = bookStackSeries,
+                onSelectSortOption = onSelectBookSortOption,
+                onSelectViewMode = onSelectBookViewMode,
+                onSetPinReadingFirst = onSetBookPinReadingFirst,
+                onSetStackSeries = onSetBookStackSeries,
+                onDismiss = { onSetBooksSortSheetVisible(false) },
+            )
+        }
+
+        val detailsBook = selectedBookForDetails
+        if (selectedTab == HomeTab.BOOKS && detailsBook != null) {
+            BookDetailsSheet(
+                book = detailsBook,
+                isDownloading = detailsBook.id in activeDownloads,
+                onSetStatus = onSetBookStatus,
+                onToggleFavorite = onToggleBookFavorite,
+                onOpenBook = { bookToOpen ->
+                    onCloseBookDetails()
+                    onOpenDocument(bookToOpen)
+                },
+                onDownloadBook = onDownloadBook,
+                onRemoveDownload = onRemoveBookDownload,
+                onDismiss = onCloseBookDetails,
+            )
+        }
+    }
     }
 }
 
