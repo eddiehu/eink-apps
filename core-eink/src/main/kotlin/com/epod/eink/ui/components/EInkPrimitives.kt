@@ -529,6 +529,7 @@ fun EInkBackButton(
 @Composable
 fun EInkTopBar(
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 10.dp,
     leftContent: @Composable RowScope.() -> Unit,
     rightContent: @Composable RowScope.() -> Unit = {},
 ) {
@@ -538,13 +539,14 @@ fun EInkTopBar(
             .fillMaxWidth()
             .background(colors.background),
     ) {
-        val rightMaxWidth = ((maxWidth - 28.dp).coerceAtLeast(120.dp)) * 0.56f
+        val safeHorizPad = horizontalPadding.coerceAtLeast(0.dp)
+        val rightMaxWidth = ((maxWidth - safeHorizPad * 2 - 8.dp).coerceAtLeast(120.dp)) * 0.56f
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 46.dp)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = safeHorizPad, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {

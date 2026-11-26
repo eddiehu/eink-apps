@@ -16,6 +16,35 @@ internal fun computeExpandedHomeOuterHorizontalPaddingDp(
     return (EXPANDED_HOME_MIN_EDGE_GUTTER_DP - safeCutout).coerceAtLeast(0f)
 }
 
+internal fun computeHomeRowHorizontalPaddingDp(
+    smallestScreenWidthDp: Float,
+    appliedHorizontalCutoutDp: Float = 0f,
+    isKompaktPreview: Boolean = false,
+    baseRowPaddingDp: Float = 12f,
+): Float {
+    val safeBase = (baseRowPaddingDp.takeIf { it.isFinite() } ?: 12f).coerceAtLeast(0f)
+    return safeBase + computeExpandedHomeOuterHorizontalPaddingDp(
+        smallestScreenWidthDp,
+        appliedHorizontalCutoutDp,
+        isKompaktPreview,
+    )
+}
+
+internal fun computeHomeTopBarHorizontalPaddingDp(
+    viewportWidthDp: Float,
+    smallestScreenWidthDp: Float,
+    appliedHorizontalCutoutDp: Float = 0f,
+    isKompaktPreview: Boolean = false,
+): Float {
+    val safeViewportW = viewportWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
+    val baseDp = if (isKompaktPreview || safeViewportW < 360f) 10f else 12f
+    return baseDp + computeExpandedHomeOuterHorizontalPaddingDp(
+        smallestScreenWidthDp,
+        appliedHorizontalCutoutDp,
+        isKompaktPreview,
+    )
+}
+
 internal fun computeScrollableBookColumns(availableWidthDp: Float): Int {
     val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
     return when {

@@ -29,6 +29,8 @@ import com.epod.reader.ui.screens.computeBookListRowLayout
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
 import com.epod.reader.ui.screens.computeExpandedHomeOuterHorizontalPaddingDp
 import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
+import com.epod.reader.ui.screens.computeHomeRowHorizontalPaddingDp
+import com.epod.reader.ui.screens.computeHomeTopBarHorizontalPaddingDp
 import com.epod.reader.ui.screens.computeMinExposedReadingTextHeightDp
 import com.epod.reader.ui.screens.computeScrollableBookColumns
 import com.epod.reader.ui.screens.computeStatusStripSideMaxWidthsPx
@@ -704,5 +706,39 @@ class ResponsiveLayoutHelperTest {
         assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 44f, false), 0.01f)
         assertEquals(36f, computeExpandedHomeOuterHorizontalPaddingDp(656f, Float.NaN, false), 0.01f)
         assertEquals(36f, computeExpandedHomeOuterHorizontalPaddingDp(656f, -10f, false), 0.01f)
+    }
+
+    @Test
+    fun `computeHomeRowHorizontalPaddingDp and computeHomeTopBarHorizontalPaddingDp align keylines across form factors`() {
+        // Kompakt (320dp): TopBar = 10dp, rows = 12dp
+        assertEquals(10f, computeHomeTopBarHorizontalPaddingDp(320f, 320f, 0f, false), 0.01f)
+        assertEquals(12f, computeHomeRowHorizontalPaddingDp(320f, 0f, false), 0.01f)
+
+        // Standard compact phone (412dp): TopBar = 12dp, rows = 12dp (shared keyline)
+        assertEquals(12f, computeHomeTopBarHorizontalPaddingDp(412f, 412f, 0f, false), 0.01f)
+        assertEquals(12f, computeHomeRowHorizontalPaddingDp(412f, 0f, false), 0.01f)
+
+        // Unfolded portrait (704dp, sw704dp): outer gutter 36dp -> both TopBar and rows = 48dp
+        assertEquals(48f, computeHomeTopBarHorizontalPaddingDp(704f, 704f, 0f, false), 0.01f)
+        assertEquals(48f, computeHomeRowHorizontalPaddingDp(704f, 0f, false), 0.01f)
+
+        // Unfolded landscape (910x704dp, sw704dp): outer gutter 36dp -> both TopBar and rows = 48dp
+        assertEquals(48f, computeHomeTopBarHorizontalPaddingDp(910f, 704f, 0f, false), 0.01f)
+        assertEquals(48f, computeHomeRowHorizontalPaddingDp(704f, 0f, false), 0.01f)
+
+        // Kompakt preview suppresses expanded outer gutter and keeps 10dp TopBar / 12dp rows
+        assertEquals(10f, computeHomeTopBarHorizontalPaddingDp(704f, 704f, 0f, true), 0.01f)
+        assertEquals(12f, computeHomeRowHorizontalPaddingDp(704f, 0f, true), 0.01f)
+
+        // OS cutout absorption (44dp already applied) reduces expanded gutter to 0 -> both = 12dp
+        assertEquals(12f, computeHomeTopBarHorizontalPaddingDp(704f, 704f, 44f, false), 0.01f)
+        assertEquals(12f, computeHomeRowHorizontalPaddingDp(704f, 44f, false), 0.01f)
+
+        // Non-finite and negative inputs fall back safely
+        assertEquals(10f, computeHomeTopBarHorizontalPaddingDp(Float.NaN, 320f, 0f, false), 0.01f)
+        assertEquals(10f, computeHomeTopBarHorizontalPaddingDp(-100f, 320f, 0f, false), 0.01f)
+        assertEquals(12f, computeHomeTopBarHorizontalPaddingDp(412f, Float.NaN, Float.NaN, false), 0.01f)
+        assertEquals(12f, computeHomeRowHorizontalPaddingDp(Float.NaN, Float.NaN, false, Float.NaN), 0.01f)
+        assertEquals(0f, computeHomeRowHorizontalPaddingDp(320f, 0f, false, -5f), 0.01f)
     }
 }

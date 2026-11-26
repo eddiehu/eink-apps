@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -102,50 +103,60 @@ internal fun HomeTabEmptyBody(
 }
 
 @Composable
-internal fun HomeSyncProgressBanner(progress: SyncProgress) {
+internal fun HomeSyncProgressBanner(
+    progress: SyncProgress,
+    horizontalPadding: Dp = 12.dp,
+) {
     val colors = EInkTheme.colors
     val label = progress.message.ifBlank { "Syncing with Readwise…" }
     val countText = formatSyncCountLabel(progress)
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.background)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = horizontalPadding, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            BasicText(
-                text = label,
-                style = EInkTypography.caption.copy(
-                    color = colors.ink,
-                    fontWeight = FontWeight.Bold,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .padding(end = 8.dp),
-            )
-            if (countText.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 BasicText(
-                    text = countText,
+                    text = label,
                     style = EInkTypography.caption.copy(
                         color = colors.ink,
-                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.Bold,
                     ),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(end = 8.dp),
                 )
+                if (countText.isNotEmpty()) {
+                    BasicText(
+                        text = countText,
+                        style = EInkTypography.caption.copy(
+                            color = colors.ink,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                    )
+                }
             }
+            EInkSyncProgressBar(
+                fraction = progress.fraction,
+                barHeight = 5.dp,
+            )
         }
-        EInkSyncProgressBar(
-            fraction = progress.fraction,
-            barHeight = 5.dp,
-        )
     }
 }
 
@@ -278,17 +289,20 @@ private fun HomeClickableRowShell(
     rowGap: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 12.dp,
     contentDescription: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(
         modifier = modifier
             .eInkClickable(contentDescription = contentDescription, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = verticalPadding),
-        contentAlignment = Alignment.CenterStart,
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        contentAlignment = Alignment.Center,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
             content = content,
         )
@@ -302,6 +316,7 @@ internal fun FeedRowPage(
     sessionSeenIds: Set<String>,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float,
+    horizontalPadding: Dp = 12.dp,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
     val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.FEED_ITEMS_PER_PAGE)
@@ -340,6 +355,7 @@ internal fun FeedRowPage(
                         snippetMaxLines = snippetMaxLines,
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
+                        horizontalPadding = horizontalPadding,
                         onOpenDocument = { onOpenDocument(doc) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -361,6 +377,7 @@ internal fun FeedRowPage(
                     snippetMaxLines = snippetMaxLines,
                     verticalPadding = verticalPadding,
                     rowGap = rowGap,
+                    horizontalPadding = horizontalPadding,
                     onOpenDocument = { onOpenDocument(doc) },
                     modifier = rowModifier,
                 )
@@ -381,6 +398,7 @@ internal fun FeedArticleRow(
     rowGap: Dp,
     onOpenDocument: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 12.dp,
 ) {
     val colors = EInkTheme.colors
     HomeClickableRowShell(
@@ -388,6 +406,7 @@ internal fun FeedArticleRow(
         rowGap = rowGap,
         onClick = onOpenDocument,
         modifier = modifier,
+        horizontalPadding = horizontalPadding,
     ) {
         BasicText(
             text = doc.title.ifBlank { "Untitled Article" },
@@ -446,6 +465,7 @@ internal fun SavedArticlesSixRowPage(
     items: List<ReaderDocumentEntity>,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float,
+    horizontalPadding: Dp = 12.dp,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -479,6 +499,7 @@ internal fun SavedArticlesSixRowPage(
                         titleMaxLines = titleMaxLines,
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
+                        horizontalPadding = horizontalPadding,
                         onOpenDocument = { onOpenDocument(doc) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -498,6 +519,7 @@ internal fun SavedArticlesSixRowPage(
                     titleMaxLines = titleMaxLines,
                     verticalPadding = verticalPadding,
                     rowGap = rowGap,
+                    horizontalPadding = horizontalPadding,
                     onOpenDocument = { onOpenDocument(doc) },
                     modifier = rowModifier,
                 )
@@ -516,6 +538,7 @@ internal fun SavedArticleRow(
     rowGap: Dp,
     onOpenDocument: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 12.dp,
 ) {
     val colors = EInkTheme.colors
     HomeClickableRowShell(
@@ -523,6 +546,7 @@ internal fun SavedArticleRow(
         rowGap = rowGap,
         onClick = onOpenDocument,
         modifier = modifier,
+        horizontalPadding = horizontalPadding,
     ) {
         BasicText(
             text = doc.title.ifBlank { "Untitled Article" },

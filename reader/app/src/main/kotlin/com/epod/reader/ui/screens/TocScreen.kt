@@ -58,11 +58,19 @@ fun TocScreen(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+    val smallestWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
     val expandedOuterHorizPadDp = computeExpandedHomeOuterHorizontalPaddingDp(
-        smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat(),
+        smallestScreenWidthDp = smallestWidthDp,
         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
         isKompaktPreview = isKompaktPreview,
     ).dp
+    val topBarHorizPadDp = computeHomeTopBarHorizontalPaddingDp(
+        viewportWidthDp = configuration.screenWidthDp.toFloat(),
+        smallestScreenWidthDp = smallestWidthDp,
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
+        isKompaktPreview = isKompaktPreview,
+    ).dp
+    val tocRowHorizPadDp = 14.dp + expandedOuterHorizPadDp
     val fontScale = density.fontScale
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
 
@@ -76,6 +84,7 @@ fun TocScreen(
             .background(colors.background),
     ) {
         EInkTopBar(
+            horizontalPadding = topBarHorizPadDp,
             leftContent = {
                 EInkBackButton(
                     label = formatTocHeaderTitle(toc.size),
@@ -106,8 +115,7 @@ fun TocScreen(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = expandedOuterHorizPadDp),
+                .fillMaxWidth(),
             contentAlignment = Alignment.TopCenter,
         ) {
             if (toc.isEmpty()) {
@@ -127,19 +135,21 @@ fun TocScreen(
                 }
             } else {
                 val rowTitleStyle = EInkTypography.rowTitle
-                val heightCache = remember(toc, density.density, density.fontScale, rowTitleStyle) {
+                val heightCache = remember(toc, density.density, density.fontScale, rowTitleStyle, tocRowHorizPadDp) {
                     HashMap<Int, IntArray>()
                 }
                 EInkPagedContainer(
                     currentPage = tocPage,
                     onPageChange = onTocPageChange,
-                    contentKey = toc to rowTitleStyle,
+                    contentKey = Triple(toc, rowTitleStyle, tocRowHorizPadDp),
                     showPagerBar = false,
                     onTotalPagesChanged = onTocTotalPagesChange,
                     paginate = { availableWidth, availableHeight ->
                         val widthPx = with(density) { availableWidth.roundToPx() }
                         val heightPx = with(density) { availableHeight.roundToPx() }
-                        val basePadPx = with(density) { 2 * 14.dp.roundToPx() }
+                        val innerRowWidthPx = with(density) {
+                            (availableWidth - tocRowHorizPadDp * 2).coerceAtMost(680.dp).roundToPx()
+                        }
                         val verticalPadPx = with(density) { 2 * 10.dp.roundToPx() }
                         val minRowHeightPx = with(density) { 46.dp.roundToPx() }
                         val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
@@ -157,7 +167,7 @@ fun TocScreen(
                             if (existing > 0) return@paginateItemsByHeight existing
                             val entry = indexed.value
                             val indentPx = with(density) { (entry.depth.coerceIn(0, 3) * 12).dp.roundToPx() }
-                            val textWidthPx = (widthPx - basePadPx - indentPx).coerceAtLeast(minTextWidthPx)
+                            val textWidthPx = (innerRowWidthPx - indentPx).coerceAtLeast(minTextWidthPx)
                             val titleHeight = textMeasurer.measure(
                                 text = AnnotatedString(entry.title.ifBlank { "Chapter" }),
                                 style = rowTitleStyle,
@@ -170,39 +180,40 @@ fun TocScreen(
                             rowH
                         }
                     },
-                    modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxSize(),
+                    modifier = Modifier.fillMaxSize(),
                 ) { pageItems, _, _ ->
                     Column(modifier = Modifier.fillMaxSize()) {
                         pageItems.forEach { indexed ->
                             val entry = indexed.value
                             val isActive = indexed.index == activeTocIndex
                             val indentDp = (entry.depth.coerceIn(0, 3) * 12).dp
-                            Row(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 46.dp)
                                     .background(if (isActive) colors.ink else colors.background)
                                     .semantics { selected = isActive }
                                     .eInkClickable(onClick = { onSelectEntry(entry) })
-                                    .padding(
-                                        start = 14.dp + indentDp,
-                                        end = 14.dp,
-                                        top = 10.dp,
-                                        bottom = 10.dp,
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .padding(horizontal = tocRowHorizPadDp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                BasicText(
-                                    text = entry.title.ifBlank { "Chapter ${indexed.index + 1}" },
-                                    style = EInkTypography.rowTitle.copy(
-                                        color = if (isActive) colors.background else colors.ink,
-                                    ),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .widthIn(max = 680.dp)
+                                        .fillMaxWidth()
+                                        .padding(start = indentDp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    BasicText(
+                                        text = entry.title.ifBlank { "Chapter ${indexed.index + 1}" },
+                                        style = EInkTypography.rowTitle.copy(
+                                            color = if (isActive) colors.background else colors.ink,
+                                        ),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                             EInkDivider(thickness = 1.dp)
                         }

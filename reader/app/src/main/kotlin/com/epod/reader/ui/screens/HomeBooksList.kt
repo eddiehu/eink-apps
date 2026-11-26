@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +47,7 @@ internal fun BooksSixRowListPage(
     items: List<BookLibraryItem>,
     activeDownloads: Set<String>,
     isInsideSeriesStack: Boolean,
+    horizontalPadding: Dp = 12.dp,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
     onOpenSeriesStack: (String) -> Unit,
     onOpenBookDetails: (String) -> Unit,
@@ -81,6 +83,7 @@ internal fun BooksSixRowListPage(
                         titleMaxLines = titleMaxLines,
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
+                        horizontalPadding = horizontalPadding,
                         onOpenDocument = onOpenDocument,
                         onOpenSeriesStack = onOpenSeriesStack,
                         onOpenBookDetails = onOpenBookDetails,
@@ -108,6 +111,7 @@ internal fun BooksSixRowListPage(
                             titleMaxLines = titleMaxLines,
                             verticalPadding = verticalPadding,
                             rowGap = rowGap,
+                            horizontalPadding = horizontalPadding,
                             onOpenDocument = onOpenDocument,
                             onOpenSeriesStack = onOpenSeriesStack,
                             onOpenBookDetails = onOpenBookDetails,
@@ -134,6 +138,7 @@ internal fun BookListRow(
     onOpenSeriesStack: (String) -> Unit,
     onOpenBookDetails: (String) -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 12.dp,
 ) {
     when (item) {
         is BookLibraryItem.SingleBook -> {
@@ -144,6 +149,7 @@ internal fun BookListRow(
                 titleMaxLines = titleMaxLines,
                 verticalPadding = verticalPadding,
                 rowGap = rowGap,
+                horizontalPadding = horizontalPadding,
                 onOpenBook = { onOpenDocument(item.book) },
                 onOpenDetails = { onOpenBookDetails(item.book.id) },
                 modifier = modifier,
@@ -156,6 +162,7 @@ internal fun BookListRow(
                 titleMaxLines = titleMaxLines,
                 verticalPadding = verticalPadding,
                 rowGap = rowGap,
+                horizontalPadding = horizontalPadding,
                 onOpenStack = { onOpenSeriesStack(item.seriesKey) },
                 modifier = modifier,
             )
@@ -171,6 +178,7 @@ private fun SingleBookListRow(
     titleMaxLines: Int,
     verticalPadding: Dp,
     rowGap: Dp,
+    horizontalPadding: Dp,
     onOpenBook: () -> Unit,
     onOpenDetails: () -> Unit,
     modifier: Modifier = Modifier,
@@ -195,72 +203,79 @@ private fun SingleBookListRow(
         statusLabel,
     ).joinToString(" · ")
 
-    Row(
+    Box(
         modifier = modifier
             .eInkCombinedClickable(
                 contentDescription = displayTitle,
                 onLongClick = onOpenDetails,
                 onClick = onOpenBook,
             )
-            .padding(horizontal = 12.dp, vertical = verticalPadding),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        contentAlignment = Alignment.Center,
     ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+        Row(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            BasicText(
-                text = displayTitle,
-                style = EInkTypography.rowTitle.copy(
-                    color = colors.ink,
-                    fontFeatureSettings = if (isInsideSeriesStack && indexLabel.isNotEmpty()) "tnum" else null,
-                ),
-                maxLines = titleMaxLines.coerceIn(1, 2),
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
             ) {
-                if (book.isFavorite) {
-                    HeartGlyph(
-                        filled = true,
-                        color = colors.ink,
-                        modifier = Modifier.size(11.dp),
-                        contentDescription = "Favorite",
-                    )
-                }
-                if (!book.isDownloaded && !isDownloading && book.bookListProgress <= 0f) {
-                    CloudDownloadGlyph(
-                        color = colors.ink,
-                        modifier = Modifier.size(11.dp),
-                    )
-                }
                 BasicText(
-                    text = metaLine,
-                    style = EInkTypography.caption.copy(
+                    text = displayTitle,
+                    style = EInkTypography.rowTitle.copy(
                         color = colors.ink,
-                        fontFeatureSettings = "tnum",
+                        fontFeatureSettings = if (isInsideSeriesStack && indexLabel.isNotEmpty()) "tnum" else null,
                     ),
-                    maxLines = 1,
+                    maxLines = titleMaxLines.coerceIn(1, 2),
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (book.isFavorite) {
+                        HeartGlyph(
+                            filled = true,
+                            color = colors.ink,
+                            modifier = Modifier.size(11.dp),
+                            contentDescription = "Favorite",
+                        )
+                    }
+                    if (!book.isDownloaded && !isDownloading && book.bookListProgress <= 0f) {
+                        CloudDownloadGlyph(
+                            color = colors.ink,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                    BasicText(
+                        text = metaLine,
+                        style = EInkTypography.caption.copy(
+                            color = colors.ink,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            EInkIconButton(
+                contentDescription = "Book details for $baseTitle",
+                onClick = onOpenDetails,
+                buttonSize = 32.dp,
+                borderWidth = 1.5.dp,
+                modifier = Modifier.size(32.dp),
+            ) { fgColor ->
+                MoreHorizontalGlyph(
+                    color = fgColor,
+                    modifier = Modifier.size(16.dp),
                 )
             }
-        }
-        EInkIconButton(
-            contentDescription = "Book details for $baseTitle",
-            onClick = onOpenDetails,
-            buttonSize = 32.dp,
-            borderWidth = 1.5.dp,
-            modifier = Modifier.size(32.dp),
-        ) { fgColor ->
-            MoreHorizontalGlyph(
-                color = fgColor,
-                modifier = Modifier.size(16.dp),
-            )
         }
     }
 }
@@ -271,6 +286,7 @@ private fun SeriesStackListRow(
     titleMaxLines: Int,
     verticalPadding: Dp,
     rowGap: Dp,
+    horizontalPadding: Dp,
     onOpenStack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -293,11 +309,13 @@ private fun SeriesStackListRow(
                 contentDescription = "${stack.seriesName}, ${stack.totalCount} books",
                 onClick = onOpenStack,
             )
-            .padding(horizontal = 12.dp, vertical = verticalPadding),
-        contentAlignment = Alignment.CenterStart,
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        contentAlignment = Alignment.Center,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
         ) {
             Row(
