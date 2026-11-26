@@ -153,6 +153,14 @@ object EInkFormatters {
         }
     }
 
+    fun formatContinueReadingTitle(doc: ReaderDocumentEntity): String =
+        doc.title.trim().ifEmpty { "Untitled Book" }
+
+    fun formatContinueReadingContentDescription(
+        doc: ReaderDocumentEntity,
+        isDownloading: Boolean,
+    ): String = "Continue reading ${formatContinueReadingTitle(doc)}, ${formatBookStatusLabel(doc, isDownloading)}"
+
     fun formatReaderFooterRightLabel(
         doc: ReaderDocumentEntity?,
         paginated: PaginatedDocument,

@@ -215,4 +215,71 @@ class BookLibraryOrganizerTest {
         val expanded = BookLibraryOrganizer.expandSeries(books, "chronicles")
         assertEquals(listOf("b_05", "b_1", "b_25", "b_null", "b_nan"), expanded.map { it.id })
     }
+
+    @Test
+    fun resolveContinueReadingBook_prioritizesValidLastReadIdAndAppliesFallbackOrdering() {
+        assertEquals(null, BookLibraryOrganizer.resolveContinueReadingBook(emptyList(), null))
+
+        val untouchedWtr = book("wtr_0", "Untouched WTR", shelf = "want_to_read", progress = 0f, lastReadAtMs = 0L, addedAtMs = 99_000L)
+        val finished = book("fin_1", "Finished", shelf = "finished", location = DocumentLocations.ARCHIVE, progress = 1f, lastReadAtMs = 500_000L)
+        val dnf = book("dnf_1", "DNF", shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, progress = 0.6f, lastReadAtMs = 400_000L)
+        val article = ReaderDocumentEntity(
+            id = "art_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Article",
+            readingProgress = 0.5f,
+            lastReadAtMs = 600_000L,
+        )
+
+        // Untouched WTR + Done books + non-book article yield null when lastReadBookId doesn't match active book
+        assertEquals(null, BookLibraryOrganizer.resolveContinueReadingBook(listOf(untouchedWtr, finished, dnf), null))
+        assertEquals(null, BookLibraryOrganizer.resolveContinueReadingBook(listOf(untouchedWtr, finished, dnf), "fin_1"))
+        assertEquals(null, BookLibraryOrganizer.resolveContinueReadingBook(listOf(untouchedWtr, finished, dnf), "dnf_1"))
+        assertEquals(null, BookLibraryOrganizer.resolveContinueReadingBook(listOf(untouchedWtr, article), "art_1"))
+        assertEquals(null, BookLibraryOrganizer.resolveContinueReadingBook(listOf(untouchedWtr, finished, dnf), "missing"))
+
+        // Matching lastReadBookId wins immediately even for untouched WTR (0% progress) and trims whitespace
+        val readingLow = book("read_low", "Reading Low", shelf = "currently_reading", progress = 0.1f, lastReadAtMs = 10_000L)
+        assertEquals(
+            "wtr_0",
+            BookLibraryOrganizer.resolveContinueReadingBook(listOf(readingLow, untouchedWtr, finished), "  wtr_0 ")?.id,
+        )
+
+        // Fallback: READING beats WANT_TO_READ even if WTR has higher lastReadAtMs and progress
+        val wtrStarted = book("wtr_started", "WTR Started", shelf = "want_to_read", progress = 0.8f, lastReadAtMs = 90_000L)
+        assertEquals(
+            "read_low",
+            BookLibraryOrganizer.resolveContinueReadingBook(listOf(wtrStarted, readingLow, finished, dnf), null)?.id,
+        )
+
+        // Fallback among READING: higher lastReadAtMs wins -> then higher finite progress -> then sortTimestamp/addedAtMs -> id
+        val readingRecent = book("read_recent", "Reading Recent", shelf = "currently_reading", progress = 0.05f, lastReadAtMs = 20_000L)
+        assertEquals(
+            "read_recent",
+            BookLibraryOrganizer.resolveContinueReadingBook(listOf(readingLow, readingRecent), null)?.id,
+        )
+
+        val readTieTsLowProg = book("a_low", "Low Prog", shelf = "currently_reading", progress = 0.2f, lastReadAtMs = 30_000L)
+        val readTieTsNanProg = book("a_nan", "NaN Prog", shelf = "currently_reading", progress = Float.NaN, lastReadAtMs = 30_000L)
+        val readTieTsHighProg = book("z_high", "High Prog", shelf = "currently_reading", progress = 0.7f, lastReadAtMs = 30_000L)
+        assertEquals(
+            "z_high",
+            BookLibraryOrganizer.resolveContinueReadingBook(listOf(readTieTsLowProg, readTieTsNanProg, readTieTsHighProg), null)?.id,
+        )
+
+        val tieAddedLow = book("b_older", "Older Added", shelf = "currently_reading", progress = 0.5f, lastReadAtMs = 1_000L, addedAtMs = 2_000L)
+        val tieAddedHigh = book("c_newer", "Newer Added", shelf = "currently_reading", progress = 0.5f, lastReadAtMs = 1_000L, addedAtMs = 5_000L)
+        assertEquals(
+            "c_newer",
+            BookLibraryOrganizer.resolveContinueReadingBook(listOf(tieAddedLow, tieAddedHigh), null)?.id,
+        )
+
+        val tieIdB = book("b_id", "Same", shelf = "currently_reading", progress = 0.5f, lastReadAtMs = 40_000L, addedAtMs = 5_000L)
+        val tieIdA = book("a_id", "Same", shelf = "currently_reading", progress = 0.5f, lastReadAtMs = 40_000L, addedAtMs = 5_000L)
+        assertEquals(
+            "a_id",
+            BookLibraryOrganizer.resolveContinueReadingBook(listOf(tieIdB, tieIdA), null)?.id,
+        )
+    }
 }

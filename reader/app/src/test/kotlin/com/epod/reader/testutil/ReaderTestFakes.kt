@@ -142,6 +142,7 @@ class InMemoryAppPreferences(
     bookViewMode: BookViewMode = BookViewMode.GRID,
     bookPinReadingFirst: Boolean = true,
     bookStackSeries: Boolean = true,
+    lastReadBookId: String? = null,
 ) : AppPreferences {
 
     private var _lastReaderSyncIso: String? = lastReaderSyncIso?.takeIf { it.isNotBlank() }
@@ -223,6 +224,7 @@ class InMemoryAppPreferences(
     private val _bookViewModeFlow = MutableStateFlow(bookViewMode)
     private val _bookPinReadingFirstFlow = MutableStateFlow(bookPinReadingFirst)
     private val _bookStackSeriesFlow = MutableStateFlow(bookStackSeries)
+    private val _lastReadBookIdFlow = MutableStateFlow(lastReadBookId?.trim()?.takeIf { it.isNotEmpty() })
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -254,6 +256,7 @@ class InMemoryAppPreferences(
     override val bookViewModeFlow: StateFlow<BookViewMode> = _bookViewModeFlow.asStateFlow()
     override val bookPinReadingFirstFlow: StateFlow<Boolean> = _bookPinReadingFirstFlow.asStateFlow()
     override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
+    override val lastReadBookIdFlow: StateFlow<String?> = _lastReadBookIdFlow.asStateFlow()
 
     override var lastReaderSyncIso: String?
         get() = _lastReaderSyncIso
@@ -450,6 +453,10 @@ class InMemoryAppPreferences(
         _bookStackSeriesFlow.value = enabled
     }
 
+    override fun setLastReadBookId(docId: String?) {
+        _lastReadBookIdFlow.value = docId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     override fun resetSyncState() {
         _postSessionsToFeedFlow.value = false
         _sessionOwnerTokenHash = null
@@ -466,6 +473,7 @@ class InMemoryAppPreferences(
         _feedHistoryExhausted = false
         _oldestLoadedFeedCutoffMs = 0L
         _lastSyncEpochMsFlow.value = null
+        _lastReadBookIdFlow.value = null
         refreshPaginationFlows()
     }
 

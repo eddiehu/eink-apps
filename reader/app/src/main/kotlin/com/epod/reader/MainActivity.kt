@@ -321,6 +321,7 @@ private fun ReaderAppShell(
                             archiveArticles = state.archiveArticles,
                             books = state.books,
                             organizedBooks = state.organizedBooks,
+                            continueReadingBook = state.continueReadingBook,
                             openedSeriesBooks = state.openedSeriesBooks,
                             bookShelfFilter = state.bookShelfFilter,
                             bookSortOption = state.bookSortOption,

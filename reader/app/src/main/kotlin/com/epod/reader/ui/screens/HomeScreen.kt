@@ -47,12 +47,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.epod.eink.ui.components.BackArrowGlyph
+import com.epod.eink.ui.components.ChevronGlyph
 import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
@@ -68,16 +70,20 @@ import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.eInkCombinedClickable
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -90,6 +96,7 @@ import com.epod.reader.ui.HomeSlice
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.OpenBookGlyph
 import com.epod.reader.ui.components.SortArrowsGlyph
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,6 +118,7 @@ fun HomeScreen(
     archiveArticles: List<ReaderDocumentEntity>,
     books: List<ReaderDocumentEntity>,
     organizedBooks: List<BookLibraryItem> = books.map { BookLibraryItem.SingleBook(it) },
+    continueReadingBook: ReaderDocumentEntity? = null,
     openedSeriesBooks: List<ReaderDocumentEntity> = emptyList(),
     bookShelfFilter: BookShelfFilter = BookShelfFilter.ACTIVE,
     bookSortOption: BookSortOption = BookSortOption.RECENT_ACTIVITY,
@@ -982,6 +990,17 @@ fun HomeScreen(
                 }
             }
 
+            if (selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
+                EInkDivider(thickness = 1.5.dp)
+                HomeContinueReadingBar(
+                    book = continueReadingBook,
+                    isDownloading = continueReadingBook.id in activeDownloads,
+                    expandedOuterHorizPadDp = expandedOuterHorizPadDp,
+                    onOpenBook = { onOpenDocument(continueReadingBook) },
+                    onOpenBookDetails = { onOpenBookDetails(continueReadingBook.id) },
+                )
+            }
+
             EInkDivider(thickness = 2.dp)
             HomeBottomTabBar(
                 selectedTab = selectedTab,
@@ -1182,5 +1201,142 @@ private fun HomeBottomTabBar(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HomeContinueReadingBar(
+    book: ReaderDocumentEntity,
+    isDownloading: Boolean,
+    expandedOuterHorizPadDp: Dp,
+    onOpenBook: () -> Unit,
+    onOpenBookDetails: () -> Unit,
+) {
+    val colors = EInkTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.background)
+            .padding(horizontal = expandedOuterHorizPadDp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 42.dp)
+                .eInkCombinedClickable(
+                    contentDescription = EInkFormatters.formatContinueReadingContentDescription(book, isDownloading),
+                    onLongClick = onOpenBookDetails,
+                    onClick = onOpenBook,
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OpenBookGlyph(
+                color = colors.ink,
+                modifier = Modifier.size(16.dp),
+            )
+            BasicText(
+                text = EInkFormatters.formatContinueReadingTitle(book),
+                style = EInkTypography.button.copy(color = colors.ink),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            BasicText(
+                text = EInkFormatters.formatBookStatusLabel(book, isDownloading),
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+            )
+            ChevronGlyph(
+                color = colors.ink,
+                directionLeft = false,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+private fun BooksContinueReadingHomeKompaktPreview() {
+    val expanseBook = ReaderDocumentEntity(
+        id = "b1",
+        kind = DocumentKinds.BOOK,
+        location = DocumentLocations.LATER,
+        shelf = "currently_reading",
+        title = "Caliban's War",
+        author = "James S. A. Corey",
+        seriesName = "The Expanse",
+        seriesIndex = 2f,
+        readingProgress = 0.42f,
+        isDownloaded = true,
+    )
+    val stack = BookLibraryItem.SeriesStack(
+        seriesKey = "the expanse",
+        seriesName = "The Expanse",
+        books = listOf(expanseBook),
+        representativeBook = expanseBook,
+        totalCount = 9,
+        doneCount = 1,
+        readingCount = 1,
+        hasReadingBook = true,
+        activityTimestampMs = 100L,
+        addedAtMs = 100L,
+    )
+    val singleBook = ReaderDocumentEntity(
+        id = "b2",
+        kind = DocumentKinds.BOOK,
+        location = DocumentLocations.LATER,
+        shelf = "want_to_read",
+        title = "The Name of the Wind",
+        author = "Patrick Rothfuss",
+        seriesName = "Kingkiller",
+        seriesIndex = 1f,
+        readingProgress = 0f,
+        isDownloaded = true,
+    )
+    val single = BookLibraryItem.SingleBook(
+        book = singleBook,
+        seriesKey = "kingkiller",
+    )
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        HomeScreen(
+            selectedTab = HomeTab.BOOKS,
+            articleFilter = ArticleFilter.LATER,
+            laterArticles = emptyList(),
+            archiveArticles = emptyList(),
+            books = listOf(expanseBook, singleBook),
+            organizedBooks = listOf(stack, single),
+            continueReadingBook = expanseBook,
+            bookShelfCounts = mapOf(
+                BookShelfFilter.ALL to 2,
+                BookShelfFilter.ACTIVE to 2,
+                BookShelfFilter.DONE to 0,
+            ),
+            laterPage = 0,
+            archivePage = 0,
+            booksPage = 0,
+            activeDownloads = emptySet(),
+            isSyncing = false,
+            syncError = null,
+            onSelectTab = {},
+            onSelectArticleFilter = {},
+            onLaterPageChange = {},
+            onArchivePageChange = {},
+            onBooksPageChange = {},
+            onResetPageToZero = {},
+            onSyncNow = {},
+            onOpenSettings = {},
+            onOpenDocument = {},
+            peekCachedCover = { null },
+            loadCoverBitmap = { null },
+        )
     }
 }

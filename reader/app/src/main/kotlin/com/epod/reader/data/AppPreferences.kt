@@ -67,6 +67,7 @@ interface AppPreferences {
     val bookViewModeFlow: StateFlow<BookViewMode>
     val bookPinReadingFirstFlow: StateFlow<Boolean>
     val bookStackSeriesFlow: StateFlow<Boolean>
+    val lastReadBookIdFlow: StateFlow<String?>
 
     var lastReaderSyncIso: String?
     var lastFullSyncEpochMs: Long
@@ -163,6 +164,7 @@ interface AppPreferences {
     fun setBookViewMode(mode: BookViewMode)
     fun setBookPinReadingFirst(enabled: Boolean)
     fun setBookStackSeries(enabled: Boolean)
+    fun setLastReadBookId(docId: String?)
     fun resetSyncState()
 
     companion object {
@@ -244,6 +246,9 @@ class SharedPrefsAppPreferences internal constructor(
     private val _bookStackSeriesFlow = MutableStateFlow(
         prefs.getBoolean(KEY_BOOK_STACK_SERIES, true),
     )
+    private val _lastReadBookIdFlow = MutableStateFlow(
+        prefs.getString(KEY_LAST_READ_BOOK_ID, null)?.trim()?.takeIf { it.isNotEmpty() },
+    )
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -276,6 +281,7 @@ class SharedPrefsAppPreferences internal constructor(
     override val bookViewModeFlow: StateFlow<BookViewMode> = _bookViewModeFlow.asStateFlow()
     override val bookPinReadingFirstFlow: StateFlow<Boolean> = _bookPinReadingFirstFlow.asStateFlow()
     override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
+    override val lastReadBookIdFlow: StateFlow<String?> = _lastReadBookIdFlow.asStateFlow()
 
     override var lastReaderSyncIso: String?
         get() = prefs.getString(KEY_LAST_READER_SYNC_ISO, null)?.takeIf { it.isNotBlank() }
@@ -621,6 +627,16 @@ class SharedPrefsAppPreferences internal constructor(
         _bookStackSeriesFlow.value = enabled
     }
 
+    override fun setLastReadBookId(docId: String?) {
+        val cleaned = docId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned == null) {
+            prefs.edit().remove(KEY_LAST_READ_BOOK_ID).apply()
+        } else {
+            prefs.edit().putString(KEY_LAST_READ_BOOK_ID, cleaned).apply()
+        }
+        _lastReadBookIdFlow.value = cleaned
+    }
+
     override fun resetSyncState() {
         prefs.edit()
             .remove(KEY_POST_SESSIONS_TO_FEED)
@@ -638,9 +654,11 @@ class SharedPrefsAppPreferences internal constructor(
             .remove(KEY_FEED_PAGINATION_INITIALIZED)
             .remove(KEY_FEED_HISTORY_EXHAUSTED)
             .remove(KEY_OLDEST_LOADED_FEED_CUTOFF_MS)
+            .remove(KEY_LAST_READ_BOOK_ID)
             .apply()
         _postSessionsToFeedFlow.value = false
         _lastSyncEpochMsFlow.value = null
+        _lastReadBookIdFlow.value = null
         refreshPaginationFlows()
     }
 
@@ -905,6 +923,7 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_BOOK_VIEW_MODE = "book_view_mode"
         private const val KEY_BOOK_PIN_READING_FIRST = "book_pin_reading_first"
         private const val KEY_BOOK_STACK_SERIES = "book_stack_series"
+        private const val KEY_LAST_READ_BOOK_ID = "last_read_book_id"
 
         private fun createSharedPrefs(appContext: Context): SharedPreferences =
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

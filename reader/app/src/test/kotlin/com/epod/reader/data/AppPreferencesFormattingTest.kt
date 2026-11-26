@@ -19,6 +19,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
@@ -514,5 +515,36 @@ class AppPreferencesFormattingTest {
         reloaded.resetSyncState()
         assertEquals(CutoutOverlayMode.CUTOUT, reloaded.cutoutOverlayModeFlow.value)
         assertEquals(CutoutOverlayMode.CUTOUT, SharedPrefsAppPreferences(rawPrefs).cutoutOverlayModeFlow.value)
+    }
+
+    @Test
+    fun lastReadBookId_normalizesPersistsClearsAndResetsOnSyncReset() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertNull(prefs.lastReadBookIdFlow.value)
+
+        prefs.setLastReadBookId("   ")
+        assertNull(prefs.lastReadBookIdFlow.value)
+        assertFalse(rawPrefs.contains("last_read_book_id"))
+
+        prefs.setLastReadBookId("  book_42 ")
+        assertEquals("book_42", prefs.lastReadBookIdFlow.value)
+        assertEquals("book_42", rawPrefs.getString("last_read_book_id", null))
+
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals("book_42", reloaded.lastReadBookIdFlow.value)
+
+        reloaded.setLastReadBookId(null)
+        assertNull(reloaded.lastReadBookIdFlow.value)
+        assertFalse(rawPrefs.contains("last_read_book_id"))
+
+        reloaded.setLastReadBookId("book_99")
+        assertEquals("book_99", reloaded.lastReadBookIdFlow.value)
+
+        reloaded.resetSyncState()
+        assertNull(reloaded.lastReadBookIdFlow.value)
+        assertFalse(rawPrefs.contains("last_read_book_id"))
+        assertNull(SharedPrefsAppPreferences(rawPrefs).lastReadBookIdFlow.value)
     }
 }

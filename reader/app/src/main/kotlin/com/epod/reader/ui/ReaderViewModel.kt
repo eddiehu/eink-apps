@@ -139,6 +139,8 @@ data class ReaderUiState(
     val organizedBooks: List<BookLibraryItem> = emptyList(),
     val openedSeriesBooks: List<ReaderDocumentEntity> = emptyList(),
     val bookShelfCounts: Map<BookShelfFilter, Int> = BookShelfFilter.entries.associateWith { 0 },
+    val lastReadBookId: String? = null,
+    val continueReadingBook: ReaderDocumentEntity? = null,
     val selectedBookForDetails: ReaderDocumentEntity? = null,
     val showBooksSortSheet: Boolean = false,
     val activeDownloads: Set<String> = emptySet(),
@@ -258,6 +260,7 @@ class ReaderViewModel(
     private val initialTab = preferences.selectedHomeTabFlow.value.toHomeTab()
     private val initialCustomFontState = appearanceCoordinator.currentCustomFontState()
     private val initialReadingTabKey = initialTab.toPreferenceKey()
+    private val initialLastReadBookId = preferences.lastReadBookIdFlow.value
     private val _uiState = MutableStateFlow(
         ReaderUiState(
             isLoggedIn = initialLoggedIn,
@@ -268,6 +271,8 @@ class ReaderViewModel(
             bookViewMode = preferences.bookViewModeFlow.value,
             bookPinReadingFirst = preferences.bookPinReadingFirstFlow.value,
             bookStackSeries = preferences.bookStackSeriesFlow.value,
+            lastReadBookId = initialLastReadBookId,
+            continueReadingBook = BookLibraryOrganizer.resolveContinueReadingBook(emptyList(), initialLastReadBookId),
             nightModeSetting = preferences.nightModeSettingFlow.value,
             darkAppIcon = preferences.darkAppIconFlow.value,
             launcherIconStyle = preferences.launcherIconStyleFlow.value,
@@ -613,6 +618,17 @@ class ReaderViewModel(
                                 cur.seriesBooksScrollResetGeneration
                             },
                         ).withOrganizedBooks()
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            preferences.lastReadBookIdFlow.collect { lastReadId ->
+                _uiState.update { cur ->
+                    if (cur.lastReadBookId == lastReadId) {
+                        cur
+                    } else {
+                        cur.copy(lastReadBookId = lastReadId).withOrganizedBooks()
                     }
                 }
             }
@@ -1040,8 +1056,29 @@ class ReaderViewModel(
             when {
                 status == BookStatus.FINISHED || status == BookStatus.DID_NOT_FINISH -> {
                     val progressToSave = if (!activeDoc.isDoneBook) state.anchoredProgress else null
+                    if (preferences.lastReadBookIdFlow.value == docId) {
+                        preferences.setLastReadBookId(null)
+                    }
                     cancelReaderJobsAndCaches()
-                    resetReaderToHomeState()
+                    resetReaderToHomeState { homeState ->
+                        val updatedBooks = homeState.books.map { existing ->
+                            if (existing.id == docId) {
+                                existing.copy(
+                                    location = status.targetLocation,
+                                    shelf = status.mcpShelf,
+                                    readingProgress = if (status == BookStatus.FINISHED) {
+                                        1f
+                                    } else {
+                                        progressToSave ?: existing.readingProgress
+                                    },
+                                )
+                            } else {
+                                existing
+                            }
+                        }
+                        homeState.copy(lastReadBookId = preferences.lastReadBookIdFlow.value)
+                            .withOrganizedBooks(updatedBooks)
+                    }
                     viewModelScope.launch {
                         if (progressToSave != null && status == BookStatus.DID_NOT_FINISH) {
                             syncCoordinator.recordReadingProgress(docId, progressToSave, enqueueSync = false)
@@ -1064,6 +1101,11 @@ class ReaderViewModel(
                     if (status == BookStatus.WANT_TO_READ) {
                         autoPromotedDocId = null
                     }
+                    if (status == BookStatus.READING) {
+                        preferences.setLastReadBookId(docId)
+                    } else if (preferences.lastReadBookIdFlow.value == docId) {
+                        preferences.setLastReadBookId(null)
+                    }
                     val preservedProgress = when {
                         status == BookStatus.WANT_TO_READ && activeDoc.isFinishedBook -> 0f
                         activeDoc.isDnfBook -> activeDoc.readingProgress.coerceIn(0f, 1f)
@@ -1075,6 +1117,7 @@ class ReaderViewModel(
                     }
                     val now = nowMs()
                     val nextLastReadAt = if (status == BookStatus.READING) now else activeDoc.lastReadAtMs
+                    val nextLastReadBookId = preferences.lastReadBookIdFlow.value
                     _uiState.update { cur ->
                         if (cur.activeDoc?.id != docId) {
                             cur
@@ -1087,11 +1130,12 @@ class ReaderViewModel(
                                     lastReadAtMs = nextLastReadAt,
                                     sortTimestampMs = maxOf(nextLastReadAt, cur.activeDoc.addedAtMs),
                                 ),
+                                lastReadBookId = nextLastReadBookId,
                                 currentReaderPage = if (resetPageForFinishedWtr) 0 else cur.currentReaderPage,
                                 anchoredProgress = if (resetPageForFinishedWtr) 0f else cur.anchoredProgress,
                                 showFormattingSheet = false,
                                 confirmAction = ConfirmAction.NONE,
-                            ).withResolvedReaderModes()
+                            ).withOrganizedBooks().withResolvedReaderModes()
                         }
                     }
                     if (status == BookStatus.READING) {
@@ -1108,6 +1152,11 @@ class ReaderViewModel(
             }
         }
 
+        if (status == BookStatus.READING) {
+            preferences.setLastReadBookId(docId)
+        } else if (preferences.lastReadBookIdFlow.value == docId) {
+            preferences.setLastReadBookId(null)
+        }
         viewModelScope.launch {
             val updated = syncCoordinator.setBookStatus(docId, status)
             if (updated != null) {
@@ -1380,11 +1429,17 @@ class ReaderViewModel(
             feedSeenController.sessionSeenIdsFlow.value
         }
 
+        val isActiveBook = doc.isBook && !doc.isDoneBook
+        if (isActiveBook) {
+            preferences.setLastReadBookId(doc.id)
+        }
+
         val initialActiveDoc = mergeLoadedActiveDoc(null, doc)
         _uiState.update {
-            it.copy(
+            val updated = it.copy(
                 route = AppRoute.Reader(doc.id),
                 activeDoc = initialActiveDoc,
+                lastReadBookId = if (isActiveBook) doc.id else it.lastReadBookId,
                 isDownloadingDocument = !initialActiveDoc.isDownloaded,
                 isLoadingDocument = true,
                 documentLoadError = null,
@@ -1397,7 +1452,9 @@ class ReaderViewModel(
                 confirmAction = ConfirmAction.NONE,
                 tocPage = 0,
                 sessionSeenIds = sessionSeen,
-            ).withResolvedReaderModes()
+            )
+            val organized = if (isActiveBook) updated.withOrganizedBooks() else updated
+            organized.withResolvedReaderModes()
         }
 
         loadDocumentJob = viewModelScope.launch {
@@ -1688,6 +1745,10 @@ class ReaderViewModel(
             autoPromotedDocId != doc.id
         ) {
             autoPromotedDocId = doc.id
+            preferences.setLastReadBookId(doc.id)
+            _uiState.update { cur ->
+                if (cur.lastReadBookId == doc.id) cur else cur.copy(lastReadBookId = doc.id)
+            }
             sessionController.ensureBookSessionActive(_uiState.value)
             viewModelScope.launch {
                 syncCoordinator.setBookStatus(
@@ -1809,8 +1870,29 @@ class ReaderViewModel(
             restartActiveFinishedBook(doc)
             return
         }
+        if (action == ConfirmAction.FINISH_BOOK && preferences.lastReadBookIdFlow.value == doc.id) {
+            preferences.setLastReadBookId(null)
+        }
         cancelReaderJobsAndCaches()
-        resetReaderToHomeState()
+        resetReaderToHomeState { homeState ->
+            if (action == ConfirmAction.FINISH_BOOK) {
+                val updatedBooks = homeState.books.map { existing ->
+                    if (existing.id == doc.id) {
+                        existing.copy(
+                            location = DocumentLocations.ARCHIVE,
+                            shelf = BookStatus.FINISHED.mcpShelf,
+                            readingProgress = 1f,
+                        )
+                    } else {
+                        existing
+                    }
+                }
+                homeState.copy(lastReadBookId = preferences.lastReadBookIdFlow.value)
+                    .withOrganizedBooks(updatedBooks)
+            } else {
+                homeState
+            }
+        }
 
         viewModelScope.launch {
             when (action) {
@@ -1835,6 +1917,7 @@ class ReaderViewModel(
         lastPaginationRequestKey = null
         sessionController.cancelTimersAndPace()
         anchoredCharOffset = 0
+        preferences.setLastReadBookId(doc.id)
         val now = nowMs()
         val restartedDoc = doc.copy(
             location = DocumentLocations.LATER,
@@ -1849,12 +1932,13 @@ class ReaderViewModel(
             } else {
                 cur.copy(
                     activeDoc = restartedDoc,
+                    lastReadBookId = doc.id,
                     currentReaderPage = 0,
                     anchoredProgress = 0f,
                     showOverlay = false,
                     showFormattingSheet = false,
                     confirmAction = ConfirmAction.NONE,
-                ).withResolvedReaderModes()
+                ).withOrganizedBooks().withResolvedReaderModes()
             }
         }
         val updatedState = _uiState.value
@@ -1949,7 +2033,29 @@ class ReaderViewModel(
         val doc = state.activeDoc
         val progress = state.anchoredProgress
 
-        resetReaderToHomeState()
+        if (doc != null && doc.isBook && !doc.isDoneBook) {
+            val now = nowMs()
+            val clampedProgress = progress.coerceIn(0f, 1f)
+            val resolvedLastReadId = preferences.lastReadBookIdFlow.value
+            val preserveReadingShelf = doc.resolvedBookStatus == BookStatus.READING
+            resetReaderToHomeState { homeState ->
+                val updatedBooks = homeState.books.map { existing ->
+                    if (existing.id == doc.id) {
+                        existing.copy(
+                            readingProgress = clampedProgress,
+                            lastReadAtMs = maxOf(existing.lastReadAtMs, now),
+                            sortTimestampMs = maxOf(existing.sortTimestampMs, now),
+                            shelf = if (preserveReadingShelf) BookStatus.READING.mcpShelf else existing.shelf,
+                        )
+                    } else {
+                        existing
+                    }
+                }
+                homeState.copy(lastReadBookId = resolvedLastReadId).withOrganizedBooks(updatedBooks)
+            }
+        } else {
+            resetReaderToHomeState()
+        }
         sessionController.closeDocumentSessionAndFlush(doc, progress)
     }
 
@@ -2323,6 +2429,9 @@ class ReaderViewModel(
     }
 
     private fun evictDeletedBookFromUiState(docId: String) {
+        if (preferences.lastReadBookIdFlow.value == docId) {
+            preferences.setLastReadBookId(null)
+        }
         deferredLibrarySnapshot?.let { snap ->
             deferredLibrarySnapshot = snap.copy(
                 books = snap.books.filterNot { it.id == docId },
@@ -2332,9 +2441,11 @@ class ReaderViewModel(
         _uiState.update { cur ->
             val updatedBooks = cur.books.filterNot { it.id == docId }
             val clearedDetails = if (cur.selectedBookForDetails?.id == docId) null else cur.selectedBookForDetails
+            val nextLastReadId = if (cur.lastReadBookId == docId) null else cur.lastReadBookId
             cur.copy(
                 selectedBookForDetails = clearedDetails,
                 activeDownloads = cur.activeDownloads - docId,
+                lastReadBookId = nextLastReadId,
             ).withOrganizedBooks(updatedBooks)
         }
     }
@@ -2360,6 +2471,10 @@ class ReaderViewModel(
         val resolvedDetails = selectedBookForDetails?.let { selected ->
             books.firstOrNull { it.id == selected.id }
         }
+        val resolvedContinueReading = BookLibraryOrganizer.resolveContinueReadingBook(
+            books = books,
+            lastReadBookId = lastReadBookId,
+        )
         val pageSize = HomePaginationHelper.booksPageSize(bookViewMode)
         return copy(
             books = books,
@@ -2367,6 +2482,7 @@ class ReaderViewModel(
             openedSeriesBooks = if (resolvedOpenedKey == null) emptyList() else expanded,
             organizedBooks = organized,
             bookShelfCounts = shelfCounts,
+            continueReadingBook = resolvedContinueReading,
             selectedBookForDetails = resolvedDetails,
             booksPage = HomePaginationHelper.clampPage(booksPage, organized.size, pageSize),
             seriesBooksPage = if (resolvedOpenedKey == null) {

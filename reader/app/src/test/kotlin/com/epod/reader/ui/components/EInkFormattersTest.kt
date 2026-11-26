@@ -575,4 +575,47 @@ class EInkFormattersTest {
         assertEquals("Contents (0)", formatTocHeaderTitle(0))
         assertEquals("Contents (0)", formatTocHeaderTitle(-5))
     }
+
+    @Test
+    fun formatContinueReadingTitleAndContentDescription_formatsTitleFallbackAndStatus() {
+        val readingBook = ReaderDocumentEntity(
+            id = "cr_1",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "  Caliban's War ",
+            readingProgress = 0.42f,
+            isDownloaded = true,
+        )
+        assertEquals("Caliban's War", EInkFormatters.formatContinueReadingTitle(readingBook))
+        assertEquals(
+            "Continue reading Caliban's War, 42%",
+            EInkFormatters.formatContinueReadingContentDescription(readingBook, isDownloading = false),
+        )
+        assertEquals(
+            "Continue reading Caliban's War, DL…",
+            EInkFormatters.formatContinueReadingContentDescription(readingBook, isDownloading = true),
+        )
+
+        val untitledCloudBook = readingBook.copy(
+            title = "   ",
+            shelf = "want_to_read",
+            readingProgress = 0f,
+            isDownloaded = false,
+        )
+        assertEquals("Untitled Book", EInkFormatters.formatContinueReadingTitle(untitledCloudBook))
+        assertEquals(
+            "Continue reading Untitled Book, Cloud",
+            EInkFormatters.formatContinueReadingContentDescription(untitledCloudBook, isDownloading = false),
+        )
+
+        val wtrStartedBook = readingBook.copy(
+            shelf = "want_to_read",
+            readingProgress = 0.25f,
+        )
+        assertEquals(
+            "Continue reading Caliban's War, WTR · 25%",
+            EInkFormatters.formatContinueReadingContentDescription(wtrStartedBook, isDownloading = false),
+        )
+    }
 }

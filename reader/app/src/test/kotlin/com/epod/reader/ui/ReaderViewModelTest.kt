@@ -6345,6 +6345,167 @@ class ReaderViewModelTest {
         collectJob.cancel()
     }
 
+    @Test
+    fun continueReadingBook_tracksLifecycleHooksAndExcludesDoneAndDeletedBooks() = runTest(testDispatcher) {
+        var now = DEFAULT_TEST_NOW_MS
+        val epub1 = File(tempDir, "files/books/cr_wtr.epub").apply { parentFile?.mkdirs() }
+        val epub2 = File(tempDir, "files/books/cr_done.epub").apply { parentFile?.mkdirs() }
+        val longBody = (1..420).joinToString(" ") { "ContinueWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epub1,
+            title = "WTR Book",
+            author = "Ada",
+            chapters = listOf("Ch 1" to "<html><body><p>$longBody</p></body></html>"),
+        )
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epub2,
+            title = "Done Book",
+            author = "Bob",
+            chapters = listOf("Ch 1" to "<html><body><p>$longBody</p></body></html>"),
+        )
+        val wtrBook = ReaderDocumentEntity(
+            id = "cr_wtr",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "rw_cr_1",
+            shelf = "want_to_read",
+            title = "WTR Book",
+            author = "Ada",
+            localContentPath = epub1.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+            addedAtMs = 1_000L,
+            sortTimestampMs = 1_000L,
+        )
+        val readingOther = ReaderDocumentEntity(
+            id = "cr_other",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "rw_cr_2",
+            shelf = "currently_reading",
+            title = "Other Reading Book",
+            author = "Eve",
+            isDownloaded = true,
+            readingProgress = 0.25f,
+            lastReadAtMs = 5_000L,
+            addedAtMs = 2_000L,
+            sortTimestampMs = 5_000L,
+        )
+        val doneBook = ReaderDocumentEntity(
+            id = "cr_done",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            readwiseBookId = "rw_cr_3",
+            shelf = "finished",
+            title = "Done Book",
+            author = "Bob",
+            localContentPath = epub2.absolutePath,
+            isDownloaded = true,
+            readingProgress = 1f,
+            lastReadAtMs = 9_000L,
+            addedAtMs = 3_000L,
+            sortTimestampMs = 9_000L,
+        )
+
+        val prefs = InMemoryAppPreferences(lastReadBookId = "cr_wtr")
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(wtrBook, readingOther, doneBook),
+            nowMs = { now },
+            preferences = prefs,
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+
+        // 1. Seeded lastReadBookId resolves immediately on initial library load
+        assertEquals("cr_wtr", harness.viewModel.uiState.value.lastReadBookId)
+        assertEquals("cr_wtr", harness.viewModel.uiState.value.continueReadingBook?.id)
+
+        // 2. Opening a Finished/DNF book must NOT overwrite lastReadBookId
+        harness.viewModel.openDocument(doneBook)
+        advanceUntilIdle()
+        assertEquals("cr_wtr", prefs.lastReadBookIdFlow.value)
+        assertEquals("cr_wtr", harness.viewModel.uiState.value.continueReadingBook?.id)
+
+        // 3. Restarting a Finished book sets lastReadBookId and surfaces it in continueReadingBook
+        harness.viewModel.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertEquals("cr_done", prefs.lastReadBookIdFlow.value)
+        assertEquals("cr_done", harness.viewModel.uiState.value.continueReadingBook?.id)
+
+        // 4. Marking active book Finished via confirmPendingAction clears lastReadBookId
+        harness.viewModel.requestConfirmAction(ConfirmAction.FINISH_BOOK)
+        harness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertNull(prefs.lastReadBookIdFlow.value)
+        assertNull(harness.viewModel.uiState.value.lastReadBookId)
+        // Fallback picks cr_other (READING) over untouched cr_wtr
+        assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
+
+        // 5. Opening cr_wtr, turning a page, and closeReaderToHome optimistically updates continueReadingBook on Frame 0
+        now += 10_000L
+        harness.viewModel.openDocument(wtrBook)
+        advanceUntilIdle()
+        assertEquals("cr_wtr", prefs.lastReadBookIdFlow.value)
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        harness.viewModel.nextReaderPage()
+        val expectedProgress = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue(expectedProgress > 0f)
+        harness.viewModel.closeReaderToHome()
+        val frame0HomeState = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Home, frame0HomeState.route)
+        assertEquals("cr_wtr", frame0HomeState.continueReadingBook?.id)
+        assertEquals(expectedProgress, frame0HomeState.continueReadingBook!!.readingProgress, 0.0001f)
+        assertEquals("currently_reading", frame0HomeState.continueReadingBook!!.shelf)
+        advanceUntilIdle()
+
+        // 6. setBookStatus -> WANT_TO_READ clears lastReadBookId when matching; READING sets it
+        harness.viewModel.setBookStatus("cr_wtr", BookStatus.WANT_TO_READ)
+        advanceUntilIdle()
+        assertNull(prefs.lastReadBookIdFlow.value)
+        assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
+
+        harness.viewModel.setBookStatus("cr_wtr", BookStatus.READING)
+        advanceUntilIdle()
+        assertEquals("cr_wtr", prefs.lastReadBookIdFlow.value)
+        assertEquals("cr_wtr", harness.viewModel.uiState.value.continueReadingBook?.id)
+
+        // 7. Evicting a deleted book (404 on open) clears lastReadBookId
+        val deletedCloudBook = ReaderDocumentEntity(
+            id = "cr_deleted",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "rw_deleted",
+            shelf = "want_to_read",
+            title = "Deleted Book",
+            isDownloaded = false,
+        )
+        harness.documentDao.upsert(deletedCloudBook)
+        advanceUntilIdle()
+        val failingHarness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = FakeReaderApi(validToken = "tok"),
+            initialDocs = listOf(deletedCloudBook, readingOther),
+            nowMs = { now },
+            networkOnline = true,
+        )
+        advanceUntilIdle()
+        failingHarness.viewModel.openDocument(deletedCloudBook)
+        advanceUntilIdle()
+        assertNull(failingHarness.preferences.lastReadBookIdFlow.value)
+        assertNull(failingHarness.viewModel.uiState.value.lastReadBookId)
+        assertEquals("cr_other", failingHarness.viewModel.uiState.value.continueReadingBook?.id)
+
+        // 8. signOut clears lastReadBookId and continueReadingBook
+        harness.viewModel.signOut()
+        advanceUntilIdle()
+        assertNull(prefs.lastReadBookIdFlow.value)
+        assertNull(harness.viewModel.uiState.value.lastReadBookId)
+        assertNull(harness.viewModel.uiState.value.continueReadingBook)
+    }
+
     private data class Harness(
         val viewModel: ReaderViewModel,
         val documentDao: InMemoryReaderDocumentDao,
