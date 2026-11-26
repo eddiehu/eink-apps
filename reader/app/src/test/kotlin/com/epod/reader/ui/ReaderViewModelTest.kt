@@ -6506,6 +6506,60 @@ class ReaderViewModelTest {
         assertNull(harness.viewModel.uiState.value.continueReadingBook)
     }
 
+    @Test
+    fun continueReadingBook_retainsRestartedBookOnImmediateCloseToHomeFrame0() = runTest(testDispatcher) {
+        var now = DEFAULT_TEST_NOW_MS
+        val epub = File(tempDir, "files/books/cr_restart_frame0.epub").apply { parentFile?.mkdirs() }
+        val longBody = (1..420).joinToString(" ") { "RestartWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epub,
+            title = "Restarted Done Book",
+            author = "Bob",
+            chapters = listOf("Ch 1" to "<html><body><p>$longBody</p></body></html>"),
+        )
+        val doneBook = ReaderDocumentEntity(
+            id = "cr_restart_done",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            readwiseBookId = "rw_cr_restart",
+            shelf = "finished",
+            title = "Restarted Done Book",
+            author = "Bob",
+            localContentPath = epub.absolutePath,
+            isDownloaded = true,
+            readingProgress = 1f,
+            lastReadAtMs = 9_000L,
+            addedAtMs = 3_000L,
+            sortTimestampMs = 9_000L,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(doneBook),
+            nowMs = { now },
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.continueReadingBook)
+
+        harness.viewModel.openDocument(doneBook)
+        advanceUntilIdle()
+
+        // Restart the finished book and immediately return to Home BEFORE Room sync completes
+        now += 5_000L
+        harness.viewModel.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
+        harness.viewModel.confirmPendingAction()
+        harness.viewModel.closeReaderToHome()
+
+        val frame0State = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Home, frame0State.route)
+        assertEquals("cr_restart_done", frame0State.lastReadBookId)
+        assertEquals("cr_restart_done", frame0State.continueReadingBook?.id)
+        assertEquals(DocumentLocations.LATER, frame0State.continueReadingBook?.location)
+        assertEquals("currently_reading", frame0State.continueReadingBook?.shelf)
+        assertEquals(false, frame0State.continueReadingBook?.isDoneBook)
+        advanceUntilIdle()
+    }
+
     private data class Harness(
         val viewModel: ReaderViewModel,
         val documentDao: InMemoryReaderDocumentDao,

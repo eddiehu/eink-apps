@@ -2042,10 +2042,11 @@ class ReaderViewModel(
                 val updatedBooks = homeState.books.map { existing ->
                     if (existing.id == doc.id) {
                         existing.copy(
+                            location = doc.location,
                             readingProgress = clampedProgress,
-                            lastReadAtMs = maxOf(existing.lastReadAtMs, now),
-                            sortTimestampMs = maxOf(existing.sortTimestampMs, now),
-                            shelf = if (preserveReadingShelf) BookStatus.READING.mcpShelf else existing.shelf,
+                            lastReadAtMs = maxOf(existing.lastReadAtMs, doc.lastReadAtMs, now),
+                            sortTimestampMs = maxOf(existing.sortTimestampMs, doc.sortTimestampMs, now),
+                            shelf = if (preserveReadingShelf) BookStatus.READING.mcpShelf else doc.shelf,
                         )
                     } else {
                         existing
