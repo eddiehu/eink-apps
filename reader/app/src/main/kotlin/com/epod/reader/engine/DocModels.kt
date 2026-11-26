@@ -2,8 +2,11 @@ package com.epod.reader.engine
 
 import java.net.URI
 import java.util.Locale
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val MAX_EXTERNAL_HTTP_URL_CHARS = 2048
+private val SCHEME_PREFIX_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
 
 /**
  * Validates and resolves [rawHref] (optionally against [baseUrl]) to an ASCII `http`/`https` URL.
@@ -20,27 +23,68 @@ fun resolveExternalHttpUrl(rawHref: String?, baseUrl: String? = null): String? {
     }
 
     val candidate = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
-    val parsed = runCatching { URI(candidate) }.getOrNull() ?: return null
-
-    val resolved = if (parsed.scheme != null) {
-        parsed
-    } else {
-        val base = parseValidHttpBaseUri(baseUrl) ?: return null
-        runCatching { base.resolve(parsed) }.getOrNull() ?: return null
+    if (hasEmptyHttpAuthority(candidate)) {
+        return null
     }
 
-    val scheme = resolved.scheme?.lowercase(Locale.US) ?: return null
-    if (scheme != "http" && scheme != "https") return null
-    if (resolved.host.isNullOrBlank()) return null
+    val uriParsed = runCatching { URI(candidate) }.getOrNull()
+    if (uriParsed != null) {
+        val resolved = if (uriParsed.scheme != null) {
+            uriParsed
+        } else {
+            val base = parseValidHttpBaseUri(baseUrl)
+            if (base != null) {
+                runCatching { base.resolve(uriParsed) }.getOrNull() ?: return null
+            } else {
+                val baseHttp = parseValidHttpBaseHttpUrl(baseUrl) ?: return null
+                val resolvedHttp = baseHttp.resolve(candidate) ?: return null
+                if (resolvedHttp.scheme != "http" && resolvedHttp.scheme != "https") return null
+                if (resolvedHttp.host.isBlank()) return null
+                val finalUrl = resolvedHttp.toString()
+                return finalUrl.takeIf { it.length <= MAX_EXTERNAL_HTTP_URL_CHARS }
+            }
+        }
+        val scheme = resolved.scheme?.lowercase(Locale.US) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        if (resolved.host.isNullOrBlank()) return null
 
-    val ascii = runCatching { resolved.toASCIIString() }.getOrNull() ?: return null
-    return ascii.takeIf { it.length <= MAX_EXTERNAL_HTTP_URL_CHARS }
+        val ascii = runCatching { resolved.toASCIIString() }.getOrNull() ?: return null
+        return ascii.takeIf { it.length <= MAX_EXTERNAL_HTTP_URL_CHARS }
+    }
+
+    // Fallback to OkHttp's WHATWG HttpUrl parser for valid real-world URLs containing
+    // unencoded spaces, brackets, pipes, carets, or bare '%' that java.net.URI rejects.
+    val hasExplicitScheme = SCHEME_PREFIX_REGEX.containsMatchIn(candidate)
+    val resolvedHttpUrl = if (hasExplicitScheme) {
+        if (!candidate.startsWith("http://", ignoreCase = true) &&
+            !candidate.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        candidate.toHttpUrlOrNull()
+    } else {
+        val baseHttp = parseValidHttpBaseHttpUrl(baseUrl) ?: return null
+        baseHttp.resolve(candidate)
+    } ?: return null
+
+    if (resolvedHttpUrl.scheme != "http" && resolvedHttpUrl.scheme != "https") return null
+    if (resolvedHttpUrl.host.isBlank()) return null
+    val finalUrl = resolvedHttpUrl.toString()
+    return finalUrl.takeIf { it.length <= MAX_EXTERNAL_HTTP_URL_CHARS }
 }
+
+private fun hasEmptyHttpAuthority(raw: String): Boolean =
+    raw.startsWith("///") ||
+        raw.startsWith("http:///", ignoreCase = true) ||
+        raw.startsWith("https:///", ignoreCase = true) ||
+        raw.equals("http://", ignoreCase = true) ||
+        raw.equals("https://", ignoreCase = true)
 
 private fun parseValidHttpBaseUri(baseUrl: String?): URI? {
     val trimmed = baseUrl?.trim() ?: return null
     if (trimmed.isEmpty() || trimmed.length > MAX_EXTERNAL_HTTP_URL_CHARS) return null
     if (trimmed.any { it.code <= 0x1F || it.code == 0x7F }) return null
+    if (hasEmptyHttpAuthority(trimmed)) return null
     val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
     val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
     if (scheme != "http" && scheme != "https") return null
@@ -52,6 +96,22 @@ private fun parseValidHttpBaseUri(baseUrl: String?): URI? {
     } else {
         uri
     }
+}
+
+private fun parseValidHttpBaseHttpUrl(baseUrl: String?): HttpUrl? {
+    val trimmed = baseUrl?.trim() ?: return null
+    if (trimmed.isEmpty() || trimmed.length > MAX_EXTERNAL_HTTP_URL_CHARS) return null
+    if (trimmed.any { it.code <= 0x1F || it.code == 0x7F }) return null
+    if (hasEmptyHttpAuthority(trimmed)) return null
+    if (!trimmed.startsWith("http://", ignoreCase = true) &&
+        !trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        return null
+    }
+    val parsed = trimmed.toHttpUrlOrNull() ?: return null
+    if (parsed.scheme != "http" && parsed.scheme != "https") return null
+    if (parsed.host.isBlank()) return null
+    return parsed
 }
 
 enum class InlineStyle {
@@ -134,6 +194,7 @@ sealed interface DocBlock {
         val isAnimated: Boolean = false,
         /** Emoji/glyph image without usable alt text; laid out at ~text size instead of full width. */
         val isInlineGlyph: Boolean = false,
+        val linkUrl: String? = null,
     ) : DocBlock
 
     /**
@@ -222,16 +283,21 @@ data class ParsedDocument(
         val normalizeHeading: (String) -> String = { raw ->
             raw.lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
         }
-        val firstBlock = blocks.firstOrNull()
+        val leadingHeading = blocks.firstOrNull() as? DocBlock.Heading
         val dropLeadingHeading = cleanTitle.isNotEmpty() &&
-            firstBlock is DocBlock.Heading &&
-            firstBlock.level <= 2 &&
-            normalizeHeading(firstBlock.text.plainText) == normalizeHeading(cleanTitle)
+            leadingHeading != null &&
+            leadingHeading.level <= 2 &&
+            normalizeHeading(leadingHeading.text.plainText) == normalizeHeading(cleanTitle)
+        val resolvedTitleUrl = validTitleUrl ?: if (dropLeadingHeading) {
+            resolveExternalHttpUrl(leadingHeading!!.linkUrl ?: leadingHeading.text.links.firstOrNull()?.url)
+        } else {
+            null
+        }
 
         val bodyBlocks = if (dropLeadingHeading) blocks.drop(1) else blocks
         val headerBlocks = buildList {
             if (cleanTitle.isNotEmpty()) {
-                add(DocBlock.Heading(level = 1, text = RichText.plain(cleanTitle), linkUrl = validTitleUrl))
+                add(DocBlock.Heading(level = 1, text = RichText.plain(cleanTitle), linkUrl = resolvedTitleUrl))
             }
             if (cleanMeta != null) {
                 add(DocBlock.ArticleMeta(RichText.plain(cleanMeta)))

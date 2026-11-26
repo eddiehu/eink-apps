@@ -236,6 +236,61 @@ class ResponsiveLayoutHelperTest {
             canOpenExternalUrls = true,
         )
         assertEquals(ReaderTapAction.TOGGLE_OVERLAY, gutterHit.action)
+
+        // Dual-pane: sloppy tap near right-pane heading link hits only when verticalSlopPx covers it
+        val rightHeadingSlice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 40,
+            yPx = 100,
+            widthPx = 220,
+            heightPx = 40,
+            measuredParagraph = com.epod.reader.testutil.DeterministicTestMeasurer().measure(
+                com.epod.reader.engine.MeasureRequest(
+                    text = RichText.plain("Right Heading"),
+                    style = com.epod.reader.engine.BlockTextStyle(
+                        fontFamily = com.epod.reader.engine.ReaderFontFamily.SERIF,
+                        textSizePx = 24f,
+                        lineHeightMultiplier = 1.2f,
+                    ),
+                    maxWidthPx = 220,
+                ),
+            ),
+            firstLine = 0,
+            lastLine = 0,
+            plainTextSlice = "Right Heading",
+            isHeading = true,
+            blockLinkUrl = "https://example.com/right-heading",
+        )
+        val rightHeadingPage = rightPage.copy(items = listOf(rightHeadingSlice))
+        assertEquals(
+            ReaderTapAction.TOGGLE_OVERLAY,
+            resolvePaginatedReaderTapDecision(
+                tapX = 450f,
+                tapY = 144f,
+                viewportWidthPx = 712,
+                metrics = dualMetrics,
+                leftPage = leftPage,
+                rightPage = rightHeadingPage,
+                showOverlay = false,
+                canOpenExternalUrls = true,
+                horizontalSlopPx = 12f,
+                verticalSlopPx = 0f,
+            ).action,
+        )
+        val rightSlopHit = resolvePaginatedReaderTapDecision(
+            tapX = 450f,
+            tapY = 144f,
+            viewportWidthPx = 712,
+            metrics = dualMetrics,
+            leftPage = leftPage,
+            rightPage = rightHeadingPage,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+            horizontalSlopPx = 12f,
+            verticalSlopPx = 6f,
+        )
+        assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, rightSlopHit.action)
+        assertEquals("https://example.com/right-heading", rightSlopHit.hitUrl)
     }
 
     @Test

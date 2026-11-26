@@ -58,6 +58,7 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.ExternalLinkGlyph
 import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.HeartGlyph
 import com.epod.reader.ui.components.TocListGlyph
@@ -233,6 +234,8 @@ internal fun FinalPageInlineActionBar(
 internal fun ReaderTopOverlayBar(
     title: String,
     horizontalCutoutInset: Dp = 0.dp,
+    showExternalLinkIndicator: Boolean = false,
+    onTitleClick: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -259,13 +262,41 @@ internal fun ReaderTopOverlayBar(
                 modifier = Modifier.size(16.dp),
             )
         }
-        BasicText(
-            text = title,
-            style = EInkTypography.headerTitle.copy(color = colors.ink),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        if (onTitleClick != null) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 32.dp)
+                    .eInkClickable(
+                        contentDescription = "Open original article in browser: $title",
+                        onClick = onTitleClick,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BasicText(
+                    text = title,
+                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (showExternalLinkIndicator) {
+                    ExternalLinkGlyph(
+                        color = colors.ink,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        } else {
+            BasicText(
+                text = title,
+                style = EInkTypography.headerTitle.copy(color = colors.ink),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
     EInkDivider(thickness = 2.dp)
 }
@@ -737,6 +768,25 @@ private fun confirmPromptLabel(
         doc.isBook -> "Mark Finished?"
         doc.isArchived -> "Move to Later?"
         else -> "Archive?"
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 56, showBackground = true)
+@Composable
+private fun ReaderTopOverlayBarExternalLinkKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(EInkTheme.colors.background),
+        ) {
+            ReaderTopOverlayBar(
+                title = "Why E-Ink Typography Still Matters for Deep Reading",
+                showExternalLinkIndicator = true,
+                onTitleClick = {},
+                onBack = {},
+            )
+        }
     }
 }
 

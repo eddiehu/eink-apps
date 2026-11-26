@@ -58,6 +58,7 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.resolveExternalHttpUrl
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.ReaderPageView
@@ -153,7 +154,12 @@ fun ReaderScreen(
             .coerceAtLeast(0)
             .toDp()
     }
-    val canOpenExternalUrls = remember(context) { canResolveHttpViewIntent(context) }
+    val canOpenExternalUrls = remember(context, isLifecycleResumed) { canResolveHttpViewIntent(context) }
+    val articleOriginalUrl = remember(doc?.isBook, doc?.sourceUrl) {
+        if (doc != null && !doc.isBook) resolveExternalHttpUrl(doc.sourceUrl) else null
+    }
+    val linkHorizontalSlopPx = with(density) { 8.dp.toPx() }
+    val linkVerticalSlopPx = with(density) { 4.dp.toPx() }
     val currentPageData = paginatedDocument?.pages?.getOrNull(
         currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0)),
     )
@@ -262,7 +268,8 @@ fun ReaderScreen(
                         val latestLeftPage by rememberUpdatedState(leftPage)
                         val latestRightPage by rememberUpdatedState(rightPage)
                         val latestMetrics by rememberUpdatedState(metrics)
-                        val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
+                        val latestLinkHorizontalSlopPx by rememberUpdatedState(linkHorizontalSlopPx)
+                        val latestLinkVerticalSlopPx by rememberUpdatedState(linkVerticalSlopPx)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
                         val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
                         val latestOnPrevPage by rememberUpdatedState(onPrevPage)
@@ -328,8 +335,10 @@ fun ReaderScreen(
                                             leftPage = latestLeftPage,
                                             rightPage = latestRightPage,
                                             showOverlay = latestShowOverlay,
-                                            canOpenExternalUrls = latestCanOpenExternalUrls,
+                                            canOpenExternalUrls = true,
                                             showFormattingSheet = latestShowFormattingSheet,
+                                            horizontalSlopPx = latestLinkHorizontalSlopPx,
+                                            verticalSlopPx = latestLinkVerticalSlopPx,
                                         )
                                         val handled = decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
                                             decision.hitUrl != null &&
@@ -437,7 +446,6 @@ fun ReaderScreen(
                         }
                         val latestCurrentPage by rememberUpdatedState(currentPage)
                         val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
-                        val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
                         val paints = rememberReaderDrawPaints(
@@ -561,7 +569,7 @@ fun ReaderScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(with(density) { pageContentHeightPx.toDp() })
-                                                    .pointerInput(page, trimTopPx) {
+                                                    .pointerInput(page, trimTopPx, linkHorizontalSlopPx, linkVerticalSlopPx) {
                                                         detectTapGestures { offset ->
                                                             if (tryHandlePageLinkOrEmbedTap(
                                                                     context = context,
@@ -569,7 +577,9 @@ fun ReaderScreen(
                                                                     tapX = offset.x,
                                                                     tapY = offset.y + trimTopPx,
                                                                     showOverlay = latestShowOverlay,
-                                                                    canOpenExternalUrls = latestCanOpenExternalUrls,
+                                                                    canOpenExternalUrls = true,
+                                                                    horizontalSlopPx = linkHorizontalSlopPx,
+                                                                    verticalSlopPx = linkVerticalSlopPx,
                                                                 )
                                                             ) {
                                                                 return@detectTapGestures
@@ -668,6 +678,10 @@ fun ReaderScreen(
                     ReaderTopOverlayBar(
                         title = doc?.title.orEmpty(),
                         horizontalCutoutInset = symHorizontalCutoutDp,
+                        showExternalLinkIndicator = articleOriginalUrl != null && canOpenExternalUrls,
+                        onTitleClick = articleOriginalUrl?.let { url ->
+                            { tryOpenExternalUrl(context, url) }
+                        },
                         onBack = onBack,
                     )
                 }

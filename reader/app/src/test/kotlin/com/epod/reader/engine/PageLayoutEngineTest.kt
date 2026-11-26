@@ -1992,6 +1992,170 @@ class PageLayoutEngineTest {
         assertTrue(measurer.cachedTypefaceCountForTest() <= AndroidStaticLayoutMeasurer.MAX_TYPEFACE_CACHE_ENTRIES)
     }
 
+    @Test
+    fun paginate_propagatesImageLinkUrlAndContentStampTracksBodyAndImageLinks() {
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.4f,
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
+            justified = false,
+        )
+
+        val imgWithoutLink = DocBlock.ImageBlock(
+            src = "https://img.example.com/pic.png",
+            intrinsicWidth = 400,
+            intrinsicHeight = 200,
+            linkUrl = null,
+        )
+        val imgWithLink = imgWithoutLink.copy(linkUrl = "https://example.com/pic-target")
+        val paraWithoutLinks = DocBlock.Paragraph(RichText.plain("See details here."))
+        val paraWithLinks = DocBlock.Paragraph(
+            RichText(
+                plainText = "See details here.",
+                links = listOf(InlineLinkSpan(4, 11, "https://example.com/details")),
+            ),
+        )
+
+        val docImgNoLink = ParsedDocument.create(
+            docId = "stamp_links",
+            title = "Stamp",
+            author = null,
+            blocks = listOf(imgWithoutLink, paraWithoutLinks),
+        )
+        val docImgWithLink = ParsedDocument.create(
+            docId = "stamp_links",
+            title = "Stamp",
+            author = null,
+            blocks = listOf(imgWithLink, paraWithoutLinks),
+        )
+        val docParaWithLinks = ParsedDocument.create(
+            docId = "stamp_links",
+            title = "Stamp",
+            author = null,
+            blocks = listOf(imgWithLink, paraWithLinks),
+        )
+
+        assertFalse(
+            PageLayoutEngine.computeContentStamp(docImgNoLink) ==
+                PageLayoutEngine.computeContentStamp(docImgWithLink),
+        )
+        assertFalse(
+            PageLayoutEngine.computeContentStamp(docImgWithLink) ==
+                PageLayoutEngine.computeContentStamp(docParaWithLinks),
+        )
+
+        val paginated = engine.paginate(docImgWithLink, 320, 600, fmt)
+        val imgSlice = paginated.pages[0].items.filterIsInstance<PageSlice.ImageSlice>().single()
+        assertEquals("https://example.com/pic-target", imgSlice.linkUrl)
+    }
+
+    @Test
+    fun androidStaticLayoutMeasurer_findClosestLinkMatchOnLineHandlesSlopAdjacentTieBreakAndRtl() {
+        val horizontalAt: (Int) -> Float = { idx -> idx * 10f }
+
+        // 1. Short link [10, 12) (x = 100..120): exact interior, within 12px slop, and out-of-slop miss
+        val shortLinks = listOf(InlineLinkSpan(start = 10, end = 12, url = "https://example.com/short"))
+        val exactHit = AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+            links = shortLinks,
+            lineStart = 0,
+            lineEnd = 30,
+            layoutX = 110f,
+            horizontalSlopPx = 12f,
+            horizontalAtOffset = horizontalAt,
+        )
+        assertEquals("https://example.com/short", exactHit?.url)
+        assertEquals(0f, exactHit?.distanceSq ?: -1f, 0.001f)
+
+        val slopHit = AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+            links = shortLinks,
+            lineStart = 0,
+            lineEnd = 30,
+            layoutX = 128f,
+            horizontalSlopPx = 12f,
+            horizontalAtOffset = horizontalAt,
+        )
+        assertEquals("https://example.com/short", slopHit?.url)
+        assertEquals(64f, slopHit?.distanceSq ?: -1f, 0.001f)
+
+        assertNull(
+            AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+                links = shortLinks,
+                lineStart = 0,
+                lineEnd = 30,
+                layoutX = 140f,
+                horizontalSlopPx = 12f,
+                horizontalAtOffset = horizontalAt,
+            ),
+        )
+
+        // 2. Nearby links [5, 8) (50..80) and [12, 16) (120..160): tie-breaker selects closer link
+        val nearbyLinks = listOf(
+            InlineLinkSpan(start = 5, end = 8, url = "https://example.com/first"),
+            InlineLinkSpan(start = 12, end = 16, url = "https://example.com/second"),
+        )
+        assertEquals(
+            "https://example.com/first",
+            AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+                links = nearbyLinks,
+                lineStart = 0,
+                lineEnd = 30,
+                layoutX = 95f,
+                horizontalSlopPx = 30f,
+                horizontalAtOffset = horizontalAt,
+            )?.url,
+        )
+        assertEquals(
+            "https://example.com/second",
+            AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+                links = nearbyLinks,
+                lineStart = 0,
+                lineEnd = 30,
+                layoutX = 105f,
+                horizontalSlopPx = 30f,
+                horizontalAtOffset = horizontalAt,
+            )?.url,
+        )
+
+        // 3. Line-boundary isolation excludes [20, 25) from line [0, 20)
+        assertNull(
+            AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+                links = listOf(InlineLinkSpan(start = 20, end = 25, url = "https://example.com/next-line")),
+                lineStart = 0,
+                lineEnd = 20,
+                layoutX = 200f,
+                horizontalSlopPx = 12f,
+                horizontalAtOffset = horizontalAt,
+            ),
+        )
+
+        // 4. RTL reversed X coordinates (segStart at 200f, segEnd at 100f)
+        val rtlHorizontalAt: (Int) -> Float = { idx -> (30 - idx) * 10f }
+        val rtlLinks = listOf(InlineLinkSpan(start = 10, end = 20, url = "https://example.com/rtl"))
+        val rtlInterior = AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+            links = rtlLinks,
+            lineStart = 0,
+            lineEnd = 30,
+            layoutX = 150f,
+            horizontalSlopPx = 10f,
+            horizontalAtOffset = rtlHorizontalAt,
+        )
+        assertEquals("https://example.com/rtl", rtlInterior?.url)
+        assertEquals(0f, rtlInterior?.distanceSq ?: -1f, 0.001f)
+
+        val rtlSlop = AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+            links = rtlLinks,
+            lineStart = 0,
+            lineEnd = 30,
+            layoutX = 95f,
+            horizontalSlopPx = 10f,
+            horizontalAtOffset = rtlHorizontalAt,
+        )
+        assertEquals("https://example.com/rtl", rtlSlop?.url)
+        assertEquals(25f, rtlSlop?.distanceSq ?: -1f, 0.001f)
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

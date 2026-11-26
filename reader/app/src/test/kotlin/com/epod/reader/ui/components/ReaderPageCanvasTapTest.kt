@@ -1,5 +1,6 @@
 package com.epod.reader.ui.components
 
+import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
@@ -11,6 +12,7 @@ import com.epod.reader.engine.RenderedPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderPageCanvasTapTest {
@@ -121,5 +123,184 @@ class ReaderPageCanvasTapTest {
         // Even with valid https + host, returns false safely when packageManager cannot resolve an activity
         val resolved = runCatching { tryOpenExternalUrl(ctx, "https://example.com/article") }.getOrDefault(false)
         assertFalse(resolved)
+    }
+
+    @Test
+    fun findPageLinkOrEmbedUrl_hitsLinkedImageSliceIgnoresPlainImageAndPrefersEmbedSlice() {
+        val embed = PageSlice.EmbedSlice(
+            blockIndex = 0,
+            xPx = 20,
+            yPx = 20,
+            widthPx = 180,
+            heightPx = 100,
+            kind = EmbedKind.YOUTUBE,
+            url = "https://youtube.com/watch?v=embed1",
+            title = "Video",
+            providerLabel = "YOUTUBE",
+            displayUrl = "youtube.com/watch?v=embed1",
+            thumbnailLocalPath = null,
+            thumbnailHeightPx = 0,
+            titleMaxLines = 1,
+            paddingPx = 8,
+        )
+        val linkedImage = PageSlice.ImageSlice(
+            blockIndex = 1,
+            xPx = 20,
+            yPx = 80,
+            widthPx = 200,
+            heightPx = 140,
+            src = "https://img.example.com/linked.png",
+            localPath = null,
+            alt = "Linked",
+            linkUrl = "https://example.com/photo",
+        )
+        val plainImage = PageSlice.ImageSlice(
+            blockIndex = 2,
+            xPx = 20,
+            yPx = 240,
+            widthPx = 200,
+            heightPx = 100,
+            src = "https://img.example.com/plain.png",
+            localPath = null,
+            alt = "Plain",
+            linkUrl = null,
+        )
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(embed, linkedImage, plainImage),
+            startCharOffset = 0,
+            endCharOffset = 20,
+            contentBottomPx = 360,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+
+        // Overlap at (50, 90) prefers EmbedSlice over ImageSlice
+        assertEquals("https://youtube.com/watch?v=embed1", findPageLinkOrEmbedUrl(page, 50f, 90f))
+        // Non-overlapping portion of linkedImage hits its linkUrl
+        assertEquals("https://example.com/photo", findPageLinkOrEmbedUrl(page, 50f, 160f))
+        // Plain image without linkUrl returns null
+        assertNull(findPageLinkOrEmbedUrl(page, 50f, 280f))
+    }
+
+    @Test
+    fun launchExternalHttpUrl_triesBrowsableThenRetriesWithoutCategoryAndValidatesUrls() {
+        val browsableCalls = mutableListOf<String>()
+        val fallbackCalls = mutableListOf<String>()
+
+        assertTrue(
+            launchExternalHttpUrl(
+                rawUrl = "https://example.com/search?q=hello world|ok",
+                launchBrowsable = { browsableCalls.add(it) },
+                launchFallback = { fallbackCalls.add(it) },
+            ),
+        )
+        assertEquals(1, browsableCalls.size)
+        assertFalse(browsableCalls[0].contains(' '))
+        assertTrue(fallbackCalls.isEmpty())
+
+        // ActivityNotFoundException on browsable retries non-browsable fallback
+        browsableCalls.clear()
+        fallbackCalls.clear()
+        assertTrue(
+            launchExternalHttpUrl(
+                rawUrl = "https://example.com/post",
+                launchBrowsable = { throw ActivityNotFoundException("No browsable") },
+                launchFallback = { fallbackCalls.add(it) },
+            ),
+        )
+        assertEquals(listOf("https://example.com/post"), fallbackCalls)
+
+        // SecurityException on browsable retries fallback
+        fallbackCalls.clear()
+        assertTrue(
+            launchExternalHttpUrl(
+                rawUrl = "http://example.com/post",
+                launchBrowsable = { throw SecurityException("Denied") },
+                launchFallback = { fallbackCalls.add(it) },
+            ),
+        )
+        assertEquals(listOf("http://example.com/post"), fallbackCalls)
+
+        // Both failing returns false
+        assertFalse(
+            launchExternalHttpUrl(
+                rawUrl = "https://example.com/post",
+                launchBrowsable = { throw ActivityNotFoundException("None") },
+                launchFallback = { throw ActivityNotFoundException("Still none") },
+            ),
+        )
+
+        // Unsafe / malformed URLs never invoke either launcher
+        browsableCalls.clear()
+        fallbackCalls.clear()
+        listOf(
+            "",
+            "javascript:alert(1)",
+            "https:///no-host-path",
+            "///missing",
+            "file:///etc/passwd",
+        ).forEach { bad ->
+            assertFalse(
+                launchExternalHttpUrl(
+                    rawUrl = bad,
+                    launchBrowsable = { browsableCalls.add(it) },
+                    launchFallback = { fallbackCalls.add(it) },
+                ),
+            )
+        }
+        assertTrue(browsableCalls.isEmpty())
+        assertTrue(fallbackCalls.isEmpty())
+    }
+
+    @Test
+    fun findPageLinkOrEmbedUrl_twoPassSlopPrefersExactHitAndRespectsBlockLinkHorizontalBounds() {
+        val exactSlice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 20,
+            yPx = 20,
+            widthPx = 200,
+            heightPx = 30,
+            measuredParagraph = NoOpMeasuredParagraph(),
+            firstLine = 0,
+            lastLine = 0,
+            plainTextSlice = "Exact Heading",
+            isHeading = true,
+            blockLinkUrl = "https://example.com/exact",
+        )
+        val nearbySlice = exactSlice.copy(
+            blockIndex = 1,
+            yPx = 56,
+            heightPx = 30,
+            plainTextSlice = "Nearby Heading",
+            blockLinkUrl = "https://example.com/nearby",
+        )
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(nearbySlice, exactSlice),
+            startCharOffset = 0,
+            endCharOffset = 20,
+            contentBottomPx = 100,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+
+        // Tap inside exactSlice even though nearbySlice is within verticalSlopPx (10f) -> Pass-1 exact wins
+        assertEquals(
+            "https://example.com/exact",
+            findPageLinkOrEmbedUrl(page, tapX = 100f, tapY = 48f, horizontalSlopPx = 12f, verticalSlopPx = 10f),
+        )
+
+        // Tap 4px above exactSlice (tapY = 16f) misses without slop and hits in Pass-2 with verticalSlopPx = 6f
+        assertNull(findPageLinkOrEmbedUrl(page, tapX = 100f, tapY = 16f, horizontalSlopPx = 0f, verticalSlopPx = 0f))
+        assertEquals(
+            "https://example.com/exact",
+            findPageLinkOrEmbedUrl(page, tapX = 100f, tapY = 16f, horizontalSlopPx = 12f, verticalSlopPx = 6f),
+        )
+
+        // Block heading links must not bleed into horizontal outer margins even when horizontalSlopPx is non-zero
+        assertNull(
+            findPageLinkOrEmbedUrl(page, tapX = 12f, tapY = 35f, horizontalSlopPx = 12f, verticalSlopPx = 6f),
+        )
     }
 }

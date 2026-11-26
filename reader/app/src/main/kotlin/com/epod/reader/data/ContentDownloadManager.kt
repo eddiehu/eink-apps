@@ -683,6 +683,37 @@ class ContentDownloadManager(
         }
     }
 
+    /**
+     * Best-effort backfill of [ReaderDocumentEntity.sourceUrl] for already-downloaded legacy
+     * articles whose metadata predates `sourceUrl` persistence.
+     */
+    suspend fun backfillMissingSourceUrl(doc: ReaderDocumentEntity): String? {
+        if (doc.kind == DocumentKinds.BOOK || !doc.sourceUrl.isNullOrBlank()) return null
+        val expectedGen = downloadGeneration.get()
+        return withContext(ioDispatcher) {
+            if (downloadGeneration.get() != expectedGen) return@withContext null
+            val existing = documentDao.getById(doc.id)?.sourceUrl
+                ?.let(PlainTextSanitizer::sanitizeHttpUrl)
+            if (existing != null) return@withContext existing
+
+            val fetched = try {
+                readerApi.fetchDocumentById(doc.id, withHtmlContent = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: return@withContext null
+
+            val resolved = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
+                ?: PlainTextSanitizer.sanitizeHttpUrl(fetched.url)
+                ?: return@withContext null
+            if (downloadGeneration.get() != expectedGen) return@withContext null
+            currentCoroutineContext().ensureActive()
+            documentDao.updateSourceUrl(doc.id, resolved)
+            resolved
+        }
+    }
+
     fun resolveCachedArticleImage(docId: String, rawSrc: String): ResolvedImageAsset? {
         val trimmed = rawSrc.trim()
         if (!isSupportedHttpImageUrl(trimmed)) return null

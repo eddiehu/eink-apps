@@ -512,44 +512,164 @@ class AndroidStaticLayoutMeasurer internal constructor(
             canvas.restore()
         }
 
+        internal data class LinkHitMatch(
+            val url: String,
+            val distanceSq: Float,
+        )
+
         fun findLinkUrlAt(
             slice: PageSlice.TextSlice,
             tapX: Float,
             tapY: Float,
-        ): String? {
-            if (tapX < slice.xPx || tapX > slice.xPx + slice.widthPx ||
-                tapY < slice.yPx || tapY > slice.yPx + slice.heightPx
+            horizontalSlopPx: Float = 1f,
+            verticalSlopPx: Float = 0f,
+        ): String? = findLinkMatchAt(
+            slice = slice,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+        )?.url
+
+        internal fun findLinkMatchAt(
+            slice: PageSlice.TextSlice,
+            tapX: Float,
+            tapY: Float,
+            horizontalSlopPx: Float = 1f,
+            verticalSlopPx: Float = 0f,
+        ): LinkHitMatch? {
+            if (!tapX.isFinite() || !tapY.isFinite() ||
+                !horizontalSlopPx.isFinite() || !verticalSlopPx.isFinite()
             ) {
                 return null
             }
-            if (slice.blockLinkUrl != null) return slice.blockLinkUrl
-            if (slice.links.isEmpty()) return null
-            val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return null
-            val layoutX = tapX - slice.xPx
-            val layoutY = (tapY - slice.yPx) + slice.measuredParagraph.getLineTop(slice.firstLine)
-            val line = staticLayout.getLineForVertical(layoutY.toInt())
-            if (line !in slice.firstLine..slice.lastLine) return null
-            if (layoutX < staticLayout.getLineLeft(line) || layoutX > staticLayout.getLineRight(line)) {
-                return null
-            }
-            val lineStart = staticLayout.getLineStart(line)
-            val lineEnd = staticLayout.getLineEnd(line)
-            val offset = staticLayout.getOffsetForHorizontal(line, layoutX)
-            val textLen = staticLayout.text.length
-            return matchLinkUrlAtOffset(
-                links = slice.links,
-                lineStart = lineStart,
-                lineEnd = lineEnd,
-                offset = offset,
-                layoutX = layoutX,
-            ) { charIdx ->
-                val safeIdx = charIdx.coerceIn(0, textLen)
-                if (safeIdx >= lineEnd && staticLayout.getLineForOffset(safeIdx) != line) {
-                    staticLayout.getLineRight(line)
+            val safeHSlop = horizontalSlopPx.coerceAtLeast(0f)
+            val safeVSlop = verticalSlopPx.coerceAtLeast(0f)
+
+            if (slice.blockLinkUrl != null) {
+                if (tapX < slice.xPx.toFloat() || tapX > (slice.xPx + slice.widthPx).toFloat()) {
+                    return null
+                }
+                val top = slice.yPx.toFloat()
+                val bottom = (slice.yPx + slice.heightPx).toFloat()
+                val dy = when {
+                    tapY < top -> top - tapY
+                    tapY > bottom -> tapY - bottom
+                    else -> 0f
+                }
+                return if (dy <= safeVSlop) {
+                    LinkHitMatch(url = slice.blockLinkUrl, distanceSq = dy * dy)
                 } else {
-                    staticLayout.getPrimaryHorizontal(safeIdx)
+                    null
                 }
             }
+            if (slice.links.isEmpty()) return null
+            if (tapX < slice.xPx - safeHSlop || tapX > slice.xPx + slice.widthPx + safeHSlop ||
+                tapY < slice.yPx - safeVSlop || tapY > slice.yPx + slice.heightPx + safeVSlop
+            ) {
+                return null
+            }
+
+            val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return null
+            val layoutX = tapX - slice.xPx
+            val sliceTop = slice.measuredParagraph.getLineTop(slice.firstLine)
+            val sliceBottom = slice.measuredParagraph.getLineBottom(slice.lastLine)
+            val layoutY = (tapY - slice.yPx) + sliceTop
+            val probeY = layoutY.toInt().coerceIn(sliceTop, (sliceBottom - 1).coerceAtLeast(sliceTop))
+            val primaryLine = staticLayout.getLineForVertical(probeY).coerceIn(slice.firstLine, slice.lastLine)
+            val minLine = (primaryLine - 1).coerceAtLeast(slice.firstLine)
+            val maxLine = (primaryLine + 1).coerceAtMost(slice.lastLine)
+            val textLen = staticLayout.text.length
+
+            var bestMatch: LinkHitMatch? = null
+            for (line in minLine..maxLine) {
+                val lineTop = staticLayout.getLineTop(line).toFloat()
+                val lineBottom = staticLayout.getLineBottom(line).toFloat()
+                val dy = when {
+                    layoutY < lineTop -> lineTop - layoutY
+                    layoutY > lineBottom -> layoutY - lineBottom
+                    else -> 0f
+                }
+                if (dy > safeVSlop) continue
+                if (layoutX < staticLayout.getLineLeft(line) - safeHSlop ||
+                    layoutX > staticLayout.getLineRight(line) + safeHSlop
+                ) {
+                    continue
+                }
+                val lineStart = staticLayout.getLineStart(line)
+                val rawLineEnd = staticLayout.getLineEnd(line)
+                val lineEnd = if (rawLineEnd > lineStart && staticLayout.text[rawLineEnd - 1] == '\n') {
+                    rawLineEnd - 1
+                } else {
+                    rawLineEnd
+                }
+                val match = findClosestLinkMatchOnLine(
+                    links = slice.links,
+                    lineStart = lineStart,
+                    lineEnd = lineEnd,
+                    layoutX = layoutX,
+                    verticalDistPx = dy,
+                    horizontalSlopPx = safeHSlop,
+                ) { charIdx ->
+                    val safeIdx = charIdx.coerceIn(0, textLen)
+                    if (safeIdx >= rawLineEnd && staticLayout.getLineForOffset(safeIdx) != line) {
+                        if (staticLayout.getParagraphDirection(line) < 0) {
+                            staticLayout.getLineLeft(line)
+                        } else {
+                            staticLayout.getLineRight(line)
+                        }
+                    } else {
+                        staticLayout.getPrimaryHorizontal(safeIdx)
+                    }
+                }
+                if (match != null && (bestMatch == null || match.distanceSq < bestMatch.distanceSq)) {
+                    bestMatch = match
+                }
+            }
+            return bestMatch
+        }
+
+        internal fun findClosestLinkMatchOnLine(
+            links: List<InlineLinkSpan>,
+            lineStart: Int,
+            lineEnd: Int,
+            layoutX: Float,
+            verticalDistPx: Float = 0f,
+            horizontalSlopPx: Float = 1f,
+            horizontalAtOffset: (Int) -> Float,
+        ): LinkHitMatch? {
+            if (lineEnd <= lineStart ||
+                !layoutX.isFinite() ||
+                !verticalDistPx.isFinite() ||
+                !horizontalSlopPx.isFinite()
+            ) {
+                return null
+            }
+            val safeSlop = horizontalSlopPx.coerceAtLeast(0f)
+            var bestMatch: LinkHitMatch? = null
+            for (link in links) {
+                if (link.end <= lineStart || link.start >= lineEnd) continue
+                val segStart = maxOf(link.start, lineStart)
+                val segEnd = minOf(link.end, lineEnd)
+                if (segEnd <= segStart) continue
+                val x1 = horizontalAtOffset(segStart)
+                val x2 = horizontalAtOffset(segEnd)
+                if (!x1.isFinite() || !x2.isFinite()) continue
+                val segLeft = minOf(x1, x2)
+                val segRight = maxOf(x1, x2)
+                val dx = when {
+                    layoutX < segLeft -> segLeft - layoutX
+                    layoutX > segRight -> layoutX - segRight
+                    else -> 0f
+                }
+                if (dx <= safeSlop) {
+                    val distSq = dx * dx + verticalDistPx * verticalDistPx
+                    if (bestMatch == null || distSq < bestMatch.distanceSq) {
+                        bestMatch = LinkHitMatch(url = link.url, distanceSq = distSq)
+                    }
+                }
+            }
+            return bestMatch
         }
 
         internal fun matchLinkUrlAtOffset(

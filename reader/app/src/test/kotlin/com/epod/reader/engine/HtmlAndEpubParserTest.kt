@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1675,6 +1676,205 @@ class HtmlAndEpubParserTest {
         }.exceptionOrNull() as? ReadwiseApiException
         assertNotNull(caught403)
         assertEquals(403, caught403!!.statusCode)
+    }
+
+    @Test
+    fun resolveExternalHttpUrl_handlesUnencodedCharactersWhileBlockingEmptyAuthoritiesAndUnsafeSchemes() {
+        val withSpace = resolveExternalHttpUrl("https://example.com/search?q=hello world&tag=e ink")
+        assertNotNull(withSpace)
+        assertTrue(withSpace!!.startsWith("https://example.com/search?"))
+        assertFalse(withSpace.contains(' '))
+
+        val withPipeAndBrackets = resolveExternalHttpUrl("https://example.com/path|one/[two]?a={3}^4%ZZ")
+        assertNotNull(withPipeAndBrackets)
+        assertTrue(withPipeAndBrackets!!.startsWith("https://example.com/"))
+
+        val relWithSpace = resolveExternalHttpUrl("/posts/hello world|2", baseUrl = "https://blog.example.com/entry")
+        assertNotNull(relWithSpace)
+        assertTrue(relWithSpace!!.startsWith("https://blog.example.com/posts/hello"))
+
+        // Empty-authority triple-slash and unsafe schemes must still be rejected
+        assertNull(resolveExternalHttpUrl("https:///no-host-path"))
+        assertNull(resolveExternalHttpUrl("http:///no-host-path"))
+        assertNull(resolveExternalHttpUrl("///missing-host", baseUrl = "https://example.com"))
+        assertNull(resolveExternalHttpUrl("http://"))
+        assertNull(resolveExternalHttpUrl("https://"))
+        assertNull(resolveExternalHttpUrl("javascript:alert(1) // space"))
+        assertNull(resolveExternalHttpUrl("file:///etc/passwd"))
+        assertNull(resolveExternalHttpUrl("data:text/html,hi"))
+        assertNull(resolveExternalHttpUrl("content://media/external/file/1"))
+        assertNull(resolveExternalHttpUrl("intent://scan/#Intent;end"))
+    }
+
+    @Test
+    fun htmlBlockParser_capturesEnclosingLinkOnImageBlockAndArticleHeaderFallsBackToLinkedHeading() {
+        val html = """
+            <a href="https://example.com/hero-story"><h1>Hero Title</h1></a>
+            <a href="https://example.com/full-photo"><img src="https://img.example.com/a.png" alt="Hero Photo"></a>
+            <img src="https://img.example.com/b.png" alt="Plain Photo">
+            <p>Body paragraph.</p>
+        """.trimIndent()
+
+        val parsed = HtmlBlockParser.parseDocument(
+            docId = "art_linked_img",
+            title = "Hero Title",
+            author = null,
+            html = html,
+        )
+        val images = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertEquals(2, images.size)
+        assertEquals("https://example.com/full-photo", images[0].linkUrl)
+        assertNull(images[1].linkUrl)
+
+        val withFallbackHeader = parsed.withArticleHeader(
+            title = "Hero Title",
+            metaLine = "News · 1 min",
+            titleUrl = null,
+        )
+        val headerHeading = withFallbackHeader.blocks[0] as DocBlock.Heading
+        assertEquals("https://example.com/hero-story", headerHeading.linkUrl)
+    }
+
+    @Test
+    fun contentDownloadManager_backfillMissingSourceUrlPersistsForLegacyArticlesAndSkipsBooksOrExisting() {
+        val tempDir = Files.createTempDirectory("cdm_backfill_src_test").toFile()
+        try {
+            val legacyDoc = com.epod.reader.data.ReaderDocumentEntity(
+                id = "art_legacy",
+                kind = com.epod.reader.data.DocumentKinds.ARTICLE,
+                location = com.epod.reader.data.DocumentLocations.LATER,
+                title = "Legacy Article",
+                sourceUrl = null,
+                isDownloaded = true,
+            )
+            val populatedDoc = com.epod.reader.data.ReaderDocumentEntity(
+                id = "art_populated",
+                kind = com.epod.reader.data.DocumentKinds.ARTICLE,
+                location = com.epod.reader.data.DocumentLocations.LATER,
+                title = "Populated Article",
+                sourceUrl = "https://existing.example.com/post",
+                isDownloaded = true,
+            )
+            val bookDoc = com.epod.reader.data.ReaderDocumentEntity(
+                id = "book_legacy",
+                kind = com.epod.reader.data.DocumentKinds.BOOK,
+                location = com.epod.reader.data.DocumentLocations.LATER,
+                title = "Book",
+                sourceUrl = null,
+                isDownloaded = true,
+            )
+            val api = FakeReaderApi(
+                validToken = "tok",
+                docById = mutableMapOf(
+                    "art_legacy" to com.epod.reader.api.ReaderApiDocument(
+                        id = "art_legacy",
+                        url = "https://read.readwise.io/read/art_legacy",
+                        sourceUrl = "https://example.org/original",
+                    ),
+                    "art_populated" to com.epod.reader.api.ReaderApiDocument(
+                        id = "art_populated",
+                        url = "https://read.readwise.io/read/art_populated",
+                        sourceUrl = "https://changed.example.com/post",
+                    ),
+                ),
+            )
+            val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao(
+                listOf(legacyDoc, populatedDoc, bookDoc),
+            )
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val dm = com.epod.reader.data.ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = dao,
+                artworkRepository = artwork,
+            )
+
+            val resolved = kotlinx.coroutines.runBlocking { dm.backfillMissingSourceUrl(legacyDoc) }
+            assertEquals("https://example.org/original", resolved)
+            assertEquals(
+                "https://example.org/original",
+                kotlinx.coroutines.runBlocking { dao.getById("art_legacy")?.sourceUrl },
+            )
+            assertNull(kotlinx.coroutines.runBlocking { dm.backfillMissingSourceUrl(populatedDoc) })
+            assertEquals(
+                "https://existing.example.com/post",
+                kotlinx.coroutines.runBlocking { dao.getById("art_populated")?.sourceUrl },
+            )
+            assertNull(kotlinx.coroutines.runBlocking { dm.backfillMissingSourceUrl(bookDoc) })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun contentDownloadManager_backfillMissingSourceUrlAbortsOnGenerationChangeAndRethrowsCancellation() = runTest {
+        val tempDir = Files.createTempDirectory("cdm_backfill_gen_cancel_test").toFile()
+        try {
+            val legacyDoc = com.epod.reader.data.ReaderDocumentEntity(
+                id = "art_gen",
+                kind = com.epod.reader.data.DocumentKinds.ARTICLE,
+                location = com.epod.reader.data.DocumentLocations.LATER,
+                title = "Generation Article",
+                sourceUrl = null,
+                isDownloaded = true,
+            )
+            val fetchEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val fetchGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val api = FakeReaderApi(
+                validToken = "tok",
+                docById = mutableMapOf(
+                    "art_gen" to com.epod.reader.api.ReaderApiDocument(
+                        id = "art_gen",
+                        url = "https://read.readwise.io/read/art_gen",
+                        sourceUrl = "https://example.org/should-not-write",
+                    ),
+                ),
+                onFetchDocumentHook = { docId ->
+                    if (docId == "art_gen") {
+                        fetchEntered.complete(Unit)
+                        fetchGate.await()
+                    }
+                },
+            )
+            val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao(listOf(legacyDoc))
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val dm = com.epod.reader.data.ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                readerApi = api,
+                documentDao = dao,
+                artworkRepository = artwork,
+            )
+
+            // 1. Generation bump mid-fetch aborts DB persistence and returns null
+            val genJob = async { dm.backfillMissingSourceUrl(legacyDoc) }
+            fetchEntered.await()
+            dm.clearAllLocalFiles()
+            fetchGate.complete(Unit)
+            assertNull(genJob.await())
+            assertNull(dao.getById("art_gen")?.sourceUrl)
+
+            // 2. CancellationException thrown during fetchDocumentById must propagate cleanly
+            val cancelApi = FakeReaderApi(
+                validToken = "tok",
+                onFetchDocumentHook = {
+                    throw kotlinx.coroutines.CancellationException("cancelled")
+                },
+            )
+            val cancelDm = com.epod.reader.data.ContentDownloadManager(
+                filesRootDir = File(tempDir, "files2"),
+                cacheRootDir = File(tempDir, "cache2"),
+                readerApi = cancelApi,
+                documentDao = dao,
+                artworkRepository = artwork,
+            )
+            val caught = runCatching { cancelDm.backfillMissingSourceUrl(legacyDoc) }.exceptionOrNull()
+            assertTrue(caught is kotlinx.coroutines.CancellationException)
+            assertNull(dao.getById("art_gen")?.sourceUrl)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     companion object {

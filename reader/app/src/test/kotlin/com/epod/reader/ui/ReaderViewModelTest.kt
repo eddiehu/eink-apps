@@ -6624,6 +6624,53 @@ class ReaderViewModelTest {
         advanceUntilIdle()
     }
 
+    @Test
+    fun openDocument_backfillsMissingSourceUrlForDownloadedLegacyArticle() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "legacy_no_src.html").apply {
+            writeText("""<p>Read <a href="/details">details</a>.</p>""")
+        }
+        val legacyDoc = ReaderDocumentEntity(
+            id = "art_legacy_src",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Legacy Article",
+            sourceName = "Example",
+            sourceUrl = null,
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = FakeReaderApi(
+                validToken = "tok",
+                docById = mutableMapOf(
+                    "art_legacy_src" to ReaderApiDocument(
+                        id = "art_legacy_src",
+                        url = "https://read.readwise.io/read/art_legacy_src",
+                        sourceUrl = "https://example.com/articles/legacy",
+                        title = "Legacy Article",
+                    ),
+                ),
+            ),
+            initialDocs = listOf(legacyDoc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(legacyDoc)
+        advanceUntilIdle()
+
+        val state = harness.viewModel.uiState.value
+        assertEquals("https://example.com/articles/legacy", state.activeDoc?.sourceUrl)
+        assertEquals("https://example.com/articles/legacy", harness.documentDao.getById("art_legacy_src")?.sourceUrl)
+        val headerHeading = state.parsedDocument?.blocks?.firstOrNull() as? com.epod.reader.engine.DocBlock.Heading
+        assertEquals("https://example.com/articles/legacy", headerHeading?.linkUrl)
+        val bodyPara = state.parsedDocument?.blocks?.filterIsInstance<com.epod.reader.engine.DocBlock.Paragraph>()?.single()
+        assertEquals(
+            listOf(com.epod.reader.engine.InlineLinkSpan(5, 12, "https://example.com/details")),
+            bodyPara?.text?.links,
+        )
+    }
+
     private data class Harness(
         val viewModel: ReaderViewModel,
         val documentDao: InMemoryReaderDocumentDao,

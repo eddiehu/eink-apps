@@ -629,3 +629,41 @@ fun OpenBookGlyph(
         )
     }
 }
+
+@Composable
+fun ExternalLinkGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(12.dp) else modifier) {
+        val stroke = (size.minDimension * 0.13f).coerceAtLeast(1.5.dp.toPx())
+        val pad = stroke * 0.5f
+        val left = pad
+        val right = size.width - pad
+        val top = pad
+        val bottom = size.height - pad
+        val headLen = (right - left) * 0.56f
+
+        drawLine(
+            color = color,
+            start = Offset(left + stroke * 0.35f, bottom - stroke * 0.35f),
+            end = Offset(right, top),
+            strokeWidth = stroke,
+            cap = StrokeCap.Square,
+        )
+        drawLine(
+            color = color,
+            start = Offset(right - headLen, top),
+            end = Offset(right, top),
+            strokeWidth = stroke,
+            cap = StrokeCap.Square,
+        )
+        drawLine(
+            color = color,
+            start = Offset(right, top),
+            end = Offset(right, top + headLen),
+            strokeWidth = stroke,
+            cap = StrokeCap.Square,
+        )
+    }
+}

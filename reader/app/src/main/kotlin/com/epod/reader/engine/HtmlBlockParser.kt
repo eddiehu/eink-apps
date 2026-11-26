@@ -613,6 +613,7 @@ object HtmlBlockParser {
                                             GifFirstFrameExtractor.isLikelyAnimatedUrl(finalSrc) ||
                                             GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc)
                                     }
+                                    val activeLinkUrl = openLinkStack.lastOrNull { it.url != null }?.url
                                     blocks.add(
                                         DocBlock.ImageBlock(
                                             src = finalSrc,
@@ -622,6 +623,7 @@ object HtmlBlockParser {
                                             intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
                                             isAnimated = isAnimated,
                                             isInlineGlyph = inlineGlyph,
+                                            linkUrl = activeLinkUrl,
                                         ),
                                     )
                                 }

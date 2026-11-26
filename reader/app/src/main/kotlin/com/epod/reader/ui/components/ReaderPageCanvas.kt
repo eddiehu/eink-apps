@@ -1,6 +1,7 @@
 package com.epod.reader.ui.components
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -58,6 +59,7 @@ import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.computePageQuoteBarRuns
+import com.epod.reader.engine.resolveExternalHttpUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -145,6 +147,8 @@ internal fun findPageLinkOrEmbedUrl(
     page: RenderedPage,
     tapX: Float,
     tapY: Float,
+    horizontalSlopPx: Float = 0f,
+    verticalSlopPx: Float = 0f,
 ): String? {
     val embedHit = page.items
         .filterIsInstance<PageSlice.EmbedSlice>()
@@ -157,11 +161,46 @@ internal fun findPageLinkOrEmbedUrl(
     if (embedHit != null) {
         return embedHit.url
     }
-    return page.items
-        .filterIsInstance<PageSlice.TextSlice>()
-        .firstNotNullOfOrNull { slice ->
-            AndroidStaticLayoutMeasurer.findLinkUrlAt(slice, tapX, tapY)
+    val imageHit = page.items
+        .filterIsInstance<PageSlice.ImageSlice>()
+        .firstOrNull { slice ->
+            slice.linkUrl != null &&
+                tapX >= slice.xPx &&
+                tapX <= slice.xPx + slice.widthPx &&
+                tapY >= slice.yPx &&
+                tapY <= slice.yPx + slice.heightPx
         }
+    if (imageHit != null) {
+        return imageHit.linkUrl
+    }
+    val textSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
+    val exactMatch = textSlices.mapNotNull { slice ->
+        AndroidStaticLayoutMeasurer.findLinkMatchAt(
+            slice = slice,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = 1f,
+            verticalSlopPx = 0f,
+        )
+    }.minByOrNull { it.distanceSq }
+    if (exactMatch != null) {
+        return exactMatch.url
+    }
+    if (horizontalSlopPx > 1f || verticalSlopPx > 0f) {
+        val sloppyMatch = textSlices.mapNotNull { slice ->
+            AndroidStaticLayoutMeasurer.findLinkMatchAt(
+                slice = slice,
+                tapX = tapX,
+                tapY = tapY,
+                horizontalSlopPx = maxOf(1f, horizontalSlopPx),
+                verticalSlopPx = maxOf(0f, verticalSlopPx),
+            )
+        }.minByOrNull { it.distanceSq }
+        if (sloppyMatch != null) {
+            return sloppyMatch.url
+        }
+    }
+    return null
 }
 
 internal fun tryHandlePageLinkOrEmbedTap(
@@ -171,9 +210,17 @@ internal fun tryHandlePageLinkOrEmbedTap(
     tapY: Float,
     showOverlay: Boolean,
     canOpenExternalUrls: Boolean,
+    horizontalSlopPx: Float = 0f,
+    verticalSlopPx: Float = 0f,
 ): Boolean {
     if (showOverlay || !canOpenExternalUrls) return false
-    val url = findPageLinkOrEmbedUrl(page, tapX, tapY) ?: return false
+    val url = findPageLinkOrEmbedUrl(
+        page = page,
+        tapX = tapX,
+        tapY = tapY,
+        horizontalSlopPx = horizontalSlopPx,
+        verticalSlopPx = verticalSlopPx,
+    ) ?: return false
     return tryOpenExternalUrl(context, url)
 }
 
@@ -751,12 +798,17 @@ private fun DrawScope.drawEmbedSlice(
     )
 }
 
-internal fun canResolveHttpViewIntent(context: Context): Boolean {
-    val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+internal fun canResolveHttpViewIntent(context: Context): Boolean = runCatching {
+    val probeUri = Uri.parse("https://example.com")
+    val browsableProbe = Intent(Intent.ACTION_VIEW, probeUri).apply {
         addCategory(Intent.CATEGORY_BROWSABLE)
     }
-    return queryViewActivities(context, probe).isNotEmpty()
-}
+    if (queryViewActivities(context, browsableProbe).isNotEmpty()) {
+        return@runCatching true
+    }
+    val broadProbe = Intent(Intent.ACTION_VIEW, probeUri)
+    queryViewActivities(context, broadProbe).isNotEmpty()
+}.getOrDefault(false)
 
 internal fun computeAspectPreservingGifTargetSize(
     srcWidth: Int,
@@ -777,29 +829,70 @@ internal fun computeAspectPreservingGifTargetSize(
     return scaledW to scaledH
 }
 
-internal fun tryOpenExternalUrl(context: Context, rawUrl: String): Boolean {
-    val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
-    val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
-    if (scheme != "http" && scheme != "https") return false
-    if (uri.host.isNullOrBlank()) return false
+internal fun launchExternalHttpUrl(
+    rawUrl: String,
+    launchBrowsable: (String) -> Unit,
+    launchFallback: (String) -> Unit,
+): Boolean {
+    val normalized = resolveExternalHttpUrl(rawUrl) ?: return false
+    return try {
+        launchBrowsable(normalized)
+        true
+    } catch (_: ActivityNotFoundException) {
+        runCatching {
+            launchFallback(normalized)
+            true
+        }.getOrDefault(false)
+    } catch (_: SecurityException) {
+        runCatching {
+            launchFallback(normalized)
+            true
+        }.getOrDefault(false)
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+internal fun tryOpenExternalUrl(context: Context, rawUrl: String): Boolean =
+    launchExternalHttpUrl(
+        rawUrl = rawUrl,
+        launchBrowsable = { normalized ->
+            startExternalViewIntent(context, normalized, addBrowsableCategory = true)
+        },
+        launchFallback = { normalized ->
+            startExternalViewIntent(context, normalized, addBrowsableCategory = false)
+        },
+    )
+
+private fun startExternalViewIntent(
+    context: Context,
+    normalizedUrl: String,
+    addBrowsableCategory: Boolean,
+) {
+    val uri = Uri.parse(normalizedUrl)
+    val scheme = uri?.scheme?.lowercase(Locale.US)
+    if (uri == null || (scheme != "http" && scheme != "https") || uri.host.isNullOrBlank()) {
+        throw IllegalArgumentException("Invalid external URL")
+    }
     val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-        addCategory(Intent.CATEGORY_BROWSABLE)
+        if (addBrowsableCategory) {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
         if (!hasActivityContext(context)) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
-    if (queryViewActivities(context, intent).isEmpty()) return false
-    return runCatching {
-        context.startActivity(intent)
-        true
-    }.getOrDefault(false)
+    context.startActivity(intent)
 }
 
 private fun hasActivityContext(context: Context): Boolean =
     generateSequence(context) { (it as? ContextWrapper)?.baseContext }.any { it is Activity }
 
-private fun queryViewActivities(context: Context, intent: Intent): List<ResolveInfo> {
-    val pm = context.packageManager
+private fun queryViewActivities(
+    context: Context,
+    intent: Intent,
+): List<ResolveInfo> {
+    val pm = context.packageManager ?: return emptyList()
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         pm.queryIntentActivities(
             intent,

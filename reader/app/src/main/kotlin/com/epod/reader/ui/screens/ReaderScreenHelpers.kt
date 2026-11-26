@@ -153,6 +153,8 @@ internal fun resolvePaginatedReaderTapDecision(
     showOverlay: Boolean,
     canOpenExternalUrls: Boolean,
     showFormattingSheet: Boolean = false,
+    horizontalSlopPx: Float = 0f,
+    verticalSlopPx: Float = 0f,
 ): ReaderTapDecision {
     if (showOverlay || showFormattingSheet) {
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
@@ -165,12 +167,32 @@ internal fun resolvePaginatedReaderTapDecision(
                 hasRightPage = rightPage != null,
             )
             when (target?.paneIndex) {
-                0 -> findPageLinkOrEmbedUrl(leftPage, target.localTapX, tapY)
-                1 -> rightPage?.let { findPageLinkOrEmbedUrl(it, target.localTapX, tapY) }
+                0 -> findPageLinkOrEmbedUrl(
+                    page = leftPage,
+                    tapX = target.localTapX,
+                    tapY = tapY,
+                    horizontalSlopPx = horizontalSlopPx,
+                    verticalSlopPx = verticalSlopPx,
+                )
+                1 -> rightPage?.let {
+                    findPageLinkOrEmbedUrl(
+                        page = it,
+                        tapX = target.localTapX,
+                        tapY = tapY,
+                        horizontalSlopPx = horizontalSlopPx,
+                        verticalSlopPx = verticalSlopPx,
+                    )
+                }
                 else -> null
             }
         } else {
-            findPageLinkOrEmbedUrl(leftPage, tapX, tapY)
+            findPageLinkOrEmbedUrl(
+                page = leftPage,
+                tapX = tapX,
+                tapY = tapY,
+                horizontalSlopPx = horizontalSlopPx,
+                verticalSlopPx = verticalSlopPx,
+            )
         }
     } else {
         null

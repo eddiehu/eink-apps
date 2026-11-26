@@ -91,6 +91,7 @@ sealed interface PageSlice {
         val localPath: String?,
         val alt: String?,
         val isAnimated: Boolean = false,
+        val linkUrl: String? = null,
     ) : PageSlice
 
     /**
@@ -625,6 +626,7 @@ class PageLayoutEngine(
                             localPath = block.localPath,
                             alt = block.alt,
                             isAnimated = block.isAnimated,
+                            linkUrl = block.linkUrl,
                         ),
                         charStart = blockGlobalStart,
                         charEnd = blockGlobalEnd,
@@ -1384,22 +1386,54 @@ class PageLayoutEngine(
             h = 31 * h + doc.blocks.size
             h = 31 * h + doc.toc.size
             for (block in doc.blocks) {
-                if (block is DocBlock.ImageBlock) {
-                    h = 31 * h + block.src.hashCode()
-                    h = 31 * h + (block.localPath?.hashCode() ?: 0)
-                    h = 31 * h + block.intrinsicWidth
-                    h = 31 * h + block.intrinsicHeight
-                    h = 31 * h + if (block.isAnimated) 1 else 0
-                } else if (block is DocBlock.EmbedBlock) {
-                    h = 31 * h + block.kind.ordinal
-                    h = 31 * h + block.url.hashCode()
-                    h = 31 * h + (block.thumbnailLocalPath?.hashCode() ?: 0)
-                    h = 31 * h + (block.title?.hashCode() ?: 0)
-                } else if (block is DocBlock.ArticleMeta) {
-                    h = 31 * h + block.text.plainText.hashCode()
-                } else if (block is DocBlock.Heading) {
-                    h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
+                when (block) {
+                    is DocBlock.ImageBlock -> {
+                        h = 31 * h + block.src.hashCode()
+                        h = 31 * h + (block.localPath?.hashCode() ?: 0)
+                        h = 31 * h + block.intrinsicWidth
+                        h = 31 * h + block.intrinsicHeight
+                        h = 31 * h + if (block.isAnimated) 1 else 0
+                        h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
+                    }
+                    is DocBlock.EmbedBlock -> {
+                        h = 31 * h + block.kind.ordinal
+                        h = 31 * h + block.url.hashCode()
+                        h = 31 * h + (block.thumbnailLocalPath?.hashCode() ?: 0)
+                        h = 31 * h + (block.title?.hashCode() ?: 0)
+                    }
+                    is DocBlock.ArticleMeta -> {
+                        h = 31 * h + block.text.plainText.hashCode()
+                        h = hashLinks(h, block.text.links)
+                    }
+                    is DocBlock.Heading -> {
+                        h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
+                        h = hashLinks(h, block.text.links)
+                    }
+                    is DocBlock.Paragraph -> {
+                        h = hashLinks(h, block.text.links)
+                    }
+                    is DocBlock.Blockquote -> {
+                        h = hashLinks(h, block.text.links)
+                    }
+                    is DocBlock.ListItem -> {
+                        h = hashLinks(h, block.text.links)
+                    }
+                    is DocBlock.CodeBlock,
+                    DocBlock.HorizontalRule,
+                    DocBlock.ArticleHeaderRule,
+                    DocBlock.PageBreak,
+                    -> Unit
                 }
+            }
+            return h
+        }
+
+        private fun hashLinks(initial: Int, links: List<InlineLinkSpan>): Int {
+            var h = 31 * initial + links.size
+            for (link in links) {
+                h = 31 * h + link.start
+                h = 31 * h + link.end
+                h = 31 * h + link.url.hashCode()
             }
             return h
         }

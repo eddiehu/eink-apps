@@ -1511,16 +1511,35 @@ class ReaderViewModel(
                 repaginateLastViewportIfOpen()
 
                 if (!latestEntity.isBook) {
-                    val backfilled = try {
+                    val backfilledSourceUrl = if (latestEntity.sourceUrl.isNullOrBlank()) {
+                        try {
+                            downloadManager.backfillMissingSourceUrl(latestEntity)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    val backfilledImages = try {
                         downloadManager.backfillMissingInlineImages(latestEntity)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
                         false
                     }
-                    if (backfilled && _uiState.value.activeDoc?.id == doc.id) {
+                    if ((backfilledSourceUrl != null || backfilledImages) &&
+                        _uiState.value.activeDoc?.id == doc.id
+                    ) {
                         val refreshedEntity = withContext(ioDispatcher) {
                             documentDao.getById(doc.id) ?: latestEntity
+                        }.let { entity ->
+                            if (entity.sourceUrl.isNullOrBlank() && backfilledSourceUrl != null) {
+                                entity.copy(sourceUrl = backfilledSourceUrl)
+                            } else {
+                                entity
+                            }
                         }
                         val refreshedParsed = try {
                             downloadManager.loadParsedDocument(
@@ -1535,7 +1554,10 @@ class ReaderViewModel(
                         if (refreshedParsed != null && _uiState.value.activeDoc?.id == doc.id) {
                             _uiState.update { cur ->
                                 if (cur.activeDoc?.id != doc.id) cur
-                                else cur.copy(parsedDocument = refreshedParsed)
+                                else cur.copy(
+                                    activeDoc = mergeLoadedActiveDoc(cur.activeDoc, refreshedEntity),
+                                    parsedDocument = refreshedParsed,
+                                )
                             }
                             repaginateLastViewportIfOpen()
                         }
