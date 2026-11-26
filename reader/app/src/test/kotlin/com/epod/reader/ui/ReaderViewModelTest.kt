@@ -6671,6 +6671,93 @@ class ReaderViewModelTest {
         )
     }
 
+    @Test
+    fun openLinkActionSheet_dismissesOnBackVolumeAndNonEInkAndSavesToLaterViaOutbox() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "link_sheet_article.html").apply {
+            writeText(
+                "<p>${"First page paragraph with enough text to paginate cleanly across pages. ".repeat(18)}</p>" +
+                    "<p>${"Second page paragraph with more reading content to verify page flips stay blocked. ".repeat(18)}</p>",
+            )
+        }
+        val doc = ReaderDocumentEntity(
+            id = "art_link_sheet",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Link Sheet Article",
+            sourceName = "Example",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val api = FakeReaderApi(validToken = "tok")
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = listOf(doc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
+
+        // openLinkActionSheet normalizes URL and clears overlay/formatting/confirm states
+        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.openLinkActionSheet("  https://example.com/sub post  ")
+        val openedState = harness.viewModel.uiState.value
+        assertEquals("https://example.com/sub%20post", openedState.selectedLinkUrl)
+        assertFalse(openedState.showOverlay)
+        assertFalse(openedState.showFormattingSheet)
+        assertEquals(ConfirmAction.NONE, openedState.confirmAction)
+
+        // Unsafe URLs are ignored
+        harness.viewModel.dismissLinkActionSheet()
+        harness.viewModel.openLinkActionSheet("javascript:alert(1)")
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+
+        // navigateBack dismisses selectedLinkUrl without closing the reader
+        harness.viewModel.openLinkActionSheet("https://example.com/back-dismiss")
+        assertEquals("https://example.com/back-dismiss", harness.viewModel.uiState.value.selectedLinkUrl)
+        harness.viewModel.navigateBack()
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        assertEquals(AppRoute.Reader("art_link_sheet"), harness.viewModel.uiState.value.route)
+
+        // Volume Down / Volume Up dismiss selectedLinkUrl instead of flipping pages
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        harness.viewModel.openLinkActionSheet("https://example.com/vol-down")
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Flip to page 1 normally, then verify Volume Up dismisses sheet without stepping back to page 0
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        harness.viewModel.openLinkActionSheet("https://example.com/vol-up")
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+
+        // setNonEInkMode(true) clears selectedLinkUrl
+        harness.viewModel.openLinkActionSheet("https://example.com/noneink-clear")
+        assertEquals("https://example.com/noneink-clear", harness.viewModel.uiState.value.selectedLinkUrl)
+        harness.viewModel.setNonEInkMode(true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.nonEInkMode)
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        harness.viewModel.setNonEInkMode(false)
+        advanceUntilIdle()
+
+        // saveLinkUrlToLater clears selectedLinkUrl and flushes saveDocumentUrl(..., "later") via sync_outbox
+        harness.viewModel.openLinkActionSheet("https://example.com/saved-target")
+        harness.viewModel.saveLinkUrlToLater("https://example.com/saved-target")
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        advanceUntilIdle()
+        assertTrue(api.savedUrls.contains("https://example.com/saved-target" to "later"))
+        assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+    }
+
     private data class Harness(
         val viewModel: ReaderViewModel,
         val documentDao: InMemoryReaderDocumentDao,

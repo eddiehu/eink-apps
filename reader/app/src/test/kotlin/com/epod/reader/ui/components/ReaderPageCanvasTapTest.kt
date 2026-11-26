@@ -7,8 +7,11 @@ import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.EmbedKind
 import com.epod.reader.engine.InlineLinkSpan
 import com.epod.reader.engine.MeasuredParagraph
+import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.ui.screens.ReaderTapAction
+import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -302,5 +305,165 @@ class ReaderPageCanvasTapTest {
         assertNull(
             findPageLinkOrEmbedUrl(page, tapX = 12f, tapY = 35f, horizontalSlopPx = 12f, verticalSlopPx = 6f),
         )
+    }
+
+    @Test
+    fun resolvePaginatedReaderTapDecision_eInkLinkActionSheetSupportsBrowserlessDevicesAndPreservesTitleTaps() {
+        val page1TitleSlice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 24,
+            yPx = 20,
+            widthPx = 432,
+            heightPx = 48,
+            measuredParagraph = NoOpMeasuredParagraph(totalHeightPx = 48),
+            firstLine = 0,
+            lastLine = 0,
+            plainTextSlice = "Article Title",
+            isHeading = true,
+            blockLinkUrl = "https://example.com/article-title",
+        )
+        val linkedImage = PageSlice.ImageSlice(
+            blockIndex = 1,
+            xPx = 24,
+            yPx = 100,
+            widthPx = 200,
+            heightPx = 100,
+            src = "https://img.example.com/pic.png",
+            localPath = null,
+            alt = "Pic",
+            linkUrl = "https://example.com/photo",
+        )
+        val embed = PageSlice.EmbedSlice(
+            blockIndex = 2,
+            xPx = 24,
+            yPx = 240,
+            widthPx = 200,
+            heightPx = 100,
+            kind = EmbedKind.YOUTUBE,
+            url = "https://youtube.com/watch?v=xyz",
+            title = "Talk",
+            providerLabel = "YOUTUBE",
+            displayUrl = "youtube.com/watch?v=xyz",
+            thumbnailLocalPath = null,
+            thumbnailHeightPx = 0,
+            titleMaxLines = 1,
+            paddingPx = 8,
+        )
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(page1TitleSlice, linkedImage, embed),
+            startCharOffset = 0,
+            endCharOffset = 40,
+            contentBottomPx = 360,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        val metrics = PageLayoutMetrics(
+            dualPane = false,
+            outerHorizontalMarginPx = 24,
+            outerVerticalMarginPx = 24,
+            centerGutterPx = 0,
+            paneWidthPx = 432,
+        )
+
+        // Inline link match on a line carries isBlockLink = false
+        val inlineMatch = AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+            links = listOf(InlineLinkSpan(start = 0, end = 6, url = "https://example.com/inline")),
+            lineStart = 0,
+            lineEnd = 10,
+            layoutX = 25f,
+            verticalDistPx = 0f,
+            horizontalSlopPx = 8f,
+            horizontalAtOffset = { it * 10f },
+        )
+        assertEquals("https://example.com/inline", inlineMatch?.url)
+        assertFalse(inlineMatch?.isBlockLink ?: true)
+
+        // Linked image and embed hit with isArticleTitleLink = false even when canOpenExternalUrls = false
+        val imageHit = findPageLinkOrEmbedHit(page, tapX = 100f, tapY = 140f)
+        assertEquals("https://example.com/photo", imageHit?.url)
+        assertFalse(imageHit?.isArticleTitleLink ?: true)
+
+        val imageDecisionNoBrowser = resolvePaginatedReaderTapDecision(
+            tapX = 100f,
+            tapY = 140f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = false,
+            allowLinkActionSheetWithoutBrowser = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, imageDecisionNoBrowser.action)
+        assertEquals("https://example.com/photo", imageDecisionNoBrowser.hitUrl)
+        assertFalse(imageDecisionNoBrowser.isArticleTitleLink)
+
+        val embedDecisionNoBrowser = resolvePaginatedReaderTapDecision(
+            tapX = 100f,
+            tapY = 280f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = false,
+            allowLinkActionSheetWithoutBrowser = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, embedDecisionNoBrowser.action)
+        assertEquals("https://youtube.com/watch?v=xyz", embedDecisionNoBrowser.hitUrl)
+        assertFalse(embedDecisionNoBrowser.isArticleTitleLink)
+
+        // Page-1 article title returns isArticleTitleLink = true when browser exists, and falls through to tap zone when not
+        val titleHit = findPageLinkOrEmbedHit(page, tapX = 200f, tapY = 40f)
+        assertEquals("https://example.com/article-title", titleHit?.url)
+        assertTrue(titleHit?.isArticleTitleLink == true)
+
+        val titleDecisionWithBrowser = resolvePaginatedReaderTapDecision(
+            tapX = 200f,
+            tapY = 40f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+            allowLinkActionSheetWithoutBrowser = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, titleDecisionWithBrowser.action)
+        assertEquals("https://example.com/article-title", titleDecisionWithBrowser.hitUrl)
+        assertTrue(titleDecisionWithBrowser.isArticleTitleLink)
+
+        val titleDecisionNoBrowser = resolvePaginatedReaderTapDecision(
+            tapX = 200f,
+            tapY = 40f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = false,
+            allowLinkActionSheetWithoutBrowser = true,
+        )
+        assertEquals(ReaderTapAction.TOGGLE_OVERLAY, titleDecisionNoBrowser.action)
+        assertNull(titleDecisionNoBrowser.hitUrl)
+
+        // showLinkActionSheet = true suppresses link hits and tap-zone page turns
+        listOf(20f, 100f, 460f).forEach { tapX ->
+            val sheetOpenDecision = resolvePaginatedReaderTapDecision(
+                tapX = tapX,
+                tapY = 140f,
+                viewportWidthPx = 480,
+                metrics = metrics,
+                leftPage = page,
+                rightPage = null,
+                showOverlay = false,
+                canOpenExternalUrls = true,
+                showLinkActionSheet = true,
+                allowLinkActionSheetWithoutBrowser = true,
+            )
+            assertEquals(ReaderTapAction.TOGGLE_OVERLAY, sheetOpenDecision.action)
+            assertNull(sheetOpenDecision.hitUrl)
+        }
     }
 }

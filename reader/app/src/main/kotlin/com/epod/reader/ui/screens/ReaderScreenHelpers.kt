@@ -21,7 +21,7 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.ui.components.EInkFormatters
-import com.epod.reader.ui.components.findPageLinkOrEmbedUrl
+import com.epod.reader.ui.components.findPageLinkOrEmbedHit
 
 @Composable
 internal fun rememberIsLifecycleResumed(): Boolean {
@@ -108,6 +108,7 @@ internal enum class ReaderTapAction {
 internal data class ReaderTapDecision(
     val action: ReaderTapAction,
     val hitUrl: String? = null,
+    val isArticleTitleLink: Boolean = false,
 )
 
 internal fun resolveReaderTapZoneAction(
@@ -153,13 +154,15 @@ internal fun resolvePaginatedReaderTapDecision(
     showOverlay: Boolean,
     canOpenExternalUrls: Boolean,
     showFormattingSheet: Boolean = false,
+    showLinkActionSheet: Boolean = false,
+    allowLinkActionSheetWithoutBrowser: Boolean = false,
     horizontalSlopPx: Float = 0f,
     verticalSlopPx: Float = 0f,
 ): ReaderTapDecision {
-    if (showOverlay || showFormattingSheet) {
+    if (showOverlay || showFormattingSheet || showLinkActionSheet) {
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
     }
-    val hitUrl = if (!showOverlay && canOpenExternalUrls) {
+    val hit = if (!showOverlay && (canOpenExternalUrls || allowLinkActionSheetWithoutBrowser)) {
         if (metrics.dualPane) {
             val target = resolveDualPaneTapTarget(
                 tapX = tapX,
@@ -167,7 +170,7 @@ internal fun resolvePaginatedReaderTapDecision(
                 hasRightPage = rightPage != null,
             )
             when (target?.paneIndex) {
-                0 -> findPageLinkOrEmbedUrl(
+                0 -> findPageLinkOrEmbedHit(
                     page = leftPage,
                     tapX = target.localTapX,
                     tapY = tapY,
@@ -175,7 +178,7 @@ internal fun resolvePaginatedReaderTapDecision(
                     verticalSlopPx = verticalSlopPx,
                 )
                 1 -> rightPage?.let {
-                    findPageLinkOrEmbedUrl(
+                    findPageLinkOrEmbedHit(
                         page = it,
                         tapX = target.localTapX,
                         tapY = tapY,
@@ -186,7 +189,7 @@ internal fun resolvePaginatedReaderTapDecision(
                 else -> null
             }
         } else {
-            findPageLinkOrEmbedUrl(
+            findPageLinkOrEmbedHit(
                 page = leftPage,
                 tapX = tapX,
                 tapY = tapY,
@@ -197,8 +200,12 @@ internal fun resolvePaginatedReaderTapDecision(
     } else {
         null
     }
-    if (hitUrl != null) {
-        return ReaderTapDecision(action = ReaderTapAction.OPEN_LINK_OR_EMBED, hitUrl = hitUrl)
+    if (hit != null && !(hit.isArticleTitleLink && !canOpenExternalUrls)) {
+        return ReaderTapDecision(
+            action = ReaderTapAction.OPEN_LINK_OR_EMBED,
+            hitUrl = hit.url,
+            isArticleTitleLink = hit.isArticleTitleLink,
+        )
     }
     return ReaderTapDecision(action = resolveReaderTapZoneAction(tapX, viewportWidthPx))
 }

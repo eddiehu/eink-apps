@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -89,6 +90,7 @@ fun ReaderScreen(
     showOverlay: Boolean,
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
+    selectedLinkUrl: String? = null,
     cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
     supportsDualPane: Boolean = false,
     isDualPane: Boolean = false,
@@ -107,6 +109,9 @@ fun ReaderScreen(
     onBack: () -> Unit,
     onOpenToc: () -> Unit,
     onToggleFormattingSheet: () -> Unit,
+    onOpenLinkActionSheet: (String) -> Unit = {},
+    onDismissLinkActionSheet: () -> Unit = {},
+    onSaveLinkToLater: (String) -> Unit = {},
     onRequestConfirmAction: (ConfirmAction?) -> Unit,
     onConfirmPendingAction: () -> Unit,
     onCancelConfirmAction: () -> Unit,
@@ -177,6 +182,9 @@ fun ReaderScreen(
         }
     }
     LaunchedEffect(showFormattingSheet) {
+        pickerState.dismiss()
+    }
+    LaunchedEffect(selectedLinkUrl) {
         pickerState.dismiss()
     }
 
@@ -272,9 +280,13 @@ fun ReaderScreen(
                         val latestLinkVerticalSlopPx by rememberUpdatedState(linkVerticalSlopPx)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
                         val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
+                        val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
+                        val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
                         val latestOnPrevPage by rememberUpdatedState(onPrevPage)
                         val latestOnNextPage by rememberUpdatedState(onNextPage)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+                        val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
+                        val latestOnDismissLinkActionSheet by rememberUpdatedState(onDismissLinkActionSheet)
                         val paints = rememberReaderDrawPaints(
                             inkArgb = colors.ink.toArgb(),
                             formatting = formatting,
@@ -302,28 +314,35 @@ fun ReaderScreen(
                                 .eInkHorizontalSwipe(
                                     threshold = 64.dp,
                                     onSwipeLeft = {
-                                        if (latestShowOverlay || latestShowFormattingSheet) {
-                                            latestOnToggleOverlay()
-                                        } else {
-                                            latestOnNextPage()
+                                        when {
+                                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                            latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
+                                            else -> latestOnNextPage()
                                         }
                                     },
                                     onSwipeRight = {
-                                        if (latestShowOverlay || latestShowFormattingSheet) {
-                                            latestOnToggleOverlay()
-                                        } else {
-                                            latestOnPrevPage()
+                                        when {
+                                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                            latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
+                                            else -> latestOnPrevPage()
                                         }
                                     },
                                 )
                                 .eInkVerticalSwipe(
                                     threshold = 56.dp,
                                     onSwipeUp = {
-                                        if (latestShowOverlay) {
+                                        when {
+                                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                            latestShowOverlay -> latestOnToggleOverlay()
+                                        }
+                                    },
+                                    onSwipeDown = {
+                                        if (latestSelectedLinkUrl != null) {
+                                            latestOnDismissLinkActionSheet()
+                                        } else {
                                             latestOnToggleOverlay()
                                         }
                                     },
-                                    onSwipeDown = onToggleOverlay,
                                 )
                                 .pointerInput(Unit) {
                                     detectTapGestures { offset ->
@@ -337,14 +356,25 @@ fun ReaderScreen(
                                             showOverlay = latestShowOverlay,
                                             canOpenExternalUrls = true,
                                             showFormattingSheet = latestShowFormattingSheet,
+                                            showLinkActionSheet = latestSelectedLinkUrl != null,
+                                            allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
                                             horizontalSlopPx = latestLinkHorizontalSlopPx,
                                             verticalSlopPx = latestLinkVerticalSlopPx,
                                         )
-                                        val handled = decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
-                                            decision.hitUrl != null &&
-                                            tryOpenExternalUrl(context, decision.hitUrl)
-                                        if (handled) {
+                                        if (latestSelectedLinkUrl != null) {
+                                            latestOnDismissLinkActionSheet()
                                             return@detectTapGestures
+                                        }
+                                        if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
+                                            decision.hitUrl != null
+                                        ) {
+                                            if (!latestNonEInkMode && !decision.isArticleTitleLink) {
+                                                latestOnOpenLinkActionSheet(decision.hitUrl)
+                                                return@detectTapGestures
+                                            }
+                                            if (tryOpenExternalUrl(context, decision.hitUrl)) {
+                                                return@detectTapGestures
+                                            }
                                         }
                                         val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
                                             resolveReaderTapZoneAction(offset.x, size.width)
@@ -794,6 +824,24 @@ fun ReaderScreen(
                     )
                 }
             }
+        }
+
+        if (!nonEInkMode && selectedLinkUrl != null) {
+            var linkBrowserError by remember(selectedLinkUrl) { mutableStateOf<String?>(null) }
+            ReaderLinkActionSheet(
+                url = selectedLinkUrl,
+                horizontalCutoutInset = symHorizontalCutoutDp,
+                browserErrorMessage = linkBrowserError,
+                onSaveToLater = { onSaveLinkToLater(selectedLinkUrl) },
+                onOpenInBrowser = {
+                    if (tryOpenExternalUrl(context, selectedLinkUrl)) {
+                        onDismissLinkActionSheet()
+                    } else {
+                        linkBrowserError = "No browser app found on this device."
+                    }
+                },
+                onDismiss = onDismissLinkActionSheet,
+            )
         }
     }
     }

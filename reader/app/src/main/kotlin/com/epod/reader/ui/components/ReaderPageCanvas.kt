@@ -143,13 +143,32 @@ internal fun rememberReaderDrawPaints(
     }
 }
 
+internal data class PageLinkHit(
+    val url: String,
+    val isArticleTitleLink: Boolean = false,
+)
+
 internal fun findPageLinkOrEmbedUrl(
     page: RenderedPage,
     tapX: Float,
     tapY: Float,
     horizontalSlopPx: Float = 0f,
     verticalSlopPx: Float = 0f,
-): String? {
+): String? = findPageLinkOrEmbedHit(
+    page = page,
+    tapX = tapX,
+    tapY = tapY,
+    horizontalSlopPx = horizontalSlopPx,
+    verticalSlopPx = verticalSlopPx,
+)?.url
+
+internal fun findPageLinkOrEmbedHit(
+    page: RenderedPage,
+    tapX: Float,
+    tapY: Float,
+    horizontalSlopPx: Float = 0f,
+    verticalSlopPx: Float = 0f,
+): PageLinkHit? {
     val embedHit = page.items
         .filterIsInstance<PageSlice.EmbedSlice>()
         .firstOrNull { slice ->
@@ -159,7 +178,7 @@ internal fun findPageLinkOrEmbedUrl(
                 tapY <= slice.yPx + slice.heightPx
         }
     if (embedHit != null) {
-        return embedHit.url
+        return PageLinkHit(url = embedHit.url, isArticleTitleLink = false)
     }
     val imageHit = page.items
         .filterIsInstance<PageSlice.ImageSlice>()
@@ -170,8 +189,9 @@ internal fun findPageLinkOrEmbedUrl(
                 tapY >= slice.yPx &&
                 tapY <= slice.yPx + slice.heightPx
         }
-    if (imageHit != null) {
-        return imageHit.linkUrl
+    val imageUrl = imageHit?.linkUrl
+    if (imageUrl != null) {
+        return PageLinkHit(url = imageUrl, isArticleTitleLink = false)
     }
     val textSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
     val exactMatch = textSlices.mapNotNull { slice ->
@@ -184,7 +204,7 @@ internal fun findPageLinkOrEmbedUrl(
         )
     }.minByOrNull { it.distanceSq }
     if (exactMatch != null) {
-        return exactMatch.url
+        return PageLinkHit(url = exactMatch.url, isArticleTitleLink = exactMatch.isBlockLink)
     }
     if (horizontalSlopPx > 1f || verticalSlopPx > 0f) {
         val sloppyMatch = textSlices.mapNotNull { slice ->
@@ -197,7 +217,7 @@ internal fun findPageLinkOrEmbedUrl(
             )
         }.minByOrNull { it.distanceSq }
         if (sloppyMatch != null) {
-            return sloppyMatch.url
+            return PageLinkHit(url = sloppyMatch.url, isArticleTitleLink = sloppyMatch.isBlockLink)
         }
     }
     return null

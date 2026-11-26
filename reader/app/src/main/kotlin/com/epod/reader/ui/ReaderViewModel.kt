@@ -47,6 +47,7 @@ import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.engine.resolveExternalHttpUrl
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -185,6 +186,7 @@ data class ReaderUiState(
     val showOverlay: Boolean = false,
     val showFormattingSheet: Boolean = false,
     val confirmAction: ConfirmAction = ConfirmAction.NONE,
+    val selectedLinkUrl: String? = null,
     val tocPage: Int = 0,
     val tocTotalPages: Int = 1,
 ) {
@@ -1451,6 +1453,7 @@ class ReaderViewModel(
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
                 tocPage = 0,
                 sessionSeenIds = sessionSeen,
             )
@@ -1831,6 +1834,7 @@ class ReaderViewModel(
                 showOverlay = next,
                 showFormattingSheet = if (next) cur.showFormattingSheet else false,
                 confirmAction = if (next) cur.confirmAction else ConfirmAction.NONE,
+                selectedLinkUrl = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(_uiState.value)
@@ -1842,6 +1846,7 @@ class ReaderViewModel(
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(_uiState.value)
@@ -1853,9 +1858,37 @@ class ReaderViewModel(
                 showOverlay = true,
                 showFormattingSheet = !cur.showFormattingSheet,
                 confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(_uiState.value)
+    }
+
+    fun openLinkActionSheet(rawUrl: String) {
+        val normalized = resolveExternalHttpUrl(rawUrl) ?: return
+        _uiState.update {
+            it.copy(
+                selectedLinkUrl = normalized,
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(_uiState.value)
+    }
+
+    fun dismissLinkActionSheet() {
+        _uiState.update { it.copy(selectedLinkUrl = null) }
+        sessionController.notifyReaderVisibilityChanged(_uiState.value)
+    }
+
+    fun saveLinkUrlToLater(rawUrl: String) {
+        val normalized = resolveExternalHttpUrl(rawUrl) ?: return
+        _uiState.update { it.copy(selectedLinkUrl = null) }
+        sessionController.notifyReaderVisibilityChanged(_uiState.value)
+        (appScope ?: viewModelScope).launch {
+            syncCoordinator.saveExternalUrlToLater(normalized)
+        }
     }
 
     fun requestConfirmAction(action: ConfirmAction? = null) {
@@ -1871,6 +1904,7 @@ class ReaderViewModel(
             it.copy(
                 confirmAction = resolved,
                 showFormattingSheet = false,
+                selectedLinkUrl = null,
             )
         }
     }
@@ -1961,6 +1995,7 @@ class ReaderViewModel(
                     showOverlay = false,
                     showFormattingSheet = false,
                     confirmAction = ConfirmAction.NONE,
+                    selectedLinkUrl = null,
                 ).withOrganizedBooks().withResolvedReaderModes()
             }
         }
@@ -2027,6 +2062,7 @@ class ReaderViewModel(
                     showOverlay = false,
                     showFormattingSheet = false,
                     confirmAction = ConfirmAction.NONE,
+                    selectedLinkUrl = null,
                     sessionSeenIds = sessionSeen,
                 ).withResolvedReaderModes()
             }
@@ -2097,6 +2133,7 @@ class ReaderViewModel(
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
                 isLoadingDocument = false,
                 isDownloadingDocument = false,
                 documentLoadError = null,
@@ -2130,6 +2167,7 @@ class ReaderViewModel(
                 route = AppRoute.Toc(doc.id),
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(_uiState.value)
@@ -2220,6 +2258,7 @@ class ReaderViewModel(
             }
             is AppRoute.Reader -> {
                 when {
+                    state.selectedLinkUrl != null -> dismissLinkActionSheet()
                     state.confirmAction != ConfirmAction.NONE -> cancelConfirmAction()
                     state.showFormattingSheet -> _uiState.update { it.copy(showFormattingSheet = false) }
                     state.showOverlay -> hideReaderOverlay()
@@ -2237,7 +2276,11 @@ class ReaderViewModel(
                 true
             }
             is AppRoute.Reader -> {
-                prevReaderPage()
+                if (state.selectedLinkUrl != null) {
+                    dismissLinkActionSheet()
+                } else {
+                    prevReaderPage()
+                }
                 true
             }
             is AppRoute.Toc -> {
@@ -2256,7 +2299,11 @@ class ReaderViewModel(
                 true
             }
             is AppRoute.Reader -> {
-                nextReaderPage()
+                if (state.selectedLinkUrl != null) {
+                    dismissLinkActionSheet()
+                } else {
+                    nextReaderPage()
+                }
                 true
             }
             is AppRoute.Toc -> {
@@ -2330,7 +2377,13 @@ class ReaderViewModel(
 
     fun setNonEInkMode(enabled: Boolean) {
         if (appearanceCoordinator.setNonEInkMode(enabled)) {
-            _uiState.update { it.copy(nonEInkMode = enabled) }
+            _uiState.update { cur ->
+                cur.copy(
+                    nonEInkMode = enabled,
+                    selectedLinkUrl = if (enabled) null else cur.selectedLinkUrl,
+                )
+            }
+            sessionController.notifyReaderVisibilityChanged(_uiState.value)
             repaginateLastViewportIfOpen()
             reloadActiveDocumentImagesIfOpen()
         }

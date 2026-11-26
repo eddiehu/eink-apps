@@ -2,8 +2,10 @@ package com.epod.reader.ui.screens
 
 import android.content.Intent
 import android.os.BatteryManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +18,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -823,6 +827,101 @@ private fun ReaderBottomOverlayBarBookStatusKompaktPreview() {
                     onSetBookStatus = {},
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun ReaderLinkActionSheet(
+    url: String,
+    horizontalCutoutInset: Dp = 0.dp,
+    browserErrorMessage: String? = null,
+    onSaveToLater: () -> Unit,
+    onOpenInBrowser: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    BackHandler(enabled = true, onBack = onDismiss)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures { onDismiss() }
+            },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .background(colors.background)
+                .pointerInput(Unit) {
+                    detectTapGestures { /* Consume taps inside sheet */ }
+                },
+        ) {
+            EInkDivider(thickness = 2.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp + horizontalCutoutInset, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BasicText(
+                    text = "Link",
+                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                    maxLines = 1,
+                )
+                BasicText(
+                    text = url,
+                    style = EInkTypography.caption.copy(color = colors.ink),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                browserErrorMessage?.takeIf { it.isNotBlank() }?.let { error ->
+                    BasicText(
+                        text = error,
+                        style = EInkTypography.caption.copy(
+                            color = colors.ink,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                    )
+                }
+                EInkButton(
+                    text = "Save to Later",
+                    onClick = onSaveToLater,
+                    filled = true,
+                    minHeight = 42.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                EInkButton(
+                    text = "Open in Browser",
+                    onClick = onOpenInBrowser,
+                    filled = false,
+                    minHeight = 42.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Link Sheet · Mudita Kompakt", widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+private fun ReaderLinkActionSheetKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EInkTheme.colors.background),
+        ) {
+            ReaderLinkActionSheet(
+                url = "https://example.com/posts/deep-reading-on-eink-devices",
+                onSaveToLater = {},
+                onOpenInBrowser = {},
+                onDismiss = {},
+            )
         }
     }
 }

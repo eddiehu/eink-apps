@@ -50,6 +50,7 @@ internal class ReaderSessionController(
             isScreenInteractive &&
             state.route is AppRoute.Reader &&
             !state.showOverlay &&
+            state.selectedLinkUrl == null &&
             !state.isLoadingDocument &&
             !state.isDownloadingDocument &&
             state.documentLoadError == null
