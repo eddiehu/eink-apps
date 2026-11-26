@@ -1,18 +1,77 @@
 # Reader (`com.epod.reader`)
 
-Minimal, high-contrast E-Ink Readwise Reader client for Mudita Kompakt (`480 × 800 px`, 240 dpi, zero Google Mobile Services).
+Minimal, high-contrast E-Ink Readwise Reader & Books e-reader built for **Mudita Kompakt** (`480 × 800 px`, MuditaOS K / API 31) as well as large-screen Android tablets, foldables, and phones (`minSdk = 28`, `targetSdk = 34`, zero GMS).
 
-## Key Features & Architecture
-- **Authentication & Sync**: Secure token storage via `EncryptedSharedPreferences` with corruption recovery and `EphemeralMemorySharedPreferences` fallback; `SyncCoordinator`, `ContentDownloadManager`, and `FeedSyncJobService` maintain local Room storage, offline read state, background Wi-Fi syncing, and automated EPUB range sniffing with zero S3 credential exposure.
+## Highlights
+
+- **Secure Auth & Ephemeral Fallback**: Signs in with a Readwise token (`GET /api/v2/auth/`) via an unmasked input field with system paste and `[Paste]`. Tokens live in `EncryptedSharedPreferences` with automatic Keystore recovery and an ephemeral in-memory-only fallback (never written as plaintext to disk).
+- **Dual Readwise Sync & Offline Policy**: Syncs `Feed` (30-day rolling initial metadata-only window + 4-hour Wi-Fi background sync), `Later`, `Archive` (initial 200 items), and downloadable EPUBs via Reader REST v3, plus Books shelves and reading sessions via Readwise Books HTTP MCP (`https://mcp2.readwise.io/mcp`, JSON-RPC 2.0 + SSE), lazily paging older `Feed` (`Seen`) and `Archive` history on boundary scroll. After initial bootstrap (or manual force-full sync), routine 24h syncs full-sweep `Later` and `Books` while keeping `Feed` and `Archive` incremental (`updatedAfter`); manual syncs, Books-tab foreground checks, new-EPUB deltas, and confirmed-404 open/download attempts also reconcile deleted Readwise books immediately.
+  - Auto-downloads 100% of `Later` articles, active `Reading` Books, and cover art for all Books (using bounded HTTP `Range` OPF metadata sniffs for un-downloaded Books with zero off-origin auth exposure).
+  - Fetches `Feed` articles (unpinned cache, auto-evicted past 7 days / 25 items on sync), `Archive` bodies, and `Want to Read` or finished `.epub` files on tap with HTTP `Range` resume and automatic S3 pre-signed URL refresh; prunes local `.epub`/HTML content immediately when archived or marked `Finished`/`Did Not Finish` while retaining book covers.
+  - Shows a 5-second (`1s` in Non E-Ink Mode) sync/download/series-scan progress banner on Home (`0 Hz` when idle) and batches Feed seen/unseen updates via `PATCH /api/v3/bulk_update/`.
+- **Native `StaticLayout` Reflow & Pagination**: Tokenizes HTML/EPUB into unified blocks (`MarkupTokenizer`, `HtmlBlockParser`, `EpubParser`) and paginates off the main thread using Android's C++ Minikin `StaticLayout` across 22 bundled open-source fonts (`10` Serif, `9` Sans, `3` Mono) plus user-imported `.ttf`/`.otf` folders via `CustomFontStore`, with independent per-tab reading fonts (`Feed`, `Later`, `Books`) and `Regular` (`400`) / `Medium` (`500`) weights.
+  - Separates body paragraphs with `0.85em` vertical spacing; left-aligned by default with optional inter-word justification and hyphenation when `Justify` is enabled.
+  - Renders full-width dithered inline images (plus Frame-0 GIFs with a `GIF` badge, or resized full-color images and color GIF playback when **Non E-Ink Mode** is enabled) with centered captions, bordered 2-token embed cards (YouTube thumbnails, X/Vimeo/Spotify/generic iframes, `<video>`/`<audio>`, with external tap-to-open when a browser is installed), EPUB spine chapter breaks, normalized character-offset anchoring across reflows, and reserved final-page footer space for completion or Feed triage actions.
+- **Reading Pace & Session Telemetry**: Independent per-tab adaptive character-based pace (`Feed`, `Later`, `Books` via `ReadingPaceTracker`) powers article time estimates and tappable `page x / y` / chapter/book time-left footer counters; `ReadingSessionTracker` records active awake screen time (`3m` idle cap, `>10m` session split, `<60s` discard).
+- **Carta 1300 E-Ink UI & Settings**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`, or opt-in 2-color Light `White`/`Light`/`Sepia` and Dark `Black`/`Dark`/`Navy` themes when **Non E-Ink Mode** is enabled) with automatic device dark-theme switching (`Auto` / `Off` / `On`), zero animations/ripples/overscroll (aside from opt-in **Non E-Ink Mode** GIF playback), Rec. 601 + smoothstep S-curve monochrome `.v2.png` (or resized `.color.png` in Non E-Ink Mode) `RGB_565` artwork (lazy per-page EPUB inline transcoding, non-inverted in Night Mode), adaptive & fallback mipmap launcher icons (White/Black in E-Ink Mode, or all 6 color schemes `White`/`Light`/`Sepia`/`Black`/`Dark`/`Navy` in Non E-Ink Mode), and one-screen **Settings (`⚙`)** grouped by `1.dp` dividers into Appearance (1-tap **E-Ink Mode** switch, `Dark Mode`, adaptive `Light Theme`/`Dark Theme` with color swatches when E-Ink Mode is Off, `App Icon` with 2-column 6-color swatches when E-Ink Mode is Off, `UI Font` full-page picker with `Serif | Sans | Mono`, and `Font Folder` SAF folder importer with `Rescan`/`Change`/`Clear`), Sync/App (`Auto-Download`, 1-tap `Post to Feed` switch), and Account (`Sign Out`, `Dev Settings`). **Dev Settings** houses `Small Screen Preview (480×800)` dropdown, `Camera Cutout` overlay mode (`Off` / `Render Cutout` / `Debug Bounds`) with multi-source cutout diagnostics, `Storage` breakdown (`Clear Unpinned Cache`), and `Performance` diagnostics.
+
+## Controls & Reading Experience
+
 - **Home (`Feed | Later | Books`)**:
-  - **Feed**: Dynamic `+` row pages with 2-line titles, source, published date, reading time, snippet, favorite badge, and seen indicator. Automatic seen tracking on forward paging or batch mark-all-seen in non-E-Ink mode.
-  - **Later**: Fixed 6-row article pages (`Later | Archive`) with favorite badges and lazy history loading.
-  - **Books**: 3-shelf top-bar selector (`All (N)`, `Active (N)` default for Want to Read + Reading, `Done (N)` for Finished + `[DNF]` books with preserved `%` progress), `[⇅]` sort & view sheet (`Recent Activity`, `Title (A–Z)`, `Author (A–Z)`, `Series (A–Z)`, `Date Added`, `Status`; `Grid | List` view; `Pin Reading First`; `Stack Series`), Calibre EPUB 2/3 `SeriesStack` cards (`N BOOKS` badge, stepped ink borders, drill-down `< Series (N)` view), `2×2` cover grid (or `2`/`3`/`4`-column grid in **Non E-Ink Mode**) and `6`-row compact `List` view with `[⋯]`/long-press **Book Details** sheet (`Want to Read` / `Reading` / `Finished` / `Did Not Finish`, favorite `HeartGlyph`, Open / Download / Remove Download).
-  - Pull down to refresh, swipe or press **Volume Up/Down** to flip pages, and tap `[x / y]` to jump to page 1 (or scroll continuously with pull-to-refresh and near-end history loading when **Non E-Ink Mode** is enabled); Feed, Later, TOC, and Settings center cleanly at comfortable reading widths on large displays.
+  - **Feed**: Dynamic `4+` row pages (scaled to screen height; adaptive on compact landscape) with 2-line titles, source, published date, reading time, 2-line snippet, 1-bit `HeartGlyph` favorite badge, and 1-bit `EyeGlyph` seen indicator (`Unseen` oldest-first / `Seen` newest-first). Turning forward past an `Unseen` page (or past the final `Unseen` page) marks those items seen automatically while keeping flipped items stable in-place during the active paging session; in **Non E-Ink Mode**, scrolling past `Unseen` items marks them seen in-place with a bottom `Mark All Seen` button to clear the rest; reaching or swiping/Volume-Down past the end of `Seen` lazily loads older Feed history.
+  - **Later**: Fixed 6-row article pages (`Later | Archive`) with `HeartGlyph` favorite badges; reaching or swiping/Volume-Down past the end of `Archive` lazily loads older Archive pages.
+  - **Books**: 3-shelf top-bar selector (`All (N)`, `Active (N)` default for Want to Read + Reading, `Done (N)` for Finished + `[DNF]` books with preserved `%` progress), `[⇅]` sort & view sheet (`Recent Activity`, `Title (A–Z)`, `Author (A–Z)`, `Series (A–Z)`, `Date Added`, `Status`; `Grid | List` view; `Pin Reading First`; `Stack Series`), Calibre EPUB 2/3 `SeriesStack` cards (`N BOOKS` badge, stepped ink borders, drill-down `< Series (N)` view preserving root scroll & page), `2×2` cover grid (or `2`/`3`/`4`-column grid in **Non E-Ink Mode**) and `6`-row compact `List` view with `[⋯]`/long-press **Book Details** sheet (`Want to Read` / `Reading` / `Finished` / `Did Not Finish`, favorite `HeartGlyph`, Open / Download / Remove Download).
+  - Pull down to refresh, swipe or press **Volume Up/Down** to flip pages, and tap `[x / y]` to jump to page 1 (or scroll continuously with pull-to-refresh and near-end history loading when **Non E-Ink Mode** is enabled); Feed, Later, TOC, and Settings center cleanly at comfortable reading widths with `36dp` minimum outer gutters on expanded unfolded displays (`>= 600dp` smallest width).
 - **Reader Screen**: Absorbs display cutout insets directly into page margins (zero double-padding; symmetric horizontally, per-edge vertically so top camera cutouts don't add extra bottom whitespace above the status strip) and hides the status bar while reading across portrait, landscape, and foldable layouts; saves per-configuration typography/margin profiles (`Compact Portrait`, `Compact Landscape`, `Expanded Portrait`, `Expanded Landscape`, with global font family), decoupled `WIDTH` / `HEIGHT` margin steppers, and an optional two-page **Dual-Pane Spread** layout on expanded landscape screens (`>= 600dp` smallest width) with exact `charOffset` re-anchoring across rotations/folds. The bottom status strip is topped by a 4 dp 2-token whole-document progress bar (updating every page for short articles and in sparse `2%` steps for books and `>=50`-page items) and displays 12-hour AM/PM time and battery `%` on the left, a centered chapter title for books, and tappable progress metrics (`page x / y · pct%` or time left for articles; compact `x/y in book/chapter` or time-left counters without `%` for books) on the right. Tap left/right thirds, swipe, or press **Volume Up/Down** to turn pages/spreads (or scroll continuously by default in **Non E-Ink Mode**, with a 1-tap `Pagination` switch in `Aa` formatting); tap article titles (opening the original article URL), underlined inline hyperlinks, or embed cards to open external links when a browser is installed (falling through to page-turn zones otherwise); tap 1-tap final-page buttons (including the Readwise `"favorites"` `HeartGlyph` toggle and `Archive Article`, `Move to Later`, `Mark Book Finished`, `Read Again` for finished/DNF books, or `Save to Later` / `Mark Unseen` for `Feed`) directly without confirmation; tap center or swipe down to reveal the status bar, top overlay (back arrow + single-line title), and bottom overlay (covering the status strip with centered `TocListGlyph`, responsive 1- or 2-column `Aa` live-preview formatting anchored above the bottom bar using an in-place paged `Font (Feed|Later|Books)` picker (`Serif | Sans | Mono` + `[Reg | Med]`, live specimen previews, and user-above-bundled font list) plus inline segmented toggles for `Align`, `Theme`, and `Layout`, 1-tap `HeartGlyph` favorite toggle, compact 4-status `EInkSelectButton` (`Reading` / `WTR` / `Finished` / `DNF`) for `Books` with automatic `Want to Read → Reading` promotion past page 1, 2-step `CheckmarkGlyph` completion for `Later`/`Archive`, or 1-tap `ClockGlyph` Save to Later and `EyeOffGlyph` Mark Unseen for `Feed` items).
 
 ## Module Layout
-- `app/src/main/kotlin/com/epod/reader/`
-  - `data/`: SQLite/Room database (`ReaderDatabase`), sync coordinators, outbox processing, download manager, EPUB sniffing, and app preferences.
-  - `engine/`: High-performance HTML parsing, Epub parsing, text layout engine, and measurement utilities.
-  - `ui/`: ViewModels, pagination helpers, appearance coordinators, screen components, and composable screens (`HomeScreen`, `ReaderScreen`, `TocScreen`, `SettingsScreen`).
+
+```text
+reader/
+├── app/src/main/
+│   ├── baseline-prof.txt      # ART Baseline Profile for cold-start & pagination hot paths
+│   └── kotlin/com/epod/reader/
+│       ├── ReaderApplication.kt, AppContainer.kt, MainActivity.kt
+│       ├── api/               # ReadwiseReaderApiClient, ReadwiseMcpClient, AuthStore, ReadwiseModels
+│       ├── data/              # ReaderDatabase (+ sync_outbox), BookLibraryModels, BookLibraryOrganizer,
+│       │                      # SyncCoordinator, CatalogReconciler, SyncOutboxProcessor, ContentDownloadManager,
+│       │                      # ReadingPaceTracker, ReadingSessionTracker, MonochromeArtworkRepository,
+│       │                      # AppPreferences, FeedSyncJobService
+│       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EmbedClassifier, GifFirstFrameExtractor,
+│       │                      # EpubParser, EpubRemoteOpfSniffer, PageLayoutEngine,
+│       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels
+│       └── ui/                # ReaderViewModel, FeedSeenController, FavoriteMutationQueue,
+│                              # ReaderSessionController, HomePaginationHelper,
+│                              # components/ (ReaderIcons, EInkFormatters, ReaderPageCanvas),
+│                              # screens/ (LoginScreen, HomeScreen, HomeLayoutMetrics,
+│                              #           HomeArticleRows, HomeBooksGrid, HomeBooksList,
+│                              #           BooksSortAndViewSheet, BookDetailsSheet, ReaderScreen,
+│                              #           ReaderOverlayAndStatusBars, TocScreen, FormattingSheet,
+│                              #           SettingsScreen)
+└── scripts/                   # adb-common.sh, adb-deploy.sh, perf-check.sh, publish-release.sh
+```
+Shared E-Ink UI (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `KompaktPreviewContainer`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`), security, storage, monochrome luminance, and system utilities are imported from `:core-eink` (`../core-eink`).
+
+## Build, Test & Sideload
+
+### Option 1: Fast Local Dev Loop (`adb` over USB, Wi-Fi, or Tailscale)
+
+Requires `reader/keystore.properties` (or `EPOD_KEYSTORE_*` env vars) so local builds share the GitHub Release signing key and avoid `INSTALL_FAILED_UPDATE_INCOMPATIBLE`:
+
+```bash
+./reader/scripts/adb-deploy.sh [--debug] [ip:port]     # Build signed APK, install, launch
+./reader/scripts/perf-check.sh [iterations] [ip:port]   # Cold start, RAM PSS, gfxinfo, 10s CPU %
+```
+
+### Option 2: 1-Tap Updates via GitHub Releases + Obtainium
+
+- **CLI / UI**: Run `./reader/scripts/publish-release.sh [version]` or **Actions → Release Reader APK → Run workflow** (tags `reader-vN`).
+- **Obtainium**: Source `https://github.com/eddiehu/epod` · Tag regex `reader-v.*` · APK regex `epod-reader-.*\.apk` (add a read-only GitHub PAT in Obtainium if the repo is private).
+
+### Unit Tests, Lint & Manual Build
+
+```bash
+cd reader && ./gradlew testDebugUnitTest lintDebug assembleDebug
+```
+
+Outputs: `reader/app/build/outputs/apk/debug/app-debug.apk` and `reader/app/build/outputs/apk/release/app-release.apk`.
