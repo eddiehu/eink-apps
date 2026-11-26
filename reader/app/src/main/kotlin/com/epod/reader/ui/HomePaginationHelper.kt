@@ -10,6 +10,7 @@ enum class HomeSlice {
     LATER,
     ARCHIVE,
     BOOKS,
+    BOOKS_SERIES,
 }
 
 data class HomeScrollPosition(
@@ -64,7 +65,7 @@ internal object HomePaginationHelper {
             ArticleFilter.LATER -> HomeSlice.LATER
             ArticleFilter.ARCHIVE -> HomeSlice.ARCHIVE
         }
-        HomeTab.BOOKS -> HomeSlice.BOOKS
+        HomeTab.BOOKS -> if (state.openedSeriesKey != null) HomeSlice.BOOKS_SERIES else HomeSlice.BOOKS
     }
 
     fun currentPage(state: ReaderUiState, slice: HomeSlice = activeSlice(state)): Int = when (slice) {
@@ -72,7 +73,8 @@ internal object HomePaginationHelper {
         HomeSlice.FEED_SEEN -> state.feedSeenPage
         HomeSlice.LATER -> state.laterPage
         HomeSlice.ARCHIVE -> state.archivePage
-        HomeSlice.BOOKS -> if (state.openedSeriesKey != null) state.seriesBooksPage else state.booksPage
+        HomeSlice.BOOKS -> state.booksPage
+        HomeSlice.BOOKS_SERIES -> state.seriesBooksPage
     }
 
     fun itemCount(state: ReaderUiState, slice: HomeSlice = activeSlice(state)): Int = when (slice) {
@@ -80,7 +82,8 @@ internal object HomePaginationHelper {
         HomeSlice.FEED_SEEN -> state.feedSeenArticles.size
         HomeSlice.LATER -> state.laterArticles.size
         HomeSlice.ARCHIVE -> state.archiveArticles.size
-        HomeSlice.BOOKS -> if (state.openedSeriesKey != null) state.openedSeriesBooks.size else state.organizedBooks.size
+        HomeSlice.BOOKS -> state.organizedBooks.size
+        HomeSlice.BOOKS_SERIES -> state.openedSeriesBooks.size
     }
 
     fun pageSize(
@@ -91,7 +94,7 @@ internal object HomePaginationHelper {
         HomeSlice.FEED_UNSEEN, HomeSlice.FEED_SEEN ->
             feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
         HomeSlice.LATER, HomeSlice.ARCHIVE -> SAVED_ARTICLES_PER_PAGE
-        HomeSlice.BOOKS -> booksPageSize(bookViewMode)
+        HomeSlice.BOOKS, HomeSlice.BOOKS_SERIES -> booksPageSize(bookViewMode)
     }
 
     fun withSlicePage(state: ReaderUiState, slice: HomeSlice, targetPage: Int): ReaderUiState {
@@ -105,10 +108,11 @@ internal object HomePaginationHelper {
             HomeSlice.FEED_SEEN -> state.copy(feedSeenPage = clamped)
             HomeSlice.LATER -> state.copy(laterPage = clamped)
             HomeSlice.ARCHIVE -> state.copy(archivePage = clamped)
-            HomeSlice.BOOKS -> if (state.openedSeriesKey != null) {
+            HomeSlice.BOOKS -> state.copy(booksPage = clamped)
+            HomeSlice.BOOKS_SERIES -> if (state.openedSeriesKey != null) {
                 state.copy(seriesBooksPage = clamped)
             } else {
-                state.copy(booksPage = clamped)
+                state
             }
         }
     }

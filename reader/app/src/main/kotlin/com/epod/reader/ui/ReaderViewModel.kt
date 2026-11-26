@@ -119,6 +119,7 @@ data class ReaderUiState(
     val laterPage: Int = 0,
     val archivePage: Int = 0,
     val booksPage: Int = 0,
+    val booksScrollResetGeneration: Int = 0,
     val bookShelfFilter: BookShelfFilter = BookShelfFilter.ACTIVE,
     val bookSortOption: BookSortOption = BookSortOption.RECENT_ACTIVITY,
     val bookViewMode: BookViewMode = BookViewMode.GRID,
@@ -126,6 +127,7 @@ data class ReaderUiState(
     val bookStackSeries: Boolean = true,
     val openedSeriesKey: String? = null,
     val seriesBooksPage: Int = 0,
+    val seriesBooksScrollResetGeneration: Int = 0,
     val feedUnseenArticles: List<ReaderDocumentEntity> = emptyList(),
     val feedSeenArticles: List<ReaderDocumentEntity> = emptyList(),
     val sessionSeenIds: Set<String> = emptySet(),
@@ -579,15 +581,35 @@ class ReaderViewModel(
             ) { shelf, sortOption, viewMode, pinReadingFirst, stackSeries ->
                 BookPrefsSnapshot(shelf, sortOption, viewMode, pinReadingFirst, stackSeries)
             }.collect { bookPrefs ->
+                val curSnapshot = _uiState.value
+                val seriesGen = if (!bookPrefs.stackSeries) {
+                    resetSeriesScrollIfOpen(curSnapshot.openedSeriesKey, curSnapshot.seriesBooksScrollResetGeneration)
+                } else {
+                    curSnapshot.seriesBooksScrollResetGeneration
+                }
                 _uiState.update { cur ->
-                    cur.copy(
-                        bookShelfFilter = bookPrefs.shelf,
-                        bookSortOption = bookPrefs.sortOption,
-                        bookViewMode = bookPrefs.viewMode,
-                        bookPinReadingFirst = bookPrefs.pinReadingFirst,
-                        bookStackSeries = bookPrefs.stackSeries,
-                        openedSeriesKey = if (!bookPrefs.stackSeries) null else cur.openedSeriesKey,
-                    ).withOrganizedBooks()
+                    if (cur.bookShelfFilter == bookPrefs.shelf &&
+                        cur.bookSortOption == bookPrefs.sortOption &&
+                        cur.bookViewMode == bookPrefs.viewMode &&
+                        cur.bookPinReadingFirst == bookPrefs.pinReadingFirst &&
+                        cur.bookStackSeries == bookPrefs.stackSeries
+                    ) {
+                        cur
+                    } else {
+                        cur.copy(
+                            bookShelfFilter = bookPrefs.shelf,
+                            bookSortOption = bookPrefs.sortOption,
+                            bookViewMode = bookPrefs.viewMode,
+                            bookPinReadingFirst = bookPrefs.pinReadingFirst,
+                            bookStackSeries = bookPrefs.stackSeries,
+                            openedSeriesKey = if (!bookPrefs.stackSeries) null else cur.openedSeriesKey,
+                            seriesBooksScrollResetGeneration = if (!bookPrefs.stackSeries) {
+                                seriesGen
+                            } else {
+                                cur.seriesBooksScrollResetGeneration
+                            },
+                        ).withOrganizedBooks()
+                    }
                 }
             }
         }
@@ -826,17 +848,29 @@ class ReaderViewModel(
         )
     }
 
-    fun setBooksPage(page: Int) = setHomeSlicePage(HomeSlice.BOOKS, page)
+    fun setBooksPage(page: Int) {
+        if (_uiState.value.openedSeriesKey != null) return
+        setHomeSlicePage(HomeSlice.BOOKS, page)
+    }
 
     fun selectBookShelfFilter(filter: BookShelfFilter) {
         preferences.setBookShelfFilter(filter)
+        val current = _uiState.value
+        if (current.bookShelfFilter == filter) return
+        val nextBooksGen = resetHomeScrollPosition(HomeSlice.BOOKS)
+        val nextSeriesGen = resetSeriesScrollIfOpen(
+            current.openedSeriesKey,
+            current.seriesBooksScrollResetGeneration,
+        )
         _uiState.update { cur ->
             cur.copy(
                 bookShelfFilter = filter,
                 booksPage = 0,
+                booksScrollResetGeneration = nextBooksGen,
                 openedSeriesKey = null,
                 openedSeriesBooks = emptyList(),
                 seriesBooksPage = 0,
+                seriesBooksScrollResetGeneration = nextSeriesGen,
                 selectedBookForDetails = null,
             ).withOrganizedBooks()
         }
@@ -844,16 +878,22 @@ class ReaderViewModel(
 
     fun selectBookSortOption(option: BookSortOption) {
         preferences.setBookSortOption(option)
+        if (_uiState.value.bookSortOption == option) return
+        val nextBooksGen = resetHomeScrollPosition(HomeSlice.BOOKS)
         _uiState.update { cur ->
             cur.copy(
                 bookSortOption = option,
                 booksPage = 0,
+                booksScrollResetGeneration = nextBooksGen,
             ).withOrganizedBooks()
         }
     }
 
     fun selectBookViewMode(mode: BookViewMode) {
         preferences.setBookViewMode(mode)
+        if (_uiState.value.bookViewMode == mode) return
+        val nextBooksGen = zeroScrollOffsetKeepingIndex(HomeSlice.BOOKS)
+        val nextSeriesGen = zeroScrollOffsetKeepingIndex(HomeSlice.BOOKS_SERIES)
         _uiState.update { cur ->
             if (cur.bookViewMode == mode) {
                 cur
@@ -863,7 +903,9 @@ class ReaderViewModel(
                 cur.copy(
                     bookViewMode = mode,
                     booksPage = (cur.booksPage * oldSize) / newSize,
+                    booksScrollResetGeneration = nextBooksGen ?: cur.booksScrollResetGeneration,
                     seriesBooksPage = (cur.seriesBooksPage * oldSize) / newSize,
+                    seriesBooksScrollResetGeneration = nextSeriesGen ?: cur.seriesBooksScrollResetGeneration,
                 ).withOrganizedBooks()
             }
         }
@@ -871,23 +913,36 @@ class ReaderViewModel(
 
     fun setBookPinReadingFirst(enabled: Boolean) {
         preferences.setBookPinReadingFirst(enabled)
+        if (_uiState.value.bookPinReadingFirst == enabled) return
+        val nextBooksGen = resetHomeScrollPosition(HomeSlice.BOOKS)
         _uiState.update { cur ->
             cur.copy(
                 bookPinReadingFirst = enabled,
                 booksPage = 0,
+                booksScrollResetGeneration = nextBooksGen,
             ).withOrganizedBooks()
         }
     }
 
     fun setBookStackSeries(enabled: Boolean) {
         preferences.setBookStackSeries(enabled)
+        val current = _uiState.value
+        if (current.bookStackSeries == enabled) return
+        val nextBooksGen = resetHomeScrollPosition(HomeSlice.BOOKS)
+        val nextSeriesGen = if (!enabled) {
+            resetSeriesScrollIfOpen(current.openedSeriesKey, current.seriesBooksScrollResetGeneration)
+        } else {
+            current.seriesBooksScrollResetGeneration
+        }
         _uiState.update { cur ->
             cur.copy(
                 bookStackSeries = enabled,
                 booksPage = 0,
+                booksScrollResetGeneration = nextBooksGen,
                 openedSeriesKey = if (enabled) cur.openedSeriesKey else null,
                 openedSeriesBooks = if (enabled) cur.openedSeriesBooks else emptyList(),
                 seriesBooksPage = if (enabled) cur.seriesBooksPage else 0,
+                seriesBooksScrollResetGeneration = if (enabled) cur.seriesBooksScrollResetGeneration else nextSeriesGen,
             ).withOrganizedBooks()
         }
     }
@@ -904,22 +959,23 @@ class ReaderViewModel(
     fun openSeriesStack(seriesKey: String) {
         val cleanKey = BookLibraryOrganizer.normalizeSeriesKey(seriesKey)
         if (cleanKey.isEmpty()) return
+        val seriesBooks = BookLibraryOrganizer.expandSeries(_uiState.value.books, cleanKey)
+        if (seriesBooks.isEmpty()) return
+        val seriesGen = resetHomeScrollPosition(HomeSlice.BOOKS_SERIES)
         _uiState.update { cur ->
-            val seriesBooks = BookLibraryOrganizer.expandSeries(cur.books, cleanKey)
-            if (seriesBooks.isEmpty()) {
-                cur
-            } else {
-                cur.copy(
-                    openedSeriesKey = cleanKey,
-                    openedSeriesBooks = seriesBooks,
-                    seriesBooksPage = 0,
-                    showBooksSortSheet = false,
-                )
-            }
+            cur.copy(
+                openedSeriesKey = cleanKey,
+                openedSeriesBooks = seriesBooks,
+                seriesBooksPage = 0,
+                seriesBooksScrollResetGeneration = seriesGen,
+                showBooksSortSheet = false,
+            )
         }
     }
 
     fun closeSeriesStack() {
+        if (_uiState.value.openedSeriesKey == null) return
+        val seriesGen = resetHomeScrollPosition(HomeSlice.BOOKS_SERIES)
         _uiState.update { cur ->
             if (cur.openedSeriesKey == null) {
                 cur
@@ -928,6 +984,7 @@ class ReaderViewModel(
                     openedSeriesKey = null,
                     openedSeriesBooks = emptyList(),
                     seriesBooksPage = 0,
+                    seriesBooksScrollResetGeneration = seriesGen,
                 ).withOrganizedBooks()
             }
         }
@@ -935,7 +992,7 @@ class ReaderViewModel(
 
     fun setSeriesBooksPage(page: Int) {
         if (_uiState.value.openedSeriesKey == null) return
-        setHomeSlicePage(HomeSlice.BOOKS, page)
+        setHomeSlicePage(HomeSlice.BOOKS_SERIES, page)
     }
 
     fun openBookDetails(docId: String) {
@@ -1082,10 +1139,29 @@ class ReaderViewModel(
 
     fun resetCurrentHomePageToZero() {
         val slice = HomePaginationHelper.activeSlice(_uiState.value)
-        if (slice == HomeSlice.FEED_UNSEEN) {
-            clearFeedSessionSeenAndFlush()
+        when (slice) {
+            HomeSlice.FEED_UNSEEN -> {
+                clearFeedSessionSeenAndFlush()
+                setHomeSlicePage(slice, 0)
+            }
+            HomeSlice.BOOKS -> {
+                val nextGen = resetHomeScrollPosition(HomeSlice.BOOKS)
+                _uiState.update { cur ->
+                    HomePaginationHelper.withSlicePage(cur, HomeSlice.BOOKS, 0).copy(
+                        booksScrollResetGeneration = nextGen,
+                    )
+                }
+            }
+            HomeSlice.BOOKS_SERIES -> {
+                val nextGen = resetHomeScrollPosition(HomeSlice.BOOKS_SERIES)
+                _uiState.update { cur ->
+                    HomePaginationHelper.withSlicePage(cur, HomeSlice.BOOKS_SERIES, 0).copy(
+                        seriesBooksScrollResetGeneration = nextGen,
+                    )
+                }
+            }
+            else -> setHomeSlicePage(slice, 0)
         }
-        setHomeSlicePage(slice, 0)
     }
 
     private fun setHomeSlicePage(slice: HomeSlice, page: Int) {
@@ -2165,6 +2241,8 @@ class ReaderViewModel(
                     bookPinReadingFirst = preferences.bookPinReadingFirstFlow.value,
                     bookStackSeries = preferences.bookStackSeriesFlow.value,
                     feedUnseenScrollResetGeneration = homeScrollGenerations[HomeSlice.FEED_UNSEEN] ?: 0,
+                    booksScrollResetGeneration = homeScrollGenerations[HomeSlice.BOOKS] ?: 0,
+                    seriesBooksScrollResetGeneration = homeScrollGenerations[HomeSlice.BOOKS_SERIES] ?: 0,
                     nightModeSetting = preferences.nightModeSettingFlow.value,
                     darkAppIcon = preferences.darkAppIconFlow.value,
                     launcherIconStyle = preferences.launcherIconStyleFlow.value,
@@ -2349,6 +2427,17 @@ class ReaderViewModel(
 
     private fun resetHomeScrollPosition(slice: HomeSlice): Int {
         homeScrollPositions.remove(slice)
+        val nextGen = (homeScrollGenerations[slice] ?: 0) + 1
+        homeScrollGenerations[slice] = nextGen
+        return nextGen
+    }
+
+    private fun resetSeriesScrollIfOpen(openedSeriesKey: String?, fallbackGen: Int): Int =
+        if (openedSeriesKey != null) resetHomeScrollPosition(HomeSlice.BOOKS_SERIES) else fallbackGen
+
+    private fun zeroScrollOffsetKeepingIndex(slice: HomeSlice): Int? {
+        val existing = homeScrollPositions[slice] ?: return null
+        homeScrollPositions[slice] = existing.copy(firstVisibleItemScrollOffset = 0)
         val nextGen = (homeScrollGenerations[slice] ?: 0) + 1
         homeScrollGenerations[slice] = nextGen
         return nextGen

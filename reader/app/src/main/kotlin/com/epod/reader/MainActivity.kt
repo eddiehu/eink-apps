@@ -305,6 +305,8 @@ private fun ReaderAppShell(
                             laterPage = state.laterPage,
                             archivePage = state.archivePage,
                             booksPage = state.booksPage,
+                            booksScrollResetGeneration = state.booksScrollResetGeneration,
+                            seriesBooksScrollResetGeneration = state.seriesBooksScrollResetGeneration,
                             sessionSeenIds = state.sessionSeenIds,
                             nonEInkMode = state.nonEInkMode,
                             isScreenInteractive = state.isScreenInteractive,

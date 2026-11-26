@@ -5530,6 +5530,300 @@ class ReaderViewModelTest {
         assertEquals(0f, wtrFromFinished.readingProgress, 0.0001f)
     }
 
+    @Test
+    fun nonEInkMode_booksScrollPositionPreservedAcrossSeriesStackAndBookOpenAndBack() = runTest(testDispatcher) {
+        val now = 2_000_000L
+        val alphaBooks = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "alpha_$idx",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Alpha $idx",
+                author = "Ada",
+                seriesName = "Alpha",
+                seriesIndex = idx.toFloat(),
+                addedAtMs = now - idx * 1_000L,
+                sortTimestampMs = now - idx * 1_000L,
+            )
+        }
+        val betaBooks = (1..3).map { idx ->
+            ReaderDocumentEntity(
+                id = "beta_$idx",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Beta $idx",
+                author = "Ben",
+                seriesName = "Beta",
+                seriesIndex = idx.toFloat(),
+                addedAtMs = now - 10_000L - idx * 1_000L,
+                sortTimestampMs = now - 10_000L - idx * 1_000L,
+            )
+        }
+        val standaloneBooks = (1..16).map { idx ->
+            ReaderDocumentEntity(
+                id = "book_$idx",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Standalone $idx",
+                author = "Author $idx",
+                addedAtMs = now - 20_000L - idx * 1_000L,
+                sortTimestampMs = now - 20_000L - idx * 1_000L,
+            )
+        }
+        val preferences = InMemoryAppPreferences().apply { setNonEInkMode(true) }
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = alphaBooks + betaBooks + standaloneBooks,
+            preferences = preferences,
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.BOOKS)
+        advanceUntilIdle()
+
+        val initialBooksGen = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS)
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.BOOKS,
+            firstVisibleItemIndex = 14,
+            firstVisibleItemScrollOffset = 72,
+            generation = initialBooksGen,
+        )
+        assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+
+        // Opening series stack starts BOOKS_SERIES at (0, 0) while keeping BOOKS at (14, 72)
+        harness.viewModel.openSeriesStack("alpha")
+        assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
+        assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
+        assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+
+        val openedSeriesGen = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS_SERIES)
+        assertEquals(openedSeriesGen, harness.viewModel.uiState.value.seriesBooksScrollResetGeneration)
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.BOOKS_SERIES,
+            firstVisibleItemIndex = 4,
+            firstVisibleItemScrollOffset = 30,
+            generation = openedSeriesGen,
+        )
+        assertEquals(HomeScrollPosition(4, 30), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
+
+        // Open a book inside the series and return to Home -> both series and main Books scroll are preserved
+        harness.viewModel.openDocument(alphaBooks[4])
+        advanceUntilIdle()
+        assertEquals(AppRoute.Reader("alpha_5"), harness.viewModel.uiState.value.route)
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
+        assertEquals(HomeScrollPosition(4, 30), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
+        assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+
+        // Navigate back closes series stack, resets BOOKS_SERIES, ignores stale onDispose write, and preserves BOOKS
+        harness.viewModel.navigateBack()
+        assertNull(harness.viewModel.uiState.value.openedSeriesKey)
+        assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
+        assertTrue(harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS_SERIES) > openedSeriesGen)
+
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.BOOKS_SERIES,
+            firstVisibleItemIndex = 4,
+            firstVisibleItemScrollOffset = 30,
+            generation = openedSeriesGen,
+        )
+        assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
+        assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+
+        // Re-opening another series stack starts at (0, 0) while BOOKS still stays (14, 72)
+        harness.viewModel.openSeriesStack("beta")
+        assertEquals("beta", harness.viewModel.uiState.value.openedSeriesKey)
+        assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
+        assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+    }
+
+    @Test
+    fun eInkMode_booksPagePreservedAcrossSeriesStackVolumeFlipsAndBookOpen() = runTest(testDispatcher) {
+        val now = 2_000_000L
+        val alphaBooks = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "alpha_$idx",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Alpha $idx",
+                author = "Ada",
+                seriesName = "Alpha",
+                seriesIndex = idx.toFloat(),
+                addedAtMs = now - idx * 1_000L,
+                sortTimestampMs = now - idx * 1_000L,
+            )
+        }
+        val standaloneBooks = (1..10).map { idx ->
+            ReaderDocumentEntity(
+                id = "book_$idx",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Standalone $idx",
+                author = "Author $idx",
+                addedAtMs = now - 10_000L - idx * 1_000L,
+                sortTimestampMs = now - 10_000L - idx * 1_000L,
+            )
+        }
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = alphaBooks + standaloneBooks,
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.BOOKS)
+        advanceUntilIdle()
+
+        // 11 organized items in GRID (4/page) -> pages 0, 1, 2
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(2, harness.viewModel.uiState.value.booksPage)
+
+        // Open series stack: seriesBooksPage starts at 0, booksPage remains 2
+        harness.viewModel.openSeriesStack("alpha")
+        assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
+        assertEquals(0, harness.viewModel.uiState.value.seriesBooksPage)
+        assertEquals(2, harness.viewModel.uiState.value.booksPage)
+
+        // Volume down flips seriesBooksPage to 1; stray setBooksPage(0) while inside series is ignored
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(1, harness.viewModel.uiState.value.seriesBooksPage)
+        harness.viewModel.setBooksPage(0)
+        assertEquals(2, harness.viewModel.uiState.value.booksPage)
+
+        // Open book from series & return -> both seriesBooksPage (1) and booksPage (2) preserved
+        harness.viewModel.openDocument(alphaBooks[4])
+        advanceUntilIdle()
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
+        assertEquals(1, harness.viewModel.uiState.value.seriesBooksPage)
+        assertEquals(2, harness.viewModel.uiState.value.booksPage)
+
+        // Navigate back restores main Books at page 2 and resets seriesBooksPage to 0
+        harness.viewModel.navigateBack()
+        assertNull(harness.viewModel.uiState.value.openedSeriesKey)
+        assertEquals(0, harness.viewModel.uiState.value.seriesBooksPage)
+        assertEquals(2, harness.viewModel.uiState.value.booksPage)
+    }
+
+    @Test
+    fun booksFilterSortNoOpPreservesScrollAndPage_whileChangeResetsAndViewModeZerosOffset() = runTest(testDispatcher) {
+        val now = 2_000_000L
+        val alphaBooks = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "alpha_$idx",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Alpha $idx",
+                author = "Ada",
+                seriesName = "Alpha",
+                seriesIndex = idx.toFloat(),
+                addedAtMs = now - idx * 1_000L,
+                sortTimestampMs = now - idx * 1_000L,
+            )
+        }
+        val standaloneBooks = (1..12).map { idx ->
+            ReaderDocumentEntity(
+                id = "book_$idx",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Standalone $idx",
+                author = "Author $idx",
+                addedAtMs = now - 10_000L - idx * 1_000L,
+                sortTimestampMs = now - 10_000L - idx * 1_000L,
+            )
+        }
+        val doneBook = ReaderDocumentEntity(
+            id = "done_1",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            title = "Done Book",
+            author = "Zed",
+            readingProgress = 1f,
+            addedAtMs = now - 50_000L,
+            sortTimestampMs = now - 50_000L,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = alphaBooks + standaloneBooks + listOf(doneBook),
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.BOOKS)
+        advanceUntilIdle()
+
+        harness.viewModel.setBooksPage(2)
+        val initialGen = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS)
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.BOOKS,
+            firstVisibleItemIndex = 8,
+            firstVisibleItemScrollOffset = 55,
+            generation = initialGen,
+        )
+
+        // Re-selecting same shelf filter and sort option preserves booksPage, scroll position, and generation
+        harness.viewModel.selectBookShelfFilter(BookShelfFilter.ACTIVE)
+        harness.viewModel.selectBookSortOption(BookSortOption.RECENT_ACTIVITY)
+        assertEquals(2, harness.viewModel.uiState.value.booksPage)
+        assertEquals(HomeScrollPosition(8, 55), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+        assertEquals(initialGen, harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS))
+
+        // Switching Grid <-> List keeps firstVisibleItemIndex while zeroing firstVisibleItemScrollOffset
+        harness.viewModel.openSeriesStack("alpha")
+        val seriesGen = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS_SERIES)
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.BOOKS_SERIES,
+            firstVisibleItemIndex = 3,
+            firstVisibleItemScrollOffset = 42,
+            generation = seriesGen,
+        )
+        harness.viewModel.selectBookViewMode(BookViewMode.LIST)
+        assertEquals(HomeScrollPosition(8, 0), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+        assertEquals(HomeScrollPosition(3, 0), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
+
+        // Changing sort option resets booksPage to 0, resets BOOKS scroll, and increments booksScrollResetGeneration
+        harness.viewModel.closeSeriesStack()
+        val genBeforeSortChange = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS)
+        harness.viewModel.setBooksPage(1)
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.BOOKS,
+            firstVisibleItemIndex = 6,
+            firstVisibleItemScrollOffset = 20,
+            generation = genBeforeSortChange,
+        )
+        harness.viewModel.selectBookSortOption(BookSortOption.TITLE)
+        val genAfterSortChange = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS)
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+        assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+        assertTrue(genAfterSortChange > genBeforeSortChange)
+        assertEquals(genAfterSortChange, harness.viewModel.uiState.value.booksScrollResetGeneration)
+
+        // Changing shelf filter resets booksPage to 0, resets BOOKS scroll, and increments booksScrollResetGeneration
+        harness.viewModel.setBooksPage(1)
+        harness.viewModel.saveHomeScrollPosition(
+            slice = HomeSlice.BOOKS,
+            firstVisibleItemIndex = 4,
+            firstVisibleItemScrollOffset = 18,
+            generation = genAfterSortChange,
+        )
+        harness.viewModel.selectBookShelfFilter(BookShelfFilter.ALL)
+        val genAfterShelfChange = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS)
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+        assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
+        assertTrue(genAfterShelfChange > genAfterSortChange)
+        assertEquals(genAfterShelfChange, harness.viewModel.uiState.value.booksScrollResetGeneration)
+    }
+
     private data class Harness(
         val viewModel: ReaderViewModel,
         val documentDao: InMemoryReaderDocumentDao,

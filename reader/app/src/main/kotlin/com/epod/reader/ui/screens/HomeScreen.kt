@@ -128,6 +128,8 @@ fun HomeScreen(
     laterPage: Int,
     archivePage: Int,
     booksPage: Int,
+    booksScrollResetGeneration: Int = 0,
+    seriesBooksScrollResetGeneration: Int = 0,
     sessionSeenIds: Set<String> = emptySet(),
     nonEInkMode: Boolean = false,
     isScreenInteractive: Boolean = true,
@@ -794,6 +796,12 @@ fun HomeScreen(
                                 } else {
                                     onBooksPageChange
                                 }
+                                val activeBookSlice = if (isInsideSeriesStack) HomeSlice.BOOKS_SERIES else HomeSlice.BOOKS
+                                val activeBookResetKey = if (isInsideSeriesStack) {
+                                    seriesBooksScrollResetGeneration
+                                } else {
+                                    booksScrollResetGeneration
+                                }
                                 if (nonEInkMode) {
                                     if (activeBookLibraryItems.isEmpty()) {
                                         HomeTabEmptyBody(
@@ -803,11 +811,11 @@ fun HomeScreen(
                                             emptyMessage = emptyMessage,
                                         )
                                     } else if (bookViewMode == BookViewMode.LIST) {
-                                        key(selectedTab, bookShelfFilter, bookViewMode, openedSeriesKey) {
+                                        key(selectedTab, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
                                             val listState = rememberPersistedHomeListState(
-                                                slice = HomeSlice.BOOKS,
+                                                slice = activeBookSlice,
                                                 itemCount = activeBookLibraryItems.size,
-                                                resetKey = 0,
+                                                resetKey = activeBookResetKey,
                                                 getScrollPosition = getHomeScrollPosition,
                                                 getScrollGeneration = getHomeScrollGeneration,
                                                 onSaveScrollPosition = onSaveHomeScrollPosition,
@@ -844,10 +852,11 @@ fun HomeScreen(
                                             }
                                         }
                                     } else {
-                                        key(selectedTab, bookShelfFilter, bookViewMode, openedSeriesKey) {
+                                        key(selectedTab, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
                                             val gridState = rememberPersistedHomeGridState(
-                                                slice = HomeSlice.BOOKS,
+                                                slice = activeBookSlice,
                                                 itemCount = activeBookLibraryItems.size,
+                                                resetKey = activeBookResetKey,
                                                 getScrollPosition = getHomeScrollPosition,
                                                 getScrollGeneration = getHomeScrollGeneration,
                                                 onSaveScrollPosition = onSaveHomeScrollPosition,
@@ -883,48 +892,50 @@ fun HomeScreen(
                                         }
                                     }
                                 } else {
-                                    HomePagedTabBody(
-                                        items = activeBookLibraryItems,
-                                        currentPage = activePage,
-                                        pageSize = booksPageSize,
-                                        isSyncing = isSyncing,
-                                        syncProgress = displayedSyncProgress,
-                                        syncingMessage = "Syncing Readwise books…",
-                                        emptyMessage = emptyMessage,
-                                        onPageChange = onBooksTabPageChange,
-                                    ) { pageItems ->
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.TopCenter,
-                                        ) {
+                                    key(isInsideSeriesStack, openedSeriesKey) {
+                                        HomePagedTabBody(
+                                            items = activeBookLibraryItems,
+                                            currentPage = activePage,
+                                            pageSize = booksPageSize,
+                                            isSyncing = isSyncing,
+                                            syncProgress = displayedSyncProgress,
+                                            syncingMessage = "Syncing Readwise books…",
+                                            emptyMessage = emptyMessage,
+                                            onPageChange = onBooksTabPageChange,
+                                        ) { pageItems ->
                                             Box(
-                                                modifier = Modifier
-                                                    .widthIn(max = 680.dp)
-                                                    .fillMaxSize(),
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.TopCenter,
                                             ) {
-                                                when (bookViewMode) {
-                                                    BookViewMode.GRID -> {
-                                                        BooksTwoByTwoGridPage(
-                                                            items = pageItems,
-                                                            nonEInkMode = nonEInkMode,
-                                                            activeDownloads = activeDownloads,
-                                                            onOpenDocument = onOpenDocument,
-                                                            onOpenSeriesStack = onOpenSeriesStack,
-                                                            onOpenBookDetails = onOpenBookDetails,
-                                                            peekCachedCover = peekCachedCover,
-                                                            loadCoverBitmap = loadCoverBitmap,
-                                                        )
-                                                    }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .widthIn(max = 680.dp)
+                                                        .fillMaxSize(),
+                                                ) {
+                                                    when (bookViewMode) {
+                                                        BookViewMode.GRID -> {
+                                                            BooksTwoByTwoGridPage(
+                                                                items = pageItems,
+                                                                nonEInkMode = nonEInkMode,
+                                                                activeDownloads = activeDownloads,
+                                                                onOpenDocument = onOpenDocument,
+                                                                onOpenSeriesStack = onOpenSeriesStack,
+                                                                onOpenBookDetails = onOpenBookDetails,
+                                                                peekCachedCover = peekCachedCover,
+                                                                loadCoverBitmap = loadCoverBitmap,
+                                                            )
+                                                        }
 
-                                                    BookViewMode.LIST -> {
-                                                        BooksSixRowListPage(
-                                                            items = pageItems,
-                                                            activeDownloads = activeDownloads,
-                                                            isInsideSeriesStack = isInsideSeriesStack,
-                                                            onOpenDocument = onOpenDocument,
-                                                            onOpenSeriesStack = onOpenSeriesStack,
-                                                            onOpenBookDetails = onOpenBookDetails,
-                                                        )
+                                                        BookViewMode.LIST -> {
+                                                            BooksSixRowListPage(
+                                                                items = pageItems,
+                                                                activeDownloads = activeDownloads,
+                                                                isInsideSeriesStack = isInsideSeriesStack,
+                                                                onOpenDocument = onOpenDocument,
+                                                                onOpenSeriesStack = onOpenSeriesStack,
+                                                                onOpenBookDetails = onOpenBookDetails,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1016,31 +1027,15 @@ private fun rememberPersistedHomeListState(
         initialFirstVisibleItemIndex = initialScroll.firstVisibleItemIndex,
         initialFirstVisibleItemScrollOffset = initialScroll.firstVisibleItemScrollOffset,
     )
-    val latestOnSaveScrollPosition by rememberUpdatedState(onSaveScrollPosition)
-    LaunchedEffect(listState, slice, scrollGeneration) {
-        snapshotFlow { listState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { inProgress ->
-                if (!inProgress) {
-                    latestOnSaveScrollPosition(
-                        slice,
-                        listState.firstVisibleItemIndex,
-                        listState.firstVisibleItemScrollOffset,
-                        scrollGeneration,
-                    )
-                }
-            }
-    }
-    DisposableEffect(listState, slice, scrollGeneration) {
-        onDispose {
-            latestOnSaveScrollPosition(
-                slice,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                scrollGeneration,
-            )
-        }
-    }
+    PersistHomeScrollEffect(
+        stateKey = listState,
+        slice = slice,
+        scrollGeneration = scrollGeneration,
+        isScrollInProgress = { listState.isScrollInProgress },
+        firstVisibleItemIndex = { listState.firstVisibleItemIndex },
+        firstVisibleItemScrollOffset = { listState.firstVisibleItemScrollOffset },
+        onSaveScrollPosition = onSaveScrollPosition,
+    )
     return listState
 }
 
@@ -1048,44 +1043,66 @@ private fun rememberPersistedHomeListState(
 private fun rememberPersistedHomeGridState(
     slice: HomeSlice,
     itemCount: Int,
+    resetKey: Int = 0,
     getScrollPosition: (HomeSlice) -> HomeScrollPosition,
     getScrollGeneration: (HomeSlice) -> Int,
     onSaveScrollPosition: (HomeSlice, Int, Int, Int) -> Unit,
 ): LazyGridState {
-    val scrollGeneration = remember(slice) { getScrollGeneration(slice) }
-    val initialScroll = remember(slice) {
+    val scrollGeneration = remember(slice, resetKey) { getScrollGeneration(slice) }
+    val initialScroll = remember(slice, resetKey) {
         getScrollPosition(slice).clampForItemCount(itemCount)
     }
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = initialScroll.firstVisibleItemIndex,
         initialFirstVisibleItemScrollOffset = initialScroll.firstVisibleItemScrollOffset,
     )
+    PersistHomeScrollEffect(
+        stateKey = gridState,
+        slice = slice,
+        scrollGeneration = scrollGeneration,
+        isScrollInProgress = { gridState.isScrollInProgress },
+        firstVisibleItemIndex = { gridState.firstVisibleItemIndex },
+        firstVisibleItemScrollOffset = { gridState.firstVisibleItemScrollOffset },
+        onSaveScrollPosition = onSaveScrollPosition,
+    )
+    return gridState
+}
+
+@Composable
+private fun PersistHomeScrollEffect(
+    stateKey: Any,
+    slice: HomeSlice,
+    scrollGeneration: Int,
+    isScrollInProgress: () -> Boolean,
+    firstVisibleItemIndex: () -> Int,
+    firstVisibleItemScrollOffset: () -> Int,
+    onSaveScrollPosition: (HomeSlice, Int, Int, Int) -> Unit,
+) {
     val latestOnSaveScrollPosition by rememberUpdatedState(onSaveScrollPosition)
-    LaunchedEffect(gridState, slice, scrollGeneration) {
-        snapshotFlow { gridState.isScrollInProgress }
+    LaunchedEffect(stateKey, slice, scrollGeneration) {
+        snapshotFlow { isScrollInProgress() }
             .distinctUntilChanged()
             .collect { inProgress ->
                 if (!inProgress) {
                     latestOnSaveScrollPosition(
                         slice,
-                        gridState.firstVisibleItemIndex,
-                        gridState.firstVisibleItemScrollOffset,
+                        firstVisibleItemIndex(),
+                        firstVisibleItemScrollOffset(),
                         scrollGeneration,
                     )
                 }
             }
     }
-    DisposableEffect(gridState, slice, scrollGeneration) {
+    DisposableEffect(stateKey, slice, scrollGeneration) {
         onDispose {
             latestOnSaveScrollPosition(
                 slice,
-                gridState.firstVisibleItemIndex,
-                gridState.firstVisibleItemScrollOffset,
+                firstVisibleItemIndex(),
+                firstVisibleItemScrollOffset(),
                 scrollGeneration,
             )
         }
     }
-    return gridState
 }
 
 @Composable
