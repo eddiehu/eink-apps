@@ -689,7 +689,7 @@ class PageLayoutEngine(
                         val lineCount = measured.lineCount.coerceAtLeast(1)
                         val line0Top = measured.getLineTop(0)
                         val socialBaseH = metrics.socialTextAreaHeightPx(0)
-                        val maxBodyPx = (maxCardHeight - socialBaseH).coerceAtLeast(0)
+                        val maxBodyPx = (maxCardHeight - socialBaseH - metrics.bodyGapPx).coerceAtLeast(0)
                         var bodyLastLine = -1
                         for (line in (lineCount - 1) downTo 0) {
                             if (measured.getLineBottom(line) - line0Top <= maxBodyPx) {
@@ -783,7 +783,12 @@ class PageLayoutEngine(
                         while (titleLines > 0 && metrics.textAreaHeightPx(titleLines) > maxCardHeight) {
                             titleLines--
                         }
-                        val textAreaH = metrics.textAreaHeightPx(titleLines).coerceAtMost(maxCardHeight)
+                        val usesSocialGap = titleLines == 0 && (block.authorLabel != null || block.footerMeta != null)
+                        val textAreaH = if (usesSocialGap) {
+                            metrics.socialTextAreaHeightPx(0).coerceAtMost(maxCardHeight)
+                        } else {
+                            metrics.textAreaHeightPx(titleLines).coerceAtMost(maxCardHeight)
+                        }
                         if (thumbH + textAreaH > maxCardHeight) {
                             thumbH = (maxCardHeight - textAreaH).coerceAtLeast(0)
                         }

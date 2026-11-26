@@ -2275,10 +2275,68 @@ class PageLayoutEngineTest {
         )
         val longSlice = longPaginated.pages[0].items.filterIsInstance<PageSlice.EmbedSlice>().single()
         val longMaxH = ((360 - 2 * fmt.verticalMarginDp) * 0.88f).roundToInt()
+        val longMetrics = EmbedCardMetrics.from(18f, 1f)
         assertTrue(longSlice.heightPx <= longMaxH)
+        assertEquals(longMetrics.socialTextAreaHeightPx(longSlice.bodyHeightPx), longSlice.heightPx)
+        assertTrue(
+            longSlice.bodyTopOffsetPx + longSlice.bodyHeightPx + longMetrics.bodyGapPx +
+                longMetrics.smallLinePx + longMetrics.paddingPx <= longSlice.heightPx,
+        )
         assertEquals(0, longSlice.thumbnailHeightPx)
         assertTrue(longSlice.bodyPlainText!!.length < longBody.length)
         assertTrue("Link on truncated tail must be filtered out", longSlice.bodyLinks.isEmpty())
+
+        // Exact boundary regression: a line that fits maxCardHeight - socialBaseH - 1px (within second bodyGapPx)
+        // must drop cleanly to the prior line so footer never clips bottom padding/border.
+        val exactMetrics = EmbedCardMetrics.from(18f, 1f)
+        val exactMaxH = ((360 - 2 * fmt.verticalMarginDp) * 0.88f).roundToInt()
+        val forbiddenBodyPx = exactMaxH - exactMetrics.socialTextAreaHeightPx(0)
+        val boundaryEngine = PageLayoutEngine(
+            object : ParagraphMeasurer {
+                override fun measure(request: MeasureRequest): MeasuredParagraph = object : MeasuredParagraph {
+                    private val tops = intArrayOf(0, forbiddenBodyPx - exactMetrics.bodyGapPx - 2)
+                    private val bottoms = intArrayOf(forbiddenBodyPx - exactMetrics.bodyGapPx - 2, forbiddenBodyPx)
+                    override val lineCount: Int = 2
+                    override val totalHeightPx: Int = bottoms.last()
+                    override val renderHandle: Any? = null
+                    override fun getLineTop(line: Int): Int = tops[line]
+                    override fun getLineBottom(line: Int): Int = bottoms[line]
+                    override fun getLineCharStart(line: Int): Int = if (line == 0) 0 else 10
+                    override fun getLineCharEnd(line: Int): Int = if (line == 0) 10 else request.text.length
+                }
+            },
+        )
+        val boundarySlice = boundaryEngine.paginate(
+            doc = ParsedDocument.create(
+                "boundary_social",
+                "Boundary",
+                null,
+                listOf(socialUncached.copy(quoteBody = RichText.plain("LineZeroXX LineOneOverflow"))),
+            ),
+            viewportWidthPx = 320,
+            viewportHeightPx = 360,
+            formatting = fmt,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        ).pages[0].items.filterIsInstance<PageSlice.EmbedSlice>().single()
+        assertEquals(0, boundarySlice.bodyLastLine)
+        assertEquals(exactMetrics.socialTextAreaHeightPx(boundarySlice.bodyHeightPx), boundarySlice.heightPx)
+        assertTrue(boundarySlice.heightPx <= exactMaxH)
+
+        // Photo-only social card (quoteBody == null, title == null, author/footer present) reserves bodyGapPx
+        val mediaOnlySocial = socialCached.copy(title = null, quoteBody = null)
+        val mediaOnlySlice = recordingEngine.paginate(
+            doc = ParsedDocument.create("photo_only_social", "Photo", null, listOf(mediaOnlySocial)),
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        ).pages[0].items.filterIsInstance<PageSlice.EmbedSlice>().single()
+        assertTrue(mediaOnlySlice.thumbnailHeightPx > 0)
+        assertEquals(mediaOnlySlice.thumbnailHeightPx + metrics.socialTextAreaHeightPx(0), mediaOnlySlice.heightPx)
 
         // ContentStamp invalidates on authorLabel, footerMeta, quoteBody text, and quoteBody links
         val baseStamp = PageLayoutEngine.computeContentStamp(docUncached)
