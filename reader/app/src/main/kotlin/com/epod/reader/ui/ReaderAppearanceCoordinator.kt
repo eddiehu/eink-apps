@@ -2,6 +2,7 @@ package com.epod.reader.ui
 
 import android.net.Uri
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.CustomFontState
 import com.epod.eink.ui.font.CustomFontStore
@@ -98,15 +99,17 @@ internal class ReaderAppearanceCoordinator(
                 preferences.lightColorThemeFlow,
                 preferences.darkColorThemeFlow,
                 preferences.launcherIconStyleFlow,
-            ) { lightTheme, darkTheme, iconStyle ->
-                Triple(lightTheme, darkTheme, iconStyle)
-            }.collect { (lightTheme, darkTheme, iconStyle) ->
+                preferences.cutoutOverlayModeFlow,
+            ) { lightTheme, darkTheme, iconStyle, cutoutOverlayMode ->
+                ThemeAndCutoutSnapshot(lightTheme, darkTheme, iconStyle, cutoutOverlayMode)
+            }.collect { snap ->
                 updateState { cur ->
                     cur.copy(
-                        lightColorTheme = lightTheme,
-                        darkColorTheme = darkTheme,
-                        launcherIconStyle = iconStyle,
-                        darkAppIcon = iconStyle == LauncherIconStyle.BLACK,
+                        lightColorTheme = snap.lightTheme,
+                        darkColorTheme = snap.darkTheme,
+                        launcherIconStyle = snap.iconStyle,
+                        darkAppIcon = snap.iconStyle == LauncherIconStyle.BLACK,
+                        cutoutOverlayMode = snap.cutoutOverlayMode,
                     )
                 }
             }
@@ -296,5 +299,12 @@ internal class ReaderAppearanceCoordinator(
         val readerPaginationModes: Map<HomeTabKey, Boolean>,
         val readingCharsPerMinuteByTab: Map<HomeTabKey, Float>,
         val nonEInkMode: Boolean,
+    )
+
+    private data class ThemeAndCutoutSnapshot(
+        val lightTheme: LightColorTheme,
+        val darkTheme: DarkColorTheme,
+        val iconStyle: LauncherIconStyle,
+        val cutoutOverlayMode: CutoutOverlayMode,
     )
 }

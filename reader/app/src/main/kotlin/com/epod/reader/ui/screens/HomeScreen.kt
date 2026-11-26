@@ -37,6 +37,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -44,6 +45,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -56,6 +58,7 @@ import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkPollIntervalMs
@@ -135,6 +138,7 @@ fun HomeScreen(
     peekCachedCover: (String) -> Bitmap?,
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     modifier: Modifier = Modifier,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
     val feedCharsPerMinute =
@@ -330,11 +334,19 @@ fun HomeScreen(
                 (displayedSyncProgress.isInitialSync || displayedSyncProgress.total > 0)
 
             val latestOnFeedItemsPerPageChange by rememberUpdatedState(onFeedItemsPerPageChange)
+            val configuration = LocalConfiguration.current
+            val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+            val expandedOuterHorizPadDp = computeExpandedHomeOuterHorizontalPaddingDp(
+                smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat(),
+                appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
+                isKompaktPreview = isKompaktPreview,
+            ).dp
 
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .padding(horizontal = expandedOuterHorizPadDp),
             ) {
                 val density = LocalDensity.current
                 val bookScrollColumns = computeScrollableBookColumns(maxWidth.value)

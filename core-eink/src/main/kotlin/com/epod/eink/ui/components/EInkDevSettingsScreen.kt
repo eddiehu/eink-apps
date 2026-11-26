@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.preview.formatActiveKompaktViewportSummary
 import com.epod.eink.preview.formatKompaktPreviewSummary
+import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.PerformanceDiagnostics
 import com.epod.eink.system.PerformanceSnapshot
 import com.epod.eink.ui.theme.EInkTheme
@@ -65,6 +66,9 @@ fun EInkDevSettingsScreen(
     onRefreshStorageStats: () -> Unit,
     modifier: Modifier = Modifier,
     onClearUnpinnedCache: (() -> Unit)? = null,
+    cutoutOverlayMode: CutoutOverlayMode? = null,
+    cutoutDiagnosticsSummary: String? = null,
+    onSetCutoutOverlayMode: ((CutoutOverlayMode) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -151,6 +155,33 @@ fun EInkDevSettingsScreen(
                             text = previewSummary,
                             style = EInkTypography.caption.copy(color = colors.ink),
                         )
+                    }
+
+                    if (cutoutOverlayMode != null && onSetCutoutOverlayMode != null) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            EInkDropdownSettingRow(
+                                pickerId = "cutout_overlay_mode",
+                                title = "CAMERA CUTOUT",
+                                pickerTitle = "CAMERA CUTOUT",
+                                options = CutoutOverlayMode.entries,
+                                selectedOption = cutoutOverlayMode,
+                                optionLabel = { it.label },
+                                onSelectOption = onSetCutoutOverlayMode,
+                                minHeight = 36.dp,
+                                minControlWidth = 108.dp,
+                                maxControlWidth = 140.dp,
+                            )
+                            if (!cutoutDiagnosticsSummary.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                BasicText(
+                                    text = cutoutDiagnosticsSummary,
+                                    style = EInkTypography.caption.copy(
+                                        color = colors.ink,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                            }
+                        }
                     }
 
                     EInkSettingSection(title = "STORAGE") {

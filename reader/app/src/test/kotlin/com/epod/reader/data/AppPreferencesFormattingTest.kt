@@ -1,6 +1,7 @@
 package com.epod.reader.data
 
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
@@ -455,5 +456,24 @@ class AppPreferencesFormattingTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun cutoutOverlayMode_defaultsToOffPersistsAndSurvivesResetSyncState() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertEquals(CutoutOverlayMode.OFF, prefs.cutoutOverlayModeFlow.value)
+
+        prefs.setCutoutOverlayMode(CutoutOverlayMode.DEBUG)
+        assertEquals(CutoutOverlayMode.DEBUG, prefs.cutoutOverlayModeFlow.value)
+
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(CutoutOverlayMode.DEBUG, reloaded.cutoutOverlayModeFlow.value)
+
+        reloaded.setCutoutOverlayMode(CutoutOverlayMode.CUTOUT)
+        reloaded.resetSyncState()
+        assertEquals(CutoutOverlayMode.CUTOUT, reloaded.cutoutOverlayModeFlow.value)
+        assertEquals(CutoutOverlayMode.CUTOUT, SharedPrefsAppPreferences(rawPrefs).cutoutOverlayModeFlow.value)
     }
 }

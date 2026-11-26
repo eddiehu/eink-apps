@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.TocEntry
@@ -32,6 +34,7 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.theme.EInkTheme
@@ -49,9 +52,17 @@ fun TocScreen(
     onTocTotalPagesChange: (Int) -> Unit,
     onSelectEntry: (TocEntry) -> Unit,
     modifier: Modifier = Modifier,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+    val expandedOuterHorizPadDp = computeExpandedHomeOuterHorizontalPaddingDp(
+        smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat(),
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
+        isKompaktPreview = isKompaktPreview,
+    ).dp
     val fontScale = density.fontScale
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
 
@@ -95,7 +106,8 @@ fun TocScreen(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(horizontal = expandedOuterHorizPadDp),
             contentAlignment = Alignment.TopCenter,
         ) {
             if (toc.isEmpty()) {

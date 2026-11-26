@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -140,6 +141,7 @@ data class ReaderUiState(
     val activeReadingFontSelection: EInkFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
     val isScreenInteractive: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    val cutoutOverlayMode: CutoutOverlayMode = CutoutOverlayMode.OFF,
     val activeConfigBucket: DisplayConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
     val formatting: ReaderFormatting = ReaderFormatting(),
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
@@ -255,6 +257,7 @@ class ReaderViewModel(
             activeReadingTabKey = initialReadingTabKey,
             activeReadingFontSelection = preferences.readingFontSelectionFor(initialReadingTabKey),
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
+            cutoutOverlayMode = preferences.cutoutOverlayModeFlow.value,
             activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
             formatting = preferences.formattingFor(
                 bucket = DisplayConfigBucket.COMPACT_PORTRAIT,
@@ -1713,6 +1716,7 @@ class ReaderViewModel(
     fun setJustified(justified: Boolean) = preferences.setJustified(_uiState.value.activeConfigBucket, justified)
     fun setDualPane(enabled: Boolean) = preferences.setDualPane(_uiState.value.activeConfigBucket, enabled)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
+    fun setCutoutOverlayMode(mode: CutoutOverlayMode) = preferences.setCutoutOverlayMode(mode)
 
     fun setNonEInkMode(enabled: Boolean) {
         if (appearanceCoordinator.setNonEInkMode(enabled)) {
@@ -1821,6 +1825,7 @@ class ReaderViewModel(
                     isScanningCustomFonts = fontState.isScanning,
                     isScreenInteractive = sessionController.isScreenInteractive,
                     kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
+                    cutoutOverlayMode = preferences.cutoutOverlayModeFlow.value,
                     activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
                     formatting = preferences.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT),
                     readingCharsPerMinuteByTab = preferences.readingCharsPerMinuteByTabFlow.value,

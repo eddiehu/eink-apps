@@ -1,6 +1,20 @@
 package com.epod.reader.ui.screens
 
+import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.ui.ReaderViewModel
+
+internal const val EXPANDED_HOME_MIN_EDGE_GUTTER_DP = 36f
+
+internal fun computeExpandedHomeOuterHorizontalPaddingDp(
+    smallestScreenWidthDp: Float,
+    appliedHorizontalCutoutDp: Float = 0f,
+    isKompaktPreview: Boolean = false,
+): Float {
+    if (isKompaktPreview || !smallestScreenWidthDp.isFinite()) return 0f
+    if (smallestScreenWidthDp < DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP) return 0f
+    val safeCutout = (appliedHorizontalCutoutDp.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f)
+    return (EXPANDED_HOME_MIN_EDGE_GUTTER_DP - safeCutout).coerceAtLeast(0f)
+}
 
 internal fun computeScrollableBookColumns(availableWidthDp: Float): Int {
     val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f

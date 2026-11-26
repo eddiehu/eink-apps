@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
@@ -32,7 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -42,11 +43,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.CutoutOverlayMode
+import com.epod.eink.system.formatCutoutDiagnosticsSummary
+import com.epod.eink.ui.components.EInkCameraCutoutOverlay
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
 import com.epod.eink.ui.components.rememberCustomFontFolderLauncher
+import com.epod.eink.ui.components.rememberDisplayCutoutState
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
@@ -219,14 +224,14 @@ private fun ReaderAppShell(
         }
 
         val hostDensity = LocalDensity.current
-        val hostLayoutDirection = LocalLayoutDirection.current
         val configuration = LocalConfiguration.current
-        val cutoutWindowInsets = WindowInsets.displayCutout
+        val cutoutState = rememberDisplayCutoutState()
+        val effCutout = cutoutState.snapshot.effectiveEdgeInsets
         val rawCutoutInsets = DisplayCutoutInsets(
-            leftPx = cutoutWindowInsets.getLeft(hostDensity, hostLayoutDirection),
-            topPx = cutoutWindowInsets.getTop(hostDensity),
-            rightPx = cutoutWindowInsets.getRight(hostDensity, hostLayoutDirection),
-            bottomPx = cutoutWindowInsets.getBottom(hostDensity),
+            leftPx = effCutout.left,
+            topPx = effCutout.top,
+            rightPx = effCutout.right,
+            bottomPx = effCutout.bottom,
         )
         val cutoutTopPx = rawCutoutInsets.topPx
         val liveStatusBarTopPx = WindowInsets.statusBars.getTop(hostDensity)
@@ -246,27 +251,56 @@ private fun ReaderAppShell(
             maxOf(effectiveStatusBarTopPx, cutoutTopPx).toDp()
         }
 
+        val nonImmersiveCutoutBufferPx = with(hostDensity) { 6.dp.roundToPx() }
+        val symNonImmersiveHorizCutoutPx = maxOf(effCutout.left, effCutout.right)
+            .let { if (it > 0) it + nonImmersiveCutoutBufferPx else 0 }
+        val nonImmersiveTopCutoutPx = if (effCutout.top > 0) {
+            effCutout.top + nonImmersiveCutoutBufferPx
+        } else {
+            0
+        }
+        val nonImmersiveBottomCutoutPx = if (effCutout.bottom > 0) {
+            effCutout.bottom + nonImmersiveCutoutBufferPx
+        } else {
+            0
+        }
+        val appliedHorizontalCutoutDp = with(hostDensity) { symNonImmersiveHorizCutoutPx.toDp() }
+
         val insetsModifier = if (immersive) {
             Modifier
                 .navigationBarsPadding()
                 .imePadding()
         } else {
+            val detectedCutoutWindowInsets = WindowInsets(
+                left = symNonImmersiveHorizCutoutPx,
+                top = nonImmersiveTopCutoutPx,
+                right = symNonImmersiveHorizCutoutPx,
+                bottom = nonImmersiveBottomCutoutPx,
+            )
             Modifier
-                .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
-                .navigationBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.statusBars
+                        .union(WindowInsets.displayCutout)
+                        .union(WindowInsets.navigationBars)
+                        .union(detectedCutoutWindowInsets),
+                )
                 .imePadding()
         }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.background)
-                .then(insetsModifier),
+                .background(colors.background),
         ) {
-            KompaktPreviewContainer(
-                mode = state.kompaktPreviewMode,
-                onExitPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(insetsModifier),
             ) {
+                KompaktPreviewContainer(
+                    mode = state.kompaktPreviewMode,
+                    onExitPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
+                ) {
                 when (state.route) {
                     AppRoute.Login -> {
                         LoginScreen(
@@ -326,6 +360,7 @@ private fun ReaderAppShell(
                             onSaveHomeScrollPosition = viewModel::saveHomeScrollPosition,
                             peekCachedCover = viewModel::peekCachedCoverBitmap,
                             loadCoverBitmap = viewModel::loadCoverBitmap,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
@@ -406,6 +441,7 @@ private fun ReaderAppShell(
                             onTocPageChange = viewModel::setTocPage,
                             onTocTotalPagesChange = viewModel::setTocTotalPages,
                             onSelectEntry = viewModel::jumpToTocEntry,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
@@ -467,9 +503,21 @@ private fun ReaderAppShell(
                             onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                             onRefreshStorageStats = viewModel::refreshStorageStats,
                             onClearUnpinnedCache = viewModel::clearUnpinnedCache,
+                            cutoutOverlayMode = state.cutoutOverlayMode,
+                            cutoutDiagnosticsSummary = formatCutoutDiagnosticsSummary(cutoutState.snapshot),
+                            onSetCutoutOverlayMode = viewModel::setCutoutOverlayMode,
                         )
                     }
                 }
+            }
+            }
+            if (state.cutoutOverlayMode != CutoutOverlayMode.OFF &&
+                state.kompaktPreviewMode == KompaktPreviewMode.OFF
+            ) {
+                EInkCameraCutoutOverlay(
+                    mode = state.cutoutOverlayMode,
+                    cutoutState = cutoutState,
+                )
             }
         }
     }

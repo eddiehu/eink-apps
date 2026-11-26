@@ -15,6 +15,7 @@ import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
+import com.epod.reader.ui.screens.EXPANDED_HOME_MIN_EDGE_GUTTER_DP
 import com.epod.reader.ui.screens.FORMATTING_CONTROL_MAX_WIDTH_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
@@ -23,6 +24,7 @@ import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
+import com.epod.reader.ui.screens.computeExpandedHomeOuterHorizontalPaddingDp
 import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
 import com.epod.reader.ui.screens.computeMinExposedReadingTextHeightDp
 import com.epod.reader.ui.screens.computeScrollableBookColumns
@@ -662,5 +664,24 @@ class ResponsiveLayoutHelperTest {
         val oddLastStripPage = resolveStatusStripPageIndex(currentPage = 4, pageCount = 5, dualPane = true)
         assertEquals(4, oddLastStripPage)
         assertEquals(1.0f, resolveReaderBottomProgressFraction(book, spreadOdd, oddLastStripPage), 1e-6f)
+    }
+
+    @Test
+    fun `computeExpandedHomeOuterHorizontalPaddingDp adds outer gutter on unfolded displays minus applied cutout`() {
+        assertEquals(36f, EXPANDED_HOME_MIN_EDGE_GUTTER_DP, 0.01f)
+        // Compact phones and Kompakt get 0 outer gutter
+        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(320f, 0f, false), 0.01f)
+        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(412f, 20f, false), 0.01f)
+        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(599.9f, 0f, false), 0.01f)
+        // Kompakt preview suppresses expanded gutter even on an unfolded host
+        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 0f, true), 0.01f)
+        // Non-finite inputs return 0
+        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(Float.NaN, 0f, false), 0.01f)
+        // Expanded screen (>= 600dp) gets 36dp minus already-applied horizontal cutout padding
+        assertEquals(36f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 0f, false), 0.01f)
+        assertEquals(12f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 24f, false), 0.01f)
+        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 44f, false), 0.01f)
+        assertEquals(36f, computeExpandedHomeOuterHorizontalPaddingDp(656f, Float.NaN, false), 0.01f)
+        assertEquals(36f, computeExpandedHomeOuterHorizontalPaddingDp(656f, -10f, false), 0.01f)
     }
 }

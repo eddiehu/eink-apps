@@ -488,8 +488,15 @@ fun ReaderScreen(
                             }
                         }
 
+                        val topCutoutBufferPx = if (effectiveCutoutInsets.topPx > 0) {
+                            with(density) { 4.dp.roundToPx() }
+                        } else {
+                            0
+                        }
+                        val effectiveScrollTopCutoutPx =
+                            effectiveCutoutInsets.topPx.coerceAtLeast(0) + topCutoutBufferPx
                         val topCutoutDp = with(density) {
-                            effectiveCutoutInsets.topPx.coerceAtLeast(0).toDp()
+                            effectiveScrollTopCutoutPx.toDp()
                         }
                         Box(
                             modifier = Modifier
@@ -514,8 +521,7 @@ fun ReaderScreen(
                                         Spacer(modifier = Modifier.height(0.dp))
                                     } else {
                                         val trimTopPx = if (index == 0) {
-                                            effectiveCutoutInsets.topPx
-                                                .coerceAtLeast(0)
+                                            effectiveScrollTopCutoutPx
                                                 .coerceAtMost((page.contentBottomPx - 1).coerceAtLeast(0))
                                         } else {
                                             page.items.minOfOrNull { it.yPx }

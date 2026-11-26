@@ -3,6 +3,7 @@ package com.epod.reader.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -55,6 +56,8 @@ interface AppPreferences {
     val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>>
     val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
+    val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode>
+        get() = MutableStateFlow(CutoutOverlayMode.OFF)
     val lastSyncEpochMsFlow: StateFlow<Long?>
     val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>>
     val canLoadMoreArchiveFlow: StateFlow<Boolean>
@@ -145,6 +148,7 @@ interface AppPreferences {
         readerPaginationEnabledFlow.value[itemType] ?: false
     fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
+    fun setCutoutOverlayMode(mode: CutoutOverlayMode) {}
     fun setLastSyncEpochMs(epochMs: Long?)
     fun readingCharsPerMinute(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTabFlow.value[itemType] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
@@ -198,6 +202,9 @@ class SharedPrefsAppPreferences internal constructor(
     private val _kompaktPreviewModeFlow = MutableStateFlow(
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
     )
+    private val _cutoutOverlayModeFlow = MutableStateFlow(
+        CutoutOverlayMode.fromStorageKey(prefs.getString(KEY_CUTOUT_OVERLAY_MODE, null)),
+    )
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
@@ -233,6 +240,7 @@ class SharedPrefsAppPreferences internal constructor(
     override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> =
         _readerPaginationEnabledFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
+    override val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode> = _cutoutOverlayModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> =
         _readingCharsPerMinuteByTabFlow.asStateFlow()
@@ -542,6 +550,11 @@ class SharedPrefsAppPreferences internal constructor(
         _kompaktPreviewModeFlow.value = mode
     }
 
+    override fun setCutoutOverlayMode(mode: CutoutOverlayMode) {
+        prefs.edit().putString(KEY_CUTOUT_OVERLAY_MODE, mode.storageKey).apply()
+        _cutoutOverlayModeFlow.value = mode
+    }
+
     override fun setLastSyncEpochMs(epochMs: Long?) {
         prefs.edit().putLong(KEY_LAST_SYNC_MS, epochMs ?: -1L).apply()
         _lastSyncEpochMsFlow.value = epochMs
@@ -813,6 +826,7 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_READER_PAGINATION_LATER = "reader_pagination_later"
         private const val KEY_READER_PAGINATION_BOOKS = "reader_pagination_books"
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
+        private const val KEY_CUTOUT_OVERLAY_MODE = "cutout_overlay_mode"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"
         private const val KEY_LAST_FULL_SYNC_MS = "last_full_sync_epoch_ms"
