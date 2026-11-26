@@ -1,0 +1,416 @@
+package com.epod.reader.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.eInkCombinedClickable
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.BookLibraryItem
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.ui.components.CloudDownloadGlyph
+import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.HeartGlyph
+import com.epod.reader.ui.components.MoreHorizontalGlyph
+
+@Composable
+internal fun BooksSixRowListPage(
+    items: List<BookLibraryItem>,
+    activeDownloads: Set<String>,
+    isInsideSeriesStack: Boolean,
+    onOpenDocument: (ReaderDocumentEntity) -> Unit,
+    onOpenSeriesStack: (String) -> Unit,
+    onOpenBookDetails: (String) -> Unit,
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val adaptiveRowsPerPage = computeAdaptiveBookListRowsPerPage(
+            availableHeightDp = maxHeight.value,
+            fontScale = density.fontScale,
+        )
+        val rowLayout = computeBookListRowLayout(
+            availableHeightDp = maxHeight.value,
+            fontScale = density.fontScale,
+            rowsPerPage = adaptiveRowsPerPage,
+        )
+        val titleMaxLines = rowLayout.titleMaxLines
+        val verticalPadding = rowLayout.verticalPaddingDp.dp
+        val rowGap = rowLayout.rowGapDp.dp
+
+        if (items.size > adaptiveRowsPerPage) {
+            val minSlotDp = (37f * density.fontScale.coerceAtLeast(0.85f) + 6f).dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                items.forEachIndexed { index, item ->
+                    if (index > 0) EInkDivider(thickness = 1.dp)
+                    BookListRow(
+                        item = item,
+                        activeDownloads = activeDownloads,
+                        isInsideSeriesStack = isInsideSeriesStack,
+                        titleMaxLines = titleMaxLines,
+                        verticalPadding = verticalPadding,
+                        rowGap = rowGap,
+                        onOpenDocument = onOpenDocument,
+                        onOpenSeriesStack = onOpenSeriesStack,
+                        onOpenBookDetails = onOpenBookDetails,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = minSlotDp),
+                    )
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                for (slot in 0 until adaptiveRowsPerPage) {
+                    if (slot > 0) {
+                        EInkDivider(thickness = 1.dp)
+                    }
+                    val rowModifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                    val item = items.getOrNull(slot)
+                    if (item != null) {
+                        BookListRow(
+                            item = item,
+                            activeDownloads = activeDownloads,
+                            isInsideSeriesStack = isInsideSeriesStack,
+                            titleMaxLines = titleMaxLines,
+                            verticalPadding = verticalPadding,
+                            rowGap = rowGap,
+                            onOpenDocument = onOpenDocument,
+                            onOpenSeriesStack = onOpenSeriesStack,
+                            onOpenBookDetails = onOpenBookDetails,
+                            modifier = rowModifier,
+                        )
+                    } else {
+                        Spacer(modifier = rowModifier)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BookListRow(
+    item: BookLibraryItem,
+    activeDownloads: Set<String>,
+    isInsideSeriesStack: Boolean,
+    titleMaxLines: Int,
+    verticalPadding: Dp,
+    rowGap: Dp,
+    onOpenDocument: (ReaderDocumentEntity) -> Unit,
+    onOpenSeriesStack: (String) -> Unit,
+    onOpenBookDetails: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (item) {
+        is BookLibraryItem.SingleBook -> {
+            SingleBookListRow(
+                book = item.book,
+                isDownloading = item.book.id in activeDownloads,
+                isInsideSeriesStack = isInsideSeriesStack,
+                titleMaxLines = titleMaxLines,
+                verticalPadding = verticalPadding,
+                rowGap = rowGap,
+                onOpenBook = { onOpenDocument(item.book) },
+                onOpenDetails = { onOpenBookDetails(item.book.id) },
+                modifier = modifier,
+            )
+        }
+
+        is BookLibraryItem.SeriesStack -> {
+            SeriesStackListRow(
+                stack = item,
+                titleMaxLines = titleMaxLines,
+                verticalPadding = verticalPadding,
+                rowGap = rowGap,
+                onOpenStack = { onOpenSeriesStack(item.seriesKey) },
+                modifier = modifier,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SingleBookListRow(
+    book: ReaderDocumentEntity,
+    isDownloading: Boolean,
+    isInsideSeriesStack: Boolean,
+    titleMaxLines: Int,
+    verticalPadding: Dp,
+    rowGap: Dp,
+    onOpenBook: () -> Unit,
+    onOpenDetails: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val indexLabel = EInkFormatters.formatSeriesIndexLabel(book.seriesIndex)
+    val baseTitle = book.title.ifBlank { "Untitled Book" }
+    val displayTitle = if (isInsideSeriesStack && indexLabel.isNotEmpty()) {
+        "$indexLabel · $baseTitle"
+    } else {
+        baseTitle
+    }
+    val seriesMeta = if (!isInsideSeriesStack && book.seriesName.isNotBlank()) {
+        if (indexLabel.isNotEmpty()) "${book.seriesName.trim()} $indexLabel" else book.seriesName.trim()
+    } else {
+        null
+    }
+    val statusLabel = EInkFormatters.formatBookStatusLabel(book, isDownloading)
+    val metaLine = listOfNotNull(
+        book.author.trim().takeIf { it.isNotEmpty() },
+        seriesMeta,
+        statusLabel,
+    ).joinToString(" · ")
+
+    Row(
+        modifier = modifier
+            .eInkCombinedClickable(
+                contentDescription = displayTitle,
+                onLongClick = onOpenDetails,
+                onClick = onOpenBook,
+            )
+            .padding(horizontal = 12.dp, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+        ) {
+            BasicText(
+                text = displayTitle,
+                style = EInkTypography.rowTitle.copy(
+                    color = colors.ink,
+                    fontFeatureSettings = if (isInsideSeriesStack && indexLabel.isNotEmpty()) "tnum" else null,
+                ),
+                maxLines = titleMaxLines.coerceIn(1, 2),
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (book.isFavorite) {
+                    HeartGlyph(
+                        filled = true,
+                        color = colors.ink,
+                        modifier = Modifier.size(11.dp),
+                        contentDescription = "Favorite",
+                    )
+                }
+                if (!book.isDownloaded && !isDownloading && book.bookListProgress <= 0f) {
+                    CloudDownloadGlyph(
+                        color = colors.ink,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+                BasicText(
+                    text = metaLine,
+                    style = EInkTypography.caption.copy(
+                        color = colors.ink,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        EInkIconButton(
+            contentDescription = "Book details for $baseTitle",
+            onClick = onOpenDetails,
+            buttonSize = 32.dp,
+            borderWidth = 1.5.dp,
+            modifier = Modifier.size(32.dp),
+        ) { fgColor ->
+            MoreHorizontalGlyph(
+                color = fgColor,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeriesStackListRow(
+    stack: BookLibraryItem.SeriesStack,
+    titleMaxLines: Int,
+    verticalPadding: Dp,
+    rowGap: Dp,
+    onOpenStack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val nextBook = stack.nextBook
+    val nextIdx = EInkFormatters.formatSeriesIndexLabel(nextBook?.seriesIndex)
+    val nextText = nextBook?.let { nb ->
+        val nbTitle = nb.title.ifBlank { "Untitled" }
+        if (nextIdx.isNotEmpty()) "Next: $nextIdx $nbTitle" else "Next: $nbTitle"
+    }
+    val metaLine = listOfNotNull(
+        stack.primaryAuthor.trim().takeIf { it.isNotEmpty() },
+        "${stack.doneCount}/${stack.totalCount} done",
+        nextText,
+    ).joinToString(" · ")
+
+    Box(
+        modifier = modifier
+            .eInkClickable(
+                contentDescription = "${stack.seriesName}, ${stack.totalCount} books",
+                onClick = onOpenStack,
+            )
+            .padding(horizontal = 12.dp, vertical = verticalPadding),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BasicText(
+                    text = stack.seriesName,
+                    style = EInkTypography.rowTitle.copy(color = colors.ink),
+                    maxLines = titleMaxLines.coerceIn(1, 2),
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(
+                    modifier = Modifier
+                        .background(colors.ink)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    BasicText(
+                        text = "${stack.totalCount} BOOKS",
+                        style = EInkTypography.caption.copy(
+                            color = colors.background,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
+            BasicText(
+                text = metaLine,
+                style = EInkTypography.caption.copy(
+                    color = colors.ink,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 437, showBackground = true)
+@Composable
+private fun BooksSixRowListPageKompaktPreview() {
+    val book1 = ReaderDocumentEntity(
+        id = "b1",
+        kind = DocumentKinds.BOOK,
+        location = DocumentLocations.LATER,
+        shelf = "currently_reading",
+        title = "Leviathan Wakes",
+        author = "James S. A. Corey",
+        seriesName = "The Expanse",
+        seriesIndex = 1f,
+        readingProgress = 0.42f,
+        isDownloaded = true,
+        isFavorite = true,
+    )
+    val book2 = ReaderDocumentEntity(
+        id = "b2",
+        kind = DocumentKinds.BOOK,
+        location = DocumentLocations.LATER,
+        shelf = "want_to_read",
+        title = "Caliban's War",
+        author = "James S. A. Corey",
+        seriesName = "The Expanse",
+        seriesIndex = 2f,
+        isDownloaded = false,
+    )
+    val stack = BookLibraryItem.SeriesStack(
+        seriesKey = "the expanse",
+        seriesName = "The Expanse",
+        books = listOf(book1, book2),
+        representativeBook = book1,
+        totalCount = 9,
+        doneCount = 2,
+        readingCount = 1,
+        hasReadingBook = true,
+        activityTimestampMs = 100L,
+        addedAtMs = 100L,
+    )
+    val single = BookLibraryItem.SingleBook(
+        book = ReaderDocumentEntity(
+            id = "b3",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "did_not_finish",
+            title = "The Name of the Wind",
+            author = "Patrick Rothfuss",
+            seriesName = "Kingkiller",
+            seriesIndex = 1f,
+            readingProgress = 0.34f,
+        ),
+        seriesKey = "kingkiller",
+    )
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EInkTheme.colors.background),
+        ) {
+            BooksSixRowListPage(
+                items = listOf(stack, single),
+                activeDownloads = emptySet(),
+                isInsideSeriesStack = false,
+                onOpenDocument = {},
+                onOpenSeriesStack = {},
+                onOpenBookDetails = {},
+            )
+        }
+    }
+}

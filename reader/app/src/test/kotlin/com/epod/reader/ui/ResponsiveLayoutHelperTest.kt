@@ -1,5 +1,6 @@
 package com.epod.reader.ui
 
+import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
@@ -21,8 +22,10 @@ import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_PROGRESS_BUCKETS
 import com.epod.reader.ui.screens.ReaderTapAction
+import com.epod.reader.ui.screens.computeAdaptiveBookListRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
+import com.epod.reader.ui.screens.computeBookListRowLayout
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
 import com.epod.reader.ui.screens.computeExpandedHomeOuterHorizontalPaddingDp
 import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
@@ -371,6 +374,24 @@ class ResponsiveLayoutHelperTest {
         assertEquals(4, computeAdaptiveFeedRowsPerPage(availableHeightDp = 420f, fontScale = 1f, requestedRowsPerPage = 4))
         assertTrue(computeAdaptiveFeedRowsPerPage(availableHeightDp = 180f, fontScale = 1f, requestedRowsPerPage = 4) < 4)
         assertEquals(2, computeAdaptiveFeedRowsPerPage(availableHeightDp = 80f, fontScale = 1f, requestedRowsPerPage = 4))
+
+        assertEquals(6, ReaderViewModel.BOOKS_LIST_PER_PAGE)
+        assertEquals(6, HomePaginationHelper.booksPageSize(BookViewMode.LIST))
+        assertEquals(4, HomePaginationHelper.booksPageSize(BookViewMode.GRID))
+        assertEquals(6, computeAdaptiveBookListRowsPerPage(availableHeightDp = 437.33f, fontScale = 1f))
+        assertEquals(6, computeAdaptiveBookListRowsPerPage(availableHeightDp = 437.33f, fontScale = 1.35f))
+        assertTrue(computeAdaptiveBookListRowsPerPage(availableHeightDp = 180f, fontScale = 1f) < 6)
+        assertEquals(2, computeAdaptiveBookListRowsPerPage(availableHeightDp = 60f, fontScale = 1f))
+
+        val normalBookListLayout = computeBookListRowLayout(availableHeightDp = 437.33f, fontScale = 1f)
+        assertEquals(2, normalBookListLayout.titleMaxLines)
+        assertEquals(6f, normalBookListLayout.verticalPaddingDp, 0.01f)
+        assertEquals(3f, normalBookListLayout.rowGapDp, 0.01f)
+
+        val scaledBookListLayout = computeBookListRowLayout(availableHeightDp = 437.33f, fontScale = 1.35f)
+        assertEquals(1, scaledBookListLayout.titleMaxLines)
+        assertEquals(2f, scaledBookListLayout.verticalPaddingDp, 0.01f)
+        assertEquals(2f, scaledBookListLayout.rowGapDp, 0.01f)
     }
 
     @Test

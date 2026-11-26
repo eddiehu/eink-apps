@@ -48,13 +48,14 @@ class ReaderDatabaseSqliteTest {
                 ReaderDatabase.MIGRATION_3_4,
                 ReaderDatabase.MIGRATION_4_5,
                 ReaderDatabase.MIGRATION_5_6,
+                ReaderDatabase.MIGRATION_6_7,
             )
             .build()
         return db to executor
     }
 
     @Test
-    fun migrations_v1ThroughV6_preserveExistingDocumentsAndOutboxRows() = runBlocking {
+    fun migrations_v1ThroughV7_preserveExistingDocumentsAndOutboxRows() = runBlocking {
         val dbFile = File(tempDir, "migrate_v1_v6.db")
         DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
             conn.createStatement().use { st ->
@@ -135,6 +136,9 @@ class ReaderDatabaseSqliteTest {
             assertNull(migrated.sourceUrl)
             assertFalse(migrated.isFavorite)
             assertEquals("[]", migrated.tagsJson)
+            assertEquals("", migrated.seriesName)
+            assertNull(migrated.seriesIndex)
+            assertFalse(migrated.seriesMetadataScanned)
 
             val outbox = db.outboxDao().getAllOrdered()
             assertEquals(1, outbox.size)
@@ -303,6 +307,178 @@ class ReaderDatabaseSqliteTest {
             val remaining = outboxDao.getAllOrdered()
             assertEquals(310, remaining.size)
             assertTrue(remaining.all { it.mutationType == MutationTypes.UPDATE_PROGRESS })
+
+            // deleteByDocId removes all mutation types for target docId without affecting other docs
+            outboxDao.insertAll(
+                listOf(
+                    OutboxMutationEntity(
+                        docId = "doc_del",
+                        mutationType = MutationTypes.UPDATE_PROGRESS,
+                        payloadJson = """{"readingProgress":0.2}""",
+                        createdAtMs = 5_000L,
+                    ),
+                    OutboxMutationEntity(
+                        docId = "doc_del",
+                        mutationType = MutationTypes.SET_BOOK_STATUS,
+                        payloadJson = """{"status":"READING"}""",
+                        createdAtMs = 5_100L,
+                    ),
+                    OutboxMutationEntity(
+                        docId = "doc_keep",
+                        mutationType = MutationTypes.SET_FAVORITE,
+                        payloadJson = """{"isFavorite":true}""",
+                        createdAtMs = 5_200L,
+                    ),
+                ),
+            )
+            outboxDao.deleteByDocId("doc_del")
+            val afterDeleteByDoc = outboxDao.getAllOrdered()
+            assertTrue(afterDeleteByDoc.none { it.docId == "doc_del" })
+            assertEquals(1, afterDeleteByDoc.count { it.docId == "doc_keep" })
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun v7SeriesColumnsAndDnfStatus_updateQueriesExcludeDnfFromAutoDownloadAndPreserveDnfProgress() = runBlocking {
+        val dbFile = File(tempDir, "reader_v7_series_dnf.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+
+            val wtrBook = ReaderDocumentEntity(
+                id = "b_wtr",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR Book",
+                readingProgress = 0f,
+                seriesMetadataScanned = false,
+            )
+            val wtrProgressBook = ReaderDocumentEntity(
+                id = "b_wtr_progress",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR With Progress",
+                readingProgress = 0.42f,
+                localCoverPath = "/covers/wtr_prog.png",
+                seriesMetadataScanned = true,
+            )
+            val wtrMissingCoverBook = ReaderDocumentEntity(
+                id = "b_wtr_cover",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR Missing Cover",
+                coverUrl = "https://covers.example.com/wtr.jpg",
+                localCoverPath = null,
+                readingProgress = 0f,
+                seriesMetadataScanned = true,
+            )
+            val startedNullShelfBook = ReaderDocumentEntity(
+                id = "b_started_null",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = null,
+                title = "Started Null Shelf",
+                readingProgress = 0.1f,
+                seriesMetadataScanned = true,
+            )
+            val readingBook = ReaderDocumentEntity(
+                id = "b_reading",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Reading Book",
+                readingProgress = 0.2f,
+                seriesMetadataScanned = true,
+            )
+            val dnfBook = ReaderDocumentEntity(
+                id = "b_dnf",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "did_not_finish",
+                title = "DNF Book",
+                readingProgress = 0.34f,
+                localCoverPath = "/covers/dnf.png",
+                isDownloaded = false,
+                seriesMetadataScanned = false,
+            )
+            val archivedDnfBook = ReaderDocumentEntity(
+                id = "b_dnf_arch",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "did_not_finish",
+                title = "Archived DNF Book",
+                readingProgress = 0.42f,
+                seriesMetadataScanned = true,
+            )
+            val finishedBook = ReaderDocumentEntity(
+                id = "b_fin",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "finished",
+                title = "Finished Book",
+                readingProgress = 0.75f,
+                seriesMetadataScanned = true,
+            )
+
+            docDao.upsertAll(
+                listOf(
+                    wtrBook,
+                    wtrProgressBook,
+                    wtrMissingCoverBook,
+                    startedNullShelfBook,
+                    readingBook,
+                    dnfBook,
+                    archivedDnfBook,
+                    finishedBook,
+                ),
+            )
+
+            // Entity status & DNF progress invariants
+            assertEquals(BookStatus.WANT_TO_READ, wtrBook.resolvedBookStatus)
+            assertEquals(BookStatus.WANT_TO_READ, wtrProgressBook.resolvedBookStatus)
+            assertEquals(BookStatus.READING, startedNullShelfBook.resolvedBookStatus)
+            assertEquals(BookStatus.READING, readingBook.resolvedBookStatus)
+            assertEquals(BookStatus.DID_NOT_FINISH, dnfBook.resolvedBookStatus)
+            assertEquals(BookStatus.DID_NOT_FINISH, archivedDnfBook.resolvedBookStatus)
+            assertTrue(archivedDnfBook.isDnfBook)
+            assertFalse(archivedDnfBook.isFinishedBook)
+            assertTrue(archivedDnfBook.isDoneBook)
+            assertEquals(0.42f, archivedDnfBook.bookListProgress, 0.0001f)
+            assertTrue(finishedBook.isFinishedBook)
+            assertTrue(finishedBook.isDoneBook)
+            assertEquals(1f, finishedBook.bookListProgress, 0.0001f)
+
+            // Auto-download candidates match READING books (+ books missing covers) and exclude WTR (even with >0% progress) and DNF/Finished
+            val candidateIds = docDao.getPendingAutoDownloadCandidates().map { it.id }.toSet()
+            assertFalse("b_wtr" in candidateIds)
+            assertFalse("b_wtr_progress" in candidateIds)
+            assertTrue("b_wtr_cover" in candidateIds)
+            assertTrue("b_started_null" in candidateIds)
+            assertTrue("b_reading" in candidateIds)
+            assertFalse("b_dnf" in candidateIds)
+            assertFalse("b_dnf_arch" in candidateIds)
+            assertFalse("b_fin" in candidateIds)
+
+            // Unscanned book candidates & updateBookSeriesMetadata
+            assertEquals(setOf("b_wtr", "b_dnf"), docDao.getUnscannedBookCandidates().map { it.id }.toSet())
+
+            docDao.updateBookSeriesMetadata(
+                id = "b_wtr",
+                seriesName = "The Expanse",
+                seriesIndex = 1.5f,
+                seriesMetadataScanned = true,
+            )
+            val updatedWtr = docDao.getById("b_wtr")!!
+            assertEquals("The Expanse", updatedWtr.seriesName)
+            assertEquals(1.5f, updatedWtr.seriesIndex!!, 0.0001f)
+            assertTrue(updatedWtr.seriesMetadataScanned)
+            assertEquals(setOf("b_dnf"), docDao.getUnscannedBookCandidates().map { it.id }.toSet())
         } finally {
             db.close()
             executor.shutdownNow()

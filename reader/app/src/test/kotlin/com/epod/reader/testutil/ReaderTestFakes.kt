@@ -11,6 +11,7 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.api.BookSessionPayload
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.BulkUpdateOutcome
+import com.epod.reader.api.RangeBytesResult
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReaderBulkUpdateItem
@@ -21,6 +22,10 @@ import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
+import com.epod.reader.data.BookShelfFilter
+import com.epod.reader.data.BookSortOption
+import com.epod.reader.data.BookStatus
+import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -132,6 +137,11 @@ class InMemoryAppPreferences(
     feedHistoryExhausted: Boolean = false,
     oldestLoadedFeedCutoffMs: Long = 0L,
     sessionOwnerTokenHash: String? = null,
+    bookShelfFilter: BookShelfFilter = BookShelfFilter.ACTIVE,
+    bookSortOption: BookSortOption = BookSortOption.RECENT_ACTIVITY,
+    bookViewMode: BookViewMode = BookViewMode.GRID,
+    bookPinReadingFirst: Boolean = true,
+    bookStackSeries: Boolean = true,
 ) : AppPreferences {
 
     private var _lastReaderSyncIso: String? = lastReaderSyncIso?.takeIf { it.isNotBlank() }
@@ -208,6 +218,11 @@ class InMemoryAppPreferences(
             ) && !_archiveHistoryExhausted,
     )
     private val _canLoadMoreFeedFlow = MutableStateFlow(!_feedHistoryExhausted)
+    private val _bookShelfFilterFlow = MutableStateFlow(bookShelfFilter)
+    private val _bookSortOptionFlow = MutableStateFlow(bookSortOption)
+    private val _bookViewModeFlow = MutableStateFlow(bookViewMode)
+    private val _bookPinReadingFirstFlow = MutableStateFlow(bookPinReadingFirst)
+    private val _bookStackSeriesFlow = MutableStateFlow(bookStackSeries)
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -234,6 +249,11 @@ class InMemoryAppPreferences(
         _readingCharsPerMinuteByTabFlow.asStateFlow()
     override val canLoadMoreArchiveFlow: StateFlow<Boolean> = _canLoadMoreArchiveFlow.asStateFlow()
     override val canLoadMoreFeedFlow: StateFlow<Boolean> = _canLoadMoreFeedFlow.asStateFlow()
+    override val bookShelfFilterFlow: StateFlow<BookShelfFilter> = _bookShelfFilterFlow.asStateFlow()
+    override val bookSortOptionFlow: StateFlow<BookSortOption> = _bookSortOptionFlow.asStateFlow()
+    override val bookViewModeFlow: StateFlow<BookViewMode> = _bookViewModeFlow.asStateFlow()
+    override val bookPinReadingFirstFlow: StateFlow<Boolean> = _bookPinReadingFirstFlow.asStateFlow()
+    override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
 
     override var lastReaderSyncIso: String?
         get() = _lastReaderSyncIso
@@ -410,6 +430,26 @@ class InMemoryAppPreferences(
         _readingCharsPerMinuteByTabFlow.value = _readingCharsPerMinuteByTabFlow.value + (itemType to clamped)
     }
 
+    override fun setBookShelfFilter(filter: BookShelfFilter) {
+        _bookShelfFilterFlow.value = filter
+    }
+
+    override fun setBookSortOption(option: BookSortOption) {
+        _bookSortOptionFlow.value = option
+    }
+
+    override fun setBookViewMode(mode: BookViewMode) {
+        _bookViewModeFlow.value = mode
+    }
+
+    override fun setBookPinReadingFirst(enabled: Boolean) {
+        _bookPinReadingFirstFlow.value = enabled
+    }
+
+    override fun setBookStackSeries(enabled: Boolean) {
+        _bookStackSeriesFlow.value = enabled
+    }
+
     override fun resetSyncState() {
         _postSessionsToFeedFlow.value = false
         _sessionOwnerTokenHash = null
@@ -507,10 +547,14 @@ open class InMemoryReaderDocumentDao(
                     (
                         it.kind == DocumentKinds.BOOK && (
                             (it.localCoverPath == null && !it.coverUrl.isNullOrEmpty()) ||
-                                (it.location != DocumentLocations.ARCHIVE && (it.shelf == null || it.shelf != "finished") && !it.isDownloaded)
+                                (it.resolvedBookStatus == BookStatus.READING && !it.isDownloaded)
                             )
                         )
             }
+
+    override suspend fun getUnscannedBookCandidates(): List<ReaderDocumentEntity> =
+        state.value.values
+            .filter { it.kind == DocumentKinds.BOOK && !it.seriesMetadataScanned }
 
     override suspend fun getTopBookIds(limit: Int): List<String> =
         state.value.values
@@ -645,6 +689,24 @@ open class InMemoryReaderDocumentDao(
         }
     }
 
+    override suspend fun updateBookSeriesMetadata(
+        id: String,
+        seriesName: String,
+        seriesIndex: Float?,
+        seriesMetadataScanned: Boolean,
+    ) {
+        state.update { current ->
+            val cur = current[id] ?: return@update current
+            val next = LinkedHashMap(current)
+            next[id] = cur.copy(
+                seriesName = seriesName,
+                seriesIndex = seriesIndex,
+                seriesMetadataScanned = seriesMetadataScanned,
+            )
+            next
+        }
+    }
+
     override suspend fun resetUnpinnedDownloadStateBatch(ids: List<String>) {
         require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
         if (ids.isEmpty()) return
@@ -693,6 +755,12 @@ class InMemoryOutboxDao : OutboxDao {
         if (ids.isEmpty()) return
         val set = ids.toHashSet()
         state.update { current -> current.filterNot { it.id in set } }
+    }
+
+    override suspend fun deleteByDocId(docId: String) {
+        state.update { current ->
+            current.filterNot { it.docId == docId }
+        }
     }
 
     override suspend fun deleteByDocAndTypes(docId: String, types: List<String>) {
@@ -823,6 +891,7 @@ class FakeReaderApi(
     val binaryAssets: MutableMap<String, ByteArray> = mutableMapOf(),
     val streamProviders: MutableMap<String, () -> java.io.InputStream> = mutableMapOf(),
     val failFetchIds: MutableSet<String> = mutableSetOf(),
+    val failDownloadStatusByUrl: MutableMap<String, Int> = mutableMapOf(),
     var failBulkUpdateException: Exception? = null,
     var bulkUpdateHandler: (suspend (List<ReaderBulkUpdateItem>) -> BulkUpdateOutcome)? = null,
     var onFetchDocumentHook: (suspend (docId: String) -> Unit)? = null,
@@ -830,7 +899,10 @@ class FakeReaderApi(
     var onListPageHook: (suspend (location: String?, pageCursor: String?) -> Unit)? = null,
     var archivePageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
     var feedPageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
+    var epubPageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
     val invalidCursors: MutableMap<String, Int> = mutableMapOf(),
+    var fetchRangeHandler: (suspend (url: String, rangeHeader: String, maxBytes: Int, includeAuth: Boolean) -> RangeBytesResult?)? = null,
+    var serveRangeFromBinaryAssets: Boolean = false,
 ) : ReaderApi {
     data class ListCall(
         val location: String?,
@@ -852,6 +924,7 @@ class FakeReaderApi(
     val lastFetchIncludeAuthByUrl = HashMap<String, Boolean>()
     val lastFetchAcceptHeaderByUrl = HashMap<String, String?>()
     val streamedBytesReadByUrl = HashMap<String, Long>()
+    val rangeRequests = ArrayList<Triple<String, String, Boolean>>()
 
     override suspend fun verifyToken(token: String?): Boolean =
         if (validToken == null) true else token == validToken
@@ -880,7 +953,7 @@ class FakeReaderApi(
         return when {
             category == "epub" -> {
                 val filtered = filterByUpdatedAfter(epubDocs)
-                ReaderListResponse(count = filtered.size, nextPageCursor = null, results = filtered)
+                paginateFakeResults(filtered, epubPageSize, pageCursor)
             }
             location == "feed" -> {
                 val filtered = filterByUpdatedAfter(feedDocs)
@@ -1046,6 +1119,36 @@ class FakeReaderApi(
         return binaryAssets[url] ?: throw ReadwiseApiException(404, "Not found: $url")
     }
 
+    override suspend fun fetchRangeBytes(
+        url: String,
+        rangeHeader: String,
+        maxBytes: Int,
+        includeAuth: Boolean,
+    ): RangeBytesResult? {
+        rangeRequests.add(Triple(url, rangeHeader, includeAuth))
+        lastFetchIncludeAuthByUrl[url] = includeAuth
+        fetchRangeHandler?.let { return it(url, rangeHeader, maxBytes, includeAuth) }
+        if (!serveRangeFromBinaryAssets) return null
+        val bytes = binaryAssets[url] ?: throw ReadwiseApiException(404, "Not found: $url")
+        val range = rangeHeader.removePrefix("bytes=").trim()
+        val dash = range.indexOf('-')
+        if (dash < 0) return null
+        val startStr = range.substring(0, dash)
+        val endStr = range.substring(dash + 1)
+        val total = bytes.size
+        val (start, endInclusive) = if (startStr.isEmpty()) {
+            val suffix = endStr.toIntOrNull()?.coerceAtLeast(1) ?: return null
+            maxOf(0, total - suffix) to (total - 1)
+        } else {
+            val s = startStr.toIntOrNull() ?: return null
+            val e = if (endStr.isEmpty()) total - 1 else minOf(total - 1, endStr.toIntOrNull() ?: return null)
+            s to e
+        }
+        if (start >= total || start > endInclusive) return null
+        val slice = bytes.copyOfRange(start, endInclusive + 1)
+        return if (slice.size > maxBytes) null else RangeBytesResult(206, slice, total.toLong())
+    }
+
     override suspend fun <T> streamRemoteAsset(
         url: String,
         includeAuth: Boolean,
@@ -1075,6 +1178,9 @@ class FakeReaderApi(
     ): File {
         lastFetchIncludeAuthByUrl[url] = includeAuth
         lastFetchAcceptHeaderByUrl[url] = acceptHeader
+        failDownloadStatusByUrl[url]?.let { status ->
+            throw ReadwiseApiException(status, "Failed download ($status): $url")
+        }
         val bytes = binaryAssets[url] ?: throw ReadwiseApiException(404, "Missing fixture: $url")
         if (bytes.size.toLong() > maxBytes) {
             resumePartFile.delete()
@@ -1123,6 +1229,7 @@ class FakeBooksMcpApi(
     val recordedSessions = ArrayList<BookSessionPayload>()
     var failListBooksException: Exception? = null
     var failCreateBookException: Exception? = null
+    var failUpdateBookException: Exception? = null
     var failCreateSessionException: Exception? = null
     private var nextId = 500
 
@@ -1151,6 +1258,7 @@ class FakeBooksMcpApi(
         pageCount: Int?,
         finishedReadingAt: String?,
     ): ReadwiseBook? {
+        failUpdateBookException?.let { throw it }
         updatedShelves.add(bookId to shelf)
         updatedPageCounts.add(bookId to pageCount)
         if (shelf != null) updatedShelvesByBookId[bookId] = shelf
@@ -1358,6 +1466,9 @@ object ReaderTestFixtures {
         includeNcx: Boolean = false,
         coverBytes: ByteArray? = null,
         extraAssets: Map<String, Pair<String, ByteArray>> = emptyMap(),
+        seriesName: String? = null,
+        seriesIndex: Float? = null,
+        useEpub3Series: Boolean = false,
     ): Map<String, ByteArray> {
         val entries = LinkedHashMap<String, ByteArray>()
         entries["META-INF/container.xml"] =
@@ -1402,10 +1513,30 @@ object ReaderTestFixtures {
         }
 
         val authorXml = author?.let { "<dc:creator>$it</dc:creator>" } ?: ""
+        val seriesXml = if (!seriesName.isNullOrBlank()) {
+            if (useEpub3Series) {
+                buildString {
+                    append("""<meta property="belongs-to-collection" id="series_col">$seriesName</meta>""")
+                    append("""<meta refines="#series_col" property="collection-type">series</meta>""")
+                    if (seriesIndex != null) {
+                        append("""<meta refines="#series_col" property="group-position">$seriesIndex</meta>""")
+                    }
+                }
+            } else {
+                buildString {
+                    append("""<meta name="calibre:series" content="$seriesName"/>""")
+                    if (seriesIndex != null) {
+                        append("""<meta name="calibre:series_index" content="$seriesIndex"/>""")
+                    }
+                }
+            }
+        } else {
+            ""
+        }
         val spineAttr = if (includeNcx) """ toc="ncx"""" else ""
         entries["content.opf"] = """
             <package version="3.0">
-              <metadata><dc:title>$title</dc:title>$authorXml</metadata>
+              <metadata><dc:title>$title</dc:title>$authorXml$seriesXml</metadata>
               <manifest>${manifestItems.joinToString("\n")}</manifest>
               <spine$spineAttr>${spineRefs.joinToString("")}</spine>
             </package>
@@ -1423,6 +1554,9 @@ object ReaderTestFixtures {
         includeNcx: Boolean = false,
         coverBytes: ByteArray? = null,
         extraAssets: Map<String, Pair<String, ByteArray>> = emptyMap(),
+        seriesName: String? = null,
+        seriesIndex: Float? = null,
+        useEpub3Series: Boolean = false,
     ): File {
         writeZip(
             dest,
@@ -1434,6 +1568,9 @@ object ReaderTestFixtures {
                 includeNcx = includeNcx,
                 coverBytes = coverBytes,
                 extraAssets = extraAssets,
+                seriesName = seriesName,
+                seriesIndex = seriesIndex,
+                useEpub3Series = useEpub3Series,
             ),
         )
         return dest
@@ -1447,6 +1584,9 @@ object ReaderTestFixtures {
         includeNcx: Boolean = false,
         coverBytes: ByteArray? = null,
         extraAssets: Map<String, Pair<String, ByteArray>> = emptyMap(),
+        seriesName: String? = null,
+        seriesIndex: Float? = null,
+        useEpub3Series: Boolean = false,
     ): ByteArray {
         val out = ByteArrayOutputStream()
         writeZip(
@@ -1459,6 +1599,9 @@ object ReaderTestFixtures {
                 includeNcx = includeNcx,
                 coverBytes = coverBytes,
                 extraAssets = extraAssets,
+                seriesName = seriesName,
+                seriesIndex = seriesIndex,
+                useEpub3Series = useEpub3Series,
             ),
         )
         return out.toByteArray()

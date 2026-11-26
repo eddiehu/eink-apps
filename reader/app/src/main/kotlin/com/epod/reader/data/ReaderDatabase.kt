@@ -37,6 +37,7 @@ object MutationTypes {
     const val MARK_UNSEEN = "MARK_UNSEEN"
     const val FINISH_BOOK = "FINISH_BOOK"
     const val RESTART_BOOK = "RESTART_BOOK"
+    const val SET_BOOK_STATUS = "SET_BOOK_STATUS"
     const val CREATE_BOOK_SESSION = "CREATE_BOOK_SESSION"
     const val SET_FAVORITE = "SET_FAVORITE"
 }
@@ -77,6 +78,9 @@ data class ReaderDocumentEntity(
     val sourceUrl: String? = null,
     val isFavorite: Boolean = false,
     val tagsJson: String = "[]",
+    val seriesName: String = "",
+    val seriesIndex: Float? = null,
+    val seriesMetadataScanned: Boolean = false,
 ) {
     val isBook: Boolean
         get() = kind == DocumentKinds.BOOK
@@ -90,11 +94,26 @@ data class ReaderDocumentEntity(
     val isArchived: Boolean
         get() = location == DocumentLocations.ARCHIVE
 
+    val isDnfBook: Boolean
+        get() = isBook && shelf == "did_not_finish"
+
     val isFinishedBook: Boolean
-        get() = isBook && (location == DocumentLocations.ARCHIVE || shelf == "finished")
+        get() = isBook && !isDnfBook && (shelf == "finished" || location == DocumentLocations.ARCHIVE)
+
+    val isDoneBook: Boolean
+        get() = isFinishedBook || isDnfBook
 
     val bookListProgress: Float
         get() = if (isFinishedBook) 1f else readingProgress.coerceIn(0f, 1f)
+
+    val resolvedBookStatus: BookStatus
+        get() = when {
+            isDnfBook -> BookStatus.DID_NOT_FINISH
+            isFinishedBook -> BookStatus.FINISHED
+            shelf == "want_to_read" -> BookStatus.WANT_TO_READ
+            shelf == "currently_reading" || readingProgress > 0f -> BookStatus.READING
+            else -> BookStatus.WANT_TO_READ
+        }
 }
 
 @Entity(
@@ -178,11 +197,24 @@ interface ReaderDocumentDao {
         WHERE (kind = 'ARTICLE' AND location = 'later' AND isDownloaded = 0)
            OR (kind = 'BOOK' AND (
                  (localCoverPath IS NULL AND coverUrl IS NOT NULL AND coverUrl != '')
-                 OR (location != 'archive' AND (shelf IS NULL OR shelf != 'finished') AND isDownloaded = 0)
+                 OR (
+                     location != 'archive'
+                     AND (shelf IS NULL OR shelf NOT IN ('finished', 'did_not_finish'))
+                     AND (shelf = 'currently_reading' OR (readingProgress > 0 AND (shelf IS NULL OR shelf != 'want_to_read')))
+                     AND isDownloaded = 0
+                 )
               ))
         """,
     )
     suspend fun getPendingAutoDownloadCandidates(): List<ReaderDocumentEntity>
+
+    @Query(
+        """
+        SELECT * FROM reader_documents
+        WHERE kind = 'BOOK' AND seriesMetadataScanned = 0
+        """,
+    )
+    suspend fun getUnscannedBookCandidates(): List<ReaderDocumentEntity>
 
     @Query(
         """
@@ -276,6 +308,22 @@ interface ReaderDocumentDao {
     @Query(
         """
         UPDATE reader_documents
+        SET seriesName = :seriesName,
+            seriesIndex = :seriesIndex,
+            seriesMetadataScanned = :seriesMetadataScanned
+        WHERE id = :id
+        """,
+    )
+    suspend fun updateBookSeriesMetadata(
+        id: String,
+        seriesName: String,
+        seriesIndex: Float?,
+        seriesMetadataScanned: Boolean,
+    )
+
+    @Query(
+        """
+        UPDATE reader_documents
         SET isDownloaded = 0,
             localContentPath = NULL
         WHERE id IN (:ids)
@@ -309,6 +357,9 @@ interface OutboxDao {
         if (ids.isEmpty()) return
         ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { deleteByIdsBatch(it) }
     }
+
+    @Query("DELETE FROM sync_outbox WHERE docId = :docId")
+    suspend fun deleteByDocId(docId: String)
 
     @Query("DELETE FROM sync_outbox WHERE docId = :docId AND mutationType IN (:types)")
     suspend fun deleteByDocAndTypes(docId: String, types: List<String>)
@@ -344,7 +395,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -393,13 +444,28 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN seriesName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN seriesIndex REAL")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN seriesMetadataScanned INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 ReaderDatabase::class.java,
                 "epod_reader.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                )
                 .fallbackToDestructiveMigration()
                 .build()
         }

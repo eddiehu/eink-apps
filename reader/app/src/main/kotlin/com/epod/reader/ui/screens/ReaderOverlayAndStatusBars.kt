@@ -30,18 +30,28 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.BackArrowGlyph
 import com.epod.eink.ui.components.CheckmarkGlyph
+import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.ui.components.EInkPickerItem
+import com.epod.eink.ui.components.EInkSelectButton
+import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.BookStatus
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -50,7 +60,6 @@ import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.HeartGlyph
-import com.epod.reader.ui.components.RestartGlyph
 import com.epod.reader.ui.components.TocListGlyph
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -142,7 +151,7 @@ internal fun FinalPageInlineActionBar(
 ) {
     val colors = EInkTheme.colors
     val buttonLabel = when {
-        doc.isFinishedBook -> "Read Again"
+        doc.isDoneBook -> "Read Again"
         doc.isBook -> "Mark Book Finished"
         doc.isArchived -> "Move to Later"
         else -> "Archive Article"
@@ -276,6 +285,7 @@ internal fun ReaderBottomOverlayBar(
     onSaveFeedToLater: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     onToggleFavorite: () -> Unit = {},
+    onSetBookStatus: (BookStatus) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val isFeedDoc = doc?.isFeed == true
@@ -390,11 +400,44 @@ internal fun ReaderBottomOverlayBar(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            } else if (doc?.isBook == true) {
+                val pickerState = LocalEInkPickerState.current
+                val currentStatus = doc.resolvedBookStatus
+                val pickerId = "reader_book_status"
+                val isOpen = pickerState?.activePicker?.id == pickerId
+                EInkSelectButton(
+                    selectedLabel = currentStatus.shortLabel,
+                    isOpen = isOpen,
+                    minHeight = 40.dp,
+                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                    pickerId = pickerId,
+                    contentDescription = "Book status: ${currentStatus.label}",
+                    onClick = {
+                        val statuses = BookStatus.entries
+                        pickerState?.toggle(
+                            EInkActivePicker(
+                                id = pickerId,
+                                title = "Book Status",
+                                items = statuses.map { status ->
+                                    EInkPickerItem(
+                                        key = status.name,
+                                        label = status.label,
+                                        trailingSampleText = "",
+                                    )
+                                },
+                                selectedIndex = statuses.indexOf(currentStatus).coerceAtLeast(0),
+                                columns = 1,
+                                pageSize = statuses.size,
+                                onSelectIndex = { idx ->
+                                    statuses.getOrNull(idx)?.let(onSetBookStatus)
+                                },
+                            ),
+                        )
+                    },
+                )
             } else {
                 EInkIconButton(
                     contentDescription = when {
-                        doc?.isFinishedBook == true -> "Read book again"
-                        doc?.isBook == true -> "Mark book finished"
                         doc?.isArchived == true -> "Move article to Later"
                         else -> "Archive article"
                     },
@@ -403,17 +446,10 @@ internal fun ReaderBottomOverlayBar(
                     buttonSize = 40.dp,
                     modifier = Modifier.size(40.dp),
                 ) { fgColor ->
-                    if (doc?.isFinishedBook == true) {
-                        RestartGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    } else {
-                        CheckmarkGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    CheckmarkGlyph(
+                        color = fgColor,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -697,9 +733,46 @@ private fun confirmPromptLabel(
     ConfirmAction.FINISH_BOOK -> "Mark Finished?"
     ConfirmAction.READ_BOOK_AGAIN -> "Read Again?"
     ConfirmAction.NONE -> when {
-        doc.isFinishedBook -> "Read Again?"
+        doc.isDoneBook -> "Read Again?"
         doc.isBook -> "Mark Finished?"
         doc.isArchived -> "Move to Later?"
         else -> "Archive?"
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 64, showBackground = true)
+@Composable
+private fun ReaderBottomOverlayBarBookStatusKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        EInkPickerHost {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(EInkTheme.colors.background),
+            ) {
+                ReaderBottomOverlayBar(
+                    doc = ReaderDocumentEntity(
+                        id = "preview_book",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        shelf = "currently_reading",
+                        title = "Leviathan Wakes",
+                        isFavorite = true,
+                    ),
+                    hasToc = true,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onOpenToc = {},
+                    onToggleFormatting = {},
+                    onRequestConfirm = {},
+                    onConfirm = {},
+                    onCancel = {},
+                    onSaveFeedToLater = {},
+                    onMarkFeedUnseen = {},
+                    onToggleFavorite = {},
+                    onSetBookStatus = {},
+                )
+            }
+        }
     }
 }

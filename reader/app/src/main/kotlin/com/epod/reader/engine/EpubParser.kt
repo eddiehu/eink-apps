@@ -3,6 +3,7 @@ package com.epod.reader.engine
 import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.storage.SafeKey
+import com.epod.reader.api.PlainTextSanitizer
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -11,10 +12,16 @@ import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
+data class EpubSeriesMetadata(
+    val seriesName: String,
+    val seriesIndex: Float?,
+)
+
 data class EpubParseResult(
     val document: ParsedDocument,
     val isbn: String?,
     val extractedCoverFile: File?,
+    val seriesMetadata: EpubSeriesMetadata? = null,
 )
 
 object EpubParser {
@@ -242,9 +249,41 @@ object EpubParser {
                 document = document,
                 isbn = opfData.isbn,
                 extractedCoverFile = extractedCoverFile,
+                seriesMetadata = opfData.seriesMetadata,
             )
         }
     }
+
+    fun extractSeriesMetadata(epubFile: File): EpubSeriesMetadata? = runCatching {
+        ZipFile(epubFile).use { zip ->
+            val entryIndex = ZipEntryIndex(zip)
+            val opfPath = findOpfPath(entryIndex) ?: return null
+            val opfXml = entryIndex.readUtf8Text(opfPath, MAX_XHTML_BYTES) ?: return null
+            parseOpfSeriesMetadata(opfXml)
+        }
+    }.getOrNull()
+
+    fun parseOpfSeriesMetadata(opfXml: String): EpubSeriesMetadata =
+        extractSeriesMetadataFromTree(XmlLite.parseTree(opfXml))
+
+    internal fun findOpfPathInContainerXml(containerXml: String): String? {
+        val rootFileTag = XmlLite.parseElements(containerXml)
+            .firstOrNull { it.localName == "rootfile" && !it.isClosing }
+        val fullPath = rootFileTag?.attr("full-path")?.trim() ?: return null
+        if (fullPath.isEmpty()) return null
+        return normalizeZipPath(decodeUrlComponent(fullPath))
+    }
+
+    internal fun decodeUtf8StrippingBom(bytes: ByteArray): String =
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xEF &&
+            (bytes[1].toInt() and 0xFF) == 0xBB &&
+            (bytes[2].toInt() and 0xFF) == 0xBF
+        ) {
+            String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8)
+        } else {
+            String(bytes, StandardCharsets.UTF_8)
+        }
 
     fun extractCoverOnly(
         docId: String,
@@ -303,13 +342,8 @@ object EpubParser {
     private fun findOpfPath(index: ZipEntryIndex): String? {
         val containerXml = index.readUtf8Text("META-INF/container.xml", 256 * 1024)
         if (containerXml != null) {
-            val rootFileTag = XmlLite.parseElements(containerXml)
-                .firstOrNull { it.localName == "rootfile" && !it.isClosing }
-            val fullPath = rootFileTag?.attr("full-path")?.trim()
-            if (!fullPath.isNullOrEmpty()) {
-                val normalized = normalizeZipPath(decodeUrlComponent(fullPath))
-                if (index.find(normalized) != null) return normalized
-            }
+            val normalized = findOpfPathInContainerXml(containerXml)
+            if (normalized != null && index.find(normalized) != null) return normalized
         }
         return index.firstOpfPath
     }
@@ -404,7 +438,124 @@ object EpubParser {
             spineTocId = spineTocId,
             manifestById = manifestById,
             spineIdRefs = finalSpine,
+            seriesMetadata = extractSeriesMetadataFromTree(elements),
         )
+    }
+
+    private fun extractSeriesMetadataFromTree(roots: List<XmlNode>): EpubSeriesMetadata {
+        var calibreSeries: String? = null
+        var calibreIndex: Float? = null
+        val epub3Collections = ArrayList<Epub3CollectionEntry>()
+        val collectionTypeById = HashMap<String, String>()
+        val groupPosById = HashMap<String, Float>()
+
+        fun walk(node: XmlNode) {
+            if (node.localName == "meta") {
+                val nameAttr = node.attr("name")?.trim()?.lowercase()
+                val contentAttr = node.attr("content")
+                if (nameAttr == "calibre:series" && !contentAttr.isNullOrBlank()) {
+                    val sanitized = PlainTextSanitizer.sanitizePlainText(contentAttr, maxChars = MAX_SERIES_NAME_CHARS)
+                    if (sanitized.isNotEmpty() && calibreSeries == null) {
+                        calibreSeries = sanitized
+                    }
+                } else if (nameAttr == "calibre:series_index" && !contentAttr.isNullOrBlank()) {
+                    if (calibreIndex == null) {
+                        calibreIndex = parseValidSeriesIndex(contentAttr)
+                    }
+                }
+
+                val propertyAttr = node.attr("property")?.trim()?.lowercase()?.substringAfterLast(':')
+                val refinesAttr = node.attr("refines")?.trim()?.removePrefix("#")?.trim().orEmpty()
+                when (propertyAttr) {
+                    "belongs-to-collection" -> {
+                        val name = PlainTextSanitizer.sanitizePlainText(
+                            node.textContent(),
+                            maxChars = MAX_SERIES_NAME_CHARS,
+                        )
+                        if (name.isNotEmpty()) {
+                            val id = node.attr("id")?.trim()?.takeIf { it.isNotEmpty() }
+                            epub3Collections.add(Epub3CollectionEntry(id = id, name = name))
+                        }
+                    }
+                    "collection-type" -> {
+                        if (refinesAttr.isNotEmpty()) {
+                            val colType = node.textContent().trim().lowercase()
+                            if (colType.isNotEmpty()) {
+                                collectionTypeById[refinesAttr] = colType
+                            }
+                        }
+                    }
+                    "group-position" -> {
+                        if (refinesAttr.isNotEmpty()) {
+                            parseValidSeriesIndex(node.textContent())?.let { idx ->
+                                groupPosById[refinesAttr] = idx
+                            }
+                        }
+                    }
+                }
+            }
+            for (child in node.children) {
+                walk(child)
+            }
+        }
+        roots.forEach(::walk)
+
+        var explicitEpub3Series: EpubSeriesMetadata? = null
+        var implicitEpub3Series: EpubSeriesMetadata? = null
+        var setFallback: EpubSeriesMetadata? = null
+        var untypedCollectionFallback: EpubSeriesMetadata? = null
+
+        for (col in epub3Collections) {
+            val cType = col.id?.let { collectionTypeById[it] }
+            val gPos = col.id?.let { groupPosById[it] }
+            when {
+                cType == "series" -> {
+                    if (explicitEpub3Series == null) {
+                        explicitEpub3Series = EpubSeriesMetadata(col.name, gPos)
+                    }
+                }
+                cType == null && gPos != null -> {
+                    if (implicitEpub3Series == null) {
+                        implicitEpub3Series = EpubSeriesMetadata(col.name, gPos)
+                    }
+                }
+                cType == "set" -> {
+                    if (setFallback == null) {
+                        setFallback = EpubSeriesMetadata(col.name, gPos)
+                    }
+                }
+                cType == null && gPos == null -> {
+                    if (untypedCollectionFallback == null) {
+                        untypedCollectionFallback = EpubSeriesMetadata(col.name, null)
+                    }
+                }
+            }
+        }
+
+        val resolved = when {
+            explicitEpub3Series != null -> explicitEpub3Series.copy(
+                seriesIndex = explicitEpub3Series.seriesIndex ?: calibreIndex,
+            )
+            calibreSeries != null -> EpubSeriesMetadata(
+                seriesName = calibreSeries!!,
+                seriesIndex = calibreIndex ?: implicitEpub3Series?.seriesIndex,
+            )
+            implicitEpub3Series != null -> implicitEpub3Series
+            setFallback != null -> setFallback
+            untypedCollectionFallback != null -> untypedCollectionFallback
+            else -> EpubSeriesMetadata(seriesName = "", seriesIndex = null)
+        }
+        return if (resolved.seriesName.isEmpty()) {
+            EpubSeriesMetadata(seriesName = "", seriesIndex = null)
+        } else {
+            resolved
+        }
+    }
+
+    private fun parseValidSeriesIndex(raw: String?): Float? {
+        val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val value = cleaned.toFloatOrNull() ?: return null
+        return value.takeIf { it.isFinite() && it >= 0f }
     }
 
     private fun resolveCoverZipPath(opfData: OpfPackageData, index: ZipEntryIndex): String? {
@@ -838,6 +989,12 @@ object EpubParser {
 
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val UNSAFE_FILENAME_REGEX = Regex("[^A-Za-z0-9._-]")
+    private const val MAX_SERIES_NAME_CHARS = 160
+
+    private data class Epub3CollectionEntry(
+        val id: String?,
+        val name: String,
+    )
 
     private data class ManifestItem(
         val id: String,
@@ -874,6 +1031,7 @@ object EpubParser {
         val spineTocId: String?,
         val manifestById: Map<String, ManifestItem>,
         val spineIdRefs: List<String>,
+        val seriesMetadata: EpubSeriesMetadata,
     )
 
     private class ZipEntryIndex(private val zip: ZipFile) {
@@ -917,17 +1075,7 @@ object EpubParser {
             if (entry.isDirectory) return null
             return zip.getInputStream(entry).use { input ->
                 val bytes = readBoundedBytes(input, maxBytes) ?: return null
-                // Strip UTF-8 BOM if present
-                val text = if (bytes.size >= 3 &&
-                    (bytes[0].toInt() and 0xFF) == 0xEF &&
-                    (bytes[1].toInt() and 0xFF) == 0xBB &&
-                    (bytes[2].toInt() and 0xFF) == 0xBF
-                ) {
-                    String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8)
-                } else {
-                    String(bytes, StandardCharsets.UTF_8)
-                }
-                text to bytes.size
+                decodeUtf8StrippingBom(bytes) to bytes.size
             }
         }
 

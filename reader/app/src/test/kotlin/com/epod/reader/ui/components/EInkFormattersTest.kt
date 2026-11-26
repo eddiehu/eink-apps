@@ -77,6 +77,43 @@ class EInkFormattersTest {
                 isDownloading = true,
             ),
         )
+        assertEquals(
+            "DNF",
+            EInkFormatters.formatBookStatusLabel(
+                baseBook.copy(shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, readingProgress = 0f),
+                isDownloading = false,
+            ),
+        )
+        assertEquals(
+            "DNF · 34%",
+            EInkFormatters.formatBookStatusLabel(
+                baseBook.copy(shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, readingProgress = 0.34f),
+                isDownloading = false,
+            ),
+        )
+        assertEquals(
+            "DL…",
+            EInkFormatters.formatBookStatusLabel(
+                baseBook.copy(shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, readingProgress = 0.34f),
+                isDownloading = true,
+            ),
+        )
+        assertEquals(
+            "WTR · 25%",
+            EInkFormatters.formatBookStatusLabel(
+                baseBook.copy(shelf = "want_to_read", isDownloaded = true, readingProgress = 0.25f),
+                isDownloading = false,
+            ),
+        )
+        assertEquals("", EInkFormatters.formatSeriesIndexLabel(null))
+        assertEquals("", EInkFormatters.formatSeriesIndexLabel(Float.NaN))
+        assertEquals("", EInkFormatters.formatSeriesIndexLabel(-1f))
+        assertEquals("#0", EInkFormatters.formatSeriesIndexLabel(0f))
+        assertEquals("#0.5", EInkFormatters.formatSeriesIndexLabel(0.5f))
+        assertEquals("#1", EInkFormatters.formatSeriesIndexLabel(1.0f))
+        assertEquals("#2.5", EInkFormatters.formatSeriesIndexLabel(2.5f))
+        assertEquals("#10", EInkFormatters.formatSeriesIndexLabel(10.0f))
+        assertEquals("#1.25", EInkFormatters.formatSeriesIndexLabel(1.25f))
 
         val stats = StorageStats(
             cachedArticleCount = 7,

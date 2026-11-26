@@ -30,6 +30,27 @@ data class ReaderPageBatch(
     val reportedTotal: Int,
 )
 
+data class RangeBytesResult(
+    val statusCode: Int,
+    val bytes: ByteArray,
+    val totalLength: Long? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is RangeBytesResult) return false
+        return statusCode == other.statusCode &&
+            totalLength == other.totalLength &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = statusCode
+        result = 31 * result + bytes.contentHashCode()
+        result = 31 * result + (totalLength?.hashCode() ?: 0)
+        return result
+    }
+}
+
 interface ReaderApi {
     suspend fun verifyToken(token: String? = null): Boolean
 
@@ -87,6 +108,13 @@ interface ReaderApi {
         includeAuth: Boolean = true,
     ): ByteArray
 
+    suspend fun fetchRangeBytes(
+        url: String,
+        rangeHeader: String,
+        maxBytes: Int = MAX_RANGE_BYTES,
+        includeAuth: Boolean = false,
+    ): RangeBytesResult? = null
+
     suspend fun <T> streamRemoteAsset(
         url: String,
         includeAuth: Boolean = false,
@@ -109,6 +137,7 @@ interface ReaderApi {
 
     companion object {
         const val MAX_ASSET_BYTES = 20 * 1024 * 1024
+        const val MAX_RANGE_BYTES = 2 * 1024 * 1024
         const val MAX_EPUB_DOWNLOAD_BYTES = 256L * 1024L * 1024L
         const val READWISE_PAGE_SIZE = 100
 
@@ -603,6 +632,77 @@ class ReadwiseReaderApiClient(
         }
     }
 
+    override suspend fun fetchRangeBytes(
+        url: String,
+        rangeHeader: String,
+        maxBytes: Int,
+        includeAuth: Boolean,
+    ): RangeBytesResult? = withContext(ioDispatcher) {
+        val parsedUrl = url.toHttpUrl()
+        val builder = Request.Builder()
+            .url(parsedUrl)
+            .get()
+            .header("Range", rangeHeader)
+        if (includeAuth) {
+            maybeAttachReadwiseAuth(builder, parsedUrl)
+        }
+
+        executeWithRateLimitRetry(builder.build()).use { response ->
+            if (response.code == 416) {
+                return@use null
+            }
+            if (!response.isSuccessful) {
+                throw ReadwiseApiException(
+                    statusCode = response.code,
+                    message = "Range GET failed (HTTP ${response.code}) for $url",
+                )
+            }
+            val body = response.body ?: return@use null
+            val boundedCap = if (response.code == 200) {
+                minOf(maxBytes, MAX_RANGE_200_FALLBACK_BYTES)
+            } else {
+                maxBytes
+            }
+            val contentLength = body.contentLength()
+            if (contentLength > boundedCap) {
+                if (response.code == 200) return@use null
+                throw IOException("Range response exceeds max size ($contentLength > $boundedCap)")
+            }
+            val bytes = readBoundedBytesOrNull(body = body, maxBytes = boundedCap)
+                ?: if (response.code == 200) return@use null else throw IOException("Range stream exceeded max size ($boundedCap)")
+            val totalLength = when (response.code) {
+                206 -> parseContentRangeTotal(response.header("Content-Range"))
+                200 -> bytes.size.toLong()
+                else -> null
+            }
+            RangeBytesResult(
+                statusCode = response.code,
+                bytes = bytes,
+                totalLength = totalLength,
+            )
+        }
+    }
+
+    private fun readBoundedBytesOrNull(body: ResponseBody, maxBytes: Int): ByteArray? {
+        val contentLength = body.contentLength()
+        if (contentLength > maxBytes) return null
+        return body.byteStream().use { input ->
+            val out = ByteArrayOutputStream(
+                if (contentLength in 1..262_144) contentLength.toInt() else 4_096,
+            )
+            val buf = ByteArray(8_192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+    }
+
     override suspend fun <T> streamRemoteAsset(
         url: String,
         includeAuth: Boolean,
@@ -762,8 +862,18 @@ class ReadwiseReaderApiClient(
         const val BULK_UPDATE_CHUNK_SIZE = 50
         const val MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
         const val MAX_ERROR_BODY_BYTES = 8 * 1024
+        const val MAX_RANGE_200_FALLBACK_BYTES = 1024 * 1024
         const val DEFAULT_MAX_BACKOFF_MS = 65_000L
         const val DEFAULT_MAX_RETRY_AFTER_MS = 120_000L
         private val PERMANENT_HTTP_CODES = setOf(400, 404, 410, 422)
+
+        internal fun parseContentRangeTotal(header: String?): Long? {
+            if (header.isNullOrBlank()) return null
+            val slashIdx = header.lastIndexOf('/')
+            if (slashIdx < 0) return null
+            val totalPart = header.substring(slashIdx + 1).trim()
+            if (totalPart == "*") return null
+            return totalPart.toLongOrNull()?.takeIf { it > 0L }
+        }
     }
 }

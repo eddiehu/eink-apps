@@ -49,6 +49,7 @@ import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.DisplayCutoutInsets
@@ -111,6 +112,7 @@ fun ReaderScreen(
     onSaveFeedToLater: () -> Unit = {},
     onMarkFeedUnseen: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
+    onSetBookStatus: (BookStatus) -> Unit = {},
     onRetryLoad: () -> Unit,
     readingFontSelection: EInkFontSelection = EInkFontSelection(
         fontId = formatting.fontId,
@@ -163,10 +165,13 @@ fun ReaderScreen(
     )
 
     val pickerState = rememberEInkPickerState()
-    LaunchedEffect(showOverlay, showFormattingSheet) {
-        if (!showOverlay || !showFormattingSheet) {
+    LaunchedEffect(showOverlay) {
+        if (!showOverlay) {
             pickerState.dismiss()
         }
+    }
+    LaunchedEffect(showFormattingSheet) {
+        pickerState.dismiss()
     }
 
     EInkPickerHost(
@@ -771,6 +776,7 @@ fun ReaderScreen(
                         onSaveFeedToLater = onSaveFeedToLater,
                         onMarkFeedUnseen = onMarkFeedUnseen,
                         onToggleFavorite = onToggleFavorite,
+                        onSetBookStatus = onSetBookStatus,
                     )
                 }
             }

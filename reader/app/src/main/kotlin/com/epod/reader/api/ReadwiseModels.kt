@@ -364,6 +364,12 @@ data class ReadwiseBook(
             return s == "finished" || s == "read" || s == "completed"
         }
 
+    val isDidNotFinish: Boolean
+        get() {
+            val s = normalizedShelf ?: return false
+            return s == "did_not_finish" || s == "dnf" || s == "abandoned"
+        }
+
     val isCurrentlyReading: Boolean
         get() {
             val s = normalizedShelf ?: return false
@@ -458,10 +464,15 @@ data class BookSessionPayload(
     @SerialName("post_to_feed") val postToFeed: Boolean = false,
 )
 
-class ReadwiseApiException(
+open class ReadwiseApiException(
     val statusCode: Int,
     message: String,
 ) : Exception(message)
+
+class RemoteDocumentDeletedException(
+    val docId: String,
+    message: String = "Document $docId no longer exists on Readwise",
+) : ReadwiseApiException(404, message)
 
 class ReadwiseMcpException(
     val code: Int,

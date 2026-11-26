@@ -516,3 +516,68 @@ fun DualColumnGlyph(
         )
     }
 }
+
+@Composable
+fun SortArrowsGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.4.dp.toPx())
+        val w = size.width
+        val h = size.height
+        val topY = h * 0.16f
+        val bottomY = h * 0.84f
+        val wingX = w * 0.16f
+        val wingY = h * 0.18f
+
+        // Left arrow pointing up
+        val upX = w * 0.32f
+        val upPath = Path().apply {
+            moveTo(upX, bottomY)
+            lineTo(upX, topY)
+            moveTo(upX - wingX, topY + wingY)
+            lineTo(upX, topY)
+            lineTo(upX + wingX, topY + wingY)
+        }
+        drawPath(
+            path = upPath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        // Right arrow pointing down
+        val downX = w * 0.68f
+        val downPath = Path().apply {
+            moveTo(downX, topY)
+            lineTo(downX, bottomY)
+            moveTo(downX - wingX, bottomY - wingY)
+            lineTo(downX, bottomY)
+            lineTo(downX + wingX, bottomY - wingY)
+        }
+        drawPath(
+            path = downPath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+fun MoreHorizontalGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val dotRadius = (size.minDimension * 0.095f).coerceAtLeast(1.3.dp.toPx())
+        val cy = size.height * 0.5f
+        val xFractions = floatArrayOf(0.22f, 0.50f, 0.78f)
+        for (fraction in xFractions) {
+            drawCircle(
+                color = color,
+                radius = dotRadius,
+                center = Offset(size.width * fraction, cy),
+            )
+        }
+    }
+}

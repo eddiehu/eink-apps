@@ -1,5 +1,6 @@
 package com.epod.reader.ui
 
+import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 
@@ -9,6 +10,7 @@ enum class HomeSlice {
     LATER,
     ARCHIVE,
     BOOKS,
+    BOOKS_SERIES,
 }
 
 data class HomeScrollPosition(
@@ -41,6 +43,12 @@ internal object HomePaginationHelper {
     const val FEED_ITEMS_PER_PAGE = 4
     const val SAVED_ARTICLES_PER_PAGE = 6
     const val BOOKS_PER_PAGE = 4
+    const val BOOKS_LIST_PER_PAGE = 6
+
+    fun booksPageSize(viewMode: BookViewMode): Int = when (viewMode) {
+        BookViewMode.GRID -> BOOKS_PER_PAGE
+        BookViewMode.LIST -> BOOKS_LIST_PER_PAGE
+    }
 
     fun homePageCount(itemCount: Int, pageSize: Int): Int =
         if (itemCount <= 0) 1 else (itemCount + pageSize - 1) / pageSize
@@ -57,7 +65,7 @@ internal object HomePaginationHelper {
             ArticleFilter.LATER -> HomeSlice.LATER
             ArticleFilter.ARCHIVE -> HomeSlice.ARCHIVE
         }
-        HomeTab.BOOKS -> HomeSlice.BOOKS
+        HomeTab.BOOKS -> if (state.openedSeriesKey != null) HomeSlice.BOOKS_SERIES else HomeSlice.BOOKS
     }
 
     fun currentPage(state: ReaderUiState, slice: HomeSlice = activeSlice(state)): Int = when (slice) {
@@ -66,6 +74,7 @@ internal object HomePaginationHelper {
         HomeSlice.LATER -> state.laterPage
         HomeSlice.ARCHIVE -> state.archivePage
         HomeSlice.BOOKS -> state.booksPage
+        HomeSlice.BOOKS_SERIES -> state.seriesBooksPage
     }
 
     fun itemCount(state: ReaderUiState, slice: HomeSlice = activeSlice(state)): Int = when (slice) {
@@ -73,24 +82,26 @@ internal object HomePaginationHelper {
         HomeSlice.FEED_SEEN -> state.feedSeenArticles.size
         HomeSlice.LATER -> state.laterArticles.size
         HomeSlice.ARCHIVE -> state.archiveArticles.size
-        HomeSlice.BOOKS -> state.books.size
+        HomeSlice.BOOKS -> state.organizedBooks.size
+        HomeSlice.BOOKS_SERIES -> state.openedSeriesBooks.size
     }
 
     fun pageSize(
         slice: HomeSlice,
         feedItemsPerPage: Int = FEED_ITEMS_PER_PAGE,
+        bookViewMode: BookViewMode = BookViewMode.GRID,
     ): Int = when (slice) {
         HomeSlice.FEED_UNSEEN, HomeSlice.FEED_SEEN ->
             feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
         HomeSlice.LATER, HomeSlice.ARCHIVE -> SAVED_ARTICLES_PER_PAGE
-        HomeSlice.BOOKS -> BOOKS_PER_PAGE
+        HomeSlice.BOOKS, HomeSlice.BOOKS_SERIES -> booksPageSize(bookViewMode)
     }
 
     fun withSlicePage(state: ReaderUiState, slice: HomeSlice, targetPage: Int): ReaderUiState {
         val clamped = clampPage(
             page = targetPage,
             itemCount = itemCount(state, slice),
-            pageSize = pageSize(slice, state.feedItemsPerPage),
+            pageSize = pageSize(slice, state.feedItemsPerPage, state.bookViewMode),
         )
         return when (slice) {
             HomeSlice.FEED_UNSEEN -> state.copy(feedUnseenPage = clamped)
@@ -98,6 +109,11 @@ internal object HomePaginationHelper {
             HomeSlice.LATER -> state.copy(laterPage = clamped)
             HomeSlice.ARCHIVE -> state.copy(archivePage = clamped)
             HomeSlice.BOOKS -> state.copy(booksPage = clamped)
+            HomeSlice.BOOKS_SERIES -> if (state.openedSeriesKey != null) {
+                state.copy(seriesBooksPage = clamped)
+            } else {
+                state
+            }
         }
     }
 
@@ -107,15 +123,21 @@ internal object HomePaginationHelper {
         feedSeenCount: Int,
         laterCount: Int,
         archiveCount: Int,
-        booksCount: Int,
+        booksCount: Int = state.organizedBooks.size,
     ): ReaderUiState {
         val feedPageSize = state.feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
+        val booksPageSize = booksPageSize(state.bookViewMode)
         return state.copy(
             feedUnseenPage = clampPage(state.feedUnseenPage, feedUnseenCount, feedPageSize),
             feedSeenPage = clampPage(state.feedSeenPage, feedSeenCount, feedPageSize),
             laterPage = clampPage(state.laterPage, laterCount, SAVED_ARTICLES_PER_PAGE),
             archivePage = clampPage(state.archivePage, archiveCount, SAVED_ARTICLES_PER_PAGE),
-            booksPage = clampPage(state.booksPage, booksCount, BOOKS_PER_PAGE),
+            booksPage = clampPage(state.booksPage, booksCount, booksPageSize),
+            seriesBooksPage = if (state.openedSeriesKey == null) {
+                0
+            } else {
+                clampPage(state.seriesBooksPage, state.openedSeriesBooks.size, booksPageSize)
+            },
         )
     }
 
