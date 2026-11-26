@@ -47,8 +47,10 @@ fun resolveExternalHttpUrl(rawHref: String?, baseUrl: String? = null): String? {
         val scheme = resolved.scheme?.lowercase(Locale.US) ?: return null
         if (scheme != "http" && scheme != "https") return null
         if (resolved.host.isNullOrBlank()) return null
+        if (resolved.port != -1 && resolved.port !in 1..65535) return null
 
         val ascii = runCatching { resolved.toASCIIString() }.getOrNull() ?: return null
+        if (ascii.toHttpUrlOrNull()?.host.isNullOrBlank()) return null
         return ascii.takeIf { it.length <= MAX_EXTERNAL_HTTP_URL_CHARS }
     }
 
@@ -89,6 +91,7 @@ private fun parseValidHttpBaseUri(baseUrl: String?): URI? {
     val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
     if (scheme != "http" && scheme != "https") return null
     if (uri.host.isNullOrBlank()) return null
+    if (uri.port != -1 && uri.port !in 1..65535) return null
     return if (uri.rawPath.isNullOrEmpty()) {
         runCatching {
             URI(uri.scheme, uri.rawUserInfo, uri.host, uri.port, "/", uri.rawQuery, null)

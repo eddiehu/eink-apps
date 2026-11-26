@@ -22,8 +22,11 @@ import com.epod.reader.testutil.TestSyncHarness
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -1607,72 +1610,100 @@ class CatalogReconcilerAndOutboxTest {
             // Invalid URLs return false and enqueue nothing
             assertFalse(harness.syncCoordinator.saveExternalUrlToLater("javascript:alert(1)"))
             assertFalse(harness.syncCoordinator.saveExternalUrlToLater("  "))
+            assertFalse(harness.syncCoordinator.saveExternalUrlToLater("https://example.com:0/post"))
+            assertFalse(harness.syncCoordinator.saveExternalUrlToLater("https://example.com:99999/post"))
             assertTrue(outboxDao.getAllOrdered().isEmpty())
 
-            // Offline queueing deduplicates same URL in sync_outbox and optimistically moves local article
+            // Pre-existing stale SAVE_URL_TO_LATER row for a locally matched article is removed
+            val expectedBlogSaveDocId = SyncCoordinator.buildSaveUrlOutboxDocId("https://blog.example.com/post?a=1")
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = expectedBlogSaveDocId,
+                    mutationType = MutationTypes.SAVE_URL_TO_LATER,
+                    payloadJson = """{"url":"https://blog.example.com/post?a=1"}""",
+                    createdAtMs = now - 10_000L,
+                ),
+            )
+
+            // Matching local unseen Feed article enqueues MARK_SEEN + MOVE_TO_LATER under existing.id (never SAVE_URL_TO_LATER)
             assertTrue(harness.syncCoordinator.saveExternalUrlToLater("  https://blog.example.com/post?a=1  "))
             now += 5_000L
             assertTrue(harness.syncCoordinator.saveExternalUrlToLater("https://blog.example.com/post?a=1"))
 
-            val expectedDocId = SyncCoordinator.buildSaveUrlOutboxDocId("https://blog.example.com/post?a=1")
-            val blogRows = outboxDao.getAllOrdered().filter { it.docId == expectedDocId }
-            assertEquals(1, blogRows.size)
-            assertEquals(MutationTypes.SAVE_URL_TO_LATER, blogRows.single().mutationType)
-            assertEquals(now, blogRows.single().createdAtMs)
+            assertTrue(
+                "Stale SAVE_URL_TO_LATER row must be removed when local article matches",
+                outboxDao.getAllOrdered().none { it.docId == expectedBlogSaveDocId },
+            )
+            val feedRows = outboxDao.getAllOrdered().filter { it.docId == "feed_match" }
+            assertEquals(listOf(MutationTypes.MARK_SEEN, MutationTypes.MOVE_TO_LATER), feedRows.map { it.mutationType })
+            assertEquals(now - 5_000L, feedRows.first { it.mutationType == MutationTypes.MARK_SEEN }.createdAtMs)
+            assertEquals(now, feedRows.first { it.mutationType == MutationTypes.MOVE_TO_LATER }.createdAtMs)
 
             val movedFeed = docDao.getById("feed_match")!!
             assertEquals(DocumentLocations.LATER, movedFeed.location)
             assertTrue(movedFeed.isSeen)
-            assertEquals(now - 5_000L, movedFeed.sortTimestampMs)
+            assertEquals(now, movedFeed.sortTimestampMs)
 
-            // Archive items preserve valid local content only when file exists on disk
+            // Archive items preserve valid local content only when file exists on disk and enqueue MOVE_TO_LATER under existing.id
             assertTrue(harness.syncCoordinator.saveExternalUrlToLater("https://arch.example.com/cached"))
             val movedCached = docDao.getById("arch_cached")!!
             assertEquals(DocumentLocations.LATER, movedCached.location)
             assertTrue(movedCached.isDownloaded)
             assertEquals(cachedHtmlFile.absolutePath, movedCached.localContentPath)
+            assertEquals(
+                listOf(MutationTypes.MOVE_TO_LATER),
+                outboxDao.getAllOrdered().filter { it.docId == "arch_cached" }.map { it.mutationType },
+            )
 
             assertTrue(harness.syncCoordinator.saveExternalUrlToLater("https://arch.example.com/missing"))
             val movedMissing = docDao.getById("arch_missing")!!
             assertEquals(DocumentLocations.LATER, movedMissing.location)
             assertFalse(movedMissing.isDownloaded)
             assertNull(movedMissing.localContentPath)
+            assertEquals(
+                listOf(MutationTypes.MOVE_TO_LATER),
+                outboxDao.getAllOrdered().filter { it.docId == "arch_missing" }.map { it.mutationType },
+            )
+
+            // Unmatched URL still enqueues SAVE_URL_TO_LATER under synthetic save_url:... docId and deduplicates
+            val unmatchedUrl = "https://unmatched.example.com/post"
+            val expectedUnmatchedDocId = SyncCoordinator.buildSaveUrlOutboxDocId(unmatchedUrl)
+            assertTrue(harness.syncCoordinator.saveExternalUrlToLater(unmatchedUrl))
+            val unmatchedRows = outboxDao.getAllOrdered().filter { it.docId == expectedUnmatchedDocId }
+            assertEquals(1, unmatchedRows.size)
+            assertEquals(MutationTypes.SAVE_URL_TO_LATER, unmatchedRows.single().mutationType)
 
             // Phase 1 outbox deduplication drops older duplicate SAVE_URL_TO_LATER rows for same docId
             outboxDao.insert(
                 OutboxMutationEntity(
-                    docId = expectedDocId,
+                    docId = expectedUnmatchedDocId,
                     mutationType = MutationTypes.SAVE_URL_TO_LATER,
-                    payloadJson = """{"url":"https://blog.example.com/post?a=1"}""",
+                    payloadJson = """{"url":"$unmatchedUrl"}""",
                     createdAtMs = now + 10_000L,
                 ),
             )
-            assertEquals(2, outboxDao.getAllOrdered().count { it.docId == expectedDocId })
+            assertEquals(2, outboxDao.getAllOrdered().count { it.docId == expectedUnmatchedDocId })
 
-            api.docById["feed_match"] = ReaderApiDocument(
-                id = "feed_match",
-                title = "Feed Post",
-                sourceUrl = "https://blog.example.com/post?a=1",
+            api.docById["doc_unmatched"] = ReaderApiDocument(
+                id = "doc_unmatched",
+                title = "Unmatched Post",
+                sourceUrl = unmatchedUrl,
                 category = "article",
                 location = "later",
                 htmlContent = "<p>Fetched post</p>",
             )
-            api.saveDocumentUrlHandler = { url, _ ->
-                val id = when (url) {
-                    "https://blog.example.com/post?a=1" -> "feed_match"
-                    "https://arch.example.com/cached" -> "arch_cached"
-                    else -> "arch_missing"
-                }
-                ReaderSaveUrlResponse(id = id, url = "https://read.readwise.io/read/$id")
+            api.saveDocumentUrlHandler = { _, _ ->
+                ReaderSaveUrlResponse(id = "doc_unmatched", url = "https://read.readwise.io/read/doc_unmatched")
             }
 
             network.setState(isConnected = true, isUnmeteredWifi = true)
             assertTrue(harness.syncCoordinator.flushOutbox())
             assertTrue(outboxDao.getAllOrdered().isEmpty())
-            assertEquals(
-                1,
-                api.savedUrls.count { it.first == "https://blog.example.com/post?a=1" },
-            )
+            assertEquals(listOf(unmatchedUrl to DocumentLocations.LATER), api.savedUrls)
+            assertEquals(DocumentLocations.LATER, api.updatedLocations["feed_match"])
+            assertEquals(true, api.updatedSeen["feed_match"])
+            assertEquals(DocumentLocations.LATER, api.updatedLocations["arch_cached"])
+            assertEquals(DocumentLocations.LATER, api.updatedLocations["arch_missing"])
         } finally {
             tempDir.deleteRecursively()
         }
@@ -1798,6 +1829,350 @@ class CatalogReconcilerAndOutboxTest {
             assertNotNull(retriedDoc)
             assertEquals(DocumentLocations.LATER, retriedDoc!!.location)
             assertTrue(retriedDoc.isDownloaded)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun saveExternalUrlToLater_followedByArchiveArticle_supersedesMoveToLaterAndNeverResurrectsOnRetry() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("save_then_archive_test").toFile()
+        try {
+            var now = 1_760_300_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "feed_doc",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Feed Doc",
+                        sourceUrl = "https://example.com/feed-doc",
+                        isSeen = false,
+                        addedAtMs = 1_000L,
+                        sortTimestampMs = 1_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "arch_doc",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Archive Doc",
+                        sourceUrl = "https://example.com/arch-doc",
+                        isSeen = true,
+                        addedAtMs = 2_000L,
+                        sortTimestampMs = 2_000L,
+                    ),
+                ),
+            )
+            val outboxDao = InMemoryOutboxDao()
+            val api = FakeReaderApi(validToken = "valid_token")
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                networkMonitor = network,
+                readerApi = api,
+                nowMs = { now },
+            )
+
+            // 1. Offline saveExternalUrlToLater on FEED and ARCHIVE articles -> enqueues MOVE_TO_LATER
+            assertTrue(harness.syncCoordinator.saveExternalUrlToLater("https://example.com/feed-doc"))
+            assertTrue(harness.syncCoordinator.saveExternalUrlToLater("https://example.com/arch-doc"))
+            assertEquals(DocumentLocations.LATER, docDao.getById("feed_doc")!!.location)
+            assertEquals(DocumentLocations.LATER, docDao.getById("arch_doc")!!.location)
+
+            // 2. Offline archiveArticle supersedes MOVE_TO_LATER with ARCHIVE_ARTICLE
+            now += 1_000L
+            harness.syncCoordinator.archiveArticle("feed_doc")
+            harness.syncCoordinator.archiveArticle("arch_doc")
+            val pending = outboxDao.getAllOrdered()
+            assertTrue("MOVE_TO_LATER must be superseded by ARCHIVE_ARTICLE", pending.none { it.mutationType == MutationTypes.MOVE_TO_LATER })
+            assertTrue("SAVE_URL_TO_LATER must not exist", pending.none { it.mutationType == MutationTypes.SAVE_URL_TO_LATER })
+            assertEquals(
+                listOf(MutationTypes.MARK_SEEN, MutationTypes.ARCHIVE_ARTICLE),
+                pending.filter { it.docId == "feed_doc" }.map { it.mutationType },
+            )
+            assertEquals(
+                listOf(MutationTypes.ARCHIVE_ARTICLE),
+                pending.filter { it.docId == "arch_doc" }.map { it.mutationType },
+            )
+
+            // 3. Reconnect with transient 503 on updateDocument, then recover and flush
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            api.failUpdateException = ReadwiseApiException(503, "Transient update error")
+            assertFalse(harness.syncCoordinator.flushOutbox())
+            assertEquals(
+                listOf("feed_doc", "arch_doc"),
+                outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.ARCHIVE_ARTICLE }.map { it.docId },
+            )
+            assertTrue(outboxDao.getAllOrdered().all { it.mutationType == MutationTypes.ARCHIVE_ARTICLE && it.attemptCount == 1 })
+
+            api.failUpdateException = null
+            assertTrue(harness.syncCoordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertTrue(api.savedUrls.isEmpty())
+            assertTrue(
+                "Must never send location='later' after archiveArticle superseded MOVE_TO_LATER",
+                api.updates.none { it.third == DocumentLocations.LATER },
+            )
+            assertEquals(DocumentLocations.ARCHIVE, api.updatedLocations["feed_doc"])
+            assertEquals(DocumentLocations.ARCHIVE, api.updatedLocations["arch_doc"])
+            assertEquals(DocumentLocations.ARCHIVE, docDao.getById("feed_doc")!!.location)
+            assertEquals(DocumentLocations.ARCHIVE, docDao.getById("arch_doc")!!.location)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun saveExternalUrlToLater_pendingMoveToLaterSurvivesTransientPreSyncFailureWithoutPruningLocalHtml() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("save_url_sync_survive_test").toFile()
+        try {
+            val now = 1_760_400_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(now - 60_000L),
+                lastFullSyncEpochMs = now - 60_000L,
+                hasCompletedFeedBackfill = true,
+                hasCompletedTagsBackfill = true,
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val api = FakeReaderApi(
+                validToken = "valid_token",
+                archiveDocs = listOf(
+                    ReaderApiDocument(
+                        id = "arch_keep",
+                        title = "Archived Keep",
+                        sourceUrl = "https://arch.example.com/keep",
+                        category = "article",
+                        location = "archive",
+                        savedAt = "2025-01-01T00:00:00Z",
+                        updatedAt = "2025-01-02T00:00:00Z",
+                    ),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                networkMonitor = network,
+                readerApi = api,
+                nowMs = { now },
+            )
+            val cachedHtmlFile = harness.downloadManager.articleHtmlFile("arch_keep").apply {
+                parentFile?.mkdirs()
+                writeText("<p>Preserved offline HTML</p>")
+            }
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = "arch_keep",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.ARCHIVE,
+                    title = "Archived Keep",
+                    sourceUrl = "https://arch.example.com/keep",
+                    isDownloaded = true,
+                    localContentPath = cachedHtmlFile.absolutePath,
+                    addedAtMs = 1_000L,
+                    sortTimestampMs = 1_000L,
+                ),
+            )
+
+            // Fail updateDocument transiently so MOVE_TO_LATER stays pending across syncAll()
+            api.failUpdateException = ReadwiseApiException(503, "Service Unavailable")
+            assertTrue(harness.syncCoordinator.saveExternalUrlToLater("https://arch.example.com/keep"))
+            assertEquals(
+                listOf(MutationTypes.MOVE_TO_LATER),
+                outboxDao.getAllOrdered().map { it.mutationType },
+            )
+
+            // syncAll() pre-sync flush fails with 503 and reconciler sees remote location="archive",
+            // but pending MOVE_TO_LATER under "arch_keep" keeps location=LATER and preserves local HTML
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = true))
+            val afterSync = docDao.getById("arch_keep")!!
+            assertEquals(DocumentLocations.LATER, afterSync.location)
+            assertTrue("Local HTML download flag must remain true", afterSync.isDownloaded)
+            assertEquals(cachedHtmlFile.absolutePath, afterSync.localContentPath)
+            assertTrue("Local HTML file must not be pruned", cachedHtmlFile.exists())
+            assertEquals(
+                listOf(MutationTypes.MOVE_TO_LATER),
+                outboxDao.getAllOrdered().map { it.mutationType },
+            )
+
+            // Once server recovers, flushOutbox sends location="later" and clears outbox
+            api.failUpdateException = null
+            assertTrue(harness.syncCoordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertEquals(DocumentLocations.LATER, api.updatedLocations["arch_keep"])
+            assertTrue(api.savedUrls.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reconcileNewlySavedLaterDocument_abortsSafelyWithoutMutatingDbOrFilesWhenSignOutInvalidatesEpochMidFlight() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("save_url_midflight_signout_test").toFile()
+        try {
+            val now = 1_760_500_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val backingDocDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val api = FakeReaderApi(validToken = "valid_token")
+            val fetchEntered = CompletableDeferred<Unit>()
+            val allowFetchReturn = CompletableDeferred<Unit>()
+
+            api.saveDocumentUrlHandler = { _, _ ->
+                ReaderSaveUrlResponse(id = "doc_signout", url = "https://read.readwise.io/read/doc_signout")
+            }
+            api.docById["doc_signout"] = ReaderApiDocument(
+                id = "doc_signout",
+                title = "Midflight Signout",
+                sourceUrl = "https://new.example.com/signout",
+                category = "article",
+                location = "later",
+                htmlContent = "<p>Should not be saved after sign-out</p>",
+            )
+            api.onFetchDocumentHook = { docId ->
+                if (docId == "doc_signout") {
+                    fetchEntered.complete(Unit)
+                    allowFetchReturn.await()
+                }
+            }
+
+            var trackUpserts = false
+            val persistedIds = LinkedHashSet<String>()
+            val upsertsAfterSignOut = ArrayList<String>()
+            val spyDocDao = object : ReaderDocumentDao by backingDocDao {
+                override suspend fun upsert(entity: ReaderDocumentEntity) {
+                    persistedIds.add(entity.id)
+                    if (trackUpserts) upsertsAfterSignOut.add(entity.id)
+                    backingDocDao.upsert(entity)
+                }
+
+                override suspend fun upsertAll(entities: List<ReaderDocumentEntity>) {
+                    entities.forEach { persistedIds.add(it.id) }
+                    if (trackUpserts) upsertsAfterSignOut.addAll(entities.map { it.id })
+                    backingDocDao.upsertAll(entities)
+                }
+
+                override suspend fun clearAll() {
+                    persistedIds.clear()
+                    backingDocDao.clearAll()
+                }
+            }
+
+            var docPresentDuringSignOutCallback = false
+            var htmlExistsDuringSignOutCallback = false
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                documentDao = backingDocDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                networkMonitor = network,
+                readerApi = api,
+                nowMs = { now },
+            )
+            val coordinator = SyncCoordinator(
+                authStore = authStore,
+                readerApi = api,
+                booksMcpApi = harness.mcpApi,
+                documentDao = spyDocDao,
+                outboxDao = outboxDao,
+                downloadManager = harness.downloadManager,
+                artworkRepository = harness.artworkRepository,
+                preferences = prefs,
+                networkMonitor = network,
+                sessionTracker = harness.sessionTracker,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                onSignOutCallback = {
+                    docPresentDuringSignOutCallback = "doc_signout" in persistedIds
+                    htmlExistsDuringSignOutCallback = harness.downloadManager.articleHtmlFile("doc_signout").exists()
+                },
+            )
+
+            val saveJob = launch {
+                assertTrue(coordinator.saveExternalUrlToLater("https://new.example.com/signout"))
+            }
+            fetchEntered.await()
+
+            // Trigger signOutAndClearLocalData() while fetchDocumentById is suspended mid-flight
+            trackUpserts = true
+            val signOutJob = launch {
+                coordinator.signOutAndClearLocalData()
+            }
+            runCurrent()
+
+            allowFetchReturn.complete(Unit)
+            saveJob.join()
+            signOutJob.join()
+
+            assertTrue(
+                "reconcileNewlySavedLaterDocument must not upsert after sign-out invalidated epoch: $upsertsAfterSignOut",
+                upsertsAfterSignOut.isEmpty(),
+            )
+            assertFalse(docPresentDuringSignOutCallback)
+            assertFalse(htmlExistsDuringSignOutCallback)
+            assertTrue(backingDocDao.getAll().isEmpty())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertFalse(harness.downloadManager.articleHtmlFile("doc_signout").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun flushOutbox_dropsMalformedSaveUrlToLaterPayloadPermanentlyOnFirstAttempt() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("save_url_malformed_outbox_test").toFile()
+        try {
+            val now = 1_760_600_000_000L
+            val authStore = InMemoryAuthStore("valid_token")
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val outboxDao = InMemoryOutboxDao()
+            val api = FakeReaderApi(validToken = "valid_token")
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                authStore = authStore,
+                outboxDao = outboxDao,
+                networkMonitor = network,
+                readerApi = api,
+                nowMs = { now },
+            )
+
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    docId = "save_url:malformed",
+                    mutationType = MutationTypes.SAVE_URL_TO_LATER,
+                    payloadJson = """{"url":"https://example.com:99999/bad"}""",
+                    createdAtMs = now,
+                ),
+            )
+
+            assertFalse(harness.syncCoordinator.flushOutbox())
+            assertTrue(
+                "Malformed SAVE_URL_TO_LATER payload must be dropped permanently on first flush",
+                outboxDao.getAllOrdered().isEmpty(),
+            )
+            assertTrue(api.savedUrls.isEmpty())
+            assertTrue(harness.syncCoordinator.lastSyncErrorFlow.value.orEmpty().contains("Invalid"))
         } finally {
             tempDir.deleteRecursively()
         }

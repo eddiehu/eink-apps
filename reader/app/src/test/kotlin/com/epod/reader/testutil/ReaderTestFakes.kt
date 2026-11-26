@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.ceil
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -919,6 +920,7 @@ class FakeReaderApi(
     val failFetchIds: MutableSet<String> = mutableSetOf(),
     val failDownloadStatusByUrl: MutableMap<String, Int> = mutableMapOf(),
     var failBulkUpdateException: Exception? = null,
+    var failUpdateException: Exception? = null,
     var failSaveUrlException: Exception? = null,
     var bulkUpdateHandler: (suspend (List<ReaderBulkUpdateItem>) -> BulkUpdateOutcome)? = null,
     var saveDocumentUrlHandler: (suspend (url: String, location: String) -> ReaderSaveUrlResponse)? = null,
@@ -1108,6 +1110,7 @@ class FakeReaderApi(
         seen: Boolean?,
         tags: List<String>?,
     ) {
+        failUpdateException?.let { throw it }
         updates.add(Triple(docId, readingProgress, location))
         readingProgress?.let { updatedProgress[docId] = it }
         location?.let { updatedLocations[docId] = it }
@@ -1148,6 +1151,11 @@ class FakeReaderApi(
         location: String,
     ): ReaderSaveUrlResponse {
         val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(url)
+            ?.takeUnless {
+                it.startsWith("http:///", ignoreCase = true) ||
+                    it.startsWith("https:///", ignoreCase = true)
+            }
+            ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
             ?: throw IllegalArgumentException("Invalid http(s) URL")
         failSaveUrlException?.let { throw it }
         savedUrls.add(cleanUrl to location)

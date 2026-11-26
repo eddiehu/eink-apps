@@ -1,5 +1,6 @@
 package com.epod.reader.api
 
+import com.epod.reader.engine.resolveExternalHttpUrl
 import com.epod.reader.testutil.InMemoryAuthStore
 import java.io.File
 import java.nio.file.Files
@@ -1443,8 +1444,20 @@ class ReadwiseApiAndMcpTest {
             sleepFn = { ms -> delays.add(ms) },
         )
 
-        // 1. Invalid URLs are rejected before any network call
-        for (badUrl in listOf("", "   ", "javascript:alert(1)", "data:text/html,x", "/relative/path", "https:///no-host")) {
+        // 1. Invalid URLs (including out-of-range ports) are rejected before any network call
+        for (badPortUrl in listOf("https://example.com:0/post", "https://example.com:99999/post")) {
+            assertNull("Expected resolveExternalHttpUrl to reject '$badPortUrl'", resolveExternalHttpUrl(badPortUrl))
+        }
+        for (badUrl in listOf(
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "/relative/path",
+            "https:///no-host",
+            "https://example.com:0/post",
+            "https://example.com:99999/post",
+        )) {
             val badErr = runCatching { client.saveDocumentUrl(badUrl) }.exceptionOrNull()
             assertTrue("Expected IllegalArgumentException for '$badUrl', got $badErr", badErr is IllegalArgumentException)
         }
@@ -1498,6 +1511,35 @@ class ReadwiseApiAndMcpTest {
         assertEquals("", blankIdSaved.id)
         server.takeRequest()
         assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+
+        // 4b. 200 OK follow-up PATCH failure (422 / 500) propagates ReadwiseApiException
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"id":"doc_patch_422","url":"https://read.readwise.io/read/doc_patch_422"}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(422).setBody("Invalid location"))
+        val patch422Err = runCatching {
+            client.saveDocumentUrl(url = "https://example.com/patch-422", location = "later")
+        }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(patch422Err)
+        assertEquals(422, patch422Err!!.statusCode)
+        assertEquals("/api/v3/save/", server.takeRequest().path)
+        assertEquals("/api/v3/update/doc_patch_422/", server.takeRequest().path)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"id":"doc_patch_500","url":"https://read.readwise.io/read/doc_patch_500"}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(500).setBody("Update failed"))
+        val patch500Err = runCatching {
+            client.saveDocumentUrl(url = "https://example.com/patch-500", location = "later")
+        }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(patch500Err)
+        assertEquals(500, patch500Err!!.statusCode)
+        assertEquals("/api/v3/save/", server.takeRequest().path)
+        assertEquals("/api/v3/update/doc_patch_500/", server.takeRequest().path)
 
         // 5. Off-origin HTTP 307 redirect from /api/v3/save/ must strip Authorization header
         val offOriginServer = MockWebServer()

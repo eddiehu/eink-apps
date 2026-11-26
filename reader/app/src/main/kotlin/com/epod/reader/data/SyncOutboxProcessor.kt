@@ -595,13 +595,14 @@ internal class SyncOutboxProcessor(
         runCatching {
             android.util.Log.w("SyncCoordinator", "$logLabel failed: $errMsg")
         }
-        val isPermanentHttpError = (err as? ReadwiseApiException)?.statusCode in PERMANENT_HTTP_CODES
+        val isPermanentError = err is IllegalArgumentException ||
+            (err as? ReadwiseApiException)?.statusCode in PERMANENT_HTTP_CODES
         val isTransientError = err is IOException ||
             ((err as? ReadwiseApiException)?.statusCode?.let { it == 429 || it >= 500 } == true)
         val idsToDrop = ArrayList<Long>()
         val idsToIncrement = ArrayList<Long>()
         for (m in mutations) {
-            val shouldDrop = isPermanentHttpError ||
+            val shouldDrop = isPermanentError ||
                 (!isTransientError && m.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS)
             if (shouldDrop) {
                 idsToDrop.add(m.id)

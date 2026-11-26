@@ -1520,36 +1520,70 @@ class SyncCoordinator(
             SaveUrlMutationPayload(url = normalizedUrl),
         )
         return withContext(ioDispatcher) {
-            val enqueued = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock false
+            val updatedArticles = outboxMutex.withLock {
+                if (!isSessionValid(callerEpoch)) return@withLock null
                 val now = nowMs()
-                for (existing in documentDao.getAll()) {
-                    if (existing.isArticle &&
-                        existing.location != DocumentLocations.LATER &&
-                        resolveExternalHttpUrl(existing.sourceUrl) == normalizedUrl
-                    ) {
+                val matchingArticles = documentDao.getAll().filter {
+                    it.isArticle && resolveExternalHttpUrl(it.sourceUrl) == normalizedUrl
+                }
+                if (matchingArticles.isNotEmpty()) {
+                    outboxDao.deleteByDocAndTypes(
+                        docId = syntheticDocId,
+                        types = listOf(MutationTypes.SAVE_URL_TO_LATER),
+                    )
+                    val updatedList = ArrayList<ReaderDocumentEntity>(matchingArticles.size)
+                    for (existing in matchingArticles) {
                         val hasValidLocal = downloadManager.hasValidLocalContent(existing)
-                        documentDao.upsert(
-                            existing.copy(
-                                location = DocumentLocations.LATER,
-                                isSeen = if (existing.location == DocumentLocations.FEED) true else existing.isSeen,
-                                isDownloaded = hasValidLocal,
-                                localContentPath = if (hasValidLocal) existing.localContentPath else null,
-                                sortTimestampMs = maxOf(now, existing.addedAtMs),
-                            ),
+                        val wasFeed = existing.location == DocumentLocations.FEED
+                        val updated = existing.copy(
+                            location = DocumentLocations.LATER,
+                            isSeen = if (wasFeed) true else existing.isSeen,
+                            isDownloaded = hasValidLocal,
+                            localContentPath = if (hasValidLocal) existing.localContentPath else null,
+                            sortTimestampMs = maxOf(now, existing.sortTimestampMs, existing.addedAtMs),
                         )
+                        documentDao.upsert(updated)
+                        if (wasFeed && !existing.isSeen) {
+                            outboxProcessor.enqueueMutationLocked(
+                                docId = existing.id,
+                                replaceTypes = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
+                                mutationType = MutationTypes.MARK_SEEN,
+                                createdAtMs = now,
+                            )
+                        }
+                        outboxProcessor.enqueueMutationLocked(
+                            docId = existing.id,
+                            replaceTypes = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
+                            mutationType = MutationTypes.MOVE_TO_LATER,
+                            createdAtMs = now,
+                        )
+                        updatedList.add(updated)
+                    }
+                    updatedList
+                } else {
+                    outboxProcessor.enqueueMutationLocked(
+                        docId = syntheticDocId,
+                        replaceTypes = listOf(MutationTypes.SAVE_URL_TO_LATER),
+                        mutationType = MutationTypes.SAVE_URL_TO_LATER,
+                        payloadJson = payloadJson,
+                        createdAtMs = now,
+                    )
+                    emptyList()
+                }
+            } ?: return@withContext false
+
+            if (updatedArticles.isNotEmpty()) {
+                for (updated in updatedArticles) {
+                    if (isSessionValid(callerEpoch) &&
+                        !downloadManager.hasValidLocalContent(updated) &&
+                        networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+                    ) {
+                        runCatching {
+                            downloadManager.downloadArticle(updated)
+                        }.onFailure { if (it is CancellationException) throw it }
                     }
                 }
-                outboxProcessor.enqueueMutationLocked(
-                    docId = syntheticDocId,
-                    replaceTypes = listOf(MutationTypes.SAVE_URL_TO_LATER),
-                    mutationType = MutationTypes.SAVE_URL_TO_LATER,
-                    payloadJson = payloadJson,
-                    createdAtMs = now,
-                )
-                true
             }
-            if (!enqueued) return@withContext false
             flushOutboxIfIdle(callerEpoch)
             true
         }
