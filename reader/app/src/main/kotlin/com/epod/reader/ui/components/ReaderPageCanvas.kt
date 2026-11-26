@@ -21,6 +21,7 @@ import android.text.TextUtils
 import android.view.View
 import android.widget.ImageView
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -43,15 +44,20 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.EmbedCardMetrics
 import com.epod.reader.engine.EmbedKind
@@ -74,6 +80,8 @@ internal data class ReaderDrawPaints(
     val embedProviderPaint: TextPaint,
     val embedTitlePaint: TextPaint,
     val embedUrlPaint: TextPaint,
+    val embedMetaPaint: TextPaint,
+    val embedBodyFallbackPaint: TextPaint,
 )
 
 @Composable
@@ -122,6 +130,21 @@ internal fun rememberReaderDrawPaints(
             textSize = embedMetrics.smallTextSizePx
         }
     }
+    val embedMetaPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+            textSize = embedMetrics.smallTextSizePx
+        }
+    }
+    val embedBodyFallbackPaint = remember(inkArgb, bodyTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+            textSize = (bodyTextSizePx * 0.94f).coerceAtLeast(10f)
+        }
+    }
     return remember(
         inkArgb,
         badgeTextPaint,
@@ -130,6 +153,8 @@ internal fun rememberReaderDrawPaints(
         embedProviderPaint,
         embedTitlePaint,
         embedUrlPaint,
+        embedMetaPaint,
+        embedBodyFallbackPaint,
     ) {
         ReaderDrawPaints(
             inkArgb = inkArgb,
@@ -139,6 +164,8 @@ internal fun rememberReaderDrawPaints(
             embedProviderPaint = embedProviderPaint,
             embedTitlePaint = embedTitlePaint,
             embedUrlPaint = embedUrlPaint,
+            embedMetaPaint = embedMetaPaint,
+            embedBodyFallbackPaint = embedBodyFallbackPaint,
         )
     }
 }
@@ -178,6 +205,27 @@ internal fun findPageLinkOrEmbedHit(
                 tapY <= slice.yPx + slice.heightPx
         }
     if (embedHit != null) {
+        if (embedHit.measuredBody != null && embedHit.bodyLinks.isNotEmpty() && embedHit.bodyHeightPx > 0) {
+            val innerW = (embedHit.widthPx - embedHit.paddingPx * 2).coerceAtLeast(24)
+            val bodyMatch = AndroidStaticLayoutMeasurer.findLinkMatchAt(
+                measuredParagraph = embedHit.measuredBody,
+                firstLine = embedHit.bodyFirstLine,
+                lastLine = embedHit.bodyLastLine,
+                xPx = embedHit.xPx + embedHit.paddingPx,
+                yPx = embedHit.yPx + embedHit.bodyTopOffsetPx,
+                widthPx = innerW,
+                heightPx = embedHit.bodyHeightPx,
+                links = embedHit.bodyLinks,
+                blockLinkUrl = null,
+                tapX = tapX,
+                tapY = tapY,
+                horizontalSlopPx = 1f,
+                verticalSlopPx = 0f,
+            )
+            if (bodyMatch != null) {
+                return PageLinkHit(url = bodyMatch.url, isArticleTitleLink = false)
+            }
+        }
         return PageLinkHit(url = embedHit.url, isArticleTitleLink = false)
     }
     val imageHit = page.items
@@ -314,9 +362,11 @@ internal fun ReaderPageView(
                     is PageSlice.ImageSlice -> slice.alt?.trim()?.takeIf { it.isNotEmpty() }
                     is PageSlice.RuleSlice -> null
                     is PageSlice.EmbedSlice -> listOfNotNull(
-                        slice.providerLabel,
-                        slice.title?.trim()?.takeIf { it.isNotEmpty() },
-                        slice.displayUrl,
+                        slice.providerLabel.trim().takeIf { it.isNotEmpty() },
+                        slice.authorLabel?.trim()?.takeIf { it.isNotEmpty() },
+                        (slice.bodyPlainText ?: slice.title)?.trim()?.takeIf { it.isNotEmpty() },
+                        slice.footerMeta?.trim()?.takeIf { it.isNotEmpty() },
+                        slice.displayUrl.trim().takeIf { it.isNotEmpty() },
                     ).joinToString(": ")
                 }
             }
@@ -451,6 +501,8 @@ internal fun ReaderPageView(
                                 providerPaint = paints.embedProviderPaint,
                                 titlePaint = paints.embedTitlePaint,
                                 urlPaint = paints.embedUrlPaint,
+                                metaPaint = paints.embedMetaPaint,
+                                bodyFallbackPaint = paints.embedBodyFallbackPaint,
                             )
                         }
                     }
@@ -579,6 +631,8 @@ private fun DrawScope.drawEmbedSlice(
     providerPaint: TextPaint,
     titlePaint: TextPaint,
     urlPaint: TextPaint,
+    metaPaint: TextPaint,
+    bodyFallbackPaint: TextPaint,
 ) {
     val cardLeft = slice.xPx.toFloat()
     val cardTop = slice.yPx.toFloat()
@@ -624,30 +678,32 @@ private fun DrawScope.drawEmbedSlice(
             )
         }
 
-        val cx = cardLeft + cardWidth * 0.5f
-        val cy = cardTop + dstH * 0.5f
-        val radiusPx = 20.dp.toPx().coerceAtMost(minOf(dstW, dstH) * 0.38f)
-        if (radiusPx >= 6f) {
-            drawCircle(
-                color = backgroundColor,
-                radius = radiusPx,
-                center = Offset(cx, cy),
-            )
-            drawCircle(
-                color = inkColor,
-                radius = radiusPx,
-                center = Offset(cx, cy),
-                style = Stroke(width = 2.dp.toPx()),
-            )
-            val triR = radiusPx * 0.44f
-            val shiftX = radiusPx * 0.08f
-            val playPath = Path().apply {
-                moveTo(cx - triR * 0.65f + shiftX, cy - triR * 0.85f)
-                lineTo(cx + triR + shiftX, cy)
-                lineTo(cx - triR * 0.65f + shiftX, cy + triR * 0.85f)
-                close()
+        if (slice.kind in VIDEO_EMBED_KINDS) {
+            val cx = cardLeft + cardWidth * 0.5f
+            val cy = cardTop + dstH * 0.5f
+            val radiusPx = 20.dp.toPx().coerceAtMost(minOf(dstW, dstH) * 0.38f)
+            if (radiusPx >= 6f) {
+                drawCircle(
+                    color = backgroundColor,
+                    radius = radiusPx,
+                    center = Offset(cx, cy),
+                )
+                drawCircle(
+                    color = inkColor,
+                    radius = radiusPx,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+                val triR = radiusPx * 0.44f
+                val shiftX = radiusPx * 0.08f
+                val playPath = Path().apply {
+                    moveTo(cx - triR * 0.65f + shiftX, cy - triR * 0.85f)
+                    lineTo(cx + triR + shiftX, cy)
+                    lineTo(cx - triR * 0.65f + shiftX, cy + triR * 0.85f)
+                    close()
+                }
+                drawPath(path = playPath, color = inkColor)
             }
-            drawPath(path = playPath, color = inkColor)
         }
 
         val dividerY = (slice.yPx + slice.thumbnailHeightPx).toFloat()
@@ -712,10 +768,56 @@ private fun DrawScope.drawEmbedSlice(
                 iconAdvance = heights.size * barW + (heights.size - 1) * barGap + 4.dp.toPx()
             }
 
-            EmbedKind.TWITTER,
-            EmbedKind.SOCIAL,
-            EmbedKind.GENERIC,
-            -> Unit
+            EmbedKind.TWITTER -> {
+                val iconS = metrics.smallTextSizePx * 0.72f
+                val leftX = innerLeft.toFloat()
+                val topY = row1MidY - iconS * 0.5f
+                val strokePx = 1.5.dp.toPx()
+                drawLine(
+                    color = inkColor,
+                    start = Offset(leftX, topY),
+                    end = Offset(leftX + iconS, topY + iconS),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Butt,
+                )
+                drawLine(
+                    color = inkColor,
+                    start = Offset(leftX + iconS, topY),
+                    end = Offset(leftX, topY + iconS),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Butt,
+                )
+                iconAdvance = iconS + 4.dp.toPx()
+            }
+
+            EmbedKind.SOCIAL -> {
+                val iconS = metrics.smallTextSizePx * 0.72f
+                val leftX = innerLeft.toFloat()
+                val topY = row1MidY - iconS * 0.5f
+                val barStroke = 1.75.dp.toPx()
+                val slant = iconS * 0.16f
+                val yTop = topY + iconS * 0.14f
+                val yBot = topY + iconS * 0.86f
+                val x1 = leftX + iconS * 0.28f
+                val x2 = leftX + iconS * 0.72f
+                drawLine(
+                    color = inkColor,
+                    start = Offset(x1 + slant, yTop),
+                    end = Offset(x1 - slant, yBot),
+                    strokeWidth = barStroke,
+                    cap = StrokeCap.Butt,
+                )
+                drawLine(
+                    color = inkColor,
+                    start = Offset(x2 + slant, yTop),
+                    end = Offset(x2 - slant, yBot),
+                    strokeWidth = barStroke,
+                    cap = StrokeCap.Butt,
+                )
+                iconAdvance = iconS + 4.dp.toPx()
+            }
+
+            EmbedKind.GENERIC -> Unit
         }
 
         val arrowReserve = if (canOpenExternalUrls) 14.dp.toPx() else 0f
@@ -749,9 +851,15 @@ private fun DrawScope.drawEmbedSlice(
             )
         }
 
+        val authorText = slice.authorLabel?.trim()?.takeIf { it.isNotEmpty() }
+        val headerText = if (authorText != null) {
+            "${slice.providerLabel.uppercase(Locale.US)} \u00B7 $authorText"
+        } else {
+            slice.providerLabel.uppercase(Locale.US)
+        }
         val providerAvailW = (innerW.toFloat() - iconAdvance - arrowReserve).coerceAtLeast(12f)
         val providerLabel = TextUtils.ellipsize(
-            slice.providerLabel.uppercase(Locale.US),
+            headerText,
             providerPaint,
             providerAvailW,
             TextUtils.TruncateAt.END,
@@ -768,9 +876,39 @@ private fun DrawScope.drawEmbedSlice(
         )
         rowY += metrics.smallLinePx
 
-        // Row 2: Optional title
+        // Row 2: Rich social quote body OR optional bold title
         val titleText = slice.title?.trim()
-        if (!titleText.isNullOrEmpty() && slice.titleMaxLines > 0) {
+        val measuredBody = slice.measuredBody
+        val bodyPlainText = slice.bodyPlainText
+        if (slice.bodyHeightPx > 0 && (measuredBody != null || !bodyPlainText.isNullOrEmpty())) {
+            val bodyTopY = slice.yPx + slice.bodyTopOffsetPx
+            if (measuredBody != null && measuredBody.renderHandle is StaticLayout) {
+                AndroidStaticLayoutMeasurer.drawMeasuredLines(
+                    canvas = nativeCanvas,
+                    measuredParagraph = measuredBody,
+                    firstLine = slice.bodyFirstLine,
+                    xPx = innerLeft,
+                    yPx = bodyTopY,
+                    widthPx = innerW,
+                    heightPx = slice.bodyHeightPx,
+                    textColorArgb = providerPaint.color,
+                )
+            } else if (!bodyPlainText.isNullOrEmpty()) {
+                val fallbackBodyLayout = StaticLayout.Builder
+                    .obtain(bodyPlainText, 0, bodyPlainText.length, bodyFallbackPaint, innerW)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(0f, 1.25f)
+                    .setIncludePad(false)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build()
+                nativeCanvas.save()
+                nativeCanvas.clipRect(innerLeft, bodyTopY, innerLeft + innerW, bodyTopY + slice.bodyHeightPx)
+                nativeCanvas.translate(innerLeft.toFloat(), bodyTopY.toFloat())
+                fallbackBodyLayout.draw(nativeCanvas)
+                nativeCanvas.restore()
+            }
+            rowY = bodyTopY + slice.bodyHeightPx + metrics.bodyGapPx
+        } else if (!titleText.isNullOrEmpty() && slice.titleMaxLines > 0) {
             val titleLayout = StaticLayout.Builder
                 .obtain(titleText, 0, titleText.length, titlePaint, innerW)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
@@ -783,24 +921,33 @@ private fun DrawScope.drawEmbedSlice(
             titleLayout.draw(nativeCanvas)
             nativeCanvas.restore()
             rowY += slice.titleMaxLines * metrics.titleLinePx
+        } else if (slice.authorLabel != null || slice.footerMeta != null) {
+            rowY += metrics.bodyGapPx
         }
 
-        // Row 3: Display URL
-        val urlLabel = TextUtils.ellipsize(
-            slice.displayUrl,
-            urlPaint,
+        // Row 3: Footer metadata + display URL (or display URL alone)
+        val footerMeta = slice.footerMeta?.trim()?.takeIf { it.isNotEmpty() }
+        val footerPaint = if (footerMeta != null) metaPaint else urlPaint
+        val footerRawText = if (footerMeta != null) {
+            "$footerMeta \u00B7 ${slice.displayUrl}"
+        } else {
+            slice.displayUrl
+        }
+        val footerLabel = TextUtils.ellipsize(
+            footerRawText,
+            footerPaint,
             innerW.toFloat(),
             TextUtils.TruncateAt.END,
         )
-        val uFm = urlPaint.fontMetrics
-        val uBaseline = rowY + (metrics.smallLinePx - (uFm.descent - uFm.ascent)) * 0.5f - uFm.ascent
+        val fFm = footerPaint.fontMetrics
+        val fBaseline = rowY + (metrics.smallLinePx - (fFm.descent - fFm.ascent)) * 0.5f - fFm.ascent
         nativeCanvas.drawText(
-            urlLabel,
+            footerLabel,
             0,
-            urlLabel.length,
+            footerLabel.length,
             innerLeft.toFloat(),
-            uBaseline,
-            urlPaint,
+            fBaseline,
+            footerPaint,
         )
 
         nativeCanvas.restore()
@@ -818,6 +965,12 @@ private fun DrawScope.drawEmbedSlice(
         style = Stroke(width = borderPx),
     )
 }
+
+private val VIDEO_EMBED_KINDS = setOf(
+    EmbedKind.YOUTUBE,
+    EmbedKind.VIMEO,
+    EmbedKind.VIDEO,
+)
 
 internal fun canResolveHttpViewIntent(context: Context): Boolean = runCatching {
     val probeUri = Uri.parse("https://example.com")
@@ -922,5 +1075,96 @@ private fun queryViewActivities(
     } else {
         @Suppress("DEPRECATION")
         pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+    }
+}
+
+@Preview(name = "Social Embed Card · Mudita Kompakt", widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+private fun ReaderSocialEmbedCardKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        KompaktPreviewContainer(
+            mode = KompaktPreviewMode.FIT_SCREEN,
+            onExitPreview = {},
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EInkTheme.colors.background),
+        ) {
+            val density = LocalDensity.current
+            val formatting = ReaderFormatting()
+            val paints = rememberReaderDrawPaints(
+                inkArgb = EInkTheme.colors.ink.toArgb(),
+                formatting = formatting,
+            )
+            val metrics = paints.embedMetrics
+            val xPx = with(density) { 14.dp.roundToPx() }
+            val cardW = with(density) { 292.dp.roundToPx() }
+            val topMargin = with(density) { 16.dp.roundToPx() }
+            val cardGap = with(density) { 16.dp.roundToPx() }
+            val tweetBodyH = with(density) { 72.dp.roundToPx() }
+            val tweetH = metrics.socialTextAreaHeightPx(tweetBodyH)
+            val tweetBodyTopOffset = metrics.paddingPx + metrics.smallLinePx + metrics.bodyGapPx
+            val tweetSlice = PageSlice.EmbedSlice(
+                blockIndex = 0,
+                xPx = xPx,
+                yPx = topMargin,
+                widthPx = cardW,
+                heightPx = tweetH,
+                kind = EmbedKind.TWITTER,
+                url = "https://x.com/NBA/status/1857251200000000000",
+                title = null,
+                providerLabel = "X",
+                displayUrl = "x.com/NBA/status/1857251200000000000",
+                thumbnailLocalPath = null,
+                thumbnailHeightPx = 0,
+                titleMaxLines = 0,
+                paddingPx = metrics.paddingPx,
+                authorLabel = "@NBA",
+                footerMeta = "Nov 14, 2024",
+                bodyTopOffsetPx = tweetBodyTopOffset,
+                bodyHeightPx = tweetBodyH,
+                bodyPlainText = "Victor Wembanyama drops 40 points, 12 rebounds, and 4 blocks in San Antonio's win tonight.",
+            )
+            val ytThumbH = with(density) { 120.dp.roundToPx() }
+            val ytH = ytThumbH + metrics.textAreaHeightPx(titleLines = 2)
+            val ytSlice = PageSlice.EmbedSlice(
+                blockIndex = 1,
+                xPx = xPx,
+                yPx = topMargin + tweetH + cardGap,
+                widthPx = cardW,
+                heightPx = ytH,
+                kind = EmbedKind.YOUTUBE,
+                url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                title = "Victor Wembanyama Full Game Highlights vs Lakers",
+                providerLabel = "YouTube",
+                displayUrl = "youtube.com/watch?v=dQw4w9WgXcQ",
+                thumbnailLocalPath = null,
+                thumbnailHeightPx = ytThumbH,
+                titleMaxLines = 2,
+                paddingPx = metrics.paddingPx,
+            )
+            val previewPage = RenderedPage(
+                pageIndex = 0,
+                items = listOf(tweetSlice, ytSlice),
+                startCharOffset = 0,
+                endCharOffset = 100,
+                activeChapterTitle = null,
+                isFinalPage = false,
+                contentBottomPx = ytSlice.yPx + ytSlice.heightPx,
+            )
+            ReaderPageView(
+                page = previewPage,
+                trimTopPx = 0,
+                nonEInkMode = false,
+                shouldPlayAnimation = false,
+                canOpenExternalUrls = true,
+                paints = paints,
+                peekInlineImageBitmap = { null },
+                loadInlineImageBitmap = { null },
+                loadAnimatedMediaFile = { _, _ -> null },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(EInkTheme.colors.background),
+            )
+        }
     }
 }

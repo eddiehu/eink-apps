@@ -477,6 +477,38 @@ class AndroidStaticLayoutMeasurer internal constructor(
         override fun getLineCharEnd(line: Int): Int = layout.getLineEnd(line)
     }
 
+    internal interface LinkHitLayout {
+        val textLength: Int
+        fun getLineForVertical(vertical: Int): Int
+        fun getLineTop(line: Int): Int
+        fun getLineBottom(line: Int): Int
+        fun getLineLeft(line: Int): Float
+        fun getLineRight(line: Int): Float
+        fun getLineStart(line: Int): Int
+        fun getLineEnd(line: Int): Int
+        fun charAt(index: Int): Char
+        fun getLineForOffset(offset: Int): Int
+        fun getParagraphDirection(line: Int): Int
+        fun getPrimaryHorizontal(offset: Int): Float
+    }
+
+    private class StaticLayoutLinkHitLayout(
+        private val layout: StaticLayout,
+    ) : LinkHitLayout {
+        override val textLength: Int get() = layout.text.length
+        override fun getLineForVertical(vertical: Int): Int = layout.getLineForVertical(vertical)
+        override fun getLineTop(line: Int): Int = layout.getLineTop(line)
+        override fun getLineBottom(line: Int): Int = layout.getLineBottom(line)
+        override fun getLineLeft(line: Int): Float = layout.getLineLeft(line)
+        override fun getLineRight(line: Int): Float = layout.getLineRight(line)
+        override fun getLineStart(line: Int): Int = layout.getLineStart(line)
+        override fun getLineEnd(line: Int): Int = layout.getLineEnd(line)
+        override fun charAt(index: Int): Char = layout.text[index]
+        override fun getLineForOffset(offset: Int): Int = layout.getLineForOffset(offset)
+        override fun getParagraphDirection(line: Int): Int = layout.getParagraphDirection(line)
+        override fun getPrimaryHorizontal(offset: Int): Float = layout.getPrimaryHorizontal(offset)
+    }
+
     companion object {
         internal const val MAX_TYPEFACE_CACHE_ENTRIES = 48
 
@@ -640,35 +672,39 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 return null
             }
 
-            val staticLayout = measuredParagraph.renderHandle as? StaticLayout ?: return null
+            val hitLayout: LinkHitLayout = when (val handle = measuredParagraph.renderHandle) {
+                is StaticLayout -> StaticLayoutLinkHitLayout(handle)
+                is LinkHitLayout -> handle
+                else -> return null
+            }
             val layoutX = tapX - xPx
             val sliceTop = measuredParagraph.getLineTop(firstLine)
             val sliceBottom = measuredParagraph.getLineBottom(lastLine)
             val layoutY = (tapY - yPx) + sliceTop
             val probeY = layoutY.toInt().coerceIn(sliceTop, (sliceBottom - 1).coerceAtLeast(sliceTop))
-            val primaryLine = staticLayout.getLineForVertical(probeY).coerceIn(firstLine, lastLine)
+            val primaryLine = hitLayout.getLineForVertical(probeY).coerceIn(firstLine, lastLine)
             val minLine = (primaryLine - 1).coerceAtLeast(firstLine)
             val maxLine = (primaryLine + 1).coerceAtMost(lastLine)
-            val textLen = staticLayout.text.length
+            val textLen = hitLayout.textLength
 
             var bestMatch: LinkHitMatch? = null
             for (line in minLine..maxLine) {
-                val lineTop = staticLayout.getLineTop(line).toFloat()
-                val lineBottom = staticLayout.getLineBottom(line).toFloat()
+                val lineTop = hitLayout.getLineTop(line).toFloat()
+                val lineBottom = hitLayout.getLineBottom(line).toFloat()
                 val dy = when {
                     layoutY < lineTop -> lineTop - layoutY
                     layoutY > lineBottom -> layoutY - lineBottom
                     else -> 0f
                 }
                 if (dy > safeVSlop) continue
-                if (layoutX < staticLayout.getLineLeft(line) - safeHSlop ||
-                    layoutX > staticLayout.getLineRight(line) + safeHSlop
+                if (layoutX < hitLayout.getLineLeft(line) - safeHSlop ||
+                    layoutX > hitLayout.getLineRight(line) + safeHSlop
                 ) {
                     continue
                 }
-                val lineStart = staticLayout.getLineStart(line)
-                val rawLineEnd = staticLayout.getLineEnd(line)
-                val lineEnd = if (rawLineEnd > lineStart && staticLayout.text[rawLineEnd - 1] == '\n') {
+                val lineStart = hitLayout.getLineStart(line)
+                val rawLineEnd = hitLayout.getLineEnd(line)
+                val lineEnd = if (rawLineEnd > lineStart && hitLayout.charAt(rawLineEnd - 1) == '\n') {
                     rawLineEnd - 1
                 } else {
                     rawLineEnd
@@ -682,14 +718,14 @@ class AndroidStaticLayoutMeasurer internal constructor(
                     horizontalSlopPx = safeHSlop,
                 ) { charIdx ->
                     val safeIdx = charIdx.coerceIn(0, textLen)
-                    if (safeIdx >= rawLineEnd && staticLayout.getLineForOffset(safeIdx) != line) {
-                        if (staticLayout.getParagraphDirection(line) < 0) {
-                            staticLayout.getLineLeft(line)
+                    if (safeIdx >= rawLineEnd && hitLayout.getLineForOffset(safeIdx) != line) {
+                        if (hitLayout.getParagraphDirection(line) < 0) {
+                            hitLayout.getLineLeft(line)
                         } else {
-                            staticLayout.getLineRight(line)
+                            hitLayout.getLineRight(line)
                         }
                     } else {
-                        staticLayout.getPrimaryHorizontal(safeIdx)
+                        hitLayout.getPrimaryHorizontal(safeIdx)
                     }
                 }
                 if (match != null && (bestMatch == null || match.distanceSq < bestMatch.distanceSq)) {

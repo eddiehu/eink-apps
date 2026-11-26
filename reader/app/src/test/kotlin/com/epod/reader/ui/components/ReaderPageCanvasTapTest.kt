@@ -585,4 +585,105 @@ class ReaderPageCanvasTapTest {
             assertNull(sheetOpenDecision.hitUrl)
         }
     }
+
+    @Test
+    fun findPageLinkOrEmbedHit_socialEmbedRoutesInlineBodyLinksAndFallsBackToCardUrl() {
+        val line0Text = "Read https://example.com/post now\n"
+        val line1Text = "Second line text"
+        val fullText = line0Text + line1Text
+        val linkStart = line0Text.indexOf("https://")
+        val linkEnd = line0Text.indexOf(" now")
+        val inlineUrl = "https://example.com/post"
+        val cardUrl = "https://x.com/reader/status/12345"
+
+        val fakeBodyLayout = object : AndroidStaticLayoutMeasurer.LinkHitLayout {
+            override val textLength: Int = fullText.length
+            override fun getLineForVertical(vertical: Int): Int = if (vertical < 20) 0 else 1
+            override fun getLineTop(line: Int): Int = line * 20
+            override fun getLineBottom(line: Int): Int = (line + 1) * 20
+            override fun getLineLeft(line: Int): Float = 0f
+            override fun getLineRight(line: Int): Float =
+                (if (line == 0) line0Text.length - 1 else line1Text.length) * 10f
+            override fun getLineStart(line: Int): Int = if (line == 0) 0 else line0Text.length
+            override fun getLineEnd(line: Int): Int = if (line == 0) line0Text.length else fullText.length
+            override fun charAt(index: Int): Char = fullText[index]
+            override fun getLineForOffset(offset: Int): Int = if (offset < line0Text.length) 0 else 1
+            override fun getParagraphDirection(line: Int): Int = 1
+            override fun getPrimaryHorizontal(offset: Int): Float {
+                val rel = offset - getLineStart(getLineForOffset(offset))
+                return rel * 10f
+            }
+        }
+        val measuredBody = object : MeasuredParagraph {
+            override val lineCount: Int = 2
+            override val totalHeightPx: Int = 40
+            override val renderHandle: Any = fakeBodyLayout
+            override fun getLineTop(line: Int): Int = line * 20
+            override fun getLineBottom(line: Int): Int = (line + 1) * 20
+            override fun getLineCharStart(line: Int): Int = fakeBodyLayout.getLineStart(line)
+            override fun getLineCharEnd(line: Int): Int = fakeBodyLayout.getLineEnd(line)
+        }
+
+        // Card bounds: x=[20..360], y=[40..150], padding=10 -> inner x=[30..350]
+        // bodyTopOffsetPx = 30 -> body y=[70..110], header y=[50..70), footer y=[116..140]
+        val socialEmbed = PageSlice.EmbedSlice(
+            blockIndex = 0,
+            xPx = 20,
+            yPx = 40,
+            widthPx = 340,
+            heightPx = 110,
+            kind = EmbedKind.TWITTER,
+            url = cardUrl,
+            title = null,
+            providerLabel = "X",
+            displayUrl = "x.com/reader/status/12345",
+            thumbnailLocalPath = null,
+            thumbnailHeightPx = 0,
+            titleMaxLines = 0,
+            paddingPx = 10,
+            authorLabel = "@reader",
+            footerMeta = "Nov 14, 2024",
+            measuredBody = measuredBody,
+            bodyFirstLine = 0,
+            bodyLastLine = 1,
+            bodyTopOffsetPx = 30,
+            bodyHeightPx = 40,
+            bodyPlainText = fullText,
+            bodyLinks = listOf(InlineLinkSpan(start = linkStart, end = linkEnd, url = inlineUrl)),
+        )
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(socialEmbed),
+            startCharOffset = 0,
+            endCharOffset = fullText.length,
+            contentBottomPx = 150,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+
+        // 1. Tap on inline link inside measuredBody (innerLeft = 30, link x = [30 + 50 .. 30 + 290], line 0 y = [70..90])
+        val inlineHit = findPageLinkOrEmbedHit(page, tapX = 120f, tapY = 80f)
+        assertEquals(inlineUrl, inlineHit?.url)
+        assertFalse(inlineHit?.isArticleTitleLink ?: true)
+
+        // 2. Tap on non-link text on line 0 ("Read " -> x = [30..70], tap at 45) falls back to cardUrl
+        val plainLine0Hit = findPageLinkOrEmbedHit(page, tapX = 45f, tapY = 80f)
+        assertEquals(cardUrl, plainLine0Hit?.url)
+        assertFalse(plainLine0Hit?.isArticleTitleLink ?: true)
+
+        // 3. Tap on non-link text on line 1 (y = 100) falls back to cardUrl
+        val plainLine1Hit = findPageLinkOrEmbedHit(page, tapX = 80f, tapY = 100f)
+        assertEquals(cardUrl, plainLine1Hit?.url)
+        assertFalse(plainLine1Hit?.isArticleTitleLink ?: true)
+
+        // 4. Tap on card header (y = 56), footer (y = 130), and padding (x = 24) fall back to cardUrl
+        listOf(100f to 56f, 100f to 130f, 24f to 80f).forEach { (tapX, tapY) ->
+            val cardHit = findPageLinkOrEmbedHit(page, tapX = tapX, tapY = tapY)
+            assertEquals(cardUrl, cardHit?.url)
+            assertFalse(cardHit?.isArticleTitleLink ?: true)
+        }
+
+        // 5. Tap outside EmbedSlice returns null
+        assertNull(findPageLinkOrEmbedHit(page, tapX = 10f, tapY = 80f))
+    }
 }
