@@ -209,7 +209,8 @@ data class ReaderUiState(
         get() = route !is AppRoute.Reader || showOverlay
 
     fun readingCharsPerMinuteFor(itemType: HomeTabKey): Float =
-        readingCharsPerMinuteByTab[itemType] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+        readingCharsPerMinuteByTab[itemType.readingPaceBucket()]
+            ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
 }
 
 class ReaderViewModel(
@@ -2709,3 +2710,6 @@ internal fun ReaderDocumentEntity.footerItemType(): HomeTabKey = when {
     isFeed -> HomeTabKey.FEED
     else -> HomeTabKey.LATER
 }
+
+internal fun ReaderDocumentEntity.updatesReadingPace(): Boolean =
+    footerItemType() != HomeTabKey.FEED

@@ -205,10 +205,18 @@ class InMemoryAppPreferences(
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
     private val _readingCharsPerMinuteByTabFlow = MutableStateFlow(
-        HomeTabKey.entries.associateWith { tab ->
-            val raw = readingCharsPerMinuteByTab[tab] ?: readingCharsPerMinute
-            (raw.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+        run {
+            val laterRaw = readingCharsPerMinuteByTab[HomeTabKey.LATER] ?: readingCharsPerMinute
+            val booksRaw = readingCharsPerMinuteByTab[HomeTabKey.BOOKS] ?: readingCharsPerMinute
+            val laterClamped = (laterRaw.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
                 .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
+            val booksClamped = (booksRaw.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+                .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
+            mapOf(
+                HomeTabKey.FEED to laterClamped,
+                HomeTabKey.LATER to laterClamped,
+                HomeTabKey.BOOKS to booksClamped,
+            )
         },
     )
     private val _canLoadMoreArchiveFlow = MutableStateFlow(
@@ -428,9 +436,17 @@ class InMemoryAppPreferences(
     }
 
     override fun setReadingCharsPerMinute(itemType: HomeTabKey, charsPerMinute: Float) {
+        if (itemType == HomeTabKey.FEED) return
         val clamped = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
             .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
-        _readingCharsPerMinuteByTabFlow.value = _readingCharsPerMinuteByTabFlow.value + (itemType to clamped)
+        _readingCharsPerMinuteByTabFlow.value = when (itemType) {
+            HomeTabKey.FEED -> _readingCharsPerMinuteByTabFlow.value
+            HomeTabKey.LATER -> _readingCharsPerMinuteByTabFlow.value + mapOf(
+                HomeTabKey.LATER to clamped,
+                HomeTabKey.FEED to clamped,
+            )
+            HomeTabKey.BOOKS -> _readingCharsPerMinuteByTabFlow.value + (HomeTabKey.BOOKS to clamped)
+        }
     }
 
     override fun setBookShelfFilter(filter: BookShelfFilter) {

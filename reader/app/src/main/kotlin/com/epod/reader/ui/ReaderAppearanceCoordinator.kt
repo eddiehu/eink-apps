@@ -240,8 +240,8 @@ internal class ReaderAppearanceCoordinator(
         selectedTab: HomeTab,
         rates: Map<HomeTabKey, Float>,
     ): Float {
-        val itemType = resolveTabKey(activeDoc, selectedTab)
-        return rates[itemType] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+        val paceBucket = resolveTabKey(activeDoc, selectedTab).readingPaceBucket()
+        return rates[paceBucket] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
     }
 
     fun cycleFooterMetricMode(state: ReaderUiState) {

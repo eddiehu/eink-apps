@@ -97,12 +97,16 @@ internal class ReaderSessionController(
         spreadChars: Int,
         state: ReaderUiState,
     ) {
-        readingPaceTracker.onPageDisplayed(
-            docId = parsedDocId,
-            pageIndex = resolvedPage,
-            pageChars = spreadChars,
-            isActive = isReaderPageActivelyVisible(state),
-        )
+        if (activeDoc != null && activeDoc.id == parsedDocId && activeDoc.updatesReadingPace()) {
+            readingPaceTracker.onPageDisplayed(
+                docId = parsedDocId,
+                pageIndex = resolvedPage,
+                pageChars = spreadChars,
+                isActive = isReaderPageActivelyVisible(state),
+            )
+        } else {
+            readingPaceTracker.clearSession()
+        }
         if (activeDoc != null &&
             activeDoc.id == parsedDocId &&
             activeDoc.isBook &&
@@ -124,7 +128,9 @@ internal class ReaderSessionController(
         isActivelyVisible: Boolean,
     ): Boolean {
         var paceUpdated = false
-        if (recordPaceSample) {
+        if (!doc.updatesReadingPace()) {
+            readingPaceTracker.clearSession()
+        } else if (recordPaceSample) {
             if (clampedPage != previousPage) {
                 val itemType = doc.footerItemType()
                 readingPaceTracker.onPageChanged(

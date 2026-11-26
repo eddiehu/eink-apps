@@ -1194,14 +1194,14 @@ class ReaderViewModelTest {
         assertTrue(artPaginated.pageCount >= 2)
         assertEquals(artPaginated.totalChars, dbArticle.charCount)
 
-        // Read page 0 slowly (45s) then turn to page 1 -> LATER CPM decreases below 1280; FEED & BOOKS unchanged
+        // Read page 0 slowly (45s) then turn to page 1 -> LATER (and FEED consumer) CPM decreases below 1280; BOOKS unchanged
         clockMs += 45_000L
         harness.viewModel.nextReaderPage()
         advanceUntilIdle()
         val cpmAfterArticle = harness.viewModel.uiState.value.readingCharsPerMinute
         assertTrue("Expected slower CPM (< 1280) after 45s page read, got $cpmAfterArticle", cpmAfterArticle < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
         assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
-        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.preferences.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
 
         harness.viewModel.closeReaderToHome()
@@ -1240,18 +1240,20 @@ class ReaderViewModelTest {
             assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
         }
 
-        // 3. signOut preserves learned per-tab readingCharsPerMinute values
+        // 3. signOut preserves learned Later (shared with Feed) & Books readingCharsPerMinute values
         val learnedBooksCpm = harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS)
         harness.viewModel.signOut()
         advanceUntilIdle()
         assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.LATER), 0.01f)
+        assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.FEED), 0.01f)
         assertEquals(learnedBooksCpm, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.BOOKS), 0.01f)
         assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
         assertEquals(learnedBooksCpm, harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
     }
 
     @Test
-    fun readingCharsPerMinute_tracksIndependentlyPerTabAndResolvesHeaderAndUiStateByBucket() = runTest(testDispatcher) {
+    fun readingCharsPerMinute_feedUsesLaterPaceExcludesFeedReadsAndKeepsBooksSeparate() = runTest(testDispatcher) {
         val bodyHtml = (1..36).joinToString("") { idx ->
             "<p>Independent pace paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa.</p>"
         }
@@ -1318,20 +1320,31 @@ class ReaderViewModelTest {
         )
         advanceUntilIdle()
 
-        // 1. Reading Feed article updates ONLY FEED CPM
+        // 1. Reading Feed article (paginated or continuous scroll) must NOT update FEED, LATER, or BOOKS CPM
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
         harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
         advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
         clockMs += 10_000L
         harness.viewModel.nextReaderPage()
         advanceUntilIdle()
-        val feedCpm = prefs.readingCharsPerMinute(HomeTabKey.FEED)
-        assertTrue("Expected FEED CPM to change from default", feedCpm != ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
 
-        // 2. Reading Later article updates ONLY LATER CPM
+        harness.viewModel.setNonEInkMode(true)
+        advanceUntilIdle()
+        clockMs += 15_000L
+        harness.viewModel.onScrollReaderPageVisible(2)
+        advanceUntilIdle()
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+        harness.viewModel.setNonEInkMode(false)
+        advanceUntilIdle()
+
+        // 2. Reading Later article updates LATER and propagates to FEED; BOOKS remains unchanged
         harness.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
@@ -1342,10 +1355,23 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         val laterCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
         assertTrue("Expected LATER CPM < default after slow read", laterCpm < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
-        assertEquals(feedCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
 
-        // 3. Reading Book updates ONLY BOOKS CPM
+        // 3. Reading Feed article again after LATER has a learned pace leaves LATER, FEED, and BOOKS unchanged
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        assertEquals(laterCpm, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        clockMs += 10_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+
+        // 4. Reading Book updates ONLY BOOKS CPM
         harness.viewModel.openDocument(bookDoc)
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
@@ -1356,25 +1382,36 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         val booksCpm = prefs.readingCharsPerMinute(HomeTabKey.BOOKS)
         assertTrue("Expected BOOKS CPM > default after fast read", booksCpm > ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
-        assertEquals(feedCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
         assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
 
-        // 4. Set distinct rates and verify opening each document resolves uiState + ArticleMeta from its own bucket
-        prefs.setReadingCharsPerMinute(HomeTabKey.FEED, 3_200f)
+        // 5. Verify Feed consumes Later's pace (ignores any FEED write), Books stays separate, and UI/headers match
         prefs.setReadingCharsPerMinute(HomeTabKey.LATER, 640f)
         prefs.setReadingCharsPerMinute(HomeTabKey.BOOKS, 1_600f)
+        prefs.setReadingCharsPerMinute(HomeTabKey.FEED, 3_200f)
         advanceUntilIdle()
+        assertEquals(640f, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
 
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
-        assertEquals(3_200f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        val dbFeedDoc = harness.documentDao.getById(feedDoc.id)!!
         val feedMeta = (harness.viewModel.uiState.value.parsedDocument!!.blocks[1] as com.epod.reader.engine.DocBlock.ArticleMeta).text.plainText
         val expectedFeedMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
-            doc = harness.documentDao.getById(feedDoc.id)!!,
+            doc = dbFeedDoc,
+            charsPerMinute = 640f,
+            nowEpochMs = clockMs,
+        )
+        val ignoredFeedWriteMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
+            doc = dbFeedDoc,
             charsPerMinute = 3_200f,
             nowEpochMs = clockMs,
         )
         assertEquals(expectedFeedMeta, feedMeta)
+        assertTrue(
+            "Expected Feed header estimate ($feedMeta) to use LATER CPM (640f) rather than ignored FEED write ($ignoredFeedWriteMeta)",
+            feedMeta != ignoredFeedWriteMeta,
+        )
 
         harness.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
@@ -1386,9 +1423,9 @@ class ReaderViewModelTest {
             nowEpochMs = clockMs,
         )
         assertEquals(expectedLaterMeta, laterMeta)
-        assertTrue("Expected Feed (3200 CPM) and Later (640 CPM) header estimates to differ", feedMeta != laterMeta)
+        assertEquals(feedMeta.substringAfterLast(" · "), laterMeta.substringAfterLast(" · "))
 
-        // Archive articles map to LATER bucket
+        // Archive articles also use LATER pace
         harness.viewModel.openDocument(archiveDoc)
         advanceUntilIdle()
         assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
@@ -1405,17 +1442,44 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(1_600f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
 
-        // Returning home resolves uiState.readingCharsPerMinute from selectedTab
+        // Returning home resolves uiState.readingCharsPerMinute for Feed & Later from LATER pace, Books from BOOKS
         harness.viewModel.closeReaderToHome()
         harness.viewModel.selectHomeTab(HomeTab.FEED)
         advanceUntilIdle()
-        assertEquals(3_200f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
         harness.viewModel.selectHomeTab(HomeTab.LATER)
         advanceUntilIdle()
         assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
         harness.viewModel.selectHomeTab(HomeTab.BOOKS)
         advanceUntilIdle()
         assertEquals(1_600f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // 6. Mid-read Save to Later must NOT credit Feed page dwell, then starts tracking from next Later page
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        clockMs += 45_000L
+        harness.viewModel.saveActiveFeedArticleToLater()
+        advanceUntilIdle()
+        assertEquals(DocumentLocations.LATER, harness.viewModel.uiState.value.activeDoc?.location)
+
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(640f, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(640f, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+
+        clockMs += 20_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        val updatedLaterCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
+        assertTrue("Expected Later page turn after save-to-Later to update LATER CPM from 640f, got $updatedLaterCpm", updatedLaterCpm > 640f)
+        assertEquals(updatedLaterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(1_600f, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
     }
 
     @Test

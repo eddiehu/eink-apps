@@ -194,9 +194,7 @@ fun HomeScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
-    val feedCharsPerMinute =
-        readingCharsPerMinuteByTab[HomeTabKey.FEED] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
-    val laterCharsPerMinute =
+    val articleCharsPerMinute =
         readingCharsPerMinuteByTab[HomeTabKey.LATER] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
     var showRefreshingToast by remember { mutableStateOf(false) }
@@ -653,7 +651,7 @@ fun HomeScreen(
                                                         doc = doc,
                                                         isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
                                                         isDownloading = doc.id in activeDownloads,
-                                                        readingCharsPerMinute = feedCharsPerMinute,
+                                                        readingCharsPerMinute = articleCharsPerMinute,
                                                         titleMaxLines = 2,
                                                         snippetMaxLines = 2,
                                                         verticalPadding = 10.dp,
@@ -691,7 +689,7 @@ fun HomeScreen(
                                                     rowsPerPage = effectiveFeedItemsPerPage,
                                                     sessionSeenIds = sessionSeenIds,
                                                     activeDownloads = activeDownloads,
-                                                    readingCharsPerMinute = feedCharsPerMinute,
+                                                    readingCharsPerMinute = articleCharsPerMinute,
                                                     onOpenDocument = onOpenDocument,
                                                 )
                                             }
@@ -761,7 +759,7 @@ fun HomeScreen(
                                                     SavedArticleRow(
                                                         doc = doc,
                                                         isDownloading = doc.id in activeDownloads,
-                                                        readingCharsPerMinute = laterCharsPerMinute,
+                                                        readingCharsPerMinute = articleCharsPerMinute,
                                                         titleMaxLines = 2,
                                                         verticalPadding = 10.dp,
                                                         rowGap = 3.dp,
@@ -796,7 +794,7 @@ fun HomeScreen(
                                                 SavedArticlesSixRowPage(
                                                     items = pageItems,
                                                     activeDownloads = activeDownloads,
-                                                    readingCharsPerMinute = laterCharsPerMinute,
+                                                    readingCharsPerMinute = articleCharsPerMinute,
                                                     onOpenDocument = onOpenDocument,
                                                 )
                                             }

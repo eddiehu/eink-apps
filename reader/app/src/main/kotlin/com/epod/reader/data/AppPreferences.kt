@@ -29,6 +29,11 @@ enum class HomeTabKey {
     LATER,
     BOOKS;
 
+    fun readingPaceBucket(): HomeTabKey = when (this) {
+        FEED, LATER -> LATER
+        BOOKS -> BOOKS
+    }
+
     companion object {
         fun fromStorageKey(value: String?): HomeTabKey = when (value?.trim()?.uppercase()) {
             "FEED" -> FEED
@@ -157,7 +162,8 @@ interface AppPreferences {
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) {}
     fun setLastSyncEpochMs(epochMs: Long?)
     fun readingCharsPerMinute(itemType: HomeTabKey): Float =
-        readingCharsPerMinuteByTabFlow.value[itemType] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+        readingCharsPerMinuteByTabFlow.value[itemType.readingPaceBucket()]
+            ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
     fun setReadingCharsPerMinute(itemType: HomeTabKey, charsPerMinute: Float)
     fun setBookShelfFilter(filter: BookShelfFilter)
     fun setBookSortOption(option: BookSortOption)
@@ -597,9 +603,23 @@ class SharedPrefsAppPreferences internal constructor(
     }
 
     override fun setReadingCharsPerMinute(itemType: HomeTabKey, charsPerMinute: Float) {
+        if (itemType == HomeTabKey.FEED) return
         val clamped = sanitizeReadingCharsPerMinute(charsPerMinute)
-        prefs.edit().putFloat(readingCharsPerMinutePrefKey(itemType), clamped).apply()
-        _readingCharsPerMinuteByTabFlow.value = _readingCharsPerMinuteByTabFlow.value + (itemType to clamped)
+        when (itemType) {
+            HomeTabKey.FEED -> Unit
+            HomeTabKey.LATER -> {
+                prefs.edit().putFloat(KEY_READING_CHARS_PER_MINUTE_LATER, clamped).apply()
+                _readingCharsPerMinuteByTabFlow.value = _readingCharsPerMinuteByTabFlow.value + mapOf(
+                    HomeTabKey.LATER to clamped,
+                    HomeTabKey.FEED to clamped,
+                )
+            }
+            HomeTabKey.BOOKS -> {
+                prefs.edit().putFloat(KEY_READING_CHARS_PER_MINUTE_BOOKS, clamped).apply()
+                _readingCharsPerMinuteByTabFlow.value =
+                    _readingCharsPerMinuteByTabFlow.value + (HomeTabKey.BOOKS to clamped)
+            }
+        }
     }
 
     override fun setBookShelfFilter(filter: BookShelfFilter) {
@@ -742,23 +762,23 @@ class SharedPrefsAppPreferences internal constructor(
         } else {
             ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
         }
-        return HomeTabKey.entries.associateWith { tab ->
-            val key = readingCharsPerMinutePrefKey(tab)
-            if (prefs.contains(key)) {
-                sanitizeReadingCharsPerMinute(
-                    prefs.getFloat(key, ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE),
-                )
-            } else {
-                legacyRate
-            }
-        }
+        val laterRate = loadPaceForBucket(KEY_READING_CHARS_PER_MINUTE_LATER, legacyRate)
+        val booksRate = loadPaceForBucket(KEY_READING_CHARS_PER_MINUTE_BOOKS, legacyRate)
+        return mapOf(
+            HomeTabKey.FEED to laterRate,
+            HomeTabKey.LATER to laterRate,
+            HomeTabKey.BOOKS to booksRate,
+        )
     }
 
-    private fun readingCharsPerMinutePrefKey(itemType: HomeTabKey): String = when (itemType) {
-        HomeTabKey.FEED -> KEY_READING_CHARS_PER_MINUTE_FEED
-        HomeTabKey.LATER -> KEY_READING_CHARS_PER_MINUTE_LATER
-        HomeTabKey.BOOKS -> KEY_READING_CHARS_PER_MINUTE_BOOKS
-    }
+    private fun loadPaceForBucket(key: String, fallback: Float): Float =
+        if (prefs.contains(key)) {
+            sanitizeReadingCharsPerMinute(
+                prefs.getFloat(key, ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE),
+            )
+        } else {
+            fallback
+        }
 
     private fun sanitizeReadingCharsPerMinute(value: Float): Float =
         (value.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
@@ -906,7 +926,6 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_FEED_BACKFILL_V3 = "feed_backfill_v3_done"
         private const val KEY_TAGS_BACKFILL_V6 = "tags_backfill_v6_done"
         private const val KEY_READING_CHARS_PER_MINUTE = "reading_chars_per_minute"
-        private const val KEY_READING_CHARS_PER_MINUTE_FEED = "reading_chars_per_minute_feed"
         private const val KEY_READING_CHARS_PER_MINUTE_LATER = "reading_chars_per_minute_later"
         private const val KEY_READING_CHARS_PER_MINUTE_BOOKS = "reading_chars_per_minute_books"
         private const val KEY_PERSISTED_BOOK_SESSION_JSON = "persisted_active_book_session_json"
