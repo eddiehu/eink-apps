@@ -11,6 +11,7 @@ import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.OpenTypeTableSniffer
 import com.epod.reader.api.ReaderApiDocument
+import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookShelfFilter
@@ -5822,6 +5823,172 @@ class ReaderViewModelTest {
         assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
         assertTrue(genAfterShelfChange > genAfterSortChange)
         assertEquals(genAfterShelfChange, harness.viewModel.uiState.value.booksScrollResetGeneration)
+    }
+
+    @Test
+    fun syncNow_prunesDeletedGhostBooksWithin24h() = runTest(testDispatcher) {
+        val now = DEFAULT_TEST_NOW_MS
+        val prefs = InMemoryAppPreferences(
+            wifiOnlyDownloads = false,
+            lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
+            lastFullSyncEpochMs = now - 3_600_000L,
+            hasCompletedFeedBackfill = true,
+            hasCompletedTagsBackfill = true,
+        )
+        val bookKeep = ReaderDocumentEntity(
+            id = "book_keep",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Keep Book",
+            seriesMetadataScanned = true,
+        )
+        val bookGhost = ReaderDocumentEntity(
+            id = "book_ghost",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Ghost Book",
+            seriesMetadataScanned = true,
+        )
+        val api = FakeReaderApi(
+            validToken = "tok",
+            epubDocs = listOf(
+                ReaderApiDocument(
+                    id = "book_keep",
+                    title = "Keep Book",
+                    category = "epub",
+                    location = "later",
+                    updatedAt = ReadwiseTimestamps.formatEpochMs(now - 7_200_000L),
+                ),
+            ),
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = listOf(bookKeep, bookGhost),
+            preferences = prefs,
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.syncNow()
+        advanceUntilIdle()
+
+        assertEquals(listOf("book_keep"), harness.viewModel.uiState.value.books.map { it.id })
+        assertNull(harness.documentDao.getById("book_ghost"))
+    }
+
+    @Test
+    fun openDocument_onDeletedGhostBookEvictsBookPurgesOutboxAndReturnsToHome() = runTest(testDispatcher) {
+        val bookGhost = ReaderDocumentEntity(
+            id = "ghost_open_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Ghost Open Book",
+            seriesName = "Ghost Series",
+            seriesIndex = 1f,
+            isDownloaded = false,
+        )
+        val bookKeep = ReaderDocumentEntity(
+            id = "keep_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Keep Book",
+            isDownloaded = false,
+        )
+        val coverFile = File(tempDir, "files/covers/ghost_open_book.v2.png").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        val prefs = InMemoryAppPreferences()
+        val tracker = ReadingSessionTracker(
+            nowMs = { DEFAULT_TEST_NOW_MS },
+            checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = FakeReaderApi(validToken = "tok"),
+            initialDocs = listOf(bookGhost.copy(localCoverPath = coverFile.absolutePath), bookKeep),
+            preferences = prefs,
+            sessionTracker = tracker,
+        )
+        harness.outboxDao.insert(
+            com.epod.reader.data.OutboxMutationEntity(
+                docId = "ghost_open_book",
+                mutationType = MutationTypes.UPDATE_PROGRESS,
+                payloadJson = """{"readingProgress":0.15}""",
+                createdAtMs = DEFAULT_TEST_NOW_MS,
+            ),
+        )
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.BOOKS)
+        harness.viewModel.openSeriesStack("ghost series")
+
+        harness.viewModel.openDocument(bookGhost)
+        advanceUntilIdle()
+
+        val state = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Home, state.route)
+        assertNull(state.activeDoc)
+        assertNull(state.documentLoadError)
+        assertEquals(listOf("keep_book"), state.books.map { it.id })
+        assertNull(state.openedSeriesKey)
+        assertNull(harness.documentDao.getById("ghost_open_book"))
+        assertTrue(harness.outboxDao.getAllOrdered().none { it.docId == "ghost_open_book" })
+        assertFalse(coverFile.exists())
+        assertNull(tracker.activeDocId)
+        assertNull(prefs.persistedBookSessionJson)
+    }
+
+    @Test
+    fun downloadBookNow_evictsDeletedGhostBookAndSurvivesTransient503() = runTest(testDispatcher) {
+        val ghostBook = ReaderDocumentEntity(
+            id = "ghost_dl_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Ghost DL Book",
+            isDownloaded = false,
+        )
+        val transientBook = ReaderDocumentEntity(
+            id = "transient_dl_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Transient 503 Book",
+            isDownloaded = false,
+        )
+        val api = FakeReaderApi(
+            validToken = "tok",
+            failFetchIds = mutableSetOf("transient_dl_book"),
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            readerApi = api,
+            initialDocs = listOf(ghostBook, transientBook),
+        )
+        advanceUntilIdle()
+
+        // 1. Confirmed 404 closes BookDetailsSheet and evicts ghost book cleanly
+        harness.viewModel.openBookDetails("ghost_dl_book")
+        assertEquals("ghost_dl_book", harness.viewModel.uiState.value.selectedBookForDetails?.id)
+        harness.viewModel.downloadBookNow("ghost_dl_book")
+        advanceUntilIdle()
+
+        assertNull(harness.viewModel.uiState.value.selectedBookForDetails)
+        assertEquals(listOf("transient_dl_book"), harness.viewModel.uiState.value.books.map { it.id })
+        assertNull(harness.documentDao.getById("ghost_dl_book"))
+
+        // 2. Transient 503 fails gracefully without crashing or deleting book
+        harness.viewModel.openBookDetails("transient_dl_book")
+        harness.viewModel.downloadBookNow("transient_dl_book")
+        advanceUntilIdle()
+
+        assertEquals("transient_dl_book", harness.viewModel.uiState.value.selectedBookForDetails?.id)
+        assertNotNull(harness.documentDao.getById("transient_dl_book"))
     }
 
     private data class Harness(

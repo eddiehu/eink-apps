@@ -307,6 +307,34 @@ class ReaderDatabaseSqliteTest {
             val remaining = outboxDao.getAllOrdered()
             assertEquals(310, remaining.size)
             assertTrue(remaining.all { it.mutationType == MutationTypes.UPDATE_PROGRESS })
+
+            // deleteByDocId removes all mutation types for target docId without affecting other docs
+            outboxDao.insertAll(
+                listOf(
+                    OutboxMutationEntity(
+                        docId = "doc_del",
+                        mutationType = MutationTypes.UPDATE_PROGRESS,
+                        payloadJson = """{"readingProgress":0.2}""",
+                        createdAtMs = 5_000L,
+                    ),
+                    OutboxMutationEntity(
+                        docId = "doc_del",
+                        mutationType = MutationTypes.SET_BOOK_STATUS,
+                        payloadJson = """{"status":"READING"}""",
+                        createdAtMs = 5_100L,
+                    ),
+                    OutboxMutationEntity(
+                        docId = "doc_keep",
+                        mutationType = MutationTypes.SET_FAVORITE,
+                        payloadJson = """{"isFavorite":true}""",
+                        createdAtMs = 5_200L,
+                    ),
+                ),
+            )
+            outboxDao.deleteByDocId("doc_del")
+            val afterDeleteByDoc = outboxDao.getAllOrdered()
+            assertTrue(afterDeleteByDoc.none { it.docId == "doc_del" })
+            assertEquals(1, afterDeleteByDoc.count { it.docId == "doc_keep" })
         } finally {
             db.close()
             executor.shutdownNow()

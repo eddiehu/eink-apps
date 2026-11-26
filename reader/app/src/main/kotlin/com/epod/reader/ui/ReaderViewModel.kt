@@ -17,6 +17,7 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.AppContainer
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReadwiseTags
+import com.epod.reader.api.RemoteDocumentDeletedException
 import com.epod.reader.api.TokenStorage
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookLibraryItem
@@ -1101,7 +1102,15 @@ class ReaderViewModel(
 
     fun downloadBookNow(docId: String) {
         viewModelScope.launch {
-            syncCoordinator.downloadDocumentNow(docId)
+            try {
+                syncCoordinator.downloadDocumentNow(docId)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: RemoteDocumentDeletedException) {
+                evictDeletedBookFromUiState(docId)
+            } catch (_: Exception) {
+                // Keep existing book entry cleanly without crashing viewModelScope
+            }
         }
     }
 
@@ -1293,7 +1302,10 @@ class ReaderViewModel(
         setHomeSlicePage(slice, currentPage + delta)
     }
 
-    fun syncNow(forceFull: Boolean = false) {
+    fun syncNow(
+        forceFull: Boolean = false,
+        reconcileBooksCatalog: Boolean = true,
+    ) {
         if (!authStore.isLoggedIn) return
         feedSeenController.resetForSyncNow {
             val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
@@ -1307,7 +1319,10 @@ class ReaderViewModel(
         }
         lastForegroundSyncAttemptMs = nowMs()
         viewModelScope.launch {
-            syncCoordinator.syncAll(forceFullSync = forceFull)
+            syncCoordinator.syncAll(
+                forceFullSync = forceFull,
+                reconcileBooksCatalog = reconcileBooksCatalog,
+            )
             val currentRoute = _uiState.value.route
             if (currentRoute == AppRoute.Settings || currentRoute == AppRoute.DevSettings) {
                 refreshStorageStats()
@@ -1441,6 +1456,15 @@ class ReaderViewModel(
                             repaginateLastViewportIfOpen()
                         }
                     }
+                }
+            } catch (_: RemoteDocumentDeletedException) {
+                evictDeletedBookFromUiState(doc.id)
+                if (_uiState.value.activeDoc?.id == doc.id) {
+                    if (sessionTracker.activeDocId == doc.id) {
+                        sessionTracker.clearAndDiscard()
+                    }
+                    cancelReaderJobsAndCaches()
+                    resetReaderToHomeState()
                 }
             } catch (err: Exception) {
                 if (err is CancellationException) throw err
@@ -2100,7 +2124,10 @@ class ReaderViewModel(
         if (!authStore.isLoggedIn) return
         val now = nowMs()
         if (lastForegroundSyncAttemptMs == 0L || now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS) {
-            syncNow(forceFull = false)
+            syncNow(
+                forceFull = false,
+                reconcileBooksCatalog = _uiState.value.selectedTab == HomeTab.BOOKS,
+            )
         } else if (flushOutboxWhenSkipped) {
             viewModelScope.launch {
                 syncCoordinator.flushOutbox()
@@ -2263,6 +2290,23 @@ class ReaderViewModel(
                     readingCharsPerMinuteByTab = preferences.readingCharsPerMinuteByTabFlow.value,
                 ).withOrganizedBooks(emptyList()).withResolvedReaderModes()
             }
+        }
+    }
+
+    private fun evictDeletedBookFromUiState(docId: String) {
+        deferredLibrarySnapshot?.let { snap ->
+            deferredLibrarySnapshot = snap.copy(
+                books = snap.books.filterNot { it.id == docId },
+                downloads = snap.downloads - docId,
+            )
+        }
+        _uiState.update { cur ->
+            val updatedBooks = cur.books.filterNot { it.id == docId }
+            val clearedDetails = if (cur.selectedBookForDetails?.id == docId) null else cur.selectedBookForDetails
+            cur.copy(
+                selectedBookForDetails = clearedDetails,
+                activeDownloads = cur.activeDownloads - docId,
+            ).withOrganizedBooks(updatedBooks)
         }
     }
 

@@ -464,10 +464,15 @@ data class BookSessionPayload(
     @SerialName("post_to_feed") val postToFeed: Boolean = false,
 )
 
-class ReadwiseApiException(
+open class ReadwiseApiException(
     val statusCode: Int,
     message: String,
 ) : Exception(message)
+
+class RemoteDocumentDeletedException(
+    val docId: String,
+    message: String = "Document $docId no longer exists on Readwise",
+) : ReadwiseApiException(404, message)
 
 class ReadwiseMcpException(
     val code: Int,

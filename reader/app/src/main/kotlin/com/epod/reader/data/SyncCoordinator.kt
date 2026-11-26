@@ -10,7 +10,9 @@ import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseJson
 import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.api.ReadwiseTimestamps
+import com.epod.reader.api.RemoteDocumentDeletedException
 import com.epod.reader.api.TokenStorage
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
@@ -237,7 +239,10 @@ class SyncCoordinator(
         return true
     }
 
-    suspend fun syncAll(forceFullSync: Boolean = false): Boolean {
+    suspend fun syncAll(
+        forceFullSync: Boolean = false,
+        reconcileBooksCatalog: Boolean = false,
+    ): Boolean {
         val startEpoch = authSessionEpoch.get()
         return withContext(ioDispatcher) {
             if (!authStore.isLoggedIn || authSessionEpoch.get() != startEpoch || !networkMonitor.isOnline) {
@@ -310,6 +315,8 @@ class SyncCoordinator(
                     val movedOutArticleIds = HashSet<String>()
                     val mcpBooks: List<ReadwiseBook>?
                     var archiveBatch: ReaderPageBatch? = null
+                    var reconcileAllBooks = isFullSync
+                    var booksCatalogTruncated = false
 
                     if (isFullSync) {
                         val needLaterHtmlInList = canAutoDownload && (
@@ -337,12 +344,15 @@ class SyncCoordinator(
                             withHtmlContent = needLaterHtmlInList,
                         )
 
-                        val epubDocs = listWithSyncProgress(
+                        val epubBatch = listBatchWithSyncProgress(
                             message = "Syncing Readwise books…",
                             isInitialSync = isInitialBootstrap,
                             category = "epub",
                             withRawSourceUrl = true,
+                            maxPages = DEFAULT_MAX_LIST_PAGES,
                         )
+                        booksCatalogTruncated = epubBatch.nextPageCursor != null
+                        val epubDocs = epubBatch.documents
 
                         // 3a. Full Readwise Books catalog via HTTP MCP (gracefully degrade if MCP fails)
                         mcpBooks = runCatching {
@@ -455,9 +465,6 @@ class SyncCoordinator(
                             withHtmlContent = false,
                             withRawSourceUrl = true,
                         )
-                        mcpBooks = runCatching {
-                            booksMcpApi.listBooks(updatedAfter = updatedAfter)
-                        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
 
                         for (doc in deltaDocs) {
                             if (reconciler.isEpubCandidate(doc)) {
@@ -480,6 +487,34 @@ class SyncCoordinator(
                                     }
                                 }
                             }
+                        }
+
+                        val existingBookIds = documentDao.getAllBookIds().toHashSet()
+                        val hasNewRemoteEpub = existingBookIds.isNotEmpty() &&
+                            mergedRemoteEpubs.keys.any { it !in existingBookIds }
+                        if (reconcileBooksCatalog || hasNewRemoteEpub) {
+                            val epubBatch = listBatchWithSyncProgress(
+                                message = "Syncing Readwise books…",
+                                isInitialSync = false,
+                                category = "epub",
+                                withRawSourceUrl = true,
+                                maxPages = DEFAULT_MAX_LIST_PAGES,
+                            )
+                            booksCatalogTruncated = epubBatch.nextPageCursor != null
+                            reconcileAllBooks = true
+                            for (doc in epubBatch.documents) {
+                                if (doc.id.isNotBlank()) {
+                                    mergedRemoteEpubs[doc.id] = doc
+                                    doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
+                                }
+                            }
+                            mcpBooks = runCatching {
+                                booksMcpApi.listBooks()
+                            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                        } else {
+                            mcpBooks = runCatching {
+                                booksMcpApi.listBooks(updatedAfter = updatedAfter)
+                            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                         }
                     }
 
@@ -514,6 +549,8 @@ class SyncCoordinator(
                             archiveHeadTruncated = archiveBatch?.nextPageCursor != null,
                             fullSyncFeedQueryCutoffMs = fullSyncFeedQueryCutoffMs,
                             feedAndArchiveIncrementalOnly = feedAndArchiveIncrementalOnly,
+                            reconcileAllBooks = reconcileAllBooks,
+                            booksCatalogTruncated = booksCatalogTruncated,
                         )
                         val syncCompletedMs = nowMs()
                         preferences.setLastSyncEpochMs(syncCompletedMs)
@@ -618,7 +655,7 @@ class SyncCoordinator(
                                 !downloadManager.hasValidLocalContent(candidate) &&
                                 preloadedRawUrlById[candidate.id].isNullOrBlank()
                         }
-                        if (!isFullSync && missingRawUrlSniffCount > 1 && isSessionValid(callerEpoch)) {
+                        if (!isFullSync && !reconcileAllBooks && missingRawUrlSniffCount > 1 && isSessionValid(callerEpoch)) {
                             val epubDocs = runCatching {
                                 readerApi.listAllDocuments(
                                     category = "epub",
@@ -691,7 +728,7 @@ class SyncCoordinator(
         withHtmlContent: Boolean = false,
         withRawSourceUrl: Boolean = false,
         startCursor: String? = null,
-        maxPages: Int = 50,
+        maxPages: Int = DEFAULT_MAX_LIST_PAGES,
     ): ReaderPageBatch {
         _syncProgressFlow.value = SyncProgress(
             active = true,
@@ -1643,6 +1680,19 @@ class SyncCoordinator(
         }
     }
 
+    private suspend fun purgeRemoteDeletedDocument(docId: String, callerEpoch: Long) {
+        val purged = outboxMutex.withLock {
+            if (!isSessionValid(callerEpoch)) return@withLock false
+            outboxDao.deleteByDocId(docId)
+            documentDao.deleteByIds(listOf(docId))
+            true
+        }
+        if (!purged || !isSessionValid(callerEpoch)) return
+        downloadManager.pruneDocumentContent(docId, clearCover = true)
+        val allBookIds = documentDao.getAllBookIds().toHashSet()
+        artworkRepository.pruneOrphanedCovers(allBookIds)
+    }
+
     suspend fun downloadDocumentNow(docId: String): ReaderDocumentEntity? {
         val callerEpoch = authSessionEpoch.get()
         if (!isSessionValid(callerEpoch)) return null
@@ -1650,7 +1700,15 @@ class SyncCoordinator(
             if (!isSessionValid(callerEpoch)) return@withContext null
             val doc = documentDao.getById(docId) ?: return@withContext null
             if (downloadManager.hasValidLocalContent(doc)) return@withContext doc
-            downloadManager.downloadDocument(doc)
+            if (!networkMonitor.isOnline) {
+                throw IOException("No network connection")
+            }
+            try {
+                downloadManager.downloadDocument(doc)
+            } catch (err: RemoteDocumentDeletedException) {
+                purgeRemoteDeletedDocument(docId, callerEpoch)
+                throw err
+            }
         }
     }
 
@@ -1750,6 +1808,7 @@ class SyncCoordinator(
         }
 
         val downloadedBookIds = HashSet<String>()
+        val purgedBookIds = HashSet<String>()
         val totalDownloadWork = pendingArticles.size + pendingBookDownloads.size
         if (totalDownloadWork > 0) {
             var completedWork = 0
@@ -1791,6 +1850,7 @@ class SyncCoordinator(
                 if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
                     return
                 }
+                var bookPurged = false
                 if (book.localCoverPath == null && !book.coverUrl.isNullOrBlank()) {
                     runCatching {
                         val coverFile = artworkRepository.getOrFetchCoverFile(
@@ -1803,13 +1863,22 @@ class SyncCoordinator(
                     }.onFailure { if (it is CancellationException) throw it }
                 }
                 if (book.resolvedBookStatus == BookStatus.READING && !downloadManager.hasValidLocalContent(book)) {
-                    val downloaded = runCatching {
-                        downloadManager.downloadBookEpub(
+                    val downloaded = try {
+                        downloadManager.downloadDocument(
                             doc = book,
                             preloadedRawSourceUrl = preloadedRawUrlById[book.id],
                         )
-                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                    if (downloaded?.seriesMetadataScanned == true) {
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (_: RemoteDocumentDeletedException) {
+                        purgeRemoteDeletedDocument(book.id, callerEpoch)
+                        purgedBookIds.add(book.id)
+                        bookPurged = true
+                        null
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (!bookPurged && downloaded?.seriesMetadataScanned == true) {
                         downloadedBookIds.add(book.id)
                     }
                 }
@@ -1825,7 +1894,10 @@ class SyncCoordinator(
         }
 
         val pendingSeriesScans = uniqueEntities.filter { entity ->
-            entity.isBook && !entity.seriesMetadataScanned && entity.id !in downloadedBookIds
+            entity.isBook &&
+                !entity.seriesMetadataScanned &&
+                entity.id !in downloadedBookIds &&
+                entity.id !in purgedBookIds
         }
         if (pendingSeriesScans.isNotEmpty()) {
             var scannedWork = 0
@@ -1843,7 +1915,7 @@ class SyncCoordinator(
                 if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
                     return
                 }
-                val current = documentDao.getById(book.id) ?: book
+                val current = documentDao.getById(book.id) ?: continue
                 if (!current.seriesMetadataScanned) {
                     if (downloadManager.hasValidLocalContent(current)) {
                         runCatching {
@@ -1878,6 +1950,7 @@ class SyncCoordinator(
         const val MAX_FEED_CATCHUP_PAGES = 5
         const val UNPINNED_CACHE_TTL_MS = 7L * 24L * 3_600_000L
         const val MAX_UNPINNED_CACHED_DOCS = 25
+        private const val DEFAULT_MAX_LIST_PAGES = 50
         private const val MAX_CURSOR_REWALK_PAGES = 50
         private const val MAX_STALE_CURSOR_EXTRA_PAGES = 3
         private const val FULL_SYNC_INTERVAL_MS = 24L * 3_600_000L

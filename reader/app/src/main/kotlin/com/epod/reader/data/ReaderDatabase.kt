@@ -358,6 +358,9 @@ interface OutboxDao {
         ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { deleteByIdsBatch(it) }
     }
 
+    @Query("DELETE FROM sync_outbox WHERE docId = :docId")
+    suspend fun deleteByDocId(docId: String)
+
     @Query("DELETE FROM sync_outbox WHERE docId = :docId AND mutationType IN (:types)")
     suspend fun deleteByDocAndTypes(docId: String, types: List<String>)
 

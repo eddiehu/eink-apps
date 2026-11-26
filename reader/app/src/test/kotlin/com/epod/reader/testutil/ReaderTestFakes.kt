@@ -757,6 +757,12 @@ class InMemoryOutboxDao : OutboxDao {
         state.update { current -> current.filterNot { it.id in set } }
     }
 
+    override suspend fun deleteByDocId(docId: String) {
+        state.update { current ->
+            current.filterNot { it.docId == docId }
+        }
+    }
+
     override suspend fun deleteByDocAndTypes(docId: String, types: List<String>) {
         if (types.isEmpty()) return
         val typeSet = types.toHashSet()
@@ -885,6 +891,7 @@ class FakeReaderApi(
     val binaryAssets: MutableMap<String, ByteArray> = mutableMapOf(),
     val streamProviders: MutableMap<String, () -> java.io.InputStream> = mutableMapOf(),
     val failFetchIds: MutableSet<String> = mutableSetOf(),
+    val failDownloadStatusByUrl: MutableMap<String, Int> = mutableMapOf(),
     var failBulkUpdateException: Exception? = null,
     var bulkUpdateHandler: (suspend (List<ReaderBulkUpdateItem>) -> BulkUpdateOutcome)? = null,
     var onFetchDocumentHook: (suspend (docId: String) -> Unit)? = null,
@@ -892,6 +899,7 @@ class FakeReaderApi(
     var onListPageHook: (suspend (location: String?, pageCursor: String?) -> Unit)? = null,
     var archivePageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
     var feedPageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
+    var epubPageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
     val invalidCursors: MutableMap<String, Int> = mutableMapOf(),
     var fetchRangeHandler: (suspend (url: String, rangeHeader: String, maxBytes: Int, includeAuth: Boolean) -> RangeBytesResult?)? = null,
     var serveRangeFromBinaryAssets: Boolean = false,
@@ -945,7 +953,7 @@ class FakeReaderApi(
         return when {
             category == "epub" -> {
                 val filtered = filterByUpdatedAfter(epubDocs)
-                ReaderListResponse(count = filtered.size, nextPageCursor = null, results = filtered)
+                paginateFakeResults(filtered, epubPageSize, pageCursor)
             }
             location == "feed" -> {
                 val filtered = filterByUpdatedAfter(feedDocs)
@@ -1170,6 +1178,9 @@ class FakeReaderApi(
     ): File {
         lastFetchIncludeAuthByUrl[url] = includeAuth
         lastFetchAcceptHeaderByUrl[url] = acceptHeader
+        failDownloadStatusByUrl[url]?.let { status ->
+            throw ReadwiseApiException(status, "Failed download ($status): $url")
+        }
         val bytes = binaryAssets[url] ?: throw ReadwiseApiException(404, "Missing fixture: $url")
         if (bytes.size.toLong() > maxBytes) {
             resumePartFile.delete()

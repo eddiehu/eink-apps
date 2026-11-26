@@ -5,6 +5,7 @@ import com.epod.eink.storage.SafeKey
 import com.epod.reader.api.PlainTextSanitizer
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReadwiseApiException
+import com.epod.reader.api.RemoteDocumentDeletedException
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EpubParser
 import com.epod.reader.engine.EpubRemoteOpfSniffer
@@ -349,13 +350,12 @@ class ContentDownloadManager(
                 try {
                     var candidateUrl = preloadedRawSourceUrl?.takeIf { it.isNotBlank() }
                     if (candidateUrl == null) {
-                        candidateUrl = readerApi.fetchDocumentById(
+                        val remoteDoc = readerApi.fetchDocumentById(
                             docId = doc.id,
                             withRawSourceUrl = true,
-                        )?.rawSourceUrl?.takeIf { it.isNotBlank() }
-                    }
-                    if (candidateUrl == null) {
-                        throw ReadwiseApiException(404, "No downloadable EPUB raw_source_url for ${doc.id}")
+                        ) ?: throw RemoteDocumentDeletedException(doc.id)
+                        candidateUrl = remoteDoc.rawSourceUrl?.takeIf { it.isNotBlank() }
+                            ?: throw ReadwiseApiException(404, "No downloadable EPUB raw_source_url for ${doc.id}")
                     }
 
                     currentCoroutineContext().ensureActive()
@@ -371,10 +371,11 @@ class ContentDownloadManager(
                         // S3 pre-signed raw_source_url expires after 1 hour (HTTP 403/400): refresh once
                         if (preloadedRawSourceUrl != null && (err.statusCode == 403 || err.statusCode == 400)) {
                             partFile.delete()
-                            val freshUrl = readerApi.fetchDocumentById(
+                            val refreshedDoc = readerApi.fetchDocumentById(
                                 docId = doc.id,
                                 withRawSourceUrl = true,
-                            )?.rawSourceUrl?.takeIf { it.isNotBlank() }
+                            ) ?: throw RemoteDocumentDeletedException(doc.id)
+                            val freshUrl = refreshedDoc.rawSourceUrl?.takeIf { it.isNotBlank() }
                                 ?: throw err
                             readerApi.downloadToFile(
                                 url = freshUrl,

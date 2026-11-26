@@ -97,6 +97,8 @@ internal class CatalogReconciler(
         archiveHeadTruncated: Boolean = false,
         fullSyncFeedQueryCutoffMs: Long? = null,
         feedAndArchiveIncrementalOnly: Boolean = false,
+        reconcileAllBooks: Boolean = isFullSync,
+        booksCatalogTruncated: Boolean = false,
     ): ReconcileOutcome {
         val existingById = documentDao.getAll().associateBy { it.id }
         val remainingOutbox = outboxDao.getAllOrdered()
@@ -115,8 +117,8 @@ internal class CatalogReconciler(
         val expiredFeedIds = batch.expiredFeedIds
         val usedBookIds = batch.usedBookIds
 
-        // On incremental sync, also apply MCP book updates (e.g. shelf -> finished) whose Reader EPUB wasn't touched
-        if (!isFullSync && !mcpBooks.isNullOrEmpty()) {
+        // On delta-only or truncated syncs, also apply MCP book updates (e.g. shelf -> finished) whose Reader EPUB wasn't swept
+        if (!isFullSync && (!reconcileAllBooks || booksCatalogTruncated) && !mcpBooks.isNullOrEmpty()) {
             val unmatchedMcpBooks = mcpBooks.filter { it.id !in usedBookIds }
             if (unmatchedMcpBooks.isNotEmpty()) {
                 for (localBook in existingById.values) {
@@ -172,6 +174,7 @@ internal class CatalogReconciler(
                     local.location == DocumentLocations.ARCHIVE &&
                     id !in expiredFeedIds &&
                     id !in movedOutArticleIds
+                val preserveTruncatedBooks = (booksCatalogTruncated || !reconcileAllBooks) && local.isBook
                 val outsideFullSyncFeedWindow = fullSyncFeedQueryCutoffMs != null && (
                     if (local.remoteUpdatedAtMs > 0L) {
                         local.remoteUpdatedAtMs < fullSyncFeedQueryCutoffMs
@@ -189,6 +192,7 @@ internal class CatalogReconciler(
                 if (id !in remoteIdsSeen &&
                     !preserveIncrementalArchiveOrFeed &&
                     !preserveTruncatedArchive &&
+                    !preserveTruncatedBooks &&
                     !preserveOlderFeedHistory &&
                     pendingMutationsByDoc[id].isNullOrEmpty()
                 ) {
@@ -203,9 +207,24 @@ internal class CatalogReconciler(
                     expiredFeedIds.add(local.id)
                 }
             }
-            (movedOutArticleIds + expiredFeedIds).filter { id ->
+            val removedArticles = (movedOutArticleIds + expiredFeedIds).filter { id ->
                 existingById[id]?.isArticle == true && pendingMutationsByDoc[id].isNullOrEmpty()
             }
+            val removedBooks = if (reconcileAllBooks && !booksCatalogTruncated) {
+                existingById.values.mapNotNull { local ->
+                    if (local.isBook &&
+                        local.id !in remoteIdsSeen &&
+                        pendingMutationsByDoc[local.id].isNullOrEmpty()
+                    ) {
+                        local.id
+                    } else {
+                        null
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            removedArticles + removedBooks
         }
         if (removedIds.isNotEmpty()) {
             documentDao.deleteByIds(removedIds)

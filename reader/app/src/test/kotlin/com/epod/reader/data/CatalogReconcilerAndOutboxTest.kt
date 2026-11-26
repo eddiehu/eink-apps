@@ -8,6 +8,7 @@ import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseJson
 import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.api.ReadwiseTimestamps
+import com.epod.reader.api.RemoteDocumentDeletedException
 import com.epod.reader.testutil.FakeBooksMcpApi
 import com.epod.reader.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.FakeReaderApi
@@ -220,6 +221,8 @@ class CatalogReconcilerAndOutboxTest {
             assertEquals(listOf("Favorites", "philosophy"), ReadwiseTags.decodeTagsJson(syncedBook.tagsJson))
 
             // 2. Incremental MCP book update where syntheticEpub has tags == null preserves local book favorite & tagsJson
+            // Keep book_fav resolvable via fetchDocumentById so auto-download treats it as existing remotely without raw_source_url
+            api.docById["book_fav"] = api.epubDocs.single()
             mcp.initialBooks[0] = mcp.initialBooks[0].copy(
                 progress = 0.55f,
                 updatedAt = "2026-11-21T10:00:00Z",
@@ -811,6 +814,427 @@ class CatalogReconcilerAndOutboxTest {
             assertFalse("Remote Range sniff must NOT download full EPUB into books/", scannedRemote.isDownloaded)
             assertEquals(1, expiredCalls)
             assertTrue("All range calls must omit Readwise auth", api.rangeRequests.all { !it.third })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncAll_reconcileBooksCatalogPrunesDeletedBooksWithin24hWhilePreservingOutboxAndIncrementalArticles() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("books_reconcile_manual_test").toFile()
+        try {
+            val now = 1_760_000_000_000L
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
+                lastFullSyncEpochMs = now - 3_600_000L,
+                hasCompletedFeedBackfill = true,
+                hasCompletedTagsBackfill = true,
+            )
+            val initialDocs = listOf(
+                ReaderDocumentEntity(
+                    id = "art_later_keep",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Later Article",
+                ),
+                ReaderDocumentEntity(
+                    id = "book_keep",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    readwiseBookId = "rw_keep",
+                    title = "Book Keep",
+                    seriesMetadataScanned = true,
+                ),
+                ReaderDocumentEntity(
+                    id = "book_deleted_later",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "want_to_read",
+                    title = "Deleted Later Ghost",
+                    seriesMetadataScanned = true,
+                ),
+                ReaderDocumentEntity(
+                    id = "book_deleted_done",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.ARCHIVE,
+                    shelf = "finished",
+                    readwiseBookId = "rw_done_ghost",
+                    title = "Deleted Done Ghost",
+                    readingProgress = 1f,
+                    seriesMetadataScanned = true,
+                ),
+                ReaderDocumentEntity(
+                    id = "book_deleted_pending",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Deleted Pending Outbox",
+                    seriesMetadataScanned = true,
+                ),
+            )
+            val docDao = InMemoryReaderDocumentDao(initialDocs)
+            val outboxDao = InMemoryOutboxDao()
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 1L,
+                    docId = "book_deleted_pending",
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = """{"isFavorite":true,"fallbackTags":[]}""",
+                    createdAtMs = now - 1_000L,
+                ),
+            )
+
+            val api = FakeReaderApi(
+                validToken = "valid_token",
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "book_keep",
+                        title = "Book Keep",
+                        category = "epub",
+                        location = "later",
+                        updatedAt = ReadwiseTimestamps.formatEpochMs(now - 7_200_000L),
+                    ),
+                ),
+                failFetchIds = mutableSetOf("book_deleted_pending"),
+            )
+            val mcp = FakeBooksMcpApi(
+                initialBooks = mutableListOf(
+                    ReadwiseBook(id = "rw_keep", title = "Book Keep", shelf = "currently_reading", readerDocId = "book_keep"),
+                    // Unmatched MCP book matching deleted book must NOT resurrect deleted EPUB row on full EPUB sweep
+                    ReadwiseBook(id = "rw_done_ghost", title = "Deleted Done Ghost", shelf = "finished"),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                readerApi = api,
+                mcpApi = mcp,
+                nowMs = { now },
+            )
+
+            val deletedLaterEpub = harness.downloadManager.bookEpubFile("book_deleted_later").apply {
+                parentFile?.mkdirs()
+                writeBytes(ReaderTestFixtures.minimalEpubBytes(title = "Deleted Later Ghost"))
+            }
+            val deletedLaterCover = File(harness.coversDir, "book_deleted_later.v2.png").apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(1, 2, 3))
+            }
+            val deletedDoneCover = File(harness.coversDir, "book_deleted_done.v2.png").apply {
+                writeBytes(byteArrayOf(4, 5, 6))
+            }
+            val keepCover = File(harness.coversDir, "book_keep.v2.png").apply {
+                writeBytes(byteArrayOf(7, 8, 9))
+            }
+            val keepEpub = harness.downloadManager.bookEpubFile("book_keep").apply {
+                writeBytes(ReaderTestFixtures.minimalEpubBytes(title = "Book Keep"))
+            }
+            docDao.upsert(initialDocs[1].copy(isDownloaded = true, localContentPath = keepEpub.absolutePath, localCoverPath = keepCover.absolutePath))
+            docDao.upsert(initialDocs[2].copy(isDownloaded = true, localContentPath = deletedLaterEpub.absolutePath, localCoverPath = deletedLaterCover.absolutePath))
+            docDao.upsert(initialDocs[3].copy(localCoverPath = deletedDoneCover.absolutePath))
+
+            // Incremental sync with reconcileBooksCatalog = true prunes deleted active + done books within 24h
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false, reconcileBooksCatalog = true))
+
+            assertTrue("Incremental books reconcile must NOT sweep location=later articles", api.listCalls.none { it.location == DocumentLocations.LATER })
+            assertTrue(api.listCalls.any { it.category == "epub" })
+            assertNotNull("Incremental Later article must stay preserved", docDao.getById("art_later_keep"))
+            assertNotNull(docDao.getById("book_keep"))
+            assertNotNull("Book with pending outbox mutation must stay preserved", docDao.getById("book_deleted_pending"))
+            assertNull("Deleted active ghost book must be pruned", docDao.getById("book_deleted_later"))
+            assertNull("Deleted done ghost book must be pruned", docDao.getById("book_deleted_done"))
+            assertFalse(deletedLaterEpub.exists())
+            assertFalse(deletedLaterCover.exists())
+            assertFalse(deletedDoneCover.exists())
+            assertTrue(keepCover.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncAll_incrementalNewEpubInDeltaAutomaticallySweepsAndPrunesOldDuplicate() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("books_reupload_dedupe_test").toFile()
+        try {
+            val now = 1_760_000_000_000L
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
+                lastFullSyncEpochMs = now - 3_600_000L,
+                hasCompletedFeedBackfill = true,
+                hasCompletedTagsBackfill = true,
+            )
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "old_dup_id",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        shelf = "want_to_read",
+                        title = "Wind and Truth",
+                        author = "Brandon Sanderson",
+                        seriesMetadataScanned = true,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "other_book_id",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        shelf = "want_to_read",
+                        title = "Other Book",
+                        seriesMetadataScanned = true,
+                    ),
+                ),
+            )
+            val api = FakeReaderApi(
+                validToken = "valid_token",
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "other_book_id",
+                        title = "Other Book",
+                        category = "epub",
+                        location = "later",
+                        updatedAt = ReadwiseTimestamps.formatEpochMs(now - 7_200_000L),
+                    ),
+                    ReaderApiDocument(
+                        id = "new_reupload_id",
+                        title = "Wind and Truth",
+                        author = "Brandon Sanderson",
+                        category = "epub",
+                        location = "later",
+                        updatedAt = ReadwiseTimestamps.formatEpochMs(now - 60_000L),
+                    ),
+                ),
+            )
+            val mcp = FakeBooksMcpApi(
+                initialBooks = mutableListOf(
+                    ReadwiseBook(id = "rw_wind", title = "Wind and Truth", author = "Brandon Sanderson", shelf = "want_to_read"),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                preferences = prefs,
+                readerApi = api,
+                mcpApi = mcp,
+                nowMs = { now },
+            )
+            val oldCover = File(harness.coversDir, "old_dup_id.v2.png").apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(1, 2, 3))
+            }
+            val oldEpub = harness.downloadManager.bookEpubFile("old_dup_id").apply {
+                parentFile?.mkdirs()
+                writeBytes(ReaderTestFixtures.minimalEpubBytes(title = "Wind and Truth"))
+            }
+            docDao.upsert(docDao.getById("old_dup_id")!!.copy(isDownloaded = true, localContentPath = oldEpub.absolutePath, localCoverPath = oldCover.absolutePath))
+
+            // Incremental sync WITHOUT reconcileBooksCatalog=true detects new_reupload_id in delta and sweeps EPUBs
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false, reconcileBooksCatalog = false))
+            assertTrue(api.listCalls.any { it.category == "epub" })
+            assertNull("Deleted duplicate old book must be pruned when re-uploaded EPUB arrives", docDao.getById("old_dup_id"))
+            assertNotNull(docDao.getById("new_reupload_id"))
+            assertNotNull(docDao.getById("other_book_id"))
+            assertFalse(oldEpub.exists())
+            assertFalse(oldCover.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncAll_truncatedBooksCatalogPreservesUnseenLocalBooks() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("books_truncated_test").toFile()
+        try {
+            val now = 1_760_000_000_000L
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
+                lastFullSyncEpochMs = now - 3_600_000L,
+                hasCompletedFeedBackfill = true,
+                hasCompletedTagsBackfill = true,
+            )
+            val epubs = (1..52).map { idx ->
+                ReaderApiDocument(
+                    id = "epub_$idx",
+                    title = "Book $idx",
+                    category = "epub",
+                    location = "later",
+                    updatedAt = ReadwiseTimestamps.formatEpochMs(now - 7_200_000L),
+                )
+            }
+            val tailBook = ReaderDocumentEntity(
+                id = "epub_52",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Book 52",
+                seriesMetadataScanned = true,
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(tailBook))
+            val api = FakeReaderApi(
+                validToken = "valid_token",
+                epubDocs = epubs,
+                epubPageSize = 1,
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                preferences = prefs,
+                readerApi = api,
+                nowMs = { now },
+            )
+
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false, reconcileBooksCatalog = true))
+            assertNotNull("Truncated incremental EPUB sweep must preserve unseen tail book", docDao.getById("epub_52"))
+            assertEquals(51, docDao.getAllBookIds().size) // 50 swept + epub_52 preserved
+
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = true))
+            assertNotNull("Truncated full sync EPUB sweep must preserve unseen tail book", docDao.getById("epub_52"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadDocumentNowAndAutoDownloads_purgeConfirmed404GhostWhileKeepingBlankUrlBook() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("ghost_download_purge_test").toFile()
+        try {
+            val now = 1_760_000_000_000L
+            val validEpubBytes = ReaderTestFixtures.minimalEpubBytes(title = "Valid Reading Book")
+            val validUrl = "https://s3.example.com/valid_book.epub"
+            val expired403Url = "https://s3.example.com/expired_deleted.epub"
+
+            val ghost404 = ReaderDocumentEntity(
+                id = "book_404_ghost",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Ghost 404 Book",
+            )
+            val blankUrlBook = ReaderDocumentEntity(
+                id = "book_blank_url",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Blank URL Book",
+            )
+            val expired403Ghost = ReaderDocumentEntity(
+                id = "book_expired_403_ghost",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Expired 403 Ghost",
+            )
+            val validReading = ReaderDocumentEntity(
+                id = "book_valid_reading",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Valid Reading Book",
+                seriesMetadataScanned = true,
+            )
+
+            val docDao = InMemoryReaderDocumentDao(listOf(ghost404, blankUrlBook, validReading))
+            val outboxDao = InMemoryOutboxDao()
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 1L,
+                    docId = "book_404_ghost",
+                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = """{"readingProgress":0.25}""",
+                    createdAtMs = now - 500L,
+                ),
+            )
+            val api = FakeReaderApi(
+                validToken = "valid_token",
+                docById = mutableMapOf(
+                    "book_blank_url" to ReaderApiDocument(
+                        id = "book_blank_url",
+                        title = "Blank URL Book",
+                        category = "epub",
+                        location = "later",
+                        rawSourceUrl = "   ",
+                    ),
+                    "book_valid_reading" to ReaderApiDocument(
+                        id = "book_valid_reading",
+                        title = "Valid Reading Book",
+                        category = "epub",
+                        location = "later",
+                        rawSourceUrl = validUrl,
+                    ),
+                ),
+                binaryAssets = mutableMapOf(validUrl to validEpubBytes),
+                failDownloadStatusByUrl = mutableMapOf(expired403Url to 403),
+            )
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
+                lastFullSyncEpochMs = now - 3_600_000L,
+                hasCompletedFeedBackfill = true,
+                hasCompletedTagsBackfill = true,
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                readerApi = api,
+                nowMs = { now },
+            )
+            val ghostCover = File(harness.coversDir, "book_404_ghost.v2.png").apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(1, 2, 3))
+            }
+
+            // 1. Confirmed 404 (fetchDocumentById == null) throws RemoteDocumentDeletedException and purges row, outbox & cover
+            val deletedErr = runCatching { harness.syncCoordinator.downloadDocumentNow("book_404_ghost") }.exceptionOrNull()
+            assertTrue("Expected RemoteDocumentDeletedException, got $deletedErr", deletedErr is RemoteDocumentDeletedException)
+            assertEquals(404, (deletedErr as ReadwiseApiException).statusCode)
+            assertNull(docDao.getById("book_404_ghost"))
+            assertTrue(outboxDao.getAllOrdered().none { it.docId == "book_404_ghost" })
+            assertFalse(ghostCover.exists())
+
+            // 2. Existing doc with blank rawSourceUrl throws plain 404 ReadwiseApiException and preserves SQLite row
+            val blankErr = runCatching { harness.syncCoordinator.downloadDocumentNow("book_blank_url") }.exceptionOrNull()
+            assertTrue(blankErr is ReadwiseApiException)
+            assertFalse(blankErr is RemoteDocumentDeletedException)
+            assertEquals(404, (blankErr as ReadwiseApiException).statusCode)
+            assertNotNull("Book existing remotely with blank rawSourceUrl must NOT be purged", docDao.getById("book_blank_url"))
+
+            // 3. Expired pre-signed URL (403) followed by fetchDocumentById == null throws RemoteDocumentDeletedException
+            val refresh403Err = runCatching {
+                harness.downloadManager.downloadBookEpub(expired403Ghost, preloadedRawSourceUrl = expired403Url)
+            }.exceptionOrNull()
+            assertTrue(refresh403Err is RemoteDocumentDeletedException)
+
+            // 4. runAutoDownloads during syncAll purges deleted READING book and continues downloading other books
+            val autoDeleteGhost = ReaderDocumentEntity(
+                id = "auto_404_ghost",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Auto 404 Ghost",
+            )
+            docDao.upsert(autoDeleteGhost)
+            val autoGhostCover = File(harness.coversDir, "auto_404_ghost.v2.png").apply {
+                writeBytes(byteArrayOf(9, 8, 7))
+            }
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false, reconcileBooksCatalog = false))
+            assertNull("Auto-download 404 ghost must be purged", docDao.getById("auto_404_ghost"))
+            assertFalse(autoGhostCover.exists())
+            assertTrue("Sibling READING book must still finish auto-downloading", docDao.getById("book_valid_reading")!!.isDownloaded)
         } finally {
             tempDir.deleteRecursively()
         }
