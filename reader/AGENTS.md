@@ -12,7 +12,7 @@
 - **Sync/Auth (`ReadwiseReaderApiClient`, `ReadwiseMcpClient`, `SyncCoordinator`, `ContentDownloadManager`, `FeedSyncJobService`)**:
   - `"Token <t>"` same-origin; `429 Retry-After`; `bulkUpdateDocuments`, `saveDocumentUrl`. MCP (`mcp2.readwise.io/mcp`, SSE `2025-03-26`) caches `Mcp-Session-Id`, clears on logout, retries 400/404 1x; `books_update_books`/`books_create_sessions` use `Long` `book_id`.
   - `sessionOwnerTokenHash` (`SHA-256`, `AppPreferences`); serialize sign-in/out (`syncMutex`→`flushMutex`→`outboxMutex`), wipe DB/files/sessions on mismatch.
-  - Room+`sync_outbox` (`outboxMutex`), tx `markArticlesSeen`/`clearUnpinnedCache`, dedupe `UPDATE_PROGRESS`/`MARK_*`/`SET_FAVORITE` (`"favorites"`)/`SAVE_EXTERNAL_URL_TO_LATER` (`saveExternalUrlToLater`); `ARCHIVE_ARTICLE`/`SET_BOOK_STATUS` supersede progress (DNF keeps %, `WTR→Reading` page>0).
+  - Room+`sync_outbox` (`outboxMutex`), tx `markArticlesSeen`/`clearUnpinnedCache`, dedupe `UPDATE_PROGRESS`/`MARK_*`/`SET_FAVORITE` (`"favorites"`)/`SAVE_URL_TO_LATER` (`saveExternalUrlToLater`, `MOVE_TO_LATER` if local); `ARCHIVE_ARTICLE`/`SET_BOOK_STATUS` supersede progress (DNF keeps %, `WTR→Reading` page>0).
   - Bootstrap `feed`(30d)/`archive`(200); 24h `Later`/Books sweep, delta `Feed`/`Archive` (+Books manual/FG/EPUB !truncated), +100p; DL `Later`/started Books/covers, Range EPUBs (no S3 auth, prune Done `.epub`, purge 404 `RemoteDocumentDeletedException`); 4h Wi-Fi `FeedSyncScheduler`.
 
 ## Engine & Typography

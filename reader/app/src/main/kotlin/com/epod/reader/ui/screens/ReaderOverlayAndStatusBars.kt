@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -842,13 +844,14 @@ internal fun ReaderLinkActionSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    BackHandler(enabled = true, onBack = onDismiss)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    BackHandler(enabled = true) { latestOnDismiss() }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures { onDismiss() }
+                detectTapGestures { latestOnDismiss() }
             },
         contentAlignment = Alignment.BottomCenter,
     ) {

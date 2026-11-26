@@ -6758,6 +6758,84 @@ class ReaderViewModelTest {
         assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
     }
 
+    @Test
+    fun openLinkActionSheet_pausesReadingPaceTrackerAndResumesCleanlyAfterDismissal() = runTest(testDispatcher) {
+        var clockMs = 1_800_000_000_000L
+        val pageChunk = { prefix: String ->
+            List(28) { "$prefix sentence $it with enough characters to fill a full reader page cleanly." }.joinToString(" ")
+        }
+        val htmlFile = File(tempDir, "link_sheet_pace.html").apply {
+            writeText(
+                "<p>${pageChunk("Alpha")}</p>" +
+                    "<p>${pageChunk("Beta")}</p>" +
+                    "<p>${pageChunk("Gamma")}</p>" +
+                    "<p>${pageChunk("Delta")}</p>",
+            )
+        }
+        val doc = ReaderDocumentEntity(
+            id = "art_link_pace",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Link Pace Article",
+            sourceName = "Example",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(doc),
+            nowMs = { clockMs },
+            sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 4)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // 1. Short sheet pause via openLinkActionSheet -> saveLinkUrlToLater excludes sheet-open dwell from activeMs
+        clockMs += 1_000L
+        harness.viewModel.openLinkActionSheet("https://example.com/pause-short")
+        assertEquals("https://example.com/pause-short", harness.viewModel.uiState.value.selectedLinkUrl)
+        clockMs += 60_000L
+        harness.viewModel.saveLinkUrlToLater("https://example.com/pause-short")
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        clockMs += 1_000L // total activeMs = 2_000L (< MIN_DWELL_MS 2_500L), despite 62s wall clock
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+
+        // 2. Long sheet pause (> MAX_DWELL_MS) invalidates current page even when active dwell before/after is >= 2.5s
+        clockMs += 5_000L
+        harness.viewModel.openLinkActionSheet("https://example.com/pause-long")
+        clockMs += ReadingPaceTracker.MAX_DWELL_MS + 10_000L
+        harness.viewModel.dismissLinkActionSheet()
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        clockMs += 5_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+
+        // 3. Normal reading dwell on page 2 after dismissal resumes pace tracking cleanly
+        clockMs += 45_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(3, harness.viewModel.uiState.value.currentReaderPage)
+        val updatedCpm = harness.viewModel.uiState.value.readingCharsPerMinute
+        assertTrue(
+            "Expected LATER CPM < default after normal 45s read post-dismissal, got $updatedCpm",
+            updatedCpm < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+        )
+        assertEquals(updatedCpm, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+    }
+
     private data class Harness(
         val viewModel: ReaderViewModel,
         val documentDao: InMemoryReaderDocumentDao,

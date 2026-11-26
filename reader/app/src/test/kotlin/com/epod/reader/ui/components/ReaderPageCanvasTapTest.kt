@@ -466,4 +466,123 @@ class ReaderPageCanvasTapTest {
             assertNull(sheetOpenDecision.hitUrl)
         }
     }
+
+    @Test
+    fun resolvePaginatedReaderTapDecision_dualPaneRoutesLinksAndTitleFallthroughPerPane() {
+        val leftTitleSlice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 0,
+            yPx = 20,
+            widthPx = 280,
+            heightPx = 48,
+            measuredParagraph = NoOpMeasuredParagraph(totalHeightPx = 48),
+            firstLine = 0,
+            lastLine = 0,
+            plainTextSlice = "Article Title",
+            isHeading = true,
+            blockLinkUrl = "https://example.com/article",
+        )
+        val rightContentLinkImage = PageSlice.ImageSlice(
+            blockIndex = 1,
+            xPx = 40,
+            yPx = 100,
+            widthPx = 200,
+            heightPx = 100,
+            src = "https://img.example.com/right.png",
+            localPath = null,
+            alt = "Right Pic",
+            linkUrl = "https://example.com/right-photo",
+        )
+        val leftPage = RenderedPage(
+            pageIndex = 0,
+            items = listOf(leftTitleSlice),
+            startCharOffset = 0,
+            endCharOffset = 20,
+            contentBottomPx = 80,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        val rightPage = RenderedPage(
+            pageIndex = 1,
+            items = listOf(rightContentLinkImage),
+            startCharOffset = 20,
+            endCharOffset = 40,
+            contentBottomPx = 220,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        val metrics = PageLayoutMetrics(
+            dualPane = true,
+            outerHorizontalMarginPx = 40,
+            outerVerticalMarginPx = 24,
+            centerGutterPx = 40,
+            paneWidthPx = 440,
+        )
+        val viewportWidthPx = 1000 // left [40..480], gutter (480..520), right [520..960]
+
+        // 1. Right-pane content link opens action sheet even without a browser (isArticleTitleLink = false)
+        val rightLinkDecision = resolvePaginatedReaderTapDecision(
+            tapX = 600f,
+            tapY = 140f,
+            viewportWidthPx = viewportWidthPx,
+            metrics = metrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = false,
+            allowLinkActionSheetWithoutBrowser = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, rightLinkDecision.action)
+        assertEquals("https://example.com/right-photo", rightLinkDecision.hitUrl)
+        assertFalse(rightLinkDecision.isArticleTitleLink)
+
+        // 2. Left-pane article header title on left third falls through to PREV_PAGE without browser,
+        //    and opens externally with isArticleTitleLink = true when browser exists
+        val leftTitleNoBrowser = resolvePaginatedReaderTapDecision(
+            tapX = 120f,
+            tapY = 40f,
+            viewportWidthPx = viewportWidthPx,
+            metrics = metrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = false,
+            allowLinkActionSheetWithoutBrowser = true,
+        )
+        assertEquals(ReaderTapAction.PREV_PAGE, leftTitleNoBrowser.action)
+        assertNull(leftTitleNoBrowser.hitUrl)
+
+        val leftTitleWithBrowser = resolvePaginatedReaderTapDecision(
+            tapX = 120f,
+            tapY = 40f,
+            viewportWidthPx = viewportWidthPx,
+            metrics = metrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+            allowLinkActionSheetWithoutBrowser = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, leftTitleWithBrowser.action)
+        assertEquals("https://example.com/article", leftTitleWithBrowser.hitUrl)
+        assertTrue(leftTitleWithBrowser.isArticleTitleLink)
+
+        // 3. While link action sheet is open, tapping either pane suppresses links/page turns -> TOGGLE_OVERLAY
+        listOf(120f to 40f, 600f to 140f, 950f to 300f).forEach { (tapX, tapY) ->
+            val sheetOpenDecision = resolvePaginatedReaderTapDecision(
+                tapX = tapX,
+                tapY = tapY,
+                viewportWidthPx = viewportWidthPx,
+                metrics = metrics,
+                leftPage = leftPage,
+                rightPage = rightPage,
+                showOverlay = false,
+                canOpenExternalUrls = true,
+                showLinkActionSheet = true,
+                allowLinkActionSheetWithoutBrowser = true,
+            )
+            assertEquals(ReaderTapAction.TOGGLE_OVERLAY, sheetOpenDecision.action)
+            assertNull(sheetOpenDecision.hitUrl)
+        }
+    }
 }
