@@ -1229,6 +1229,7 @@ class FakeBooksMcpApi(
     val recordedSessions = ArrayList<BookSessionPayload>()
     var failListBooksException: Exception? = null
     var failCreateBookException: Exception? = null
+    var failUpdateBookException: Exception? = null
     var failCreateSessionException: Exception? = null
     private var nextId = 500
 
@@ -1257,6 +1258,7 @@ class FakeBooksMcpApi(
         pageCount: Int?,
         finishedReadingAt: String?,
     ): ReadwiseBook? {
+        failUpdateBookException?.let { throw it }
         updatedShelves.add(bookId to shelf)
         updatedPageCounts.add(bookId to pageCount)
         if (shelf != null) updatedShelvesByBookId[bookId] = shelf

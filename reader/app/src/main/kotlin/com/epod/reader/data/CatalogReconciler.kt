@@ -147,8 +147,12 @@ internal class CatalogReconciler(
                     ) ?: continue
                     usedBookIds.add(matchedBook.id)
                     remoteIdsSeen.add(localBook.id)
+                    val resolvedShelf = resolveMatchedBookShelf(matchedBook)
+                    val resolvedSyntheticEpub = syntheticEpub.copy(
+                        location = BookStatus.fromStorageKey(resolvedShelf)?.targetLocation ?: localBook.location,
+                    )
                     val pending = pendingMutationsByDoc[localBook.id].orEmpty()
-                    upserts.add(reconcileBookEntity(syntheticEpub, matchedBook, localBook, pending))
+                    upserts.add(reconcileBookEntity(resolvedSyntheticEpub, matchedBook, localBook, pending))
                 }
             }
         }
@@ -383,23 +387,20 @@ internal class CatalogReconciler(
 
         val normalizedBookShelf = when {
             pendingStatus != null -> pendingStatus.mcpShelf
-            matchedBook != null -> when {
-                matchedBook.isDidNotFinish -> BookStatus.DID_NOT_FINISH.mcpShelf
-                matchedBook.isFinished -> BookStatus.FINISHED.mcpShelf
-                matchedBook.isCurrentlyReading -> BookStatus.READING.mcpShelf
-                else -> matchedBook.normalizedShelf
-            }
+            matchedBook != null -> resolveMatchedBookShelf(matchedBook)
             else -> local?.shelf
-        }
-
-        val location = when {
-            pendingStatus != null -> pendingStatus.targetLocation
-            remote.location == DocumentLocations.ARCHIVE -> DocumentLocations.ARCHIVE
-            else -> DocumentLocations.LATER
         }
 
         val epubUpdatedMs = ReadwiseTimestamps.parseEpochMs(remote.updatedAt)
         val bookUpdatedMs = ReadwiseTimestamps.parseEpochMs(matchedBook?.updatedAt)
+        val mcpStatus = if (matchedBook != null) BookStatus.fromStorageKey(normalizedBookShelf) else null
+        val location = when {
+            pendingStatus != null -> pendingStatus.targetLocation
+            mcpStatus != null && bookUpdatedMs > 0L && bookUpdatedMs > epubUpdatedMs -> mcpStatus.targetLocation
+            remote.location == DocumentLocations.ARCHIVE -> DocumentLocations.ARCHIVE
+            else -> DocumentLocations.LATER
+        }
+
         val remoteUpdatedMs = maxOf(epubUpdatedMs, bookUpdatedMs)
         val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes || pendingStatus != null
         val isDnfBook = normalizedBookShelf == BookStatus.DID_NOT_FINISH.mcpShelf
@@ -512,6 +513,13 @@ internal class CatalogReconciler(
             seriesIndex = local?.seriesIndex,
             seriesMetadataScanned = local?.seriesMetadataScanned ?: false,
         )
+    }
+
+    private fun resolveMatchedBookShelf(book: ReadwiseBook): String? = when {
+        book.isDidNotFinish -> BookStatus.DID_NOT_FINISH.mcpShelf
+        book.isFinished -> BookStatus.FINISHED.mcpShelf
+        book.isCurrentlyReading -> BookStatus.READING.mcpShelf
+        else -> book.normalizedShelf
     }
 
     private fun resolveTagsAndFavorite(

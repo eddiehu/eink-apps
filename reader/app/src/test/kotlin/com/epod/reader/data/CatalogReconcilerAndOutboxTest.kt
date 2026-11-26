@@ -1239,4 +1239,302 @@ class CatalogReconcilerAndOutboxTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun syncAll_mcpTransitionsArchivedBooksToWantToReadAndReadingResolvingLaterAndAutoDownload() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("mcp_unarchive_transition_test").toFile()
+        try {
+            val t1Ms = 1_760_000_000_000L
+            val t2Ms = t1Ms + 60_000L
+            val t3Ms = t2Ms + 60_000L
+            val t1Iso = ReadwiseTimestamps.formatEpochMs(t1Ms)
+            val t2Iso = ReadwiseTimestamps.formatEpochMs(t2Ms)
+            val t3Iso = ReadwiseTimestamps.formatEpochMs(t3Ms)
+
+            val incEpubUrl = "https://s3.example.com/inc_fin.epub"
+            val fullEpubUrl = "https://s3.example.com/full_fin.epub"
+            val validEpubBytes = ReaderTestFixtures.minimalEpubBytes(title = "Unarchived Book")
+
+            val incDnfBook = ReaderDocumentEntity(
+                id = "inc_dnf",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                readwiseBookId = "rw_inc_dnf",
+                shelf = "did_not_finish",
+                title = "Incremental DNF",
+                readingProgress = 0.42f,
+                lastReadAtMs = t1Ms,
+                remoteUpdatedAtMs = t1Ms,
+                seriesMetadataScanned = true,
+            )
+            val incFinBook = ReaderDocumentEntity(
+                id = "inc_fin",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                readwiseBookId = "rw_inc_fin",
+                shelf = "finished",
+                title = "Incremental Finished",
+                readingProgress = 1f,
+                lastReadAtMs = t1Ms,
+                remoteUpdatedAtMs = t1Ms,
+                seriesMetadataScanned = true,
+            )
+            val fullDnfBook = ReaderDocumentEntity(
+                id = "full_dnf",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                readwiseBookId = "rw_full_dnf",
+                shelf = "did_not_finish",
+                title = "Full DNF",
+                readingProgress = 0.33f,
+                lastReadAtMs = t1Ms,
+                remoteUpdatedAtMs = t1Ms,
+                seriesMetadataScanned = true,
+            )
+            val fullFinBook = ReaderDocumentEntity(
+                id = "full_fin",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                readwiseBookId = "rw_full_fin",
+                shelf = "finished",
+                title = "Full Finished",
+                readingProgress = 1f,
+                lastReadAtMs = t1Ms,
+                remoteUpdatedAtMs = t1Ms,
+                seriesMetadataScanned = true,
+            )
+
+            val docDao = InMemoryReaderDocumentDao(listOf(incDnfBook, incFinBook, fullDnfBook, fullFinBook))
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                lastReaderSyncIso = t1Iso,
+                lastFullSyncEpochMs = t1Ms,
+                hasCompletedFeedBackfill = true,
+                hasCompletedTagsBackfill = true,
+            )
+            val api = FakeReaderApi(
+                validToken = "valid_token",
+                epubDocs = listOf(
+                    ReaderApiDocument(
+                        id = "full_dnf",
+                        title = "Full DNF",
+                        category = "epub",
+                        location = DocumentLocations.ARCHIVE,
+                        readingProgress = 0.33f,
+                        updatedAt = t1Iso,
+                    ),
+                    ReaderApiDocument(
+                        id = "full_fin",
+                        title = "Full Finished",
+                        category = "epub",
+                        location = DocumentLocations.ARCHIVE,
+                        readingProgress = 1f,
+                        rawSourceUrl = fullEpubUrl,
+                        updatedAt = t1Iso,
+                    ),
+                ),
+                docById = mutableMapOf(
+                    "inc_fin" to ReaderApiDocument(
+                        id = "inc_fin",
+                        title = "Incremental Finished",
+                        category = "epub",
+                        location = DocumentLocations.ARCHIVE,
+                        rawSourceUrl = incEpubUrl,
+                        updatedAt = t1Iso,
+                    ),
+                ),
+                binaryAssets = mutableMapOf(
+                    incEpubUrl to validEpubBytes,
+                    fullEpubUrl to validEpubBytes,
+                ),
+            )
+            val mcp = FakeBooksMcpApi(
+                initialBooks = mutableListOf(
+                    ReadwiseBook(
+                        id = "rw_inc_dnf",
+                        title = "Incremental DNF",
+                        shelf = "want_to_read",
+                        readerDocId = "inc_dnf",
+                        progress = 0.42f,
+                        updatedAt = t2Iso,
+                    ),
+                    ReadwiseBook(
+                        id = "rw_inc_fin",
+                        title = "Incremental Finished",
+                        shelf = "currently_reading",
+                        readerDocId = "inc_fin",
+                        progress = 0.25f,
+                        updatedAt = t2Iso,
+                    ),
+                    ReadwiseBook(
+                        id = "rw_full_dnf",
+                        title = "Full DNF",
+                        shelf = "did_not_finish",
+                        readerDocId = "full_dnf",
+                        progress = 0.33f,
+                        updatedAt = t1Iso,
+                    ),
+                    ReadwiseBook(
+                        id = "rw_full_fin",
+                        title = "Full Finished",
+                        shelf = "finished",
+                        readerDocId = "full_fin",
+                        progress = 1f,
+                        updatedAt = t1Iso,
+                    ),
+                ),
+            )
+
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                preferences = prefs,
+                readerApi = api,
+                mcpApi = mcp,
+                nowMs = { t2Ms },
+            )
+
+            // 1. Incremental MCP-only delta (no EPUBs returned from Reader delta) transitions DNF->WTR & Finished->READING
+            // Keep api.epubDocs temporarily empty for incremental delta, while docById still supplies download URL
+            val savedFullEpubs = api.epubDocs
+            api.epubDocs = emptyList()
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false, reconcileBooksCatalog = false))
+
+            val afterIncDnf = docDao.getById("inc_dnf")!!
+            assertEquals(DocumentLocations.LATER, afterIncDnf.location)
+            assertEquals("want_to_read", afterIncDnf.shelf)
+            assertEquals(BookStatus.WANT_TO_READ, afterIncDnf.resolvedBookStatus)
+            assertEquals(0.42f, afterIncDnf.readingProgress, 0.0001f)
+            assertFalse(afterIncDnf.isDownloaded)
+
+            val afterIncFin = docDao.getById("inc_fin")!!
+            assertEquals(DocumentLocations.LATER, afterIncFin.location)
+            assertEquals("currently_reading", afterIncFin.shelf)
+            assertEquals(BookStatus.READING, afterIncFin.resolvedBookStatus)
+            assertEquals(0.25f, afterIncFin.readingProgress, 0.0001f)
+            assertTrue("Transitioning Finished -> READING via MCP delta must auto-download EPUB", afterIncFin.isDownloaded)
+
+            // 2. Full sync where Reader EPUB still says archive at t1 while MCP says WTR/READING with bookUpdatedMs > epubUpdatedMs
+            api.epubDocs = savedFullEpubs + listOf(
+                ReaderApiDocument(
+                    id = "inc_dnf",
+                    title = "Incremental DNF",
+                    category = "epub",
+                    location = DocumentLocations.ARCHIVE,
+                    readingProgress = 0.42f,
+                    updatedAt = t1Iso,
+                ),
+                ReaderApiDocument(
+                    id = "inc_fin",
+                    title = "Incremental Finished",
+                    category = "epub",
+                    location = DocumentLocations.ARCHIVE,
+                    readingProgress = 1f,
+                    rawSourceUrl = incEpubUrl,
+                    updatedAt = t1Iso,
+                ),
+            )
+            mcp.initialBooks[2] = mcp.initialBooks[2].copy(
+                shelf = "want_to_read",
+                progress = 0.33f,
+                updatedAt = t3Iso,
+            )
+            mcp.initialBooks[3] = mcp.initialBooks[3].copy(
+                shelf = "currently_reading",
+                progress = 0.15f,
+                updatedAt = t3Iso,
+            )
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = true))
+
+            val afterFullDnf = docDao.getById("full_dnf")!!
+            assertEquals(DocumentLocations.LATER, afterFullDnf.location)
+            assertEquals("want_to_read", afterFullDnf.shelf)
+            assertEquals(BookStatus.WANT_TO_READ, afterFullDnf.resolvedBookStatus)
+            assertEquals(0.33f, afterFullDnf.readingProgress, 0.0001f)
+            assertFalse(afterFullDnf.isDownloaded)
+
+            val afterFullFin = docDao.getById("full_fin")!!
+            assertEquals(DocumentLocations.LATER, afterFullFin.location)
+            assertEquals("currently_reading", afterFullFin.shelf)
+            assertEquals(BookStatus.READING, afterFullFin.resolvedBookStatus)
+            assertEquals(0.15f, afterFullFin.readingProgress, 0.0001f)
+            assertTrue("Transitioning Finished -> READING on full sync must auto-download EPUB", afterFullFin.isDownloaded)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun flushOutbox_partialSetBookStatusRetryAfterNewerProgressSendsLatestLocalProgress() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("partial_book_status_retry_test").toFile()
+        try {
+            val now = 1_760_000_000_000L
+            val book = ReaderDocumentEntity(
+                id = "b_retry",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                readwiseBookId = "rw_retry",
+                shelf = "want_to_read",
+                title = "Retry Book",
+                author = "Tester",
+                readingProgress = 0f,
+                addedAtMs = now - 10_000L,
+                sortTimestampMs = now - 10_000L,
+            )
+            val api = FakeReaderApi(validToken = "valid_token")
+            val mcp = FakeBooksMcpApi(
+                initialBooks = mutableListOf(
+                    ReadwiseBook(
+                        id = "rw_retry",
+                        title = "Retry Book",
+                        author = "Tester",
+                        shelf = "want_to_read",
+                    ),
+                ),
+            ).apply {
+                failUpdateBookException = IOException("Transient MCP 503")
+            }
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = InMemoryReaderDocumentDao(listOf(book)),
+                networkMonitor = network,
+                readerApi = api,
+                mcpApi = mcp,
+                nowMs = { now },
+            )
+
+            // 1. SET_BOOK_STATUS(READING, targetProgress=0f, resetProgress=false) succeeds on readerApi, fails on booksMcpApi
+            harness.syncCoordinator.setBookStatus("b_retry", BookStatus.READING, preserveProgressOverride = true)
+            assertEquals(1, harness.outboxDao.getAllOrdered().size)
+            assertEquals(MutationTypes.SET_BOOK_STATUS, harness.outboxDao.getAllOrdered().single().mutationType)
+            assertEquals(0f, api.updatedProgress["b_retry"]!!, 0.0001f)
+
+            // 2. While offline, user reads further to 0.45f -> UPDATE_PROGRESS(0.45f) is queued after failed SET_BOOK_STATUS
+            api.updates.clear()
+            api.updatedProgress.clear()
+            mcp.failUpdateBookException = null
+            network.setState(isConnected = false)
+            harness.syncCoordinator.recordReadingProgress("b_retry", 0.45f, enqueueSync = true)
+            assertEquals(2, harness.outboxDao.getAllOrdered().size)
+
+            // 3. Reconnect & flush: retry of SET_BOOK_STATUS must send 0.45f (not stale 0f)
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            assertTrue(harness.syncCoordinator.flushOutbox())
+            assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+            val retryProgressWrites = api.updates.filter { it.first == "b_retry" && it.second != null }.map { it.second!! }
+            assertTrue("Expected progress writes during retry flush", retryProgressWrites.isNotEmpty())
+            assertTrue(
+                "Retry flush must not clobber newer 0.45f progress with 0f: $retryProgressWrites",
+                retryProgressWrites.all { kotlin.math.abs(it - 0.45f) < 0.0001f },
+            )
+            assertEquals("currently_reading", mcp.updatedShelvesByBookId["rw_retry"])
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

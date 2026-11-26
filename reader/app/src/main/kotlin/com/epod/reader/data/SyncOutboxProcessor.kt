@@ -344,14 +344,18 @@ internal class SyncOutboxProcessor(
                             SetBookStatusMutationPayload.serializer(),
                             item.payloadJson,
                         )
-                        val targetProgress = payload.targetProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
-                            ?: if (payload.status == BookStatus.FINISHED) 1f else null
+                        val localDoc = outboxMutex.withLock { documentDao.getById(item.docId) }
+                        val targetProgress = when {
+                            payload.status == BookStatus.FINISHED -> 1f
+                            payload.resetProgress -> payload.targetProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+                            else -> (localDoc?.readingProgress?.takeIf { it.isFinite() }
+                                ?: payload.targetProgress?.takeIf { it.isFinite() })?.coerceIn(0f, 1f)
+                        }
                         readerApi.updateDocument(
                             docId = item.docId,
                             readingProgress = targetProgress,
                             location = payload.status.targetLocation,
                         )
-                        val localDoc = outboxMutex.withLock { documentDao.getById(item.docId) }
                         val resolvedBookId = resolveOrCreateReadwiseBookId(
                             docId = item.docId,
                             explicitBookId = payload.readwiseBookId ?: localDoc?.readwiseBookId,

@@ -855,9 +855,11 @@ class ReaderViewModel(
     }
 
     fun selectBookShelfFilter(filter: BookShelfFilter) {
-        preferences.setBookShelfFilter(filter)
         val current = _uiState.value
-        if (current.bookShelfFilter == filter) return
+        if (current.bookShelfFilter == filter) {
+            preferences.setBookShelfFilter(filter)
+            return
+        }
         val nextBooksGen = resetHomeScrollPosition(HomeSlice.BOOKS)
         val nextSeriesGen = resetSeriesScrollIfOpen(
             current.openedSeriesKey,
@@ -875,11 +877,15 @@ class ReaderViewModel(
                 selectedBookForDetails = null,
             ).withOrganizedBooks()
         }
+        preferences.setBookShelfFilter(filter)
     }
 
     fun selectBookSortOption(option: BookSortOption) {
-        preferences.setBookSortOption(option)
-        if (_uiState.value.bookSortOption == option) return
+        val current = _uiState.value
+        if (current.bookSortOption == option) {
+            preferences.setBookSortOption(option)
+            return
+        }
         val nextBooksGen = resetHomeScrollPosition(HomeSlice.BOOKS)
         _uiState.update { cur ->
             cur.copy(
@@ -888,11 +894,15 @@ class ReaderViewModel(
                 booksScrollResetGeneration = nextBooksGen,
             ).withOrganizedBooks()
         }
+        preferences.setBookSortOption(option)
     }
 
     fun selectBookViewMode(mode: BookViewMode) {
-        preferences.setBookViewMode(mode)
-        if (_uiState.value.bookViewMode == mode) return
+        val current = _uiState.value
+        if (current.bookViewMode == mode) {
+            preferences.setBookViewMode(mode)
+            return
+        }
         val nextBooksGen = zeroScrollOffsetKeepingIndex(HomeSlice.BOOKS)
         val nextSeriesGen = zeroScrollOffsetKeepingIndex(HomeSlice.BOOKS_SERIES)
         _uiState.update { cur ->
@@ -910,11 +920,15 @@ class ReaderViewModel(
                 ).withOrganizedBooks()
             }
         }
+        preferences.setBookViewMode(mode)
     }
 
     fun setBookPinReadingFirst(enabled: Boolean) {
-        preferences.setBookPinReadingFirst(enabled)
-        if (_uiState.value.bookPinReadingFirst == enabled) return
+        val current = _uiState.value
+        if (current.bookPinReadingFirst == enabled) {
+            preferences.setBookPinReadingFirst(enabled)
+            return
+        }
         val nextBooksGen = resetHomeScrollPosition(HomeSlice.BOOKS)
         _uiState.update { cur ->
             cur.copy(
@@ -923,12 +937,15 @@ class ReaderViewModel(
                 booksScrollResetGeneration = nextBooksGen,
             ).withOrganizedBooks()
         }
+        preferences.setBookPinReadingFirst(enabled)
     }
 
     fun setBookStackSeries(enabled: Boolean) {
-        preferences.setBookStackSeries(enabled)
         val current = _uiState.value
-        if (current.bookStackSeries == enabled) return
+        if (current.bookStackSeries == enabled) {
+            preferences.setBookStackSeries(enabled)
+            return
+        }
         val nextBooksGen = resetHomeScrollPosition(HomeSlice.BOOKS)
         val nextSeriesGen = if (!enabled) {
             resetSeriesScrollIfOpen(current.openedSeriesKey, current.seriesBooksScrollResetGeneration)
@@ -946,6 +963,7 @@ class ReaderViewModel(
                 seriesBooksScrollResetGeneration = if (enabled) cur.seriesBooksScrollResetGeneration else nextSeriesGen,
             ).withOrganizedBooks()
         }
+        preferences.setBookStackSeries(enabled)
     }
 
     fun setBooksSortSheetVisible(visible: Boolean) {
@@ -1040,11 +1058,13 @@ class ReaderViewModel(
                 }
 
                 else -> {
-                    val preservedProgress = if (status == BookStatus.WANT_TO_READ) {
+                    if (status == BookStatus.WANT_TO_READ) {
                         autoPromotedDocId = null
-                        if (activeDoc.isFinishedBook) 0f else state.anchoredProgress.coerceIn(0f, 1f)
-                    } else {
-                        activeDoc.readingProgress
+                    }
+                    val preservedProgress = when {
+                        status == BookStatus.WANT_TO_READ && activeDoc.isFinishedBook -> 0f
+                        activeDoc.isDnfBook -> activeDoc.readingProgress.coerceIn(0f, 1f)
+                        else -> state.anchoredProgress.coerceIn(0f, 1f)
                     }
                     val resetPageForFinishedWtr = status == BookStatus.WANT_TO_READ && activeDoc.isFinishedBook
                     if (resetPageForFinishedWtr) {
@@ -1071,8 +1091,11 @@ class ReaderViewModel(
                             ).withResolvedReaderModes()
                         }
                     }
+                    if (status == BookStatus.READING) {
+                        sessionController.ensureBookSessionActive(_uiState.value)
+                    }
                     viewModelScope.launch {
-                        if (status == BookStatus.WANT_TO_READ && !activeDoc.isDoneBook) {
+                        if (!activeDoc.isDoneBook) {
                             syncCoordinator.recordReadingProgress(docId, preservedProgress, enqueueSync = false)
                         }
                         syncCoordinator.setBookStatus(docId, status)
@@ -1662,6 +1685,7 @@ class ReaderViewModel(
             autoPromotedDocId != doc.id
         ) {
             autoPromotedDocId = doc.id
+            sessionController.ensureBookSessionActive(_uiState.value)
             viewModelScope.launch {
                 syncCoordinator.setBookStatus(
                     docId = doc.id,
@@ -1672,7 +1696,7 @@ class ReaderViewModel(
         }
 
         val paceUpdated = sessionController.onPageChanged(
-            doc = doc,
+            doc = _uiState.value.activeDoc ?: doc,
             previousPage = previousPage,
             clampedPage = clamped,
             newProgress = newProgress,
@@ -2424,7 +2448,7 @@ class ReaderViewModel(
                 loaded.isDoneBook -> {
                 loaded.copy(
                     location = DocumentLocations.LATER,
-                    shelf = "currently_reading",
+                    shelf = currentActive.shelf ?: "currently_reading",
                     readingProgress = currentActive.readingProgress,
                 )
             }

@@ -13,6 +13,7 @@ import com.epod.eink.ui.font.OpenTypeTableSniffer
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseTimestamps
+import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
@@ -62,8 +63,10 @@ import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -5989,6 +5992,357 @@ class ReaderViewModelTest {
 
         assertEquals("transient_dl_book", harness.viewModel.uiState.value.selectedBookForDetails?.id)
         assertNotNull(harness.documentDao.getById("transient_dl_book"))
+    }
+
+    @Test
+    fun booksPreferences_immediateEmissionUpdatesUiStateResetsAndReanchorsBeforePrefWrite() = runTest(testDispatcher) {
+        val immediateDispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(immediateDispatcher)
+        try {
+            val now = 2_000_000L
+            val alphaBooks = (1..12).map { idx ->
+                ReaderDocumentEntity(
+                    id = "alpha_$idx",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "want_to_read",
+                    title = "Alpha $idx",
+                    author = "Ada",
+                    seriesName = "Alpha",
+                    seriesIndex = idx.toFloat(),
+                    addedAtMs = now - idx * 1_000L,
+                    sortTimestampMs = now - idx * 1_000L,
+                )
+            }
+            val standaloneBooks = (1..20).map { idx ->
+                ReaderDocumentEntity(
+                    id = "book_$idx",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "want_to_read",
+                    title = "Standalone $idx",
+                    author = "Author $idx",
+                    addedAtMs = now - 20_000L - idx * 1_000L,
+                    sortTimestampMs = now - 20_000L - idx * 1_000L,
+                )
+            }
+            val doneBook = ReaderDocumentEntity(
+                id = "done_1",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "finished",
+                title = "Done Book",
+                author = "Zed",
+                readingProgress = 1f,
+                addedAtMs = now - 60_000L,
+                sortTimestampMs = now - 60_000L,
+            )
+
+            val backingPrefs = InMemoryAppPreferences()
+            val preWriteStates = ArrayList<Pair<String, ReaderUiState>>()
+            lateinit var viewModelRef: ReaderViewModel
+            val spyingPrefs = object : AppPreferences by backingPrefs {
+                override fun setBookShelfFilter(filter: BookShelfFilter) {
+                    preWriteStates.add("shelf:$filter" to viewModelRef.uiState.value)
+                    backingPrefs.setBookShelfFilter(filter)
+                }
+
+                override fun setBookSortOption(option: BookSortOption) {
+                    preWriteStates.add("sort:$option" to viewModelRef.uiState.value)
+                    backingPrefs.setBookSortOption(option)
+                }
+
+                override fun setBookViewMode(mode: BookViewMode) {
+                    preWriteStates.add("view:$mode" to viewModelRef.uiState.value)
+                    backingPrefs.setBookViewMode(mode)
+                }
+
+                override fun setBookPinReadingFirst(enabled: Boolean) {
+                    preWriteStates.add("pin:$enabled" to viewModelRef.uiState.value)
+                    backingPrefs.setBookPinReadingFirst(enabled)
+                }
+
+                override fun setBookStackSeries(enabled: Boolean) {
+                    preWriteStates.add("stack:$enabled" to viewModelRef.uiState.value)
+                    backingPrefs.setBookStackSeries(enabled)
+                }
+            }
+
+            val syncHarness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = immediateDispatcher,
+                authStore = InMemoryAuthStore("tok"),
+                documentDao = InMemoryReaderDocumentDao(alphaBooks + standaloneBooks + listOf(doneBook)),
+                outboxDao = InMemoryOutboxDao(),
+                preferences = backingPrefs,
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false)),
+                readerApi = FakeReaderApi(validToken = "tok"),
+                mcpApi = FakeBooksMcpApi(),
+                nowMs = { DEFAULT_TEST_NOW_MS },
+            )
+            viewModelRef = ReaderViewModel(
+                authStore = InMemoryAuthStore("tok"),
+                readerApi = FakeReaderApi(validToken = "tok"),
+                preferences = spyingPrefs,
+                documentDao = syncHarness.documentDao,
+                syncCoordinator = syncHarness.syncCoordinator,
+                downloadManager = syncHarness.downloadManager,
+                artworkRepository = syncHarness.artworkRepository,
+                sessionTracker = syncHarness.sessionTracker,
+                pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
+                ioDispatcher = immediateDispatcher,
+                defaultDispatcher = immediateDispatcher,
+                nowMs = { DEFAULT_TEST_NOW_MS },
+            )
+            advanceUntilIdle()
+            viewModelRef.selectHomeTab(HomeTab.BOOKS)
+            advanceUntilIdle()
+
+            // 1. Grid (4/page) -> List (6/page) re-anchors booksPage (3 -> 2) and List -> Grid re-anchors both booksPage (2 -> 3) & seriesBooksPage (1 -> 1)
+            viewModelRef.setBooksPage(3)
+            assertEquals(3, viewModelRef.uiState.value.booksPage)
+            viewModelRef.selectBookViewMode(BookViewMode.LIST)
+            assertEquals(BookViewMode.LIST, viewModelRef.uiState.value.bookViewMode)
+            assertEquals(2, viewModelRef.uiState.value.booksPage)
+            assertEquals(BookViewMode.LIST, preWriteStates.last().second.bookViewMode)
+            assertEquals(2, preWriteStates.last().second.booksPage)
+
+            viewModelRef.openSeriesStack("alpha")
+            viewModelRef.setSeriesBooksPage(1)
+            assertEquals(1, viewModelRef.uiState.value.seriesBooksPage)
+            viewModelRef.selectBookViewMode(BookViewMode.GRID)
+            assertEquals(BookViewMode.GRID, viewModelRef.uiState.value.bookViewMode)
+            assertEquals(3, viewModelRef.uiState.value.booksPage)
+            assertEquals(1, viewModelRef.uiState.value.seriesBooksPage)
+            assertEquals(3, preWriteStates.last().second.booksPage)
+            assertEquals(1, preWriteStates.last().second.seriesBooksPage)
+
+            // 2. Shelf filter change resets booksPage = 0, increments booksScrollResetGeneration, closes opened series
+            val genBeforeShelf = viewModelRef.uiState.value.booksScrollResetGeneration
+            val seriesGenBeforeShelf = viewModelRef.uiState.value.seriesBooksScrollResetGeneration
+            viewModelRef.selectBookShelfFilter(BookShelfFilter.ALL)
+            val afterShelf = viewModelRef.uiState.value
+            assertEquals(BookShelfFilter.ALL, afterShelf.bookShelfFilter)
+            assertEquals(0, afterShelf.booksPage)
+            assertTrue(afterShelf.booksScrollResetGeneration > genBeforeShelf)
+            assertNull(afterShelf.openedSeriesKey)
+            assertTrue(afterShelf.openedSeriesBooks.isEmpty())
+            assertTrue(afterShelf.seriesBooksScrollResetGeneration > seriesGenBeforeShelf)
+            assertEquals(0, preWriteStates.last().second.booksPage)
+            assertNull(preWriteStates.last().second.openedSeriesKey)
+            assertTrue(preWriteStates.last().second.booksScrollResetGeneration > genBeforeShelf)
+
+            // 3. Sort option change resets booksPage = 0 and increments booksScrollResetGeneration
+            viewModelRef.setBooksPage(2)
+            val genBeforeSort = viewModelRef.uiState.value.booksScrollResetGeneration
+            viewModelRef.selectBookSortOption(BookSortOption.TITLE)
+            assertEquals(BookSortOption.TITLE, viewModelRef.uiState.value.bookSortOption)
+            assertEquals(0, viewModelRef.uiState.value.booksPage)
+            assertTrue(viewModelRef.uiState.value.booksScrollResetGeneration > genBeforeSort)
+            assertEquals(0, preWriteStates.last().second.booksPage)
+            assertTrue(preWriteStates.last().second.booksScrollResetGeneration > genBeforeSort)
+
+            // 4. Pin Reading First toggle resets booksPage = 0 and increments booksScrollResetGeneration
+            viewModelRef.setBooksPage(2)
+            val genBeforePin = viewModelRef.uiState.value.booksScrollResetGeneration
+            viewModelRef.setBookPinReadingFirst(false)
+            assertFalse(viewModelRef.uiState.value.bookPinReadingFirst)
+            assertEquals(0, viewModelRef.uiState.value.booksPage)
+            assertTrue(viewModelRef.uiState.value.booksScrollResetGeneration > genBeforePin)
+            assertEquals(0, preWriteStates.last().second.booksPage)
+            assertTrue(preWriteStates.last().second.booksScrollResetGeneration > genBeforePin)
+
+            // 5. Stack Series false resets booksPage = 0, increments booksScrollResetGeneration, and closes opened series
+            viewModelRef.setBooksPage(2)
+            viewModelRef.openSeriesStack("alpha")
+            val genBeforeStack = viewModelRef.uiState.value.booksScrollResetGeneration
+            val seriesGenBeforeStack = viewModelRef.uiState.value.seriesBooksScrollResetGeneration
+            viewModelRef.setBookStackSeries(false)
+            val afterStack = viewModelRef.uiState.value
+            assertFalse(afterStack.bookStackSeries)
+            assertEquals(0, afterStack.booksPage)
+            assertTrue(afterStack.booksScrollResetGeneration > genBeforeStack)
+            assertNull(afterStack.openedSeriesKey)
+            assertTrue(afterStack.seriesBooksScrollResetGeneration > seriesGenBeforeStack)
+            assertEquals(0, preWriteStates.last().second.booksPage)
+            assertNull(preWriteStates.last().second.openedSeriesKey)
+            assertTrue(preWriteStates.last().second.booksScrollResetGeneration > genBeforeStack)
+        } finally {
+            Dispatchers.setMain(testDispatcher)
+        }
+    }
+
+    @Test
+    fun bookReader_overlayStatusAndAutoPromotionRecordSessionTelemetryAndPreserveProgress() = runTest(testDispatcher) {
+        var now = DEFAULT_TEST_NOW_MS
+        val epubFile = File(tempDir, "files/books/b_sess.epub").apply { parentFile?.mkdirs() }
+        val longBody = (1..420).joinToString(" ") { "TelemetryWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Session Telemetry Book",
+            author = "Tester",
+            chapters = listOf("Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$longBody</p></body></html>"),
+            includeNav = false,
+            includeNcx = true,
+        )
+        val wtrDoc = ReaderDocumentEntity(
+            id = "b_sess",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            readwiseBookId = "rw_sess_1",
+            shelf = "want_to_read",
+            title = "Session Telemetry Book",
+            author = "Tester",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(wtrDoc),
+            nowMs = { now },
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(wtrDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 4)
+
+        // Move to page 1 (auto-promotes WTR -> READING), then move back to WTR (closes <60s session cleanly)
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val progressAtPage1 = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue(progressAtPage1 > 0f)
+        harness.viewModel.setBookStatus("b_sess", BookStatus.WANT_TO_READ)
+        advanceUntilIdle()
+        assertEquals(0, harness.outboxDao.getAllOrdered().count { it.mutationType == MutationTypes.CREATE_BOOK_SESSION })
+
+        // 1. Manual overlay WANT_TO_READ -> READING starts session telemetry and preserves anchored progress
+        harness.viewModel.setBookStatus("b_sess", BookStatus.READING)
+        advanceUntilIdle()
+        assertEquals(BookStatus.READING, harness.documentDao.getById("b_sess")!!.resolvedBookStatus)
+        assertEquals(progressAtPage1, harness.documentDao.getById("b_sess")!!.readingProgress, 0.001f)
+
+        now += 40_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val progressAtPage2 = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue(progressAtPage2 > progressAtPage1)
+        now += 40_000L
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        val manualSessions = harness.outboxDao.getAllOrdered().filter {
+            it.docId == "b_sess" && it.mutationType == MutationTypes.CREATE_BOOK_SESSION
+        }
+        assertEquals(1, manualSessions.size)
+
+        // 2. Forward-turn auto-promotion WANT_TO_READ -> READING starts session telemetry even after prior session closed
+        val reopened = harness.documentDao.getById("b_sess")!!
+        harness.viewModel.openDocument(reopened)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        harness.viewModel.setBookStatus("b_sess", BookStatus.WANT_TO_READ)
+        advanceUntilIdle()
+        harness.viewModel.prevReaderPage()
+        advanceUntilIdle()
+        assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
+
+        harness.viewModel.nextReaderPage() // Forward-turn auto-promotion -> READING
+        advanceUntilIdle()
+        assertEquals(BookStatus.READING, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
+        now += 75_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        val totalSessions = harness.outboxDao.getAllOrdered().filter {
+            it.docId == "b_sess" && it.mutationType == MutationTypes.CREATE_BOOK_SESSION
+        }
+        assertEquals(2, totalSessions.size)
+    }
+
+    @Test
+    fun mergeLoadedActiveDoc_finishedAndDnfToWantToReadPreservesWantToReadShelf() = runTest(testDispatcher) {
+        val finishedEpub = File(tempDir, "files/books/b_fin_wtr.epub").apply { parentFile?.mkdirs() }
+        val dnfEpub = File(tempDir, "files/books/b_dnf_wtr.epub").apply { parentFile?.mkdirs() }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = finishedEpub,
+            title = "Finished To WTR",
+            author = "Tester",
+            chapters = listOf("Ch 1" to "<html><body><p>Finished body</p></body></html>"),
+        )
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = dnfEpub,
+            title = "DNF To WTR",
+            author = "Tester",
+            chapters = listOf("Ch 1" to "<html><body><p>DNF body</p></body></html>"),
+        )
+        val finishedDoc = ReaderDocumentEntity(
+            id = "b_fin_wtr",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            readwiseBookId = "rw_fin_wtr",
+            shelf = "finished",
+            title = "Finished To WTR",
+            localContentPath = finishedEpub.absolutePath,
+            isDownloaded = true,
+            readingProgress = 1f,
+        )
+        val dnfDoc = ReaderDocumentEntity(
+            id = "b_dnf_wtr",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            readwiseBookId = "rw_dnf_wtr",
+            shelf = "did_not_finish",
+            title = "DNF To WTR",
+            localContentPath = dnfEpub.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0.42f,
+        )
+        val harness = createHarness(
+            authStore = InMemoryAuthStore("tok"),
+            initialDocs = listOf(finishedDoc, dnfDoc),
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+
+        val observedFinShelves = ArrayList<String?>()
+        val observedDnfShelves = ArrayList<String?>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            harness.viewModel.uiState
+                .map { it.activeDoc?.id to it.activeDoc?.shelf }
+                .collect { (id, shelf) ->
+                    when (id) {
+                        "b_fin_wtr" -> observedFinShelves.add(shelf)
+                        "b_dnf_wtr" -> observedDnfShelves.add(shelf)
+                    }
+                }
+        }
+
+        // Open Finished book and immediately transition to WANT_TO_READ before loadDocumentJob runs mergeLoadedActiveDoc
+        harness.viewModel.openDocument(finishedDoc)
+        observedFinShelves.clear()
+        harness.viewModel.setBookStatus("b_fin_wtr", BookStatus.WANT_TO_READ)
+        advanceUntilIdle()
+        assertTrue(observedFinShelves.isNotEmpty())
+        assertTrue("Expected all post-WTR emissions to stay want_to_read, got $observedFinShelves", observedFinShelves.all { it == "want_to_read" })
+        assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
+        assertEquals(0f, harness.viewModel.uiState.value.activeDoc!!.readingProgress, 0.0001f)
+
+        // Open DNF book and immediately transition to WANT_TO_READ before loadDocumentJob runs mergeLoadedActiveDoc
+        harness.viewModel.openDocument(dnfDoc)
+        observedDnfShelves.clear()
+        harness.viewModel.setBookStatus("b_dnf_wtr", BookStatus.WANT_TO_READ)
+        advanceUntilIdle()
+        assertTrue(observedDnfShelves.isNotEmpty())
+        assertTrue("Expected all post-WTR emissions to stay want_to_read, got $observedDnfShelves", observedDnfShelves.all { it == "want_to_read" })
+        assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
+        assertEquals(0.42f, harness.viewModel.uiState.value.activeDoc!!.readingProgress, 0.0001f)
+        collectJob.cancel()
     }
 
     private data class Harness(
