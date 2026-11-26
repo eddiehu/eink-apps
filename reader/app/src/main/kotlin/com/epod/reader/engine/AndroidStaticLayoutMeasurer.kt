@@ -499,15 +499,42 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 )
             }
 
-            val sliceTop = slice.measuredParagraph.getLineTop(slice.firstLine)
+            drawMeasuredLines(
+                canvas = canvas,
+                measuredParagraph = slice.measuredParagraph,
+                firstLine = slice.firstLine,
+                xPx = slice.xPx,
+                yPx = slice.yPx,
+                widthPx = slice.widthPx,
+                heightPx = slice.heightPx,
+                textColorArgb = textColorArgb,
+            )
+        }
+
+        fun drawMeasuredLines(
+            canvas: Canvas,
+            measuredParagraph: MeasuredParagraph,
+            firstLine: Int,
+            xPx: Int,
+            yPx: Int,
+            widthPx: Int,
+            heightPx: Int,
+            textColorArgb: Int,
+        ) {
+            if (widthPx <= 0 || heightPx <= 0 || firstLine < 0 || firstLine >= measuredParagraph.lineCount) {
+                return
+            }
+            val staticLayout = measuredParagraph.renderHandle as? StaticLayout ?: return
+            staticLayout.paint.color = textColorArgb
+            val sliceTop = measuredParagraph.getLineTop(firstLine)
             canvas.save()
             canvas.clipRect(
-                slice.xPx,
-                slice.yPx,
-                slice.xPx + slice.widthPx,
-                slice.yPx + slice.heightPx,
+                xPx,
+                yPx,
+                xPx + widthPx,
+                yPx + heightPx,
             )
-            canvas.translate(slice.xPx.toFloat(), (slice.yPx - sliceTop).toFloat())
+            canvas.translate(xPx.toFloat(), (yPx - sliceTop).toFloat())
             staticLayout.draw(canvas)
             canvas.restore()
         }
@@ -538,6 +565,36 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
+        ): LinkHitMatch? = findLinkMatchAt(
+            measuredParagraph = slice.measuredParagraph,
+            firstLine = slice.firstLine,
+            lastLine = slice.lastLine,
+            xPx = slice.xPx,
+            yPx = slice.yPx,
+            widthPx = slice.widthPx,
+            heightPx = slice.heightPx,
+            links = slice.links,
+            blockLinkUrl = slice.blockLinkUrl,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+        )
+
+        internal fun findLinkMatchAt(
+            measuredParagraph: MeasuredParagraph,
+            firstLine: Int,
+            lastLine: Int,
+            xPx: Int,
+            yPx: Int,
+            widthPx: Int,
+            heightPx: Int,
+            links: List<InlineLinkSpan>,
+            blockLinkUrl: String?,
+            tapX: Float,
+            tapY: Float,
+            horizontalSlopPx: Float = 1f,
+            verticalSlopPx: Float = 0f,
         ): LinkHitMatch? {
             if (!tapX.isFinite() || !tapY.isFinite() ||
                 !horizontalSlopPx.isFinite() || !verticalSlopPx.isFinite()
@@ -547,12 +604,12 @@ class AndroidStaticLayoutMeasurer internal constructor(
             val safeHSlop = horizontalSlopPx.coerceAtLeast(0f)
             val safeVSlop = verticalSlopPx.coerceAtLeast(0f)
 
-            if (slice.blockLinkUrl != null) {
-                if (tapX < slice.xPx.toFloat() || tapX > (slice.xPx + slice.widthPx).toFloat()) {
+            if (blockLinkUrl != null) {
+                if (tapX < xPx.toFloat() || tapX > (xPx + widthPx).toFloat()) {
                     return null
                 }
-                val top = slice.yPx.toFloat()
-                val bottom = (slice.yPx + slice.heightPx).toFloat()
+                val top = yPx.toFloat()
+                val bottom = (yPx + heightPx).toFloat()
                 val dy = when {
                     tapY < top -> top - tapY
                     tapY > bottom -> tapY - bottom
@@ -560,7 +617,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 }
                 return if (dy <= safeVSlop) {
                     LinkHitMatch(
-                        url = slice.blockLinkUrl,
+                        url = blockLinkUrl,
                         distanceSq = dy * dy,
                         isBlockLink = true,
                     )
@@ -568,22 +625,30 @@ class AndroidStaticLayoutMeasurer internal constructor(
                     null
                 }
             }
-            if (slice.links.isEmpty()) return null
-            if (tapX < slice.xPx - safeHSlop || tapX > slice.xPx + slice.widthPx + safeHSlop ||
-                tapY < slice.yPx - safeVSlop || tapY > slice.yPx + slice.heightPx + safeVSlop
+            if (links.isEmpty() ||
+                widthPx <= 0 ||
+                heightPx <= 0 ||
+                firstLine < 0 ||
+                lastLine < firstLine ||
+                lastLine >= measuredParagraph.lineCount
+            ) {
+                return null
+            }
+            if (tapX < xPx - safeHSlop || tapX > xPx + widthPx + safeHSlop ||
+                tapY < yPx - safeVSlop || tapY > yPx + heightPx + safeVSlop
             ) {
                 return null
             }
 
-            val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return null
-            val layoutX = tapX - slice.xPx
-            val sliceTop = slice.measuredParagraph.getLineTop(slice.firstLine)
-            val sliceBottom = slice.measuredParagraph.getLineBottom(slice.lastLine)
-            val layoutY = (tapY - slice.yPx) + sliceTop
+            val staticLayout = measuredParagraph.renderHandle as? StaticLayout ?: return null
+            val layoutX = tapX - xPx
+            val sliceTop = measuredParagraph.getLineTop(firstLine)
+            val sliceBottom = measuredParagraph.getLineBottom(lastLine)
+            val layoutY = (tapY - yPx) + sliceTop
             val probeY = layoutY.toInt().coerceIn(sliceTop, (sliceBottom - 1).coerceAtLeast(sliceTop))
-            val primaryLine = staticLayout.getLineForVertical(probeY).coerceIn(slice.firstLine, slice.lastLine)
-            val minLine = (primaryLine - 1).coerceAtLeast(slice.firstLine)
-            val maxLine = (primaryLine + 1).coerceAtMost(slice.lastLine)
+            val primaryLine = staticLayout.getLineForVertical(probeY).coerceIn(firstLine, lastLine)
+            val minLine = (primaryLine - 1).coerceAtLeast(firstLine)
+            val maxLine = (primaryLine + 1).coerceAtMost(lastLine)
             val textLen = staticLayout.text.length
 
             var bestMatch: LinkHitMatch? = null
@@ -609,7 +674,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                     rawLineEnd
                 }
                 val match = findClosestLinkMatchOnLine(
-                    links = slice.links,
+                    links = links,
                     lineStart = lineStart,
                     lineEnd = lineEnd,
                     layoutX = layoutX,

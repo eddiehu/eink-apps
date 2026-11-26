@@ -713,6 +713,7 @@ private fun DrawScope.drawEmbedSlice(
             }
 
             EmbedKind.TWITTER,
+            EmbedKind.SOCIAL,
             EmbedKind.GENERIC,
             -> Unit
         }

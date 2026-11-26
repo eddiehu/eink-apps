@@ -97,7 +97,8 @@ sealed interface PageSlice {
     /**
      * Unsplittable embed card. Vertical stack inside [heightPx]: optional thumbnail band
      * ([thumbnailHeightPx], 0 when absent) on top, then a text area with [paddingPx] insets holding a
-     * provider line, up to [titleMaxLines] title lines and a display-URL line (see [EmbedCardMetrics]).
+     * provider/author header line, optional [measuredBody] (for social embeds) or up to [titleMaxLines]
+     * title lines, and a display-URL / footer line (see [EmbedCardMetrics]).
      */
     data class EmbedSlice(
         override val blockIndex: Int,
@@ -114,6 +115,15 @@ sealed interface PageSlice {
         val thumbnailHeightPx: Int,
         val titleMaxLines: Int = 0,
         val paddingPx: Int = 0,
+        val authorLabel: String? = null,
+        val footerMeta: String? = null,
+        val measuredBody: MeasuredParagraph? = null,
+        val bodyFirstLine: Int = 0,
+        val bodyLastLine: Int = -1,
+        val bodyTopOffsetPx: Int = 0,
+        val bodyHeightPx: Int = 0,
+        val bodyPlainText: String? = null,
+        val bodyLinks: List<InlineLinkSpan> = emptyList(),
     ) : PageSlice
 }
 
@@ -124,9 +134,16 @@ data class EmbedCardMetrics(
     val smallLinePx: Int,
     val titleTextSizePx: Float,
     val titleLinePx: Int,
+    val bodyGapPx: Int = (paddingPx * 0.6f).roundToInt().coerceAtLeast(4),
 ) {
     fun textAreaHeightPx(titleLines: Int): Int =
         paddingPx * 2 + smallLinePx + titleLines.coerceAtLeast(0) * titleLinePx + smallLinePx
+
+    fun socialTextAreaHeightPx(bodyHeightPx: Int): Int =
+        paddingPx * 2 +
+            smallLinePx +
+            (if (bodyHeightPx > 0) bodyGapPx + bodyHeightPx + bodyGapPx else bodyGapPx) +
+            smallLinePx
 
     companion object {
         const val SMALL_TEXT_EM = 0.8f
@@ -136,12 +153,14 @@ data class EmbedCardMetrics(
 
         fun from(bodyTextSizePx: Float, density: Float): EmbedCardMetrics {
             val small = bodyTextSizePx * SMALL_TEXT_EM
+            val pad = (PADDING_DP * density).roundToInt().coerceAtLeast(6)
             return EmbedCardMetrics(
-                paddingPx = (PADDING_DP * density).roundToInt().coerceAtLeast(6),
+                paddingPx = pad,
                 smallTextSizePx = small,
                 smallLinePx = ceil(small * SMALL_LINE_MULT).toInt().coerceAtLeast(10),
                 titleTextSizePx = bodyTextSizePx,
                 titleLinePx = ceil(bodyTextSizePx * TITLE_LINE_EM).toInt().coerceAtLeast(12),
+                bodyGapPx = (pad * 0.6f).roundToInt().coerceAtLeast(4),
             )
         }
     }
@@ -642,34 +661,140 @@ class PageLayoutEngine(
                         (MAX_WIDE_EMBED_WIDTH_DP * density).roundToInt().coerceAtLeast(64),
                     )
                     val cardLeftPx = contentLeftPx + (contentWidthPx - cardWidthPx) / 2
+                    val quoteBody = block.quoteBody?.takeUnless { it.isBlank() }
                     val hasThumb = block.thumbnailLocalPath != null ||
                         (block.kind == EmbedKind.YOUTUBE && block.thumbnailSrc != null)
-                    var thumbH = if (hasThumb) {
-                        minOf(cardWidthPx * 9 / 16, (fullPageBudgetPx * 0.45f).toInt()).coerceAtLeast(0)
+
+                    val slice: PageSlice.EmbedSlice
+                    val cardH: Int
+                    if (quoteBody != null) {
+                        val innerWidthPx = (cardWidthPx - 2 * metrics.paddingPx).coerceAtLeast(24)
+                        val measured = passMeasurer.measure(
+                            MeasureRequest(
+                                text = quoteBody,
+                                style = BlockTextStyle(
+                                    fontFamily = formatting.fontFamily,
+                                    textSizePx = (bodyTextSizePx * 0.94f).coerceAtLeast(10f),
+                                    lineHeightMultiplier = formatting.lineHeightMultiplier.coerceIn(1.2f, 1.45f),
+                                    bold = false,
+                                    italic = false,
+                                    justify = false,
+                                    fontId = formatting.fontId,
+                                    fontWeight = formatting.fontWeight,
+                                    customFontGeneration = formatting.customFontGeneration,
+                                ),
+                                maxWidthPx = innerWidthPx,
+                            ),
+                        )
+                        val lineCount = measured.lineCount.coerceAtLeast(1)
+                        val line0Top = measured.getLineTop(0)
+                        val socialBaseH = metrics.socialTextAreaHeightPx(0)
+                        val maxBodyPx = (maxCardHeight - socialBaseH).coerceAtLeast(0)
+                        var bodyLastLine = -1
+                        for (line in (lineCount - 1) downTo 0) {
+                            if (measured.getLineBottom(line) - line0Top <= maxBodyPx) {
+                                bodyLastLine = line
+                                break
+                            }
+                        }
+                        val bodyHeightPx = if (bodyLastLine >= 0) {
+                            (measured.getLineBottom(bodyLastLine) - line0Top).coerceAtLeast(1)
+                        } else {
+                            0
+                        }
+                        val textAreaH = metrics.socialTextAreaHeightPx(bodyHeightPx).coerceAtMost(maxCardHeight)
+                        var thumbH = if (hasThumb) {
+                            minOf(
+                                cardWidthPx * 9 / 16,
+                                (fullPageBudgetPx * 0.35f).toInt(),
+                                (maxCardHeight - textAreaH).coerceAtLeast(0),
+                            ).coerceAtLeast(0)
+                        } else {
+                            0
+                        }
+                        if (thumbH < (36f * density).roundToInt()) {
+                            thumbH = 0
+                        }
+                        val visibleCharEnd = when {
+                            bodyLastLine < 0 -> 0
+                            bodyLastLine >= lineCount - 1 -> quoteBody.plainText.length
+                            else -> measured.getLineCharEnd(bodyLastLine).coerceIn(0, quoteBody.plainText.length)
+                        }
+                        val bodyPlainText = if (bodyLastLine >= 0 && visibleCharEnd > 0) {
+                            quoteBody.plainText.substring(0, visibleCharEnd)
+                        } else {
+                            null
+                        }
+                        val bodyLinks = if (bodyLastLine >= 0 && visibleCharEnd > 0) {
+                            filterLinksForRange(quoteBody.links, 0, visibleCharEnd)
+                        } else {
+                            emptyList()
+                        }
+                        cardH = (thumbH + textAreaH).coerceAtLeast(1)
+                        val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
+                        if (currentPage.items.isNotEmpty() &&
+                            currentPage.cursorY + topGap + cardH > contentBottomLimitPx
+                        ) {
+                            commitCurrentPageAndReset()
+                        }
+                        val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
+                        slice = PageSlice.EmbedSlice(
+                            blockIndex = blockIndex,
+                            xPx = cardLeftPx,
+                            yPx = y,
+                            widthPx = cardWidthPx,
+                            heightPx = cardH,
+                            kind = block.kind,
+                            url = block.url,
+                            title = block.title,
+                            providerLabel = block.providerLabel,
+                            displayUrl = block.displayUrl,
+                            thumbnailLocalPath = if (thumbH > 0) block.thumbnailLocalPath else null,
+                            thumbnailHeightPx = thumbH,
+                            titleMaxLines = 0,
+                            paddingPx = metrics.paddingPx,
+                            authorLabel = block.authorLabel,
+                            footerMeta = block.footerMeta,
+                            measuredBody = if (bodyLastLine >= 0) measured else null,
+                            bodyFirstLine = 0,
+                            bodyLastLine = bodyLastLine,
+                            bodyTopOffsetPx = thumbH + metrics.paddingPx + metrics.smallLinePx + metrics.bodyGapPx,
+                            bodyHeightPx = bodyHeightPx,
+                            bodyPlainText = bodyPlainText,
+                            bodyLinks = bodyLinks,
+                        )
+                        currentPage.addSlice(
+                            slice = slice,
+                            charStart = blockGlobalStart,
+                            charEnd = blockGlobalEnd,
+                            nextCursorY = y + cardH + paragraphGapPx,
+                        )
                     } else {
-                        0
-                    }
-                    var titleLines = estimateEmbedTitleLines(
-                        title = block.title,
-                        innerWidthPx = cardWidthPx - 2 * metrics.paddingPx,
-                        titleTextSizePx = metrics.titleTextSizePx,
-                    )
-                    while (titleLines > 0 && metrics.textAreaHeightPx(titleLines) > maxCardHeight) {
-                        titleLines--
-                    }
-                    val textAreaH = metrics.textAreaHeightPx(titleLines).coerceAtMost(maxCardHeight)
-                    if (thumbH + textAreaH > maxCardHeight) {
-                        thumbH = (maxCardHeight - textAreaH).coerceAtLeast(0)
-                    }
-                    val cardH = (thumbH + textAreaH).coerceAtLeast(1)
-                    val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
-                    if (currentPage.items.isNotEmpty() &&
-                        currentPage.cursorY + topGap + cardH > contentBottomLimitPx
-                    ) {
-                        commitCurrentPageAndReset()
-                    }
-                    val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
-                    currentPage.addSlice(
+                        var thumbH = if (hasThumb) {
+                            minOf(cardWidthPx * 9 / 16, (fullPageBudgetPx * 0.45f).toInt()).coerceAtLeast(0)
+                        } else {
+                            0
+                        }
+                        var titleLines = estimateEmbedTitleLines(
+                            title = block.title,
+                            innerWidthPx = cardWidthPx - 2 * metrics.paddingPx,
+                            titleTextSizePx = metrics.titleTextSizePx,
+                        )
+                        while (titleLines > 0 && metrics.textAreaHeightPx(titleLines) > maxCardHeight) {
+                            titleLines--
+                        }
+                        val textAreaH = metrics.textAreaHeightPx(titleLines).coerceAtMost(maxCardHeight)
+                        if (thumbH + textAreaH > maxCardHeight) {
+                            thumbH = (maxCardHeight - textAreaH).coerceAtLeast(0)
+                        }
+                        cardH = (thumbH + textAreaH).coerceAtLeast(1)
+                        val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
+                        if (currentPage.items.isNotEmpty() &&
+                            currentPage.cursorY + topGap + cardH > contentBottomLimitPx
+                        ) {
+                            commitCurrentPageAndReset()
+                        }
+                        val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
                         slice = PageSlice.EmbedSlice(
                             blockIndex = blockIndex,
                             xPx = cardLeftPx,
@@ -685,11 +810,16 @@ class PageLayoutEngine(
                             thumbnailHeightPx = thumbH,
                             titleMaxLines = titleLines,
                             paddingPx = metrics.paddingPx,
-                        ),
-                        charStart = blockGlobalStart,
-                        charEnd = blockGlobalEnd,
-                        nextCursorY = y + cardH + paragraphGapPx,
-                    )
+                            authorLabel = block.authorLabel,
+                            footerMeta = block.footerMeta,
+                        )
+                        currentPage.addSlice(
+                            slice = slice,
+                            charStart = blockGlobalStart,
+                            charEnd = blockGlobalEnd,
+                            nextCursorY = y + cardH + paragraphGapPx,
+                        )
+                    }
                 }
 
                 is DocBlock.Heading,
@@ -1103,7 +1233,7 @@ class PageLayoutEngine(
         is DocBlock.CodeBlock -> block.code
         DocBlock.HorizontalRule, DocBlock.ArticleHeaderRule, DocBlock.PageBreak, is DocBlock.ImageBlock -> ""
         is DocBlock.ArticleMeta -> block.text.plainText
-        is DocBlock.EmbedBlock -> block.title.orEmpty()
+        is DocBlock.EmbedBlock -> block.quoteBody?.plainText ?: block.title.orEmpty()
     }
 
     private fun estimateEmbedTitleLines(title: String?, innerWidthPx: Int, titleTextSizePx: Float): Int {
@@ -1400,6 +1530,12 @@ class PageLayoutEngine(
                         h = 31 * h + block.url.hashCode()
                         h = 31 * h + (block.thumbnailLocalPath?.hashCode() ?: 0)
                         h = 31 * h + (block.title?.hashCode() ?: 0)
+                        h = 31 * h + (block.authorLabel?.hashCode() ?: 0)
+                        h = 31 * h + (block.footerMeta?.hashCode() ?: 0)
+                        h = 31 * h + (block.quoteBody?.plainText?.hashCode() ?: 0)
+                        if (block.quoteBody != null) {
+                            h = hashLinks(h, block.quoteBody.links)
+                        }
                     }
                     is DocBlock.ArticleMeta -> {
                         h = 31 * h + block.text.plainText.hashCode()

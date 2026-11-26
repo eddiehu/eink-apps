@@ -694,12 +694,12 @@ class HtmlAndEpubParserTest {
             <div class="youtube-wrap" data-attrs="{not json"></div>
         """.trimIndent()
         val substack = HtmlBlockParser.parseBlocks(substackHtml).blocks
-        assertEquals(4, substack.size)
+        assertEquals(3, substack.size)
         assertEquals(EmbedKind.YOUTUBE, (substack[1] as DocBlock.EmbedBlock).kind)
         val tweet = substack[2] as DocBlock.EmbedBlock
         assertEquals(EmbedKind.TWITTER, tweet.kind)
         assertEquals("https://x.com/i/status/20", tweet.url)
-        assertEquals("just setting up my twttr", (substack[3] as DocBlock.Paragraph).text.plainText)
+        assertEquals("just setting up my twttr", tweet.quoteBody?.plainText)
     }
 
     @Test
@@ -1875,6 +1875,242 @@ class HtmlAndEpubParserTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun htmlBlockParser_parsesSocialBlockquotesAcrossPlatformsAndPreservesFallback() {
+        val twitterHtml = """
+            <p>Intro paragraph.</p>
+            <blockquote class="twitter-tweet">
+              <img class="avatar" src="https://pbs.twimg.com/profile_images/123/avatar.jpg" width="48" height="48" alt="Avatar">
+              <p lang="en">Reading <strong>offline</strong> with <img class="emoji" src="https://abs.twimg.com/emoji/v2/72x72/2728.png" alt="✨"> <a href="https://example.com/spec">the spec</a>.</p>
+              <img src="https://pbs.twimg.com/media/chart_photo.jpg" alt="Photo">
+              &mdash; Alice (@alice) · <a href="https://twitter.com/alice/status/1859001234567890123?ref_src=twsrc%5Etfw">Nov 18, 2024</a>
+            </blockquote>
+            <p>Outro paragraph.</p>
+        """.trimIndent()
+        val twitterBlocks = HtmlBlockParser.parseBlocks(twitterHtml).blocks
+        assertEquals(3, twitterBlocks.size)
+        assertEquals("Intro paragraph.", (twitterBlocks[0] as DocBlock.Paragraph).text.plainText)
+        val xCard = twitterBlocks[1] as DocBlock.EmbedBlock
+        assertEquals(EmbedKind.TWITTER, xCard.kind)
+        assertEquals("https://x.com/alice/status/1859001234567890123", xCard.url)
+        assertEquals("X", xCard.providerLabel)
+        assertEquals("x.com/alice/status/1859001234567890123", xCard.displayUrl)
+        assertEquals("Alice (@alice)", xCard.authorLabel)
+        assertEquals("Nov 18, 2024", xCard.footerMeta)
+        assertEquals("https://pbs.twimg.com/media/chart_photo.jpg", xCard.thumbnailSrc)
+        val body = xCard.quoteBody!!
+        assertEquals("Reading offline with ✨ the spec.", body.plainText)
+        assertTrue(body.spans.any { it.style == InlineStyle.BOLD && body.plainText.substring(it.start, it.end) == "offline" })
+        assertEquals(listOf(InlineLinkSpan(23, 31, "https://example.com/spec")), body.links)
+        assertEquals("Outro paragraph.", (twitterBlocks[2] as DocBlock.Paragraph).text.plainText)
+
+        // Bluesky, Mastodon, Instagram, Threads, TikTok, Reddit
+        val multiPlatformHtml = """
+            <blockquote class="bluesky-embed" data-bluesky-uri="at://did:plc:abc/app.bsky.feed.post/3k2xyz">
+              <p>Hello from Bluesky.</p>
+              &mdash; Bob (@bob.bsky.social) <a href="https://bsky.app/profile/bob.bsky.social/post/3k2xyz?ref_src=embed">Nov 19, 2024</a>
+            </blockquote>
+            <blockquote class="mastodon-embed" data-embed-url="https://hachyderm.io/@carol/112345678901234567/embed">
+              <p>Federated post text.</p>
+              <a href="https://hachyderm.io/@carol/112345678901234567">View on Mastodon</a>
+            </blockquote>
+            <blockquote class="instagram-media" data-instgrm-permalink="https://www.instagram.com/p/C9abc123/?utm_source=ig_embed">
+              <p>Sunset over E-Ink.</p>
+              <p><a href="https://www.instagram.com/p/C9abc123/?utm_source=ig_embed">A post shared by Photo Club (@photoclub)</a></p>
+              <p><a href="https://www.instagram.com/p/C9abc123/?utm_source=ig_embed">View this post on Instagram</a></p>
+            </blockquote>
+            <blockquote class="text-post-media" data-text-post-permalink="https://www.threads.net/@zuck/post/Cu12345">
+              <p>Threads note.</p>
+              <a href="https://www.threads.net/@zuck/post/Cu12345">View on Threads</a>
+            </blockquote>
+            <blockquote class="tiktok-embed" cite="https://www.tiktok.com/@scout2015/video/6718335390845095173">
+              <section><p>Skate clip caption.</p></section>
+            </blockquote>
+            <blockquote class="reddit-embed-bq">
+              <a href="https://www.reddit.com/r/Kotlin/comments/1abc23/structured_notes/?utm_source=share">Structured notes</a>
+            </blockquote>
+        """.trimIndent()
+        val socialEmbeds = HtmlBlockParser.parseBlocks(multiPlatformHtml).blocks.filterIsInstance<DocBlock.EmbedBlock>()
+        assertEquals(6, socialEmbeds.size)
+
+        assertEquals("Bluesky", socialEmbeds[0].providerLabel)
+        assertEquals(EmbedKind.SOCIAL, socialEmbeds[0].kind)
+        assertEquals("https://bsky.app/profile/bob.bsky.social/post/3k2xyz", socialEmbeds[0].url)
+        assertEquals("Bob (@bob.bsky.social)", socialEmbeds[0].authorLabel)
+        assertEquals("Nov 19, 2024", socialEmbeds[0].footerMeta)
+        assertEquals("Hello from Bluesky.", socialEmbeds[0].quoteBody?.plainText)
+
+        assertEquals("Mastodon", socialEmbeds[1].providerLabel)
+        assertEquals("https://hachyderm.io/@carol/112345678901234567", socialEmbeds[1].url)
+        assertEquals("@carol", socialEmbeds[1].authorLabel)
+        assertEquals("Federated post text.", socialEmbeds[1].quoteBody?.plainText)
+
+        assertEquals("Instagram", socialEmbeds[2].providerLabel)
+        assertEquals("https://www.instagram.com/p/C9abc123", socialEmbeds[2].url)
+        assertEquals("Photo Club (@photoclub)", socialEmbeds[2].authorLabel)
+        assertEquals("Sunset over E-Ink.", socialEmbeds[2].quoteBody?.plainText)
+
+        assertEquals("Threads", socialEmbeds[3].providerLabel)
+        assertEquals("@zuck", socialEmbeds[3].authorLabel)
+        assertEquals("Threads note.", socialEmbeds[3].quoteBody?.plainText)
+
+        assertEquals("TikTok", socialEmbeds[4].providerLabel)
+        assertEquals("https://www.tiktok.com/@scout2015/video/6718335390845095173", socialEmbeds[4].url)
+        assertEquals("@scout2015", socialEmbeds[4].authorLabel)
+        assertEquals("Skate clip caption.", socialEmbeds[4].quoteBody?.plainText)
+
+        assertEquals("Reddit", socialEmbeds[5].providerLabel)
+        assertEquals("https://www.reddit.com/r/Kotlin/comments/1abc23/structured_notes", socialEmbeds[5].url)
+        assertEquals("r/Kotlin", socialEmbeds[5].authorLabel)
+
+        // Lossless fallback when no permalink exists (and when >20 paragraphs lack permalink)
+        val noPermalinkHtml = """
+            <blockquote class="twitter-tweet">
+              <p>Read <a href="https://example.com/news">this article</a> instead.</p>
+              <p>Second paragraph without tweet URL.</p>
+            </blockquote>
+        """.trimIndent()
+        val fallbackBlocks = HtmlBlockParser.parseBlocks(noPermalinkHtml).blocks
+        assertTrue(fallbackBlocks.none { it is DocBlock.EmbedBlock })
+        val quotes = fallbackBlocks.filterIsInstance<DocBlock.Blockquote>()
+        assertEquals(2, quotes.size)
+        assertEquals(quotes[0].quoteGroupId, quotes[1].quoteGroupId)
+        assertTrue(quotes[0].quoteGroupId > 0)
+
+        // Over 4,096 chars caps cleanly without splitting surrogate pair or leaving out-of-bounds spans
+        val pair = "\uD83D\uDCD6" // surrogate pair (2 chars)
+        val longQuoteBody = "A".repeat(4_095) + pair + " tail"
+        val longSocialHtml = """
+            <blockquote class="twitter-tweet" data-tweet-id="999">
+              <p><strong>$longQuoteBody</strong></p>
+            </blockquote>
+        """.trimIndent()
+        val longCard = HtmlBlockParser.parseBlocks(longSocialHtml).blocks.single() as DocBlock.EmbedBlock
+        val cappedText = longCard.quoteBody!!.plainText
+        assertEquals(4_095, cappedText.length)
+        assertFalse(Character.isHighSurrogate(cappedText.last()))
+        assertTrue(longCard.quoteBody!!.spans.all { it.start >= 0 && it.end <= cappedText.length && it.end > it.start })
+
+        // Unclosed social blockquote at EOF still finalizes cleanly
+        val unclosedHtml = """<blockquote class="twitter-tweet" data-tweet-id="77"><p>EOF tweet body.</p>"""
+        val unclosedCard = HtmlBlockParser.parseBlocks(unclosedHtml).blocks.single() as DocBlock.EmbedBlock
+        assertEquals("https://x.com/i/status/77", unclosedCard.url)
+        assertEquals("EOF tweet body.", unclosedCard.quoteBody?.plainText)
+    }
+
+    @Test
+    fun htmlBlockParser_parsesSubstackTweetAttrsAndYoutubeVimeoStaticWrappers() {
+        val ytId = "dQw4w9WgXcQ"
+        val richSubstackTweet = """
+            <div class="tweet" data-attrs='{
+              "url": "https:\/\/x.com\/alice\/status\/1859001234567890123",
+              "name": "Alice &amp; Co",
+              "screen_name": "alice",
+              "full_text": "Fallback \"JSON\" line\nLine two \u2014 ok",
+              "date": "Nov 18, 2024",
+              "photos": [{"url": "https:\/\/pbs.twimg.com\/media\/photo1.jpg"}]
+            }'>
+              <div class="tweet-header">Alice (@alice)</div>
+              <p>Inner paragraph <em>with style</em>.</p>
+              <div class="tweet-footer">Nov 18, 2024</div>
+            </div>
+            <div class="tweet" data-attrs='{
+              "url": "https://twitter.com/bob/status/55",
+              "name": "Bob",
+              "screen_name": "bob",
+              "full_text": "Escaped \"quote\" from JSON\nNext line",
+              "date": "Nov 19, 2024"
+            }'></div>
+        """.trimIndent()
+        val tweetBlocks = HtmlBlockParser.parseBlocks(richSubstackTweet).blocks
+        assertEquals(2, tweetBlocks.size)
+        val t1 = tweetBlocks[0] as DocBlock.EmbedBlock
+        assertEquals("https://x.com/i/status/1859001234567890123", t1.url)
+        assertEquals("Alice & Co (@alice)", t1.authorLabel)
+        assertEquals("Nov 18, 2024", t1.footerMeta)
+        assertEquals("https://pbs.twimg.com/media/photo1.jpg", t1.thumbnailSrc)
+        assertEquals("Inner paragraph with style.", t1.quoteBody?.plainText)
+
+        val t2 = tweetBlocks[1] as DocBlock.EmbedBlock
+        assertEquals("https://x.com/i/status/55", t2.url)
+        assertEquals("Bob (@bob)", t2.authorLabel)
+        assertEquals("Escaped \"quote\" from JSON\nNext line", t2.quoteBody?.plainText)
+        assertEquals("Nov 19, 2024", t2.footerMeta)
+
+        // YouTube & Vimeo static wrappers (distinct IDs prevent adjacent-URL dedup across separate widgets)
+        val ytId2 = "abcDEF12345"
+        val ytId3 = "xyz789_UVWX"
+        val ytId4 = "kLmNoPqRsTu"
+        val ytId5 = "MnOpQrStUvW"
+        val wrapperHtml = """
+            <lite-youtube videoid="$ytId" playlabel="Play: Deep Dive">
+              <a href="https://youtube.com/watch?v=$ytId" class="lty-playbtn">Watch on YouTube</a>
+            </lite-youtube>
+            <lite-vimeo videoid="76979871" playlabel="Play: Vimeo Clip">
+              <span>Fallback</span>
+            </lite-vimeo>
+            <div class="rll-youtube-player" data-id="$ytId2" title="WP Rocket Video">
+              <div>
+                <img src="https://i.ytimg.com/vi/$ytId2/hqdefault.jpg" alt="thumb">
+                <button>Play</button>
+              </div>
+            </div>
+            <div data-youtube-id="$ytId3" data-title="Data Attr Video"></div>
+            <div class="youtube-wrap" data-attrs='{"videoId":"$ytId4","title":"Substack \"Wrapped\" Title"}'>
+              <iframe src="https://www.youtube-nocookie.com/embed/$ytId4"></iframe>
+            </div>
+            <figure class="wp-block-embed">
+              <div class="wp-block-embed__wrapper">
+                https://youtu.be/$ytId5
+              </div>
+              <figcaption>Video caption</figcaption>
+            </figure>
+            <div class="wp-block-embed__wrapper">
+              https://example.com/regular-article
+            </div>
+            <div class="wp-block-embed__wrapper">
+              See https://youtu.be/$ytId5 for details
+            </div>
+        """.trimIndent()
+        val wrapperBlocks = HtmlBlockParser.parseBlocks(wrapperHtml).blocks
+        val embeds = wrapperBlocks.filterIsInstance<DocBlock.EmbedBlock>()
+        assertEquals(6, embeds.size)
+
+        assertEquals(EmbedKind.YOUTUBE, embeds[0].kind)
+        assertEquals("https://www.youtube.com/watch?v=$ytId", embeds[0].url)
+        assertEquals("Deep Dive", embeds[0].title)
+
+        assertEquals(EmbedKind.VIMEO, embeds[1].kind)
+        assertEquals("https://vimeo.com/76979871", embeds[1].url)
+        assertEquals("Vimeo Clip", embeds[1].title)
+
+        assertEquals(EmbedKind.YOUTUBE, embeds[2].kind)
+        assertEquals("https://www.youtube.com/watch?v=$ytId2", embeds[2].url)
+        assertEquals("WP Rocket Video", embeds[2].title)
+
+        assertEquals(EmbedKind.YOUTUBE, embeds[3].kind)
+        assertEquals("https://www.youtube.com/watch?v=$ytId3", embeds[3].url)
+        assertEquals("Data Attr Video", embeds[3].title)
+
+        assertEquals(EmbedKind.YOUTUBE, embeds[4].kind)
+        assertEquals("https://www.youtube.com/watch?v=$ytId4", embeds[4].url)
+        assertEquals("Substack \"Wrapped\" Title", embeds[4].title)
+
+        assertEquals(EmbedKind.YOUTUBE, embeds[5].kind)
+        assertEquals("https://www.youtube.com/watch?v=$ytId5", embeds[5].url)
+
+        // Ensure fallback text inside lite-youtube/rll-youtube-player didn't leak and non-embed WP wrappers stay Paragraphs
+        assertFalse(wrapperBlocks.any { it is DocBlock.ImageBlock })
+        assertFalse(wrapperBlocks.any { it is DocBlock.Paragraph && it.text.plainText.contains("Watch on YouTube") })
+        assertFalse(wrapperBlocks.any { it is DocBlock.Paragraph && it.text.plainText.contains("Fallback") })
+        val paragraphs = wrapperBlocks.filterIsInstance<DocBlock.Paragraph>()
+        assertEquals(3, paragraphs.size)
+        assertEquals("Video caption", paragraphs[0].text.plainText)
+        assertTrue(paragraphs[0].isCaption)
+        assertEquals("https://example.com/regular-article", paragraphs[1].text.plainText)
+        assertEquals("See https://youtu.be/$ytId5 for details", paragraphs[2].text.plainText)
     }
 
     companion object {

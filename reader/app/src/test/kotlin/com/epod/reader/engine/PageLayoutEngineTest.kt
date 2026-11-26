@@ -2172,6 +2172,166 @@ class PageLayoutEngineTest {
         assertEquals(25f, rtlSlop?.distanceSq ?: -1f, 0.001f)
     }
 
+    @Test
+    fun paginate_socialEmbedCardsMeasureBodyRespectBudgetCapThumbsAndInvalidateStamp() {
+        val recorder = RecordingParagraphMeasurer()
+        val recordingEngine = PageLayoutEngine(recorder)
+        val fmt = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.6f, // clamped to 1.45f for social card body
+            horizontalMarginDp = MarginPreset.SMALL.horizontalDp,
+            verticalMarginDp = MarginPreset.SMALL.verticalDp,
+            justified = true, // social body must stay flush-left (justify = false)
+        )
+        val density = 1.5f
+        val bodyText = "Offline social embed body with an inline link inside the card."
+        val linkStart = bodyText.indexOf("inline link")
+        val linkEnd = linkStart + "inline link".length
+        val socialLink = InlineLinkSpan(linkStart, linkEnd, "https://example.com/spec")
+        val socialUncached = DocBlock.EmbedBlock(
+            kind = EmbedKind.SOCIAL,
+            url = "https://bsky.app/profile/alice.bsky.social/post/3k2xyz",
+            title = null,
+            providerLabel = "Bluesky",
+            displayUrl = "bsky.app/profile/alice.bsky.social/post/3k2xyz",
+            thumbnailSrc = "https://cdn.example.com/photo.jpg",
+            thumbnailLocalPath = null,
+            authorLabel = "Alice (@alice.bsky.social)",
+            quoteBody = RichText(plainText = bodyText, links = listOf(socialLink)),
+            footerMeta = "Nov 18, 2024",
+        )
+        val socialCached = socialUncached.copy(thumbnailLocalPath = "/cache/social_photo.v2.png")
+
+        assertEquals(bodyText.length, socialUncached.charLength())
+        assertEquals(1, socialUncached.copy(quoteBody = null).charLength())
+
+        val docUncached = ParsedDocument.create("social_card", "Social", null, listOf(socialUncached))
+        val docCached = ParsedDocument.create("social_card", "Social", null, listOf(socialCached))
+
+        val paginatedUncached = recordingEngine.paginate(
+            doc = docUncached,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val sliceUncached = paginatedUncached.pages[0].items.filterIsInstance<PageSlice.EmbedSlice>().single()
+        assertEquals(0, sliceUncached.thumbnailHeightPx)
+        assertNull(sliceUncached.thumbnailLocalPath)
+        assertEquals("Alice (@alice.bsky.social)", sliceUncached.authorLabel)
+        assertEquals("Nov 18, 2024", sliceUncached.footerMeta)
+        assertNotNull(sliceUncached.measuredBody)
+        assertEquals(0, sliceUncached.bodyFirstLine)
+        assertTrue(sliceUncached.bodyLastLine >= 0)
+        assertEquals(bodyText, sliceUncached.bodyPlainText)
+        assertEquals(listOf(socialLink), sliceUncached.bodyLinks)
+
+        val metrics = EmbedCardMetrics.from(18f * density, density)
+        assertEquals(metrics.paddingPx + metrics.smallLinePx + metrics.bodyGapPx, sliceUncached.bodyTopOffsetPx)
+        assertEquals(metrics.socialTextAreaHeightPx(sliceUncached.bodyHeightPx), sliceUncached.heightPx)
+
+        val socialReq = recorder.capturedRequests.single()
+        assertEquals((18f * density * 0.94f).coerceAtLeast(10f), socialReq.style.textSizePx, 0.01f)
+        assertEquals(1.45f, socialReq.style.lineHeightMultiplier, 0.001f)
+        assertFalse(socialReq.style.justify)
+        assertEquals(sliceUncached.widthPx - 2 * metrics.paddingPx, socialReq.maxWidthPx)
+
+        // Cached thumbnail reserves <= 35% of fullPageBudgetPx
+        val paginatedCached = recordingEngine.paginate(
+            doc = docCached,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val sliceCached = paginatedCached.pages[0].items.filterIsInstance<PageSlice.EmbedSlice>().single()
+        val vPad = (fmt.verticalMarginDp * density).roundToInt().coerceIn(6, (800 * 0.25f).roundToInt())
+        val fullBudget = 800 - 2 * vPad
+        assertTrue(sliceCached.thumbnailHeightPx in 1..((fullBudget * 0.35f).toInt()))
+        assertEquals("/cache/social_photo.v2.png", sliceCached.thumbnailLocalPath)
+        assertEquals(
+            sliceCached.thumbnailHeightPx + metrics.paddingPx + metrics.smallLinePx + metrics.bodyGapPx,
+            sliceCached.bodyTopOffsetPx,
+        )
+
+        // Long quoteBody truncates cleanly to maxCardHeight (88% budget) and drops thumb if < 36dp remains
+        val longBody = (1..80).joinToString(" ") { "SocialToken$it" }
+        val longLink = InlineLinkSpan(longBody.indexOf("SocialToken79"), longBody.length, "https://example.com/end")
+        val longSocial = socialCached.copy(quoteBody = RichText(longBody, links = listOf(longLink)))
+        val longDoc = ParsedDocument.create("long_social", "Long Social", null, listOf(longSocial))
+        val longPaginated = recordingEngine.paginate(
+            doc = longDoc,
+            viewportWidthPx = 320,
+            viewportHeightPx = 360,
+            formatting = fmt,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val longSlice = longPaginated.pages[0].items.filterIsInstance<PageSlice.EmbedSlice>().single()
+        val longMaxH = ((360 - 2 * fmt.verticalMarginDp) * 0.88f).roundToInt()
+        assertTrue(longSlice.heightPx <= longMaxH)
+        assertEquals(0, longSlice.thumbnailHeightPx)
+        assertTrue(longSlice.bodyPlainText!!.length < longBody.length)
+        assertTrue("Link on truncated tail must be filtered out", longSlice.bodyLinks.isEmpty())
+
+        // ContentStamp invalidates on authorLabel, footerMeta, quoteBody text, and quoteBody links
+        val baseStamp = PageLayoutEngine.computeContentStamp(docUncached)
+        assertFalse(baseStamp == PageLayoutEngine.computeContentStamp(docCached))
+        assertFalse(baseStamp == PageLayoutEngine.computeContentStamp(ParsedDocument.create("social_card", "Social", null, listOf(socialUncached.copy(authorLabel = "Other")))))
+        assertFalse(baseStamp == PageLayoutEngine.computeContentStamp(ParsedDocument.create("social_card", "Social", null, listOf(socialUncached.copy(footerMeta = "Nov 19, 2024")))))
+        assertFalse(baseStamp == PageLayoutEngine.computeContentStamp(ParsedDocument.create("social_card", "Social", null, listOf(socialUncached.copy(quoteBody = RichText(bodyText, links = emptyList()))))))
+        assertFalse(baseStamp == PageLayoutEngine.computeContentStamp(ParsedDocument.create("social_card", "Social", null, listOf(socialUncached.copy(quoteBody = RichText.plain("Changed body"))))))
+    }
+
+    @Test
+    fun androidStaticLayoutMeasurer_sharedFindLinkMatchAtHandlesInvalidAndBlockLinkBounds() {
+        val mp = DeterministicTestMeasurer().measure(
+            MeasureRequest(
+                text = RichText.plain("Tap here"),
+                style = BlockTextStyle(ReaderFontFamily.SERIF, 24f, 1.3f),
+                maxWidthPx = 200,
+            ),
+        )
+        // Out-of-bounds line range / zero width returns null cleanly
+        assertNull(
+            AndroidStaticLayoutMeasurer.findLinkMatchAt(
+                measuredParagraph = mp,
+                firstLine = 0,
+                lastLine = -1,
+                xPx = 10,
+                yPx = 10,
+                widthPx = 100,
+                heightPx = 40,
+                links = listOf(InlineLinkSpan(0, 3, "https://example.com")),
+                blockLinkUrl = null,
+                tapX = 20f,
+                tapY = 20f,
+            ),
+        )
+        // Block link respects bounds
+        val blockHit = AndroidStaticLayoutMeasurer.findLinkMatchAt(
+            measuredParagraph = mp,
+            firstLine = 0,
+            lastLine = 0,
+            xPx = 10,
+            yPx = 10,
+            widthPx = 100,
+            heightPx = 40,
+            links = emptyList(),
+            blockLinkUrl = "https://example.com/card",
+            tapX = 50f,
+            tapY = 30f,
+        )
+        assertEquals("https://example.com/card", blockHit?.url)
+        assertTrue(blockHit?.isBlockLink == true)
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

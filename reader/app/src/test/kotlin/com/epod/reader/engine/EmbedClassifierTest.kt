@@ -133,4 +133,150 @@ class EmbedClassifierTest {
         }
         assertEquals("Real title", EmbedClassifier.cleanTitle("  Real\n  title "))
     }
+
+    @Test
+    fun canonicalizeSocialPermalink_supportsAllPlatformsStripsTrackingAndRejectsInvalidUrls() {
+        // X / Twitter preserves valid handles and falls back to /i/ for reserved paths
+        val xJack = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://twitter.com/jack/status/20?ref_src=twsrc%5Etfw&s=20",
+            expectedKind = EmbedKind.TWITTER,
+            fallbackProviderLabel = "X",
+        )!!
+        assertEquals(EmbedKind.TWITTER, xJack.kind)
+        assertEquals("https://x.com/jack/status/20", xJack.url)
+        assertEquals("X", xJack.providerLabel)
+        assertEquals("x.com/jack/status/20", xJack.displayUrl)
+        assertEquals("@jack", xJack.inferredHandle)
+
+        val xI = EmbedClassifier.canonicalizeSocialPermalink("https://x.com/i/status/42?s=20", null)!!
+        assertEquals("https://x.com/i/status/42", xI.url)
+        assertNull(xI.inferredHandle)
+
+        val xIntent = EmbedClassifier.canonicalizeSocialPermalink("https://twitter.com/intent/status/99", null)!!
+        assertEquals("https://x.com/i/status/99", xIntent.url)
+        assertNull(xIntent.inferredHandle)
+
+        // Bluesky
+        val bsky = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://bsky.app/profile/alice.bsky.social/post/3k2abc?ref_src=embed",
+            null,
+        )!!
+        assertEquals(EmbedKind.SOCIAL, bsky.kind)
+        assertEquals("https://bsky.app/profile/alice.bsky.social/post/3k2abc", bsky.url)
+        assertEquals("Bluesky", bsky.providerLabel)
+        assertEquals("bsky.app/profile/alice.bsky.social/post/3k2abc", bsky.displayUrl)
+        assertEquals("@alice.bsky.social", bsky.inferredHandle)
+
+        val bskyDid = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://bsky.app/profile/did:plc:abc123/post/3k2abc",
+            null,
+        )!!
+        assertNull(bskyDid.inferredHandle)
+
+        // Mastodon /@user/id and /users/user/statuses/id stripping /embed
+        val mastoAt = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://hachyderm.io/@alice/112345678901234567/embed?utm_source=web",
+            null,
+        )!!
+        assertEquals(EmbedKind.SOCIAL, mastoAt.kind)
+        assertEquals("https://hachyderm.io/@alice/112345678901234567", mastoAt.url)
+        assertEquals("Mastodon", mastoAt.providerLabel)
+        assertEquals("hachyderm.io/@alice/112345678901234567", mastoAt.displayUrl)
+        assertEquals("@alice", mastoAt.inferredHandle)
+
+        val mastoUsers = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://fosstodon.org/users/bob/statuses/9876543210/embed",
+            null,
+        )!!
+        assertEquals(EmbedKind.SOCIAL, mastoUsers.kind)
+        assertEquals("https://fosstodon.org/users/bob/statuses/9876543210", mastoUsers.url)
+        assertEquals("Mastodon", mastoUsers.providerLabel)
+        assertEquals("@bob", mastoUsers.inferredHandle)
+
+        // Instagram
+        val insta = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://www.instagram.com/reel/C9abc123/?utm_source=ig_embed&igsh=xyz&ig_rid=1",
+            null,
+        )!!
+        assertEquals(EmbedKind.SOCIAL, insta.kind)
+        assertEquals("https://www.instagram.com/reel/C9abc123", insta.url)
+        assertEquals("Instagram", insta.providerLabel)
+        assertEquals("instagram.com/reel/C9abc123", insta.displayUrl)
+
+        // Threads (.net and .com)
+        val threads = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://www.threads.net/@zuck/post/Cu12345?xmt=AQF&utm_medium=share",
+            null,
+        )!!
+        assertEquals(EmbedKind.SOCIAL, threads.kind)
+        assertEquals("https://www.threads.net/@zuck/post/Cu12345", threads.url)
+        assertEquals("Threads", threads.providerLabel)
+        assertEquals("@zuck", threads.inferredHandle)
+
+        val threadsCom = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://threads.com/@alice/post/Abc987",
+            null,
+        )!!
+        assertEquals("Threads", threadsCom.providerLabel)
+        assertEquals("@alice", threadsCom.inferredHandle)
+
+        // TikTok
+        val tiktok = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://www.tiktok.com/@scout2015/video/6718335390845095173?is_from_webapp=1&sender_device=pc",
+            null,
+        )!!
+        assertEquals(EmbedKind.SOCIAL, tiktok.kind)
+        assertEquals("https://www.tiktok.com/@scout2015/video/6718335390845095173", tiktok.url)
+        assertEquals("TikTok", tiktok.providerLabel)
+        assertEquals("@scout2015", tiktok.inferredHandle)
+
+        // Reddit preserves non-tracking query params while stripping utm_*/rdt/share_id
+        val reddit = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://www.reddit.com/r/Kotlin/comments/1abc23/title/?utm_source=share&context=3&rdt=123",
+            null,
+        )!!
+        assertEquals(EmbedKind.SOCIAL, reddit.kind)
+        assertEquals("https://www.reddit.com/r/Kotlin/comments/1abc23/title?context=3", reddit.url)
+        assertEquals("Reddit", reddit.providerLabel)
+        assertEquals("reddit.com/r/Kotlin/comments/1abc23/title", reddit.displayUrl)
+
+        // Fallback when expectedKind != null vs null for unknown hosts
+        assertNull(EmbedClassifier.canonicalizeSocialPermalink("https://example.com/notes/1", null))
+        val fallback = EmbedClassifier.canonicalizeSocialPermalink(
+            "https://notes.example.org/posts/42/?utm_source=rss&tab=all",
+            expectedKind = EmbedKind.SOCIAL,
+            fallbackProviderLabel = "Micro.blog",
+        )!!
+        assertEquals(EmbedKind.SOCIAL, fallback.kind)
+        assertEquals("https://notes.example.org/posts/42?tab=all", fallback.url)
+        assertEquals("Micro.blog", fallback.providerLabel)
+        assertEquals("notes.example.org/posts/42", fallback.displayUrl)
+
+        // Strict rejections
+        listOf(
+            null,
+            "",
+            "javascript:alert(1)",
+            "///no-host/status/1",
+            "https://x.com:99999/jack/status/20",
+            "https://doubleclick.net/status/1",
+            "https://www.facebook.com/tr?id=123",
+            "https://x.com/jack/status/" + "1".repeat(EmbedClassifier.MAX_URL_LENGTH),
+        ).forEach { bad ->
+            assertNull("Expected rejection for '$bad'", EmbedClassifier.canonicalizeSocialPermalink(bad, EmbedKind.SOCIAL, "X"))
+        }
+    }
+
+    @Test
+    fun cleanPlayLabel_stripsPlayPrefixAndRejectsBoilerplate() {
+        assertEquals("Deep Dive Talk", EmbedClassifier.cleanPlayLabel("Play: Deep Dive Talk"))
+        assertEquals("Deep Dive Talk", EmbedClassifier.cleanPlayLabel("play   Deep Dive Talk"))
+        assertEquals("Playbook for Teams", EmbedClassifier.cleanPlayLabel("Playbook for Teams"))
+        assertEquals("Replay: Finals", EmbedClassifier.cleanPlayLabel("Replay: Finals"))
+        assertNull(EmbedClassifier.cleanPlayLabel("Play"))
+        assertNull(EmbedClassifier.cleanPlayLabel("  play video "))
+        assertNull(EmbedClassifier.cleanPlayLabel("Play: YouTube Video Player"))
+        assertNull(EmbedClassifier.cleanPlayLabel("  "))
+        assertNull(EmbedClassifier.cleanPlayLabel(null))
+    }
 }

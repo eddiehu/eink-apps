@@ -1,6 +1,11 @@
 package com.epod.reader.engine
 
 import java.util.Locale
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 data class ResolvedImageAsset(
     val resolvedSrc: String? = null,
@@ -80,6 +85,12 @@ object HtmlBlockParser {
         // Open <video>/<audio> awaiting a playable URL from a nested <source>; null when none pending
         var pendingMedia: PendingMedia? = null
         var mediaElementDepth = 0
+
+        // Active offline social <blockquote>, Substack <div class="tweet">, WP embed wrapper, and YT placeholder div
+        var socialCapture: SocialEmbedCapture? = null
+        var substackTweetCapture: SubstackTweetCapture? = null
+        var wpEmbedWrapper: WpEmbedWrapper? = null
+        var ignoredWrapperDivDepth = 0
 
         fun currentCharOffsetForAnchor(): Int {
             return if (preDepth > 0) preBuffer.length else activeText.length
@@ -215,10 +226,83 @@ object HtmlBlockParser {
             )
         }
 
+        fun resolveEmbedThumb(src: String?): ResolvedImageAsset? =
+            if (src != null && imageResolver != null) imageResolver.invoke(src) else null
+
+        fun emitSocialThumbnailFallback(thumb: String?) {
+            if (thumb == null) return
+            val resolved = resolveEmbedThumb(thumb)
+            val finalSrc = resolved?.resolvedSrc ?: thumb
+            blocks.add(
+                DocBlock.ImageBlock(
+                    src = finalSrc,
+                    localPath = resolved?.localPath,
+                    intrinsicWidth = resolved?.intrinsicWidth ?: 0,
+                    intrinsicHeight = resolved?.intrinsicHeight ?: 0,
+                    isAnimated = resolved?.isAnimated == true || GifFirstFrameExtractor.isLikelyAnimatedUrl(finalSrc),
+                ),
+            )
+        }
+
+        fun emitFallbackSocialBlockquote(capture: SocialEmbedCapture) {
+            if (capture.paragraphs.isEmpty() && capture.thumbnailSrc == null) return
+            nextQuoteGroupId++
+            val groupId = nextQuoteGroupId
+            for (p in capture.paragraphs) {
+                blocks.add(DocBlock.Blockquote(p, quoteGroupId = groupId))
+            }
+            emitSocialThumbnailFallback(capture.thumbnailSrc)
+        }
+
+        fun abortSocialCaptureToBlockquote() {
+            val capture = socialCapture ?: return
+            socialCapture = null
+            if (blockquoteDepth == 0) {
+                nextQuoteGroupId++
+                currentQuoteGroupId = nextQuoteGroupId
+            }
+            blockquoteDepth += capture.depth
+            for (p in capture.paragraphs) {
+                blocks.add(DocBlock.Blockquote(p, quoteGroupId = currentQuoteGroupId))
+            }
+            emitSocialThumbnailFallback(capture.thumbnailSrc)
+        }
+
         fun flushActiveBlock() {
             if (inTableCell) return
             if (preDepth > 0) return
             val rich = buildNormalizedRichText() ?: return
+
+            val activeSocial = socialCapture
+            if (activeSocial != null) {
+                activeSocial.paragraphs.add(rich)
+                if (activeBlockKind == ActiveBlockKind.HEADING) {
+                    activeBlockKind = ActiveBlockKind.PARAGRAPH
+                }
+                if ((activeSocial.paragraphs.size > MAX_SOCIAL_PARAGRAPHS_WITHOUT_PERMALINK &&
+                        !activeSocial.hasAnyPermalinkCandidate()) ||
+                    activeSocial.paragraphs.size > MAX_SOCIAL_PARAGRAPHS_HARD
+                ) {
+                    abortSocialCaptureToBlockquote()
+                }
+                return
+            }
+
+            val activeSubstackTweet = substackTweetCapture
+            if (activeSubstackTweet != null) {
+                if (activeSubstackTweet.items.size < MAX_SOCIAL_PARAGRAPHS_HARD) {
+                    activeSubstackTweet.items.add(
+                        CapturedTweetItem(
+                            text = rich,
+                            isParagraphTag = activeSubstackTweet.inParagraphTag,
+                        ),
+                    )
+                }
+                if (activeBlockKind == ActiveBlockKind.HEADING) {
+                    activeBlockKind = ActiveBlockKind.PARAGRAPH
+                }
+                return
+            }
 
             val isCaption = figcaptionDepth > 0 ||
                 captionTagStack.any { it.second } ||
@@ -286,6 +370,37 @@ object HtmlBlockParser {
             if (code.startsWith("\n")) code = code.substring(1)
             if (code.endsWith("\n")) code = code.substring(0, code.length - 1)
             if (code.isNotBlank()) {
+                val activeSocial = socialCapture
+                if (activeSocial != null) {
+                    activeSocial.paragraphs.add(
+                        RichText(
+                            plainText = code,
+                            spans = listOf(InlineStyleSpan(0, code.length, InlineStyle.CODE)),
+                        ),
+                    )
+                    if ((activeSocial.paragraphs.size > MAX_SOCIAL_PARAGRAPHS_WITHOUT_PERMALINK &&
+                            !activeSocial.hasAnyPermalinkCandidate()) ||
+                        activeSocial.paragraphs.size > MAX_SOCIAL_PARAGRAPHS_HARD
+                    ) {
+                        abortSocialCaptureToBlockquote()
+                    }
+                    return
+                }
+                val activeSubstackTweet = substackTweetCapture
+                if (activeSubstackTweet != null) {
+                    if (activeSubstackTweet.items.size < MAX_SOCIAL_PARAGRAPHS_HARD) {
+                        activeSubstackTweet.items.add(
+                            CapturedTweetItem(
+                                text = RichText(
+                                    plainText = code,
+                                    spans = listOf(InlineStyleSpan(0, code.length, InlineStyle.CODE)),
+                                ),
+                                isParagraphTag = false,
+                            ),
+                        )
+                    }
+                    return
+                }
                 blocks.add(DocBlock.CodeBlock(code))
             }
         }
@@ -324,11 +439,20 @@ object HtmlBlockParser {
             }
             currentRowCells.clear()
             if (sb.isNotBlank()) {
-                blocks.add(
-                    DocBlock.Paragraph(
-                        RichText(sb.toString(), mergeAdjacentSpans(spans), mergeAdjacentLinks(links)),
-                    ),
-                )
+                val richRow = RichText(sb.toString(), mergeAdjacentSpans(spans), mergeAdjacentLinks(links))
+                val activeSocial = socialCapture
+                if (activeSocial != null) {
+                    activeSocial.paragraphs.add(richRow)
+                    return
+                }
+                val activeSubstackTweet = substackTweetCapture
+                if (activeSubstackTweet != null) {
+                    if (activeSubstackTweet.items.size < MAX_SOCIAL_PARAGRAPHS_HARD) {
+                        activeSubstackTweet.items.add(CapturedTweetItem(richRow, isParagraphTag = false))
+                    }
+                    return
+                }
+                blocks.add(DocBlock.Paragraph(richRow))
             }
         }
 
@@ -351,39 +475,99 @@ object HtmlBlockParser {
 
         fun addEmbedBlock(embed: DocBlock.EmbedBlock?) {
             if (embed == null) return
-            if (!inTableCell && preDepth == 0) {
+            if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
                 flushActiveBlock()
             }
             val previous = blocks.lastOrNull()
             if (previous is DocBlock.EmbedBlock && previous.url == embed.url) {
                 val upgradedTitle = previous.title ?: embed.title
-                val hasNewThumb = previous.thumbnailLocalPath == null && embed.thumbnailLocalPath != null
-                if (upgradedTitle != previous.title || hasNewThumb) {
+                val upgradedAuthor = previous.authorLabel ?: embed.authorLabel
+                val upgradedBody = previous.quoteBody ?: embed.quoteBody
+                val upgradedFooter = previous.footerMeta ?: embed.footerMeta
+                val upgradedThumbSrc = previous.thumbnailSrc ?: embed.thumbnailSrc
+                var upgradedThumbLocalPath = previous.thumbnailLocalPath
+                var upgradedThumbW = previous.thumbnailWidth
+                var upgradedThumbH = previous.thumbnailHeight
+                if (upgradedThumbLocalPath == null) {
+                    if (embed.thumbnailLocalPath != null) {
+                        upgradedThumbLocalPath = embed.thumbnailLocalPath
+                        upgradedThumbW = embed.thumbnailWidth
+                        upgradedThumbH = embed.thumbnailHeight
+                    } else if (previous.thumbnailSrc == null && embed.thumbnailSrc != null) {
+                        val resolved = resolveEmbedThumb(embed.thumbnailSrc)
+                        if (resolved?.localPath != null) {
+                            upgradedThumbLocalPath = resolved.localPath
+                            upgradedThumbW = resolved.intrinsicWidth
+                            upgradedThumbH = resolved.intrinsicHeight
+                        }
+                    }
+                }
+                if (upgradedTitle != previous.title ||
+                    upgradedAuthor != previous.authorLabel ||
+                    upgradedBody != previous.quoteBody ||
+                    upgradedFooter != previous.footerMeta ||
+                    upgradedThumbSrc != previous.thumbnailSrc ||
+                    upgradedThumbLocalPath != previous.thumbnailLocalPath
+                ) {
                     blocks[blocks.lastIndex] = previous.copy(
                         title = upgradedTitle,
-                        thumbnailLocalPath = if (hasNewThumb) embed.thumbnailLocalPath else previous.thumbnailLocalPath,
-                        thumbnailWidth = if (hasNewThumb) embed.thumbnailWidth else previous.thumbnailWidth,
-                        thumbnailHeight = if (hasNewThumb) embed.thumbnailHeight else previous.thumbnailHeight,
+                        authorLabel = upgradedAuthor,
+                        quoteBody = upgradedBody,
+                        footerMeta = upgradedFooter,
+                        thumbnailSrc = upgradedThumbSrc,
+                        thumbnailLocalPath = upgradedThumbLocalPath,
+                        thumbnailWidth = upgradedThumbW,
+                        thumbnailHeight = upgradedThumbH,
                     )
                 }
                 return
             }
-            val thumb = embed.thumbnailSrc
-            val resolvedEmbed = if (thumb != null && imageResolver != null) {
-                val resolved = imageResolver.invoke(thumb)
-                if (resolved?.localPath != null) {
-                    embed.copy(
-                        thumbnailLocalPath = resolved.localPath,
-                        thumbnailWidth = resolved.intrinsicWidth,
-                        thumbnailHeight = resolved.intrinsicHeight,
-                    )
-                } else {
-                    embed
-                }
+            val resolvedThumb = if (embed.thumbnailLocalPath == null) resolveEmbedThumb(embed.thumbnailSrc) else null
+            val resolvedEmbed = if (resolvedThumb?.localPath != null) {
+                embed.copy(
+                    thumbnailLocalPath = resolvedThumb.localPath,
+                    thumbnailWidth = resolvedThumb.intrinsicWidth,
+                    thumbnailHeight = resolvedThumb.intrinsicHeight,
+                )
             } else {
                 embed
             }
             blocks.add(resolvedEmbed)
+        }
+
+        fun finalizeSocialBlockquote(capture: SocialEmbedCapture) {
+            val embed = buildSocialEmbedFromCapture(capture)
+            if (embed != null) {
+                addEmbedBlock(embed)
+            } else {
+                emitFallbackSocialBlockquote(capture)
+            }
+        }
+
+        fun finalizeSubstackTweet(capture: SubstackTweetCapture) {
+            val quoteBody = buildSubstackTweetBody(capture)
+            addEmbedBlock(
+                capture.baseEmbed.copy(
+                    thumbnailSrc = capture.photoThumb,
+                    authorLabel = capture.authorLabel,
+                    quoteBody = quoteBody,
+                    footerMeta = capture.footerMeta,
+                ),
+            )
+        }
+
+        fun tryConvertWpEmbedWrapper(wrapper: WpEmbedWrapper) {
+            if (blocks.size != wrapper.startBlockIndex + 1 || headingsToc.size != wrapper.startTocSize) {
+                return
+            }
+            val candidate = blocks[wrapper.startBlockIndex] as? DocBlock.Paragraph ?: return
+            if (candidate.isCaption) return
+            val trimmed = candidate.text.plainText.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return
+            val embed = EmbedClassifier.classify(trimmed, null, "iframe") ?: return
+            if (embed.kind !in STANDALONE_WRAPPER_EMBED_KINDS) return
+            blocks.removeAt(blocks.lastIndex)
+            addEmbedBlock(embed)
         }
 
         fun appendDecodedText(decoded: String) {
@@ -416,12 +600,12 @@ object HtmlBlockParser {
         ) { token ->
             when (token) {
                 is MarkupToken.Text -> {
-                    if (ignoredTagStack.isEmpty() && mediaElementDepth == 0) {
+                    if (ignoredTagStack.isEmpty() && mediaElementDepth == 0 && ignoredWrapperDivDepth == 0) {
                         appendDecodedText(HtmlEntities.decode(token.text))
                     }
                 }
                 is MarkupToken.CData -> {
-                    if (ignoredTagStack.isEmpty() && mediaElementDepth == 0) {
+                    if (ignoredTagStack.isEmpty() && mediaElementDepth == 0 && ignoredWrapperDivDepth == 0) {
                         appendDecodedText(token.content)
                     }
                 }
@@ -435,8 +619,18 @@ object HtmlBlockParser {
                                     ignoredTagStack.removeAt(ignoredTagStack.lastIndex)
                                 }
                             }
-                        } else if (!token.isSelfClosing && (tag in IGNORED_SUBTREE_TAGS || tag == "iframe")) {
+                        } else if (!token.isSelfClosing && tag in IGNORED_OR_EMBED_CONTAINER_TAGS) {
                             ignoredTagStack.add(tag)
+                        }
+                        return@tokenize
+                    }
+                    if (ignoredWrapperDivDepth > 0) {
+                        if (token.isClosing) {
+                            if (tag == "div") {
+                                ignoredWrapperDivDepth = (ignoredWrapperDivDepth - 1).coerceAtLeast(0)
+                            }
+                        } else if (!token.isSelfClosing && tag == "div") {
+                            ignoredWrapperDivDepth++
                         }
                         return@tokenize
                     }
@@ -469,6 +663,12 @@ object HtmlBlockParser {
 
                     if (!token.isClosing) {
                         if (tag == "iframe") {
+                            if (socialCapture != null || substackTweetCapture != null) {
+                                if (!token.isSelfClosing) {
+                                    ignoredTagStack.add(tag)
+                                }
+                                return@tokenize
+                            }
                             val embedSrc = decodeEmbedAttr(token.attrs["src"])
                                 ?: decodeEmbedAttr(token.attrs["data-src"])
                                 ?: decodeEmbedAttr(token.attrs["data-lazy-src"])
@@ -486,6 +686,36 @@ object HtmlBlockParser {
                             // Fallback text inside <iframe>…</iframe> must never become stray paragraphs
                             if (!token.isSelfClosing) {
                                 ignoredTagStack.add(tag)
+                            }
+                            return@tokenize
+                        }
+
+                        if (tag == "lite-youtube" || tag == "lite-vimeo") {
+                            if (socialCapture != null || substackTweetCapture != null) {
+                                if (!token.isSelfClosing) {
+                                    ignoredTagStack.add(tag)
+                                }
+                                return@tokenize
+                            }
+                            val videoId = decodeEmbedAttr(token.attrs["videoid"])
+                                ?: decodeEmbedAttr(token.attrs["video-id"])
+                                ?: decodeEmbedAttr(token.attrs["data-id"])
+                            val rawLabel = (token.attrs["playlabel"]
+                                ?: token.attrs["title"]
+                                ?: token.attrs["data-title"]
+                                ?: token.attrs["aria-label"])?.let(HtmlEntities::decode)
+                            val label = EmbedClassifier.cleanPlayLabel(rawLabel)
+                            val targetUrl = when {
+                                videoId == null -> null
+                                tag == "lite-youtube" -> "https://www.youtube.com/watch?v=$videoId"
+                                else -> "https://vimeo.com/$videoId"
+                            }
+                            val embed = targetUrl?.let { EmbedClassifier.classify(it, label, "iframe") }
+                            if (embed != null) {
+                                addEmbedBlock(embed)
+                                if (!token.isSelfClosing) {
+                                    ignoredTagStack.add(tag)
+                                }
                             }
                             return@tokenize
                         }
@@ -517,25 +747,96 @@ object HtmlBlockParser {
                                     if (listStack.isEmpty()) {
                                         activeBlockKind = ActiveBlockKind.PARAGRAPH
                                     }
+                                    val activeSubstack = substackTweetCapture
+                                    if (activeSubstack != null) {
+                                        if (tag == "p" && !token.isSelfClosing) {
+                                            activeSubstack.inParagraphTag = true
+                                        } else if (tag == "div" && !token.isSelfClosing) {
+                                            activeSubstack.divDepth++
+                                        }
+                                        return@tokenize
+                                    }
+                                    if (socialCapture != null) {
+                                        return@tokenize
+                                    }
+                                    if (tag == "div") {
+                                        val classes = splitClassTokens(token.attrs["class"])
+                                        if ("tweet" in classes) {
+                                            val parsedTweet = parseSubstackTweetWrapper(token.attrs)
+                                            if (parsedTweet != null) {
+                                                if (token.isSelfClosing) {
+                                                    val fallbackBody = parsedTweet.fullText?.let {
+                                                        joinRichTextParagraphs(listOf(RichText.plain(it)), MAX_SOCIAL_BODY_CHARS)
+                                                    }
+                                                    addEmbedBlock(
+                                                        parsedTweet.baseEmbed.copy(
+                                                            thumbnailSrc = parsedTweet.photoThumb,
+                                                            authorLabel = parsedTweet.authorLabel,
+                                                            quoteBody = fallbackBody,
+                                                            footerMeta = parsedTweet.footerMeta,
+                                                        ),
+                                                    )
+                                                } else {
+                                                    substackTweetCapture = parsedTweet
+                                                }
+                                                return@tokenize
+                                            }
+                                        }
+                                        val ytWrapper = classifyYoutubeWrapperDiv(token.attrs, classes)
+                                        if (ytWrapper != null) {
+                                            addEmbedBlock(ytWrapper)
+                                            if (!token.isSelfClosing) {
+                                                ignoredWrapperDivDepth = 1
+                                            }
+                                            return@tokenize
+                                        }
+                                        if ("youtube-wrap" in classes) {
+                                            addEmbedBlock(classifySubstackYoutubeWrapper(token.attrs))
+                                        }
+                                        if (!token.isSelfClosing) {
+                                            if (wpEmbedWrapper != null) {
+                                                wpEmbedWrapper!!.divDepth++
+                                            } else if ("wp-block-embed__wrapper" in classes) {
+                                                wpEmbedWrapper = WpEmbedWrapper(
+                                                    divDepth = 1,
+                                                    startBlockIndex = blocks.size,
+                                                    startTocSize = headingsToc.size,
+                                                )
+                                            }
+                                        }
+                                    }
                                     if ((tag == "p" || tag == "div") && !token.isSelfClosing) {
                                         if (tag == "p" && captionTagStack.lastOrNull()?.first == "p") {
                                             captionTagStack.removeAt(captionTagStack.lastIndex)
                                         }
                                         captionTagStack.add(tag to hasCaptionClassToken(token.attrs["class"]))
                                     }
-                                    if (tag == "div") {
-                                        addEmbedBlock(classifySubstackWrapper(token.attrs))
-                                    }
                                 }
                             }
                             "blockquote" -> {
                                 flushActiveBlock()
                                 if (!token.isSelfClosing) {
-                                    if (blockquoteDepth == 0) {
-                                        nextQuoteGroupId++
-                                        currentQuoteGroupId = nextQuoteGroupId
+                                    val activeSocial = socialCapture
+                                    if (activeSocial != null) {
+                                        activeSocial.depth++
+                                    } else if (substackTweetCapture == null && preDepth == 0 && !inTableCell) {
+                                        val candidate = detectSocialBlockquote(token.attrs)
+                                        if (candidate != null) {
+                                            socialCapture = candidate
+                                        } else {
+                                            if (blockquoteDepth == 0) {
+                                                nextQuoteGroupId++
+                                                currentQuoteGroupId = nextQuoteGroupId
+                                            }
+                                            blockquoteDepth++
+                                        }
+                                    } else if (substackTweetCapture == null) {
+                                        if (blockquoteDepth == 0) {
+                                            nextQuoteGroupId++
+                                            currentQuoteGroupId = nextQuoteGroupId
+                                        }
+                                        blockquoteDepth++
                                     }
-                                    blockquoteDepth++
                                 }
                             }
                             "ul" -> {
@@ -563,7 +864,9 @@ object HtmlBlockParser {
                             }
                             "hr" -> {
                                 flushActiveBlock()
-                                blocks.add(DocBlock.HorizontalRule)
+                                if (socialCapture == null && substackTweetCapture == null) {
+                                    blocks.add(DocBlock.HorizontalRule)
+                                }
                             }
                             "br" -> {
                                 if (preDepth > 0) {
@@ -578,13 +881,13 @@ object HtmlBlockParser {
                             }
                             "figure" -> {
                                 flushActiveBlock()
-                                if (!token.isSelfClosing) {
+                                if (!token.isSelfClosing && socialCapture == null && substackTweetCapture == null) {
                                     figureDepth++
                                 }
                             }
                             "figcaption" -> {
                                 flushActiveBlock()
-                                if (!token.isSelfClosing) {
+                                if (!token.isSelfClosing && socialCapture == null && substackTweetCapture == null) {
                                     figcaptionDepth++
                                 }
                             }
@@ -597,9 +900,25 @@ object HtmlBlockParser {
                                 val inlineGlyph = decodedSrc != null &&
                                     isInlineGlyphImage(token.attrs, decodedSrc, attrW, attrH, inTextRun)
                                 val inlineAltText = altText?.takeIf { inlineGlyph && it.length <= MAX_INLINE_GLYPH_ALT_CHARS }
+                                val activeSocial = socialCapture
+                                val activeSubstack = substackTweetCapture
                                 if (inlineAltText != null && preDepth == 0) {
                                     // Emoji/glyph images (™, ®, 🙂 …) flow with the text as their alt glyph.
                                     appendDecodedText(inlineAltText)
+                                } else if (activeSocial != null || activeSubstack != null) {
+                                    if (decodedSrc != null &&
+                                        !inlineGlyph &&
+                                        !isSocialAvatarOrIconImage(token.attrs, decodedSrc, attrW, attrH)
+                                    ) {
+                                        val resolvedHttp = resolveExternalHttpUrl(decodedSrc, baseUrl)
+                                        if (resolvedHttp != null) {
+                                            if (activeSocial != null && activeSocial.thumbnailSrc == null) {
+                                                activeSocial.thumbnailSrc = resolvedHttp
+                                            } else if (activeSubstack != null && activeSubstack.photoThumb == null) {
+                                                activeSubstack.photoThumb = resolvedHttp
+                                            }
+                                        }
+                                    }
                                 } else if (decodedSrc != null && !decodedSrc.startsWith("data:", ignoreCase = true)) {
                                     if (!inTableCell && preDepth == 0) {
                                         flushActiveBlock()
@@ -631,6 +950,23 @@ object HtmlBlockParser {
                             "video" -> {
                                 if (!inTableCell && preDepth == 0) {
                                     flushActiveBlock()
+                                }
+                                val activeSocial = socialCapture
+                                val activeSubstack = substackTweetCapture
+                                if (activeSocial != null || activeSubstack != null) {
+                                    val posterSrc = decodeUsableAttr(token.attrs["poster"])
+                                    val resolvedPoster = posterSrc?.let { resolveExternalHttpUrl(it, baseUrl) }
+                                    if (resolvedPoster != null && !isSocialAvatarOrIconImage(emptyMap(), resolvedPoster, 0, 0)) {
+                                        if (activeSocial != null && activeSocial.thumbnailSrc == null) {
+                                            activeSocial.thumbnailSrc = resolvedPoster
+                                        } else if (activeSubstack != null && activeSubstack.photoThumb == null) {
+                                            activeSubstack.photoThumb = resolvedPoster
+                                        }
+                                    }
+                                    if (!token.isSelfClosing) {
+                                        ignoredTagStack.add(tag)
+                                    }
+                                    return@tokenize
                                 }
                                 val posterSrc = decodeUsableAttr(token.attrs["poster"])
                                 if (posterSrc != null && !posterSrc.startsWith("data:", ignoreCase = true)) {
@@ -678,6 +1014,12 @@ object HtmlBlockParser {
                             "audio" -> {
                                 if (!inTableCell && preDepth == 0) {
                                     flushActiveBlock()
+                                }
+                                if (socialCapture != null || substackTweetCapture != null) {
+                                    if (!token.isSelfClosing) {
+                                        ignoredTagStack.add(tag)
+                                    }
+                                    return@tokenize
                                 }
                                 val mediaTitle = decodedTitleAttr(token.attrs)
                                 val directEmbed = decodeEmbedAttr(token.attrs["src"])?.let {
@@ -742,11 +1084,37 @@ object HtmlBlockParser {
                             "p", "div", "section", "article", "main", "header", "address", "dd", "dt" -> {
                                 if (!inTableCell && preDepth == 0) {
                                     flushActiveBlock()
+                                    val activeSubstack = substackTweetCapture
+                                    if (activeSubstack != null) {
+                                        if (tag == "p") {
+                                            activeSubstack.inParagraphTag = false
+                                        } else if (tag == "div") {
+                                            activeSubstack.divDepth--
+                                            if (activeSubstack.divDepth <= 0) {
+                                                substackTweetCapture = null
+                                                finalizeSubstackTweet(activeSubstack)
+                                            }
+                                        }
+                                        return@tokenize
+                                    }
+                                    if (socialCapture != null) {
+                                        return@tokenize
+                                    }
                                     if (tag == "p" || tag == "div") {
                                         val matchIdx = captionTagStack.indexOfLast { it.first == tag }
                                         if (matchIdx >= 0) {
                                             while (captionTagStack.size > matchIdx) {
                                                 captionTagStack.removeAt(captionTagStack.lastIndex)
+                                            }
+                                        }
+                                    }
+                                    if (tag == "div") {
+                                        val wrapper = wpEmbedWrapper
+                                        if (wrapper != null) {
+                                            wrapper.divDepth--
+                                            if (wrapper.divDepth <= 0) {
+                                                wpEmbedWrapper = null
+                                                tryConvertWpEmbedWrapper(wrapper)
                                             }
                                         }
                                     }
@@ -756,17 +1124,30 @@ object HtmlBlockParser {
                                 if (!inTableCell && preDepth == 0) {
                                     flushActiveBlock()
                                 }
-                                figureDepth = (figureDepth - 1).coerceAtLeast(0)
+                                if (socialCapture == null && substackTweetCapture == null) {
+                                    figureDepth = (figureDepth - 1).coerceAtLeast(0)
+                                }
                             }
                             "figcaption" -> {
                                 flushActiveBlock()
-                                figcaptionDepth = (figcaptionDepth - 1).coerceAtLeast(0)
+                                if (socialCapture == null && substackTweetCapture == null) {
+                                    figcaptionDepth = (figcaptionDepth - 1).coerceAtLeast(0)
+                                }
                             }
                             "blockquote" -> {
                                 flushActiveBlock()
-                                blockquoteDepth = (blockquoteDepth - 1).coerceAtLeast(0)
-                                if (blockquoteDepth == 0) {
-                                    currentQuoteGroupId = 0
+                                val activeSocial = socialCapture
+                                if (activeSocial != null) {
+                                    activeSocial.depth--
+                                    if (activeSocial.depth <= 0) {
+                                        socialCapture = null
+                                        finalizeSocialBlockquote(activeSocial)
+                                    }
+                                } else if (substackTweetCapture == null) {
+                                    blockquoteDepth = (blockquoteDepth - 1).coerceAtLeast(0)
+                                    if (blockquoteDepth == 0) {
+                                        currentQuoteGroupId = 0
+                                    }
                                 }
                             }
                             "ul", "ol" -> {
@@ -834,6 +1215,14 @@ object HtmlBlockParser {
             flushPreBlock()
         }
         flushActiveBlock()
+        socialCapture?.let { pending ->
+            socialCapture = null
+            finalizeSocialBlockquote(pending)
+        }
+        substackTweetCapture?.let { pending ->
+            substackTweetCapture = null
+            finalizeSubstackTweet(pending)
+        }
 
         val maxBlockIdx = (blocks.size - 1).coerceAtLeast(0)
         val clampedAnchors = LinkedHashMap<String, AnchorPosition>(rawAnchors.size)
@@ -927,28 +1316,488 @@ object HtmlBlockParser {
     private fun decodedTitleAttr(attrs: Map<String, String>): String? =
         (attrs["title"] ?: attrs["aria-label"])?.let(HtmlEntities::decode)
 
-    /**
-     * Substack wrappers: `<div class="youtube-wrap" data-attrs='{"videoId":"…"}'>` and
-     * `<div class="tweet" data-attrs='{"url":"…"}'>`. Single-key regex lookup; null on any failure.
-     */
-    private fun classifySubstackWrapper(attrs: Map<String, String>): DocBlock.EmbedBlock? {
-        val classAttr = attrs["class"] ?: return null
-        val classes = classAttr.split(' ', '\t', '\n', '\r').filter { it.isNotEmpty() }
-        val isYoutube = "youtube-wrap" in classes
-        val isTweet = "tweet" in classes
-        if (!isYoutube && !isTweet) return null
-        val dataAttrs = attrs["data-attrs"]?.let(HtmlEntities::decode)?.takeIf { it.length <= 8_192 } ?: return null
-        return runCatching {
-            if (isYoutube) {
-                val videoId = SUBSTACK_VIDEO_ID.find(dataAttrs)?.groupValues?.get(1) ?: return@runCatching null
-                EmbedClassifier.classify("https://www.youtube.com/watch?v=$videoId", null, "iframe")
-            } else {
-                SUBSTACK_URL.findAll(dataAttrs).firstNotNullOfOrNull { match ->
-                    val url = match.groupValues[1].replace("\\/", "/")
-                    EmbedClassifier.classify(url, null, "iframe")?.takeIf { it.kind == EmbedKind.TWITTER }
+    private fun splitClassTokens(classAttr: String?): Set<String> {
+        if (classAttr.isNullOrBlank()) return emptySet()
+        return classAttr.lowercase(Locale.US)
+            .split(' ', '\t', '\n', '\r')
+            .filterTo(HashSet()) { it.isNotEmpty() }
+    }
+
+    private fun detectSocialBlockquote(attrs: Map<String, String>): SocialEmbedCapture? {
+        val classes = splitClassTokens(attrs["class"])
+        val classSpec: Pair<EmbedKind, String>? = when {
+            "twitter-tweet" in classes || "twitter-video" in classes -> EmbedKind.TWITTER to "X"
+            "bluesky-embed" in classes -> EmbedKind.SOCIAL to "Bluesky"
+            "mastodon-embed" in classes -> EmbedKind.SOCIAL to "Mastodon"
+            "instagram-media" in classes -> EmbedKind.SOCIAL to "Instagram"
+            "text-post-media" in classes -> EmbedKind.SOCIAL to "Threads"
+            "tiktok-embed" in classes -> EmbedKind.SOCIAL to "TikTok"
+            "reddit-embed-bq" in classes || "reddit-card" in classes -> EmbedKind.SOCIAL to "Reddit"
+            else -> null
+        }
+
+        val attrPermalinks = ArrayList<String>(4)
+        decodeEmbedAttr(attrs["data-instgrm-permalink"])?.let { resolveExternalHttpUrl(it) }?.let(attrPermalinks::add)
+        decodeEmbedAttr(attrs["data-text-post-permalink"])?.let { resolveExternalHttpUrl(it) }?.let(attrPermalinks::add)
+        val dataEmbedUrl = decodeEmbedAttr(attrs["data-embed-url"])?.let { resolveExternalHttpUrl(it) }
+        if (dataEmbedUrl != null) attrPermalinks.add(dataEmbedUrl)
+        decodeEmbedAttr(attrs["cite"])?.let { resolveExternalHttpUrl(it) }?.let(attrPermalinks::add)
+        val dataTweetId = decodeEmbedAttr(attrs["data-tweet-id"])?.takeIf { DIGITS_ID_REGEX.matches(it) }
+        if (dataTweetId != null) attrPermalinks.add("https://x.com/i/status/$dataTweetId")
+
+        val attrSpec: Pair<EmbedKind, String>? = when {
+            dataTweetId != null -> EmbedKind.TWITTER to "X"
+            !attrs["data-bluesky-uri"].isNullOrBlank() -> EmbedKind.SOCIAL to "Bluesky"
+            decodeEmbedAttr(attrs["data-instgrm-permalink"])?.let { resolveExternalHttpUrl(it) } != null ->
+                EmbedKind.SOCIAL to "Instagram"
+            decodeEmbedAttr(attrs["data-text-post-permalink"])?.let { resolveExternalHttpUrl(it) } != null ->
+                EmbedKind.SOCIAL to "Threads"
+            dataEmbedUrl != null -> {
+                val classified = EmbedClassifier.canonicalizeSocialPermalink(
+                    rawUrl = dataEmbedUrl,
+                    expectedKind = EmbedKind.SOCIAL,
+                    fallbackProviderLabel = "",
+                )
+                if (classified != null) classified.kind to classified.providerLabel else EmbedKind.SOCIAL to "Social"
+            }
+            else -> null
+        }
+
+        val (expectedKind, providerLabel) = classSpec ?: attrSpec ?: return null
+        return SocialEmbedCapture(
+            expectedKind = expectedKind,
+            fallbackProviderLabel = providerLabel,
+            attrPermalinks = attrPermalinks,
+        )
+    }
+
+    private fun buildSocialEmbedFromCapture(capture: SocialEmbedCapture): DocBlock.EmbedBlock? {
+        val remaining = ArrayList(capture.paragraphs)
+        var authorLabel: String? = null
+        var footerMeta: String? = null
+        var attributionUrl: String? = null
+        val boilerplateUrls = ArrayList<String>()
+
+        // Case A: trailing attribution paragraph starting with a dash + link or attr permalink
+        val last = remaining.lastOrNull()
+        if (last != null) {
+            val dashLen = leadingAttributionDashLength(last.plainText)
+            if (dashLen > 0) {
+                val trailingLink = last.links.lastOrNull()?.takeIf { isTrailingLink(last.plainText, it) }
+                if (trailingLink != null || capture.attrPermalinks.isNotEmpty()) {
+                    if (trailingLink != null) {
+                        attributionUrl = trailingLink.url
+                        authorLabel = cleanSocialAuthorFragment(last.plainText.substring(dashLen, trailingLink.start))
+                        footerMeta = cleanSocialFooterMeta(last.plainText.substring(trailingLink.start, trailingLink.end))
+                    } else {
+                        authorLabel = cleanSocialAuthorFragment(last.plainText.substring(dashLen))
+                    }
+                    remaining.removeAt(remaining.lastIndex)
                 }
             }
+        }
+
+        // Case B: platform boilerplate lines ("View on ...", "A post shared by ...")
+        val bodyParagraphs = ArrayList<RichText>(remaining.size)
+        for (p in remaining) {
+            val trimmed = p.plainText.trim()
+            val lower = trimmed.lowercase(Locale.US)
+            val hasPermalinkContext = p.links.isNotEmpty() || capture.attrPermalinks.isNotEmpty() || attributionUrl != null
+            if (hasPermalinkContext && lower in SOCIAL_VIEW_BOILERPLATE) {
+                for (lk in p.links) boilerplateUrls.add(lk.url)
+            } else if (hasPermalinkContext && lower.startsWith("a post shared by ")) {
+                val shared = trimmed.substring("a post shared by ".length).trim()
+                if (authorLabel == null && shared.isNotEmpty()) {
+                    authorLabel = capLabel(shared, MAX_SOCIAL_AUTHOR_CHARS)
+                }
+                for (lk in p.links) boilerplateUrls.add(lk.url)
+            } else {
+                bodyParagraphs.add(p)
+            }
+        }
+
+        val resolvedPermalink = resolveSocialPermalink(
+            capture = capture,
+            attributionUrl = attributionUrl,
+            boilerplateUrls = boilerplateUrls,
+            bodyParagraphs = bodyParagraphs,
+        ) ?: return null
+
+        if (authorLabel == null) {
+            authorLabel = resolvedPermalink.inferredHandle?.let { capLabel(it, MAX_SOCIAL_AUTHOR_CHARS) }
+        }
+        val quoteBody = joinRichTextParagraphs(bodyParagraphs, MAX_SOCIAL_BODY_CHARS)
+        return DocBlock.EmbedBlock(
+            kind = resolvedPermalink.kind,
+            url = resolvedPermalink.url,
+            title = null,
+            providerLabel = resolvedPermalink.providerLabel,
+            displayUrl = resolvedPermalink.displayUrl,
+            thumbnailSrc = capture.thumbnailSrc,
+            authorLabel = authorLabel,
+            quoteBody = quoteBody,
+            footerMeta = footerMeta,
+        )
+    }
+
+    private fun resolveSocialPermalink(
+        capture: SocialEmbedCapture,
+        attributionUrl: String?,
+        boilerplateUrls: List<String>,
+        bodyParagraphs: List<RichText>,
+    ): SocialPermalink? {
+        fun matchesExpectedPlatform(candidate: SocialPermalink): Boolean =
+            if (capture.expectedKind == EmbedKind.TWITTER) {
+                candidate.kind == EmbedKind.TWITTER
+            } else {
+                candidate.kind == EmbedKind.SOCIAL &&
+                    (
+                        capture.fallbackProviderLabel.isBlank() ||
+                            capture.fallbackProviderLabel == "Social" ||
+                            candidate.providerLabel == capture.fallbackProviderLabel
+                        )
+            }
+
+        val primaryCandidates = buildList {
+            if (attributionUrl != null) add(attributionUrl)
+            addAll(boilerplateUrls)
+            addAll(capture.attrPermalinks)
+        }
+
+        // 1. Exact platform match on attribution / boilerplate / attribute candidates
+        for (raw in primaryCandidates) {
+            val parsed = EmbedClassifier.canonicalizeSocialPermalink(raw, expectedKind = null) ?: continue
+            if (matchesExpectedPlatform(parsed)) return parsed
+        }
+        // 2. Exact platform match on the last matching platform link inside body paragraphs
+        for (p in bodyParagraphs.asReversed()) {
+            for (lk in p.links.asReversed()) {
+                val parsed = EmbedClassifier.canonicalizeSocialPermalink(lk.url, expectedKind = null) ?: continue
+                if (matchesExpectedPlatform(parsed)) return parsed
+            }
+        }
+        // 3. Any known social platform match on primary candidates (e.g. data-embed-url pointing to a known host)
+        for (raw in primaryCandidates) {
+            val parsed = EmbedClassifier.canonicalizeSocialPermalink(raw, expectedKind = null)
+            if (parsed != null) return parsed
+        }
+        // 4. Fallback http(s) canonicalization on primary candidates using capture's expected kind/provider
+        for (raw in primaryCandidates) {
+            val parsed = EmbedClassifier.canonicalizeSocialPermalink(
+                rawUrl = raw,
+                expectedKind = capture.expectedKind,
+                fallbackProviderLabel = capture.fallbackProviderLabel,
+            )
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    private fun leadingAttributionDashLength(text: String): Int = when {
+        text.startsWith("—") || text.startsWith("–") -> 1
+        text.startsWith("--") || text.startsWith("- ") -> 2
+        else -> 0
+    }
+
+    private fun isTrailingLink(plainText: String, link: InlineLinkSpan): Boolean {
+        if (link.end <= link.start || link.end > plainText.length) return false
+        val trailing = plainText.substring(link.end)
+        if (trailing.length > 2) return false
+        return trailing.all { it.isWhitespace() || it == ')' || it == '.' || it == ']' }
+    }
+
+    private fun cleanSocialAuthorFragment(raw: String): String? {
+        var s = raw.trim()
+        while (s.isNotEmpty() && s.last() in SOCIAL_AUTHOR_TRAILING_SEPARATORS) {
+            s = s.dropLast(1).trimEnd()
+        }
+        return s.takeIf { it.isNotEmpty() }?.let { capLabel(it, MAX_SOCIAL_AUTHOR_CHARS) }
+    }
+
+    private fun cleanSocialFooterMeta(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return null
+        }
+        if (trimmed.lowercase(Locale.US) in SOCIAL_VIEW_BOILERPLATE) return null
+        return capLabel(trimmed, MAX_SOCIAL_FOOTER_CHARS)
+    }
+
+    private fun capLabel(raw: String, maxChars: Int): String {
+        val collapsed = raw.replace(WHITESPACE_RUN, " ").trim()
+        if (collapsed.length <= maxChars) return collapsed
+        var cut = (maxChars - 1).coerceAtLeast(1)
+        if (cut < collapsed.length &&
+            Character.isHighSurrogate(collapsed[cut - 1]) &&
+            Character.isLowSurrogate(collapsed[cut])
+        ) {
+            cut--
+        }
+        return collapsed.substring(0, cut).trimEnd() + "…"
+    }
+
+    private fun joinRichTextParagraphs(paragraphs: List<RichText>, maxChars: Int): RichText? {
+        val nonBlank = paragraphs.filter { !it.isBlank() }
+        if (nonBlank.isEmpty() || maxChars <= 0) return null
+        val sb = StringBuilder()
+        val joinedSpans = ArrayList<InlineStyleSpan>()
+        val joinedLinks = ArrayList<InlineLinkSpan>()
+
+        for (p in nonBlank) {
+            val needSep = sb.isNotEmpty()
+            val sepLen = if (needSep) 2 else 0
+            val availForText = maxChars - sb.length - sepLen
+            if (availForText <= 0) break
+
+            val raw = p.plainText
+            var copyLen = minOf(raw.length, availForText)
+            if (copyLen < raw.length &&
+                copyLen > 0 &&
+                Character.isHighSurrogate(raw[copyLen - 1]) &&
+                Character.isLowSurrogate(raw[copyLen])
+            ) {
+                copyLen--
+            }
+            if (copyLen <= 0) break
+
+            if (needSep) {
+                sb.append("\n\n")
+            }
+            val offset = sb.length
+            sb.append(raw, 0, copyLen)
+            for (sp in p.spans) {
+                val s = sp.start.coerceIn(0, copyLen)
+                val e = sp.end.coerceIn(s, copyLen)
+                if (e > s && joinedSpans.size < MAX_SPANS_PER_BLOCK) {
+                    joinedSpans.add(InlineStyleSpan(offset + s, offset + e, sp.style))
+                }
+            }
+            for (lk in p.links) {
+                val s = lk.start.coerceIn(0, copyLen)
+                val e = lk.end.coerceIn(s, copyLen)
+                if (e > s && joinedLinks.size < MAX_SPANS_PER_BLOCK) {
+                    joinedLinks.add(InlineLinkSpan(offset + s, offset + e, lk.url))
+                }
+            }
+            if (copyLen < raw.length) break
+        }
+
+        if (sb.isBlank()) return null
+        return RichText(
+            plainText = sb.toString(),
+            spans = mergeAdjacentSpans(joinedSpans),
+            links = mergeAdjacentLinks(joinedLinks),
+        )
+    }
+
+    private fun isSocialAvatarOrIconImage(
+        attrs: Map<String, String>,
+        src: String,
+        attrW: Int,
+        attrH: Int,
+    ): Boolean {
+        val lowerSrc = src.lowercase(Locale.US)
+        if (SOCIAL_AVATAR_URL_MARKERS.any { lowerSrc.contains(it) }) return true
+        val classes = splitClassTokens(attrs["class"])
+        if (classes.any { it.contains("avatar") || it.contains("profile") }) return true
+        if ((attrW in 1..MAX_SOCIAL_ICON_PX && attrH <= MAX_SOCIAL_ICON_PX) ||
+            (attrH in 1..MAX_SOCIAL_ICON_PX && attrW <= MAX_SOCIAL_ICON_PX)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun classifyYoutubeWrapperDiv(
+        attrs: Map<String, String>,
+        classes: Set<String>,
+    ): DocBlock.EmbedBlock? {
+        val videoId = decodeEmbedAttr(attrs["data-youtube-id"])
+            ?: if ("youtube-player" in classes || "rll-youtube-player" in classes) {
+                decodeEmbedAttr(attrs["data-id"])
+            } else {
+                null
+            }
+            ?: return null
+        val title = (attrs["title"] ?: attrs["data-title"])?.let(HtmlEntities::decode)
+            ?: attrs["aria-label"]?.let(HtmlEntities::decode)?.let(EmbedClassifier::cleanPlayLabel)
+        return EmbedClassifier.classify("https://www.youtube.com/watch?v=$videoId", title, "iframe")
+    }
+
+    private fun classifySubstackYoutubeWrapper(attrs: Map<String, String>): DocBlock.EmbedBlock? {
+        val dataAttrs = attrs["data-attrs"]?.let(HtmlEntities::decode)?.takeIf { it.length <= MAX_DATA_ATTRS_CHARS }
+            ?: return null
+        return runCatching {
+            val obj = parseJsonObjectOrNull(dataAttrs)
+            val videoId = jsonString(obj, "videoId")
+                ?: SUBSTACK_VIDEO_ID.find(dataAttrs)?.groupValues?.get(1)
+                ?: return@runCatching null
+            val title = jsonString(obj, "title")
+                ?: extractJsonStringFallback(dataAttrs, "title")
+            EmbedClassifier.classify("https://www.youtube.com/watch?v=$videoId", title, "iframe")
         }.getOrNull()
+    }
+
+    private fun parseSubstackTweetWrapper(attrs: Map<String, String>): SubstackTweetCapture? {
+        val dataAttrs = attrs["data-attrs"]?.let(HtmlEntities::decode)?.takeIf { it.length <= MAX_DATA_ATTRS_CHARS }
+            ?: return null
+        return runCatching {
+            val obj = parseJsonObjectOrNull(dataAttrs)
+            val directUrl = jsonString(obj, "url")
+            val baseEmbed = directUrl?.let {
+                EmbedClassifier.classify(it, null, "iframe")?.takeIf { e -> e.kind == EmbedKind.TWITTER }
+            } ?: SUBSTACK_URL.findAll(dataAttrs).firstNotNullOfOrNull { match ->
+                val raw = unescapeJsonString(match.groupValues[1])
+                EmbedClassifier.classify(raw, null, "iframe")?.takeIf { it.kind == EmbedKind.TWITTER }
+            } ?: return@runCatching null
+
+            val name = (jsonString(obj, "name") ?: extractJsonStringFallback(dataAttrs, "name"))
+                ?.trim()?.takeIf { it.isNotEmpty() }
+            val rawScreen = (jsonString(obj, "screen_name")
+                ?: jsonString(obj, "username")
+                ?: jsonString(obj, "handle")
+                ?: extractJsonStringFallback(dataAttrs, "screen_name"))
+                ?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+            val handle = rawScreen?.let { "@$it" }
+            val authorLabel = when {
+                name != null && handle != null -> {
+                    if (name.equals(handle, ignoreCase = true)) {
+                        handle
+                    } else {
+                        "$name ($handle)"
+                    }
+                }
+                else -> name ?: handle
+            }?.let { capLabel(it, MAX_SOCIAL_AUTHOR_CHARS) }
+
+            val rawFullText = jsonString(obj, "full_text") ?: extractJsonStringFallback(dataAttrs, "full_text")
+            val fullText = rawFullText
+                ?.replace("\r\n", "\n")
+                ?.replace('\r', '\n')
+                ?.let(HtmlEntities::decode)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+            val footerMeta = (jsonString(obj, "date") ?: extractJsonStringFallback(dataAttrs, "date"))
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { capLabel(it, MAX_SOCIAL_FOOTER_CHARS) }
+
+            val photoThumb = extractSubstackPhotosThumb(obj)
+
+            SubstackTweetCapture(
+                divDepth = 1,
+                baseEmbed = baseEmbed,
+                authorLabel = authorLabel,
+                rawName = name,
+                rawHandle = handle,
+                fullText = fullText,
+                footerMeta = footerMeta,
+                photoThumb = photoThumb,
+            )
+        }.getOrNull()
+    }
+
+    private fun extractSubstackPhotosThumb(obj: JsonObject?): String? {
+        val photos = obj?.get("photos") as? JsonArray ?: return null
+        for (el in photos) {
+            val candidate = when (el) {
+                is JsonObject -> jsonString(el, "url") ?: jsonString(el, "src")
+                is JsonPrimitive -> el.takeIf { it.isString }?.contentOrNull
+                else -> null
+            } ?: continue
+            val resolved = resolveExternalHttpUrl(candidate) ?: continue
+            if (!isSocialAvatarOrIconImage(emptyMap(), resolved, 0, 0)) {
+                return resolved
+            }
+        }
+        return null
+    }
+
+    private fun buildSubstackTweetBody(capture: SubstackTweetCapture): RichText? {
+        val chromeLines = HashSet<String>().apply {
+            capture.authorLabel?.lowercase(Locale.US)?.let(::add)
+            capture.rawName?.lowercase(Locale.US)?.let(::add)
+            capture.rawHandle?.lowercase(Locale.US)?.let(::add)
+            if (capture.rawName != null && capture.rawHandle != null) {
+                add("${capture.rawName} ${capture.rawHandle}".lowercase(Locale.US))
+                add("${capture.rawName} (${capture.rawHandle})".lowercase(Locale.US))
+            }
+            capture.footerMeta?.lowercase(Locale.US)?.let(::add)
+        }
+        val filtered = capture.items.filter { item ->
+            val trimmed = item.text.plainText.trim()
+            if (trimmed.isEmpty()) return@filter false
+            val lower = trimmed.lowercase(Locale.US)
+            lower !in chromeLines && lower !in SOCIAL_VIEW_BOILERPLATE
+        }
+        val paragraphItems = filtered.filter { it.isParagraphTag }.map { it.text }
+        if (paragraphItems.isNotEmpty()) {
+            return joinRichTextParagraphs(paragraphItems, MAX_SOCIAL_BODY_CHARS)
+        }
+        if (!capture.fullText.isNullOrBlank()) {
+            return joinRichTextParagraphs(listOf(RichText.plain(capture.fullText)), MAX_SOCIAL_BODY_CHARS)
+        }
+        if (filtered.isNotEmpty()) {
+            return joinRichTextParagraphs(filtered.map { it.text }, MAX_SOCIAL_BODY_CHARS)
+        }
+        return null
+    }
+
+    private fun parseJsonObjectOrNull(raw: String): JsonObject? =
+        runCatching { LENIENT_JSON.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+
+    private fun jsonString(obj: JsonObject?, key: String): String? {
+        val prim = obj?.get(key) as? JsonPrimitive ?: return null
+        return if (prim.isString) prim.contentOrNull else null
+    }
+
+    private fun extractJsonStringFallback(json: String, key: String): String? {
+        val keyRegex = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+        val raw = keyRegex.find(json)?.groupValues?.get(1) ?: return null
+        return unescapeJsonString(raw)
+    }
+
+    private fun unescapeJsonString(raw: String): String {
+        if (!raw.contains('\\')) return raw
+        val out = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    '"' -> { out.append('"'); i += 2 }
+                    '\\' -> { out.append('\\'); i += 2 }
+                    '/' -> { out.append('/'); i += 2 }
+                    'n' -> { out.append('\n'); i += 2 }
+                    'r' -> { out.append('\r'); i += 2 }
+                    't' -> { out.append('\t'); i += 2 }
+                    'b' -> { out.append('\b'); i += 2 }
+                    'f' -> { out.append('\u000C'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < raw.length) {
+                            val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                            if (code != null) {
+                                out.append(code.toChar())
+                                i += 6
+                            } else {
+                                out.append(next)
+                                i += 2
+                            }
+                        } else {
+                            out.append(next)
+                            i += 2
+                        }
+                    }
+                    else -> { out.append(next); i += 2 }
+                }
+            } else {
+                out.append(ch)
+                i++
+            }
+        }
+        return out.toString()
     }
 
     private fun decodeUsableAttr(rawValue: String?): String? {
@@ -1115,10 +1964,57 @@ object HtmlBlockParser {
         var emitted: Boolean,
     )
 
+    private class SocialEmbedCapture(
+        val expectedKind: EmbedKind,
+        val fallbackProviderLabel: String,
+        val attrPermalinks: List<String>,
+        var depth: Int = 1,
+        val paragraphs: ArrayList<RichText> = ArrayList(),
+        var thumbnailSrc: String? = null,
+    ) {
+        fun hasAnyPermalinkCandidate(): Boolean =
+            attrPermalinks.isNotEmpty() || paragraphs.any { it.links.isNotEmpty() }
+    }
+
+    private data class CapturedTweetItem(
+        val text: RichText,
+        val isParagraphTag: Boolean,
+    )
+
+    private class SubstackTweetCapture(
+        var divDepth: Int,
+        val baseEmbed: DocBlock.EmbedBlock,
+        val authorLabel: String?,
+        val rawName: String?,
+        val rawHandle: String?,
+        val fullText: String?,
+        val footerMeta: String?,
+        var photoThumb: String?,
+        var inParagraphTag: Boolean = false,
+        val items: ArrayList<CapturedTweetItem> = ArrayList(),
+    )
+
+    private class WpEmbedWrapper(
+        var divDepth: Int,
+        val startBlockIndex: Int,
+        val startTocSize: Int,
+    )
+
     private const val TARGET_SRCSET_MIN_WIDTH_PX = 720
     private const val MAX_INLINE_GLYPH_PX = 32
     private const val MAX_INLINE_GLYPH_DECLARED_PX = 96
     private const val MAX_INLINE_GLYPH_ALT_CHARS = 8
+    private const val MAX_DATA_ATTRS_CHARS = 16_384
+    private const val MAX_SOCIAL_PARAGRAPHS_WITHOUT_PERMALINK = 20
+    private const val MAX_SOCIAL_PARAGRAPHS_HARD = 40
+    private const val MAX_SOCIAL_BODY_CHARS = 4_096
+    private const val MAX_SOCIAL_AUTHOR_CHARS = 80
+    private const val MAX_SOCIAL_FOOTER_CHARS = 64
+    private const val MAX_SOCIAL_ICON_PX = 96
+    private val LENIENT_JSON = Json {
+        isLenient = true
+        ignoreUnknownKeys = true
+    }
     private val INLINE_GLYPH_CLASS_MARKERS = listOf("emoji", "smiley", "emoticon")
     private val INLINE_GLYPH_SRC_MARKERS = listOf(
         "s.w.org/images/core/emoji",
@@ -1128,11 +2024,49 @@ object HtmlBlockParser {
         "notoemoji",
         "twimg.com/emoji",
     )
+    private val SOCIAL_AVATAR_URL_MARKERS = listOf(
+        "profile_images",
+        "/avatars/",
+        "/avatar/",
+        "avatar_",
+        "_avatar",
+        "abs.twimg.com",
+        "/emoji",
+    )
+    private val SOCIAL_VIEW_BOILERPLATE = setOf(
+        "view this post on instagram",
+        "view on instagram",
+        "view on threads",
+        "view on mastodon",
+        "open on mastodon",
+        "view on bluesky",
+        "view on x",
+        "view on twitter",
+        "view post on tiktok",
+        "view on tiktok",
+        "view on reddit",
+        "view post",
+        "permalink",
+    )
+    private val SOCIAL_AUTHOR_TRAILING_SEPARATORS = setOf('·', '•', '|', '-', '–', '—', ',', '(', ':')
+    private val WHITESPACE_RUN = Regex("\\s+")
+    private val DIGITS_ID_REGEX = Regex("^[0-9]{1,20}$")
     private val SUBSTACK_VIDEO_ID = Regex("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"")
-    private val SUBSTACK_URL = Regex("\"url\"\\s*:\\s*\"([^\"]{1,2048})\"")
+    private val SUBSTACK_URL = Regex("\"url\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.){1,2048})\"")
+
+    private val STANDALONE_WRAPPER_EMBED_KINDS = setOf(
+        EmbedKind.YOUTUBE,
+        EmbedKind.VIMEO,
+        EmbedKind.TWITTER,
+        EmbedKind.SPOTIFY,
+    )
 
     private val IGNORED_SUBTREE_TAGS = setOf(
         "script", "style", "head", "svg", "noscript", "nav", "aside", "footer",
+    )
+
+    private val IGNORED_OR_EMBED_CONTAINER_TAGS = IGNORED_SUBTREE_TAGS + setOf(
+        "iframe", "lite-youtube", "lite-vimeo", "video", "audio",
     )
 
     private val BLOCK_LEVEL_TAGS = setOf(
