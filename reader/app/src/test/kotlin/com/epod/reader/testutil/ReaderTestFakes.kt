@@ -11,12 +11,14 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.api.BookSessionPayload
 import com.epod.reader.api.BooksMcpApi
 import com.epod.reader.api.BulkUpdateOutcome
+import com.epod.reader.api.PlainTextSanitizer
 import com.epod.reader.api.RangeBytesResult
 import com.epod.reader.api.ReaderApi
 import com.epod.reader.api.ReaderApiDocument
 import com.epod.reader.api.ReaderBulkUpdateItem
 import com.epod.reader.api.ReaderListResponse
 import com.epod.reader.api.ReaderPageBatch
+import com.epod.reader.api.ReaderSaveUrlResponse
 import com.epod.reader.api.ReadwiseApiException
 import com.epod.reader.api.ReadwiseBook
 import com.epod.reader.api.ReadwiseTimestamps
@@ -917,7 +919,9 @@ class FakeReaderApi(
     val failFetchIds: MutableSet<String> = mutableSetOf(),
     val failDownloadStatusByUrl: MutableMap<String, Int> = mutableMapOf(),
     var failBulkUpdateException: Exception? = null,
+    var failSaveUrlException: Exception? = null,
     var bulkUpdateHandler: (suspend (List<ReaderBulkUpdateItem>) -> BulkUpdateOutcome)? = null,
+    var saveDocumentUrlHandler: (suspend (url: String, location: String) -> ReaderSaveUrlResponse)? = null,
     var onFetchDocumentHook: (suspend (docId: String) -> Unit)? = null,
     var onListHook: (suspend (location: String?, category: String?, updatedAfter: String?) -> Unit)? = null,
     var onListPageHook: (suspend (location: String?, pageCursor: String?) -> Unit)? = null,
@@ -940,6 +944,7 @@ class FakeReaderApi(
     val listCalls = ArrayList<ListCall>()
     val updates = ArrayList<Triple<String, Float?, String?>>()
     val bulkUpdateCalls = ArrayList<List<ReaderBulkUpdateItem>>()
+    val savedUrls: MutableList<Pair<String, String>> = ArrayList()
     val updatedLocations = HashMap<String, String>()
     val updatedProgress = HashMap<String, Float>()
     val updatedSeen = HashMap<String, Boolean>()
@@ -1136,6 +1141,24 @@ class FakeReaderApi(
             item.readingProgress?.let { updatedProgress[item.id] = it }
         }
         return BulkUpdateOutcome(succeededIds = succeeded)
+    }
+
+    override suspend fun saveDocumentUrl(
+        url: String,
+        location: String,
+    ): ReaderSaveUrlResponse {
+        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(url)
+            ?: throw IllegalArgumentException("Invalid http(s) URL")
+        failSaveUrlException?.let { throw it }
+        savedUrls.add(cleanUrl to location)
+        saveDocumentUrlHandler?.let { return it(cleanUrl, location) }
+        val existing = (laterDocs + archiveDocs + feedDocs + otherDocs + docById.values)
+            .firstOrNull { it.sourceUrl == cleanUrl || it.url == cleanUrl }
+        val resolvedId = existing?.id ?: "saved_doc_${savedUrls.size}"
+        return ReaderSaveUrlResponse(
+            id = resolvedId,
+            url = existing?.url ?: "https://read.readwise.io/read/$resolvedId",
+        )
     }
 
     override suspend fun fetchRawBytes(url: String, maxBytes: Int, includeAuth: Boolean): ByteArray {

@@ -40,6 +40,7 @@ object MutationTypes {
     const val SET_BOOK_STATUS = "SET_BOOK_STATUS"
     const val CREATE_BOOK_SESSION = "CREATE_BOOK_SESSION"
     const val SET_FAVORITE = "SET_FAVORITE"
+    const val SAVE_URL_TO_LATER = "SAVE_URL_TO_LATER"
 }
 
 @Entity(

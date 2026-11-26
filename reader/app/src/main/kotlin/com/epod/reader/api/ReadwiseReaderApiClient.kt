@@ -20,6 +20,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
@@ -101,6 +102,11 @@ interface ReaderApi {
     suspend fun bulkUpdateDocuments(
         updates: List<ReaderBulkUpdateItem>,
     ): BulkUpdateOutcome
+
+    suspend fun saveDocumentUrl(
+        url: String,
+        location: String = "later",
+    ): ReaderSaveUrlResponse
 
     suspend fun fetchRawBytes(
         url: String,
@@ -360,6 +366,44 @@ class ReadwiseReaderApiClient(
         }
     }
 
+    override suspend fun saveDocumentUrl(
+        url: String,
+        location: String,
+    ): ReaderSaveUrlResponse = withContext(ioDispatcher) {
+        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(url)
+            ?.takeUnless {
+                it.startsWith("http:///", ignoreCase = true) ||
+                    it.startsWith("https:///", ignoreCase = true)
+            }
+            ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
+            ?: throw IllegalArgumentException("Invalid http(s) URL")
+        val normalizedLocation = location.trim().takeIf { it.isNotEmpty() }
+        val token = authStore.requireToken()
+        val payload = ReaderSaveUrlRequest(
+            url = cleanUrl,
+            location = normalizedLocation,
+        )
+        val jsonBody = ReadwiseJson.encodeToString(payload)
+        val saveUrl = "$normalizedBaseUrl/api/v3/save/".toHttpUrl()
+
+        val (statusCode, saved) = executeJsonPost(saveUrl, jsonBody, token) { response ->
+            if (!response.isSuccessful) {
+                val errBody = readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
+                throw ReadwiseApiException(
+                    statusCode = response.code,
+                    message = "Reader save failed (HTTP ${response.code}): ${errBody.take(200)}",
+                )
+            }
+            val body = readBoundedUtf8(response.body, maxJsonResponseBytes)
+            val decoded = ReadwiseJson.decodeFromString(ReaderSaveUrlResponse.serializer(), body)
+            response.code to decoded
+        }
+        if (statusCode == 200 && normalizedLocation != null && saved.id.isNotBlank()) {
+            updateDocument(docId = saved.id, location = normalizedLocation)
+        }
+        saved
+    }
+
     override suspend fun bulkUpdateDocuments(
         updates: List<ReaderBulkUpdateItem>,
     ): BulkUpdateOutcome = withContext(ioDispatcher) {
@@ -594,7 +638,34 @@ class ReadwiseReaderApiClient(
         }.getOrDefault("")
     }
 
+    private suspend fun <T> executeJsonPost(
+        url: okhttp3.HttpUrl,
+        jsonBody: String,
+        token: String,
+        onResponse: (okhttp3.Response) -> T,
+    ): T = executeJsonRequest(
+        method = "POST",
+        url = url,
+        jsonBody = jsonBody,
+        token = token,
+        onResponse = onResponse,
+    )
+
     private suspend fun <T> executeJsonPatch(
+        url: okhttp3.HttpUrl,
+        jsonBody: String,
+        token: String,
+        onResponse: (okhttp3.Response) -> T,
+    ): T = executeJsonRequest(
+        method = "PATCH",
+        url = url,
+        jsonBody = jsonBody,
+        token = token,
+        onResponse = onResponse,
+    )
+
+    private suspend fun <T> executeJsonRequest(
+        method: String,
         url: okhttp3.HttpUrl,
         jsonBody: String,
         token: String,
@@ -602,7 +673,7 @@ class ReadwiseReaderApiClient(
     ): T {
         val request = Request.Builder()
             .url(url)
-            .patch(jsonBody.toRequestBody(READWISE_JSON_MEDIA_TYPE))
+            .method(method, jsonBody.toRequestBody(READWISE_JSON_MEDIA_TYPE))
             .header("Authorization", TokenStorage.formatAuthHeader(token))
             .header("Accept", "application/json")
             .build()

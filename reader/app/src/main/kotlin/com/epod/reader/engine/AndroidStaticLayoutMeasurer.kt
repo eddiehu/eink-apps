@@ -515,6 +515,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
         internal data class LinkHitMatch(
             val url: String,
             val distanceSq: Float,
+            val isBlockLink: Boolean = false,
         )
 
         fun findLinkUrlAt(
@@ -558,7 +559,11 @@ class AndroidStaticLayoutMeasurer internal constructor(
                     else -> 0f
                 }
                 return if (dy <= safeVSlop) {
-                    LinkHitMatch(url = slice.blockLinkUrl, distanceSq = dy * dy)
+                    LinkHitMatch(
+                        url = slice.blockLinkUrl,
+                        distanceSq = dy * dy,
+                        isBlockLink = true,
+                    )
                 } else {
                     null
                 }

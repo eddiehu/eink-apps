@@ -1129,6 +1129,22 @@ class PageLayoutEngineTest {
                 headingSlice.yPx + 4f,
             ),
         )
+        val headingMatch = AndroidStaticLayoutMeasurer.findLinkMatchAt(
+            headingSlice,
+            headingSlice.xPx + 4f,
+            headingSlice.yPx + 4f,
+        )
+        assertEquals("https://example.com/article", headingMatch?.url)
+        assertTrue(headingMatch?.isBlockLink == true)
+        val inlineMatch = AndroidStaticLayoutMeasurer.findClosestLinkMatchOnLine(
+            links = listOf(InlineLinkSpan(start = 0, end = 5, url = "https://example.com/inline")),
+            lineStart = 0,
+            lineEnd = 10,
+            layoutX = 12f,
+            horizontalAtOffset = { idx -> idx * 10f },
+        )
+        assertEquals("https://example.com/inline", inlineMatch?.url)
+        assertFalse(inlineMatch?.isBlockLink == true)
         assertNull(
             AndroidStaticLayoutMeasurer.findLinkUrlAt(
                 headingSlice,

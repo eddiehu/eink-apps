@@ -342,6 +342,18 @@ data class ReaderBulkUpdateRequest(
 )
 
 @Serializable
+data class ReaderSaveUrlRequest(
+    val url: String,
+    val location: String? = null,
+)
+
+@Serializable
+data class ReaderSaveUrlResponse(
+    val id: String = "",
+    val url: String = "",
+)
+
+@Serializable
 data class ReadwiseBook(
     val id: String,
     val title: String,

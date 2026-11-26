@@ -12,6 +12,7 @@ import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.api.ReadwiseTimestamps
 import com.epod.reader.api.RemoteDocumentDeletedException
 import com.epod.reader.api.TokenStorage
+import com.epod.reader.engine.resolveExternalHttpUrl
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -90,6 +91,7 @@ class SyncCoordinator(
         currentSessionEpoch = authSessionEpoch::get,
         isSessionValid = ::isSessionValid,
         nowMs = nowMs,
+        onDocumentSavedToLater = ::reconcileNewlySavedLaterDocument,
     )
 
     private val _isSyncingFlow = MutableStateFlow(false)
@@ -1508,6 +1510,100 @@ class SyncCoordinator(
         }
     }
 
+    suspend fun saveExternalUrlToLater(rawUrl: String): Boolean {
+        val normalizedUrl = resolveExternalHttpUrl(rawUrl) ?: return false
+        val callerEpoch = authSessionEpoch.get()
+        if (!isSessionValid(callerEpoch)) return false
+        val syntheticDocId = buildSaveUrlOutboxDocId(normalizedUrl)
+        val payloadJson = ReadwiseJson.encodeToString(
+            SaveUrlMutationPayload.serializer(),
+            SaveUrlMutationPayload(url = normalizedUrl),
+        )
+        return withContext(ioDispatcher) {
+            val enqueued = outboxMutex.withLock {
+                if (!isSessionValid(callerEpoch)) return@withLock false
+                val now = nowMs()
+                for (existing in documentDao.getAll()) {
+                    if (existing.isArticle &&
+                        existing.location != DocumentLocations.LATER &&
+                        resolveExternalHttpUrl(existing.sourceUrl) == normalizedUrl
+                    ) {
+                        val hasValidLocal = downloadManager.hasValidLocalContent(existing)
+                        documentDao.upsert(
+                            existing.copy(
+                                location = DocumentLocations.LATER,
+                                isSeen = if (existing.location == DocumentLocations.FEED) true else existing.isSeen,
+                                isDownloaded = hasValidLocal,
+                                localContentPath = if (hasValidLocal) existing.localContentPath else null,
+                                sortTimestampMs = maxOf(now, existing.addedAtMs),
+                            ),
+                        )
+                    }
+                }
+                outboxProcessor.enqueueMutationLocked(
+                    docId = syntheticDocId,
+                    replaceTypes = listOf(MutationTypes.SAVE_URL_TO_LATER),
+                    mutationType = MutationTypes.SAVE_URL_TO_LATER,
+                    payloadJson = payloadJson,
+                    createdAtMs = now,
+                )
+                true
+            }
+            if (!enqueued) return@withContext false
+            flushOutboxIfIdle(callerEpoch)
+            true
+        }
+    }
+
+    private suspend fun reconcileNewlySavedLaterDocument(docId: String, callerEpoch: Long) {
+        if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) return
+        val canDownload = networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+        val remoteDoc = readerApi.fetchDocumentById(
+            docId = docId,
+            withHtmlContent = canDownload,
+        ) ?: return
+        if (!reconciler.isArticleCandidate(remoteDoc) || !isSessionValid(callerEpoch)) return
+
+        val reconciled = outboxMutex.withLock {
+            if (!isSessionValid(callerEpoch)) return@withLock null
+            val existing = documentDao.getById(docId)
+            val pending = outboxDao.getAllOrdered().filter { it.docId == docId }
+            val batch = reconciler.reconcileCatalogBatch(
+                remoteArticles = listOf(remoteDoc.copy(location = DocumentLocations.LATER)),
+                remoteEpubs = emptyList(),
+                mcpBooks = null,
+                existingById = if (existing != null) mapOf(docId to existing) else emptyMap(),
+                pendingMutationsByDoc = if (pending.isEmpty()) emptyMap() else mapOf(docId to pending),
+                feedCutoffMs = 0L,
+            )
+            val entity = batch.upserts.singleOrNull() ?: return@withLock null
+            val adjusted = if (existing != null && existing.sortTimestampMs > entity.sortTimestampMs) {
+                entity.copy(sortTimestampMs = existing.sortTimestampMs)
+            } else {
+                entity
+            }
+            if (existing != adjusted) {
+                documentDao.upsert(adjusted)
+            }
+            adjusted
+        } ?: return
+
+        val preloadedHtml = remoteDoc.htmlContent?.takeIf { it.isNotBlank() }
+        if (isSessionValid(callerEpoch) &&
+            canDownload &&
+            reconciled.location == DocumentLocations.LATER &&
+            preloadedHtml != null &&
+            !downloadManager.hasValidLocalContent(reconciled)
+        ) {
+            runCatching {
+                downloadManager.downloadArticle(
+                    doc = reconciled,
+                    preloadedHtml = preloadedHtml,
+                )
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
     suspend fun setBookStatus(
         docId: String,
         status: BookStatus,
@@ -1960,8 +2056,15 @@ class SyncCoordinator(
         internal fun hashSessionToken(rawToken: String?): String? {
             val cleaned = rawToken?.let(TokenStorage::sanitizeToken)?.takeIf { it.isNotBlank() }
                 ?: return null
+            return sha256Hex(cleaned)
+        }
+
+        internal fun buildSaveUrlOutboxDocId(normalizedUrl: String): String =
+            "save_url:${sha256Hex(normalizedUrl)}"
+
+        private fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
-                .digest(cleaned.toByteArray(StandardCharsets.UTF_8))
+                .digest(input.toByteArray(StandardCharsets.UTF_8))
             return buildString(digest.size * 2) {
                 for (b in digest) {
                     val v = b.toInt() and 0xFF

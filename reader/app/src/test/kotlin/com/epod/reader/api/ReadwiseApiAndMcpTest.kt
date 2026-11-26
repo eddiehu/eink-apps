@@ -1429,6 +1429,136 @@ class ReadwiseApiAndMcpTest {
         server.takeRequest()
     }
 
+    @Test
+    fun saveDocumentUrl_postsToSaveEndpointMoves200ToLaterEnforcesAuthOriginAndValidatesInput() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val auth = InMemoryAuthStore("rw_save_tok")
+        val delays = ArrayList<Long>()
+        val client = ReadwiseReaderApiClient(
+            callFactory = okHttp,
+            authStore = auth,
+            baseUrl = server.url("/").toString(),
+            ioDispatcher = ioDispatcher,
+            maxRateLimitRetries = 1,
+            sleepFn = { ms -> delays.add(ms) },
+        )
+
+        // 1. Invalid URLs are rejected before any network call
+        for (badUrl in listOf("", "   ", "javascript:alert(1)", "data:text/html,x", "/relative/path", "https:///no-host")) {
+            val badErr = runCatching { client.saveDocumentUrl(badUrl) }.exceptionOrNull()
+            assertTrue("Expected IllegalArgumentException for '$badUrl', got $badErr", badErr is IllegalArgumentException)
+        }
+        assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+
+        // 2. 201 Created sends POST /api/v3/save/ with Token auth and skips follow-up PATCH
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(201)
+                .setBody("""{"id":"saved_201","url":"https://read.readwise.io/read/saved_201"}"""),
+        )
+        val created = client.saveDocumentUrl(url = "https://external.example.com/essay?x=1", location = "later")
+        assertEquals("saved_201", created.id)
+        assertEquals("https://read.readwise.io/read/saved_201", created.url)
+
+        val req201 = server.takeRequest()
+        assertEquals("POST", req201.method)
+        assertEquals("/api/v3/save/", req201.path)
+        assertEquals("Token rw_save_tok", req201.getHeader("Authorization"))
+        assertEquals("application/json", req201.getHeader("Accept"))
+        val body201 = ReadwiseJson.decodeFromString(ReaderSaveUrlRequest.serializer(), req201.body.readUtf8())
+        assertEquals("https://external.example.com/essay?x=1", body201.url)
+        assertEquals("later", body201.location)
+        assertNull("201 Created must not trigger follow-up PATCH", server.takeRequest(0, TimeUnit.MILLISECONDS))
+
+        // 3. 200 OK (already-saved document) triggers follow-up PATCH /api/v3/update/<id>/ with location="later",
+        //    even if response.url points off-origin (auth only goes to configured baseUrl)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"id":"doc_existing_9","url":"https://offorigin.evil.example/read/doc_existing_9"}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"doc_existing_9"}"""))
+        val existingSaved = client.saveDocumentUrl(url = "https://another.example.org/post", location = "later")
+        assertEquals("doc_existing_9", existingSaved.id)
+
+        val save200Req = server.takeRequest()
+        assertEquals("POST", save200Req.method)
+        assertEquals("/api/v3/save/", save200Req.path)
+        assertEquals("Token rw_save_tok", save200Req.getHeader("Authorization"))
+
+        val patchReq = server.takeRequest()
+        assertEquals("PATCH", patchReq.method)
+        assertEquals("/api/v3/update/doc_existing_9/", patchReq.path)
+        assertEquals("Token rw_save_tok", patchReq.getHeader("Authorization"))
+        assertEquals("""{"location":"later"}""", patchReq.body.readUtf8())
+
+        // 4. 200 OK with blank id does NOT trigger follow-up PATCH
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"","url":""}"""))
+        val blankIdSaved = client.saveDocumentUrl("https://example.com/blank-id")
+        assertEquals("", blankIdSaved.id)
+        server.takeRequest()
+        assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+
+        // 5. Off-origin HTTP 307 redirect from /api/v3/save/ must strip Authorization header
+        val offOriginServer = MockWebServer()
+        offOriginServer.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(307)
+                    .addHeader("Location", offOriginServer.url("/steal").toString()),
+            )
+            offOriginServer.enqueue(
+                MockResponse()
+                    .setResponseCode(201)
+                    .setBody("""{"id":"redirected_id","url":"https://read.readwise.io/read/redirected_id"}"""),
+            )
+            client.saveDocumentUrl("https://example.com/redirect-check")
+            val initialReq = server.takeRequest()
+            assertEquals("Token rw_save_tok", initialReq.getHeader("Authorization"))
+            val redirectedReq = offOriginServer.takeRequest()
+            assertNull(
+                "Cross-origin redirect must NEVER receive Readwise Authorization header",
+                redirectedReq.getHeader("Authorization"),
+            )
+        } finally {
+            runCatching { offOriginServer.shutdown() }
+        }
+
+        // 6. 429 retries cleanly; HTTP 422 / 500 propagate ReadwiseApiException; missing token throws 401
+        server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "1"))
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"retried_id","url":""}"""))
+        assertEquals("retried_id", client.saveDocumentUrl("https://example.com/rate-limit").id)
+        assertEquals(listOf(1_000L), delays)
+        server.takeRequest()
+        server.takeRequest()
+
+        server.enqueue(MockResponse().setResponseCode(422).setBody("Unprocessable URL"))
+        val err422 = runCatching {
+            client.saveDocumentUrl("https://example.com/bad-422")
+        }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(err422)
+        assertEquals(422, err422!!.statusCode)
+        assertTrue(err422.message.orEmpty().contains("422"))
+        server.takeRequest()
+
+        server.enqueue(MockResponse().setResponseCode(500).setBody("Internal Server Error"))
+        val err500 = runCatching {
+            client.saveDocumentUrl("https://example.com/bad-500")
+        }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(err500)
+        assertEquals(500, err500!!.statusCode)
+        server.takeRequest()
+
+        auth.clear()
+        val unauthErr = runCatching {
+            client.saveDocumentUrl("https://example.com/no-auth")
+        }.exceptionOrNull() as? ReadwiseApiException
+        assertNotNull(unauthErr)
+        assertEquals(401, unauthErr!!.statusCode)
+        assertNull(server.takeRequest(0, TimeUnit.MILLISECONDS))
+    }
+
     companion object {
         private lateinit var server: MockWebServer
         private lateinit var okHttp: OkHttpClient

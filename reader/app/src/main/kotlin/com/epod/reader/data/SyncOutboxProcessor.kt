@@ -53,6 +53,11 @@ internal data class SetFavoriteMutationPayload(
     val fallbackTags: List<String> = emptyList(),
 )
 
+@Serializable
+internal data class SaveUrlMutationPayload(
+    val url: String,
+)
+
 internal data class OutboxFlushOutcome(
     val allSucceeded: Boolean,
     val lastErrorMessage: String?,
@@ -71,6 +76,7 @@ internal class SyncOutboxProcessor(
     private val currentSessionEpoch: () -> Long,
     private val isSessionValid: (Long) -> Boolean,
     private val nowMs: () -> Long,
+    private val onDocumentSavedToLater: (suspend (docId: String, callerEpoch: Long) -> Unit)? = null,
 ) {
     suspend fun enqueueMutationLocked(
         docId: String,
@@ -118,6 +124,7 @@ internal class SyncOutboxProcessor(
             val latestProgressIdByDoc = HashMap<String, Long>()
             val latestSeenIdByDoc = HashMap<String, Long>()
             val latestFavoriteIdByDoc = HashMap<String, Long>()
+            val latestSaveUrlIdByDoc = HashMap<String, Long>()
             val latestBookStatusIdByDoc = HashMap<String, Long>()
             val latestTerminalStatusIdByDoc = HashMap<String, Long>()
             for (item in rawQueue) {
@@ -125,6 +132,7 @@ internal class SyncOutboxProcessor(
                     MutationTypes.UPDATE_PROGRESS -> latestProgressIdByDoc[item.docId] = item.id
                     MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN -> latestSeenIdByDoc[item.docId] = item.id
                     MutationTypes.SET_FAVORITE -> latestFavoriteIdByDoc[item.docId] = item.id
+                    MutationTypes.SAVE_URL_TO_LATER -> latestSaveUrlIdByDoc[item.docId] = item.id
                     MutationTypes.SET_BOOK_STATUS, MutationTypes.FINISH_BOOK, MutationTypes.RESTART_BOOK -> {
                         val prevBookId = latestBookStatusIdByDoc[item.docId]
                         if (prevBookId == null || item.id > prevBookId) {
@@ -180,6 +188,12 @@ internal class SyncOutboxProcessor(
                     }
                     MutationTypes.SET_FAVORITE -> {
                         if (latestFavoriteIdByDoc[item.docId] != item.id) {
+                            supersededIds.add(item.id)
+                            continue
+                        }
+                    }
+                    MutationTypes.SAVE_URL_TO_LATER -> {
+                        if (latestSaveUrlIdByDoc[item.docId] != item.id) {
                             supersededIds.add(item.id)
                             continue
                         }
@@ -337,6 +351,33 @@ internal class SyncOutboxProcessor(
                             docId = item.docId,
                             location = DocumentLocations.LATER,
                         )
+                    }
+
+                    MutationTypes.SAVE_URL_TO_LATER -> {
+                        val payload = runCatching {
+                            ReadwiseJson.decodeFromString(
+                                SaveUrlMutationPayload.serializer(),
+                                item.payloadJson,
+                            )
+                        }.getOrNull()
+                        val targetUrl = payload?.url?.trim().orEmpty()
+                        if (targetUrl.isNotEmpty()) {
+                            val saved = readerApi.saveDocumentUrl(
+                                url = targetUrl,
+                                location = DocumentLocations.LATER,
+                            )
+                            outboxMutex.withLock {
+                                if (isSessionValid(callerEpoch)) {
+                                    outboxDao.deleteByIds(listOf(item.id))
+                                }
+                            }
+                            if (saved.id.isNotBlank() && isSessionValid(callerEpoch)) {
+                                runCatching {
+                                    onDocumentSavedToLater?.invoke(saved.id, callerEpoch)
+                                }.onFailure { if (it is CancellationException) throw it }
+                            }
+                            continue
+                        }
                     }
 
                     MutationTypes.SET_BOOK_STATUS -> {
