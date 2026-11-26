@@ -410,18 +410,19 @@ fun HomeScreen(
                             }
                         }
                         if (!nonEInkMode && activeTotalPages > 1) {
-                        EInkButton(
-                            text = "${activePage + 1} / $activeTotalPages",
-                            onClick = onResetPageToZero,
-                            minHeight = 32.dp,
-                            borderWidth = 2.dp,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            contentDescription = "Page ${activePage + 1} of $activeTotalPages, tap to jump to page 1",
-                            textStyle = EInkTypography.caption.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                        )
+                            EInkButton(
+                                text = "${activePage + 1} / $activeTotalPages",
+                                onClick = onResetPageToZero,
+                                modifier = Modifier.weight(1f, fill = false),
+                                minHeight = 32.dp,
+                                borderWidth = 2.dp,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                contentDescription = "Page ${activePage + 1} of $activeTotalPages, tap to jump to page 1",
+                                textStyle = EInkTypography.caption.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            )
                     } else if (nonEInkMode && selectedTab == HomeTab.FEED) {
                         val (counterLabel, counterDescription) = EInkFormatters.formatFeedItemCounter(
                             feedFilter = feedFilter,
