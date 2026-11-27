@@ -29,4 +29,4 @@
 
 ## 2-Axis Navigation & Artwork
 - **Nav**: `MainActivity` (`WindowCompat` edge-to-edge + `rememberDisplayCutoutState` union insets, forwards `appliedHorizontalCutoutDp`), `QueueScreen` (PTR `isSyncing`, scroll-hide top bar, `680.dp`, `shouldUseExpandedMiniPlayerBar`) ↕ `NowPlayingScreen` (`520.dp` controls), `ChaptersScreen` ↔ `NowPlayingScreen` ↔ `DescriptionScreen` (`680.dp` content).
-- **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses `EInkSettingsScaffold` (`AppRoute.UiFontPicker`, `rememberCustomFontFolderLauncher` `FONT FOLDER`) and `MonochromeArtworkCache` (`.v2.png`/`.color.png`, `artworkGeneration`, offline fallback).
+- **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses `EInkSettingsScaffold` (11 launcher icon aliases, `AppRoute.UiFontPicker`, `rememberCustomFontFolderLauncher` `FONT FOLDER`) and `MonochromeArtworkCache` (`.v2.png`/`.color.png`, `artworkGeneration`, offline fallback).

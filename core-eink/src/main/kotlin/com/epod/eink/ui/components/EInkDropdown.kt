@@ -116,19 +116,29 @@ fun resolveLauncherIconSwatchColors(style: LauncherIconStyle): EInkColors = when
     LauncherIconStyle.DARK -> DarkColorTheme.DARK_GRAY.colors
     LauncherIconStyle.NAVY -> DarkColorTheme.NAVY.colors
     LauncherIconStyle.ORANGE -> EInkColors(
-        background = Color(0xFFC86032),
+        background = Color(0xFFDF6B2C),
         ink = Color(0xFFFFFFFF),
         isNightMode = true,
     )
     LauncherIconStyle.RED -> EInkColors(
-        background = Color(0xFFB83227),
+        background = Color(0xFFD83529),
         ink = Color(0xFFFFFFFF),
         isNightMode = true,
     )
-    LauncherIconStyle.BLUE -> EInkColors(
-        background = Color(0xFF6CB2F0),
-        ink = Color(0xFF091524),
+    LauncherIconStyle.YELLOW -> EInkColors(
+        background = Color(0xFFD6A32E),
+        ink = Color(0xFF442C16),
         isNightMode = false,
+    )
+    LauncherIconStyle.GREEN -> EInkColors(
+        background = Color(0xFF004225),
+        ink = Color(0xFFEFECE4),
+        isNightMode = true,
+    )
+    LauncherIconStyle.BLUE -> EInkColors(
+        background = Color(0xFF2864AD),
+        ink = Color(0xFFFFFFFF),
+        isNightMode = true,
     )
 }
 

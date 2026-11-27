@@ -31,6 +31,8 @@ enum class LauncherIconStyle(
     NAVY("navy", "Navy", ".LauncherIconNavy"),
     ORANGE("orange", "Orange", ".LauncherIconOrange"),
     RED("red", "Red", ".LauncherIconRed"),
+    YELLOW("yellow", "Yellow", ".LauncherIconYellow"),
+    GREEN("green", "Green", ".LauncherIconGreen"),
     BLUE("blue", "Blue", ".LauncherIconBlue");
 
     companion object {
@@ -47,6 +49,8 @@ enum class LauncherIconStyle(
                 "navy" -> NAVY
                 "orange" -> ORANGE
                 "red" -> RED
+                "yellow" -> YELLOW
+                "green" -> GREEN
                 "blue" -> BLUE
                 else -> WHITE
             }

@@ -267,10 +267,14 @@ class LauncherIconManagerTest {
         assertEquals(LauncherIconStyle.NAVY, LauncherIconStyle.fromStorageKey(" NAVY "))
         assertEquals(LauncherIconStyle.ORANGE, LauncherIconStyle.fromStorageKey("orange"))
         assertEquals(LauncherIconStyle.RED, LauncherIconStyle.fromStorageKey(" RED "))
+        assertEquals(LauncherIconStyle.YELLOW, LauncherIconStyle.fromStorageKey(" yellow "))
+        assertEquals(LauncherIconStyle.GREEN, LauncherIconStyle.fromStorageKey("GREEN"))
         assertEquals(LauncherIconStyle.BLUE, LauncherIconStyle.fromStorageKey("blue"))
-        assertEquals(9, LauncherIconStyle.entries.size)
+        assertEquals(11, LauncherIconStyle.entries.size)
         assertEquals(".LauncherIconOrange", LauncherIconStyle.ORANGE.aliasClassSuffix)
         assertEquals(".LauncherIconRed", LauncherIconStyle.RED.aliasClassSuffix)
+        assertEquals(".LauncherIconYellow", LauncherIconStyle.YELLOW.aliasClassSuffix)
+        assertEquals(".LauncherIconGreen", LauncherIconStyle.GREEN.aliasClassSuffix)
         assertEquals(".LauncherIconBlue", LauncherIconStyle.BLUE.aliasClassSuffix)
 
         val fresh = EphemeralMemorySharedPreferences()
@@ -293,7 +297,7 @@ class LauncherIconManagerTest {
     }
 
     @Test
-    fun `multi-style switching works across all 9 styles on API 31 and API 34`() {
+    fun `multi-style switching works across all 11 styles on API 31 and API 34`() {
         for (target in LauncherIconStyle.entries) {
             if (target == LauncherIconStyle.WHITE) continue
             val ops34 = FakeComponentStateOps()

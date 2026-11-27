@@ -353,7 +353,13 @@ class AppPreferencesFormattingTest {
         assertEquals(LauncherIconStyle.NAVY, reloaded.launcherIconStyleFlow.value)
         assertEquals(LauncherIconStyle.NAVY, SharedPrefsAppPreferences(legacyTruePrefs).launcherIconStyleFlow.value)
 
-        for (accentStyle in listOf(LauncherIconStyle.ORANGE, LauncherIconStyle.RED, LauncherIconStyle.BLUE)) {
+        for (accentStyle in listOf(
+            LauncherIconStyle.ORANGE,
+            LauncherIconStyle.RED,
+            LauncherIconStyle.YELLOW,
+            LauncherIconStyle.GREEN,
+            LauncherIconStyle.BLUE,
+        )) {
             reloaded.setLauncherIconStyle(accentStyle)
             assertEquals(accentStyle, SharedPrefsAppPreferences(legacyTruePrefs).launcherIconStyleFlow.value)
         }

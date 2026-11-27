@@ -102,7 +102,13 @@ class AppPreferencesTest {
         assertFalse(legacyDarkPrefs.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
         assertEquals(LauncherIconStyle.SEPIA, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
 
-        for (accentStyle in listOf(LauncherIconStyle.ORANGE, LauncherIconStyle.RED, LauncherIconStyle.BLUE)) {
+        for (accentStyle in listOf(
+            LauncherIconStyle.ORANGE,
+            LauncherIconStyle.RED,
+            LauncherIconStyle.YELLOW,
+            LauncherIconStyle.GREEN,
+            LauncherIconStyle.BLUE,
+        )) {
             migratedDark.setLauncherIconStyle(accentStyle)
             assertEquals(accentStyle, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
         }

@@ -122,6 +122,8 @@ class EInkSettingsScaffoldTest {
         assertEquals("Navy", formatLauncherIconOptionLabel(LauncherIconStyle.NAVY, nonEInkMode = true))
         assertEquals("Orange", formatLauncherIconOptionLabel(LauncherIconStyle.ORANGE, nonEInkMode = true))
         assertEquals("Red", formatLauncherIconOptionLabel(LauncherIconStyle.RED, nonEInkMode = true))
+        assertEquals("Yellow", formatLauncherIconOptionLabel(LauncherIconStyle.YELLOW, nonEInkMode = true))
+        assertEquals("Green", formatLauncherIconOptionLabel(LauncherIconStyle.GREEN, nonEInkMode = true))
         assertEquals("Blue", formatLauncherIconOptionLabel(LauncherIconStyle.BLUE, nonEInkMode = true))
 
         assertEquals("Light", formatLauncherIconOptionLabel(LauncherIconStyle.LIGHT, nonEInkMode = false))
@@ -131,21 +133,23 @@ class EInkSettingsScaffoldTest {
     }
 
     @Test
-    fun `non E-Ink icon picker options exclude pure B&W and fit on one 8-slot page`() {
+    fun `non E-Ink icon picker options exclude pure B&W and fit on one 10-slot page`() {
         assertEquals(
             listOf(
                 LauncherIconStyle.LIGHT,
                 LauncherIconStyle.DARK,
                 LauncherIconStyle.SEPIA,
                 LauncherIconStyle.NAVY,
-                LauncherIconStyle.ORANGE,
                 LauncherIconStyle.RED,
+                LauncherIconStyle.ORANGE,
+                LauncherIconStyle.YELLOW,
+                LauncherIconStyle.GREEN,
                 LauncherIconStyle.BLUE,
             ),
             NON_EINK_LAUNCHER_ICON_STYLES,
         )
         assertFalse(LauncherIconStyle.WHITE in NON_EINK_LAUNCHER_ICON_STYLES)
         assertFalse(LauncherIconStyle.BLACK in NON_EINK_LAUNCHER_ICON_STYLES)
-        assertEquals(1, computePickerPageCount(NON_EINK_LAUNCHER_ICON_STYLES.size, pageSize = 8))
+        assertEquals(1, computePickerPageCount(NON_EINK_LAUNCHER_ICON_STYLES.size, pageSize = 10))
     }
 }

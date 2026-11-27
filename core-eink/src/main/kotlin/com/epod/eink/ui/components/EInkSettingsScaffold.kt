@@ -97,8 +97,10 @@ internal val NON_EINK_LAUNCHER_ICON_STYLES = listOf(
     LauncherIconStyle.DARK,
     LauncherIconStyle.SEPIA,
     LauncherIconStyle.NAVY,
-    LauncherIconStyle.ORANGE,
     LauncherIconStyle.RED,
+    LauncherIconStyle.ORANGE,
+    LauncherIconStyle.YELLOW,
+    LauncherIconStyle.GREEN,
     LauncherIconStyle.BLUE,
 )
 
@@ -332,7 +334,7 @@ fun EInkSettingsScaffold(
                         onSelectOption = onSetLauncherIconStyle!!,
                         minHeight = controlMinHeight,
                         columns = 2,
-                        pageSize = 8,
+                        pageSize = 10,
                         optionLeadingContent = { style, _ -> LauncherIconStyleSwatch(style) },
                         fallbackLabel = formatLauncherIconOptionLabel(launcherIconStyle, nonEInkMode = true),
                     )

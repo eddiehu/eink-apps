@@ -59,7 +59,7 @@ class EInkDropdownTest {
     }
 
     @Test
-    fun `resolveLauncherIconSwatchColors maps all nine icon styles accurately`() {
+    fun `resolveLauncherIconSwatchColors maps all eleven icon styles accurately`() {
         assertEquals(DayEInkColors, resolveLauncherIconSwatchColors(LauncherIconStyle.WHITE))
         assertEquals(LightColorTheme.LIGHT_GRAY.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.LIGHT))
         assertEquals(LightColorTheme.SEPIA.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.SEPIA))
@@ -67,15 +67,23 @@ class EInkDropdownTest {
         assertEquals(DarkColorTheme.DARK_GRAY.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.DARK))
         assertEquals(DarkColorTheme.NAVY.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.NAVY))
         assertEquals(
-            EInkColors(background = Color(0xFFC86032), ink = Color(0xFFFFFFFF), isNightMode = true),
+            EInkColors(background = Color(0xFFDF6B2C), ink = Color(0xFFFFFFFF), isNightMode = true),
             resolveLauncherIconSwatchColors(LauncherIconStyle.ORANGE),
         )
         assertEquals(
-            EInkColors(background = Color(0xFFB83227), ink = Color(0xFFFFFFFF), isNightMode = true),
+            EInkColors(background = Color(0xFFD83529), ink = Color(0xFFFFFFFF), isNightMode = true),
             resolveLauncherIconSwatchColors(LauncherIconStyle.RED),
         )
         assertEquals(
-            EInkColors(background = Color(0xFF6CB2F0), ink = Color(0xFF091524), isNightMode = false),
+            EInkColors(background = Color(0xFFD6A32E), ink = Color(0xFF442C16), isNightMode = false),
+            resolveLauncherIconSwatchColors(LauncherIconStyle.YELLOW),
+        )
+        assertEquals(
+            EInkColors(background = Color(0xFF004225), ink = Color(0xFFEFECE4), isNightMode = true),
+            resolveLauncherIconSwatchColors(LauncherIconStyle.GREEN),
+        )
+        assertEquals(
+            EInkColors(background = Color(0xFF2864AD), ink = Color(0xFFFFFFFF), isNightMode = true),
             resolveLauncherIconSwatchColors(LauncherIconStyle.BLUE),
         )
     }
