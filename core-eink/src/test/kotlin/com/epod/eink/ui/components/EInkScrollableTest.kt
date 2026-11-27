@@ -43,6 +43,18 @@ class EInkScrollableTest {
     }
 
     @Test
+    fun `computePullProgressFraction clamps ratio to 0f_1f and handles non-finite or zero thresholds`() {
+        assertEquals(0f, computePullProgressFraction(overscrollPx = 0f, thresholdPx = 56f), 0.001f)
+        assertEquals(0.5f, computePullProgressFraction(overscrollPx = 28f, thresholdPx = 56f), 0.001f)
+        assertEquals(1f, computePullProgressFraction(overscrollPx = 56f, thresholdPx = 56f), 0.001f)
+        assertEquals(1f, computePullProgressFraction(overscrollPx = 120f, thresholdPx = 56f), 0.001f)
+        assertEquals(0f, computePullProgressFraction(overscrollPx = -10f, thresholdPx = 56f), 0.001f)
+        assertEquals(0f, computePullProgressFraction(overscrollPx = 40f, thresholdPx = 0f), 0.001f)
+        assertEquals(0f, computePullProgressFraction(overscrollPx = Float.NaN, thresholdPx = 56f), 0.001f)
+        assertEquals(0f, computePullProgressFraction(overscrollPx = 40f, thresholdPx = Float.POSITIVE_INFINITY), 0.001f)
+    }
+
+    @Test
     fun `shouldTriggerNearEnd handles empty, threshold boundaries, and negative threshold`() {
         assertFalse(shouldTriggerNearEnd(lastVisibleItemIndex = null, itemCount = 10, nearEndThreshold = 3))
         assertFalse(shouldTriggerNearEnd(lastVisibleItemIndex = 0, itemCount = 0, nearEndThreshold = 3))

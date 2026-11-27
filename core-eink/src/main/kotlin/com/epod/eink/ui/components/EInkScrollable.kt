@@ -1,9 +1,13 @@
 package com.epod.eink.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -16,9 +20,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -28,6 +35,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.theme.EInkTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 const val NON_EINK_POLL_INTERVAL_MS = 1_000L
@@ -56,6 +64,14 @@ internal fun accumulatePullOverscroll(
         availableY < 0f -> (currentOverscrollPx + availableY).coerceAtLeast(0f)
         else -> currentOverscrollPx
     }
+}
+
+internal fun computePullProgressFraction(
+    overscrollPx: Float,
+    thresholdPx: Float,
+): Float {
+    if (!overscrollPx.isFinite() || !thresholdPx.isFinite() || thresholdPx <= 0f) return 0f
+    return (overscrollPx / thresholdPx).coerceIn(0f, 1f)
 }
 
 internal fun shouldTriggerPullToRefresh(
@@ -103,29 +119,42 @@ internal fun evaluateNearEndTrigger(
 }
 
 /**
- * Animation-free pull-to-refresh modifier using [NestedScrollConnection] for scrollable containers.
+ * Pull-to-refresh modifier using [NestedScrollConnection] for scrollable containers, optionally
+ * reporting normalized pull progress in `[0f, 1f]` for tonal Non E-Ink feedback.
  */
 @Composable
 fun Modifier.eInkPullToRefresh(
     enabled: Boolean = true,
     threshold: Dp = 56.dp,
+    onPullProgress: ((Float) -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
 ): Modifier {
     if (!enabled || onRefresh == null) return this
     val density = LocalDensity.current
     val thresholdPx = with(density) { threshold.toPx() }
     val currentOnRefresh by rememberUpdatedState(onRefresh)
+    val currentOnPullProgress by rememberUpdatedState(onPullProgress)
 
     val connection = remember(thresholdPx) {
         object : NestedScrollConnection {
             var accumulatedOverscrollPx = 0f
+            var lastReportedProgress = 0f
+
+            private fun updateOverscroll(nextOverscrollPx: Float) {
+                accumulatedOverscrollPx = nextOverscrollPx
+                val nextProgress = computePullProgressFraction(accumulatedOverscrollPx, thresholdPx)
+                if (nextProgress != lastReportedProgress) {
+                    lastReportedProgress = nextProgress
+                    currentOnPullProgress?.invoke(nextProgress)
+                }
+            }
 
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                accumulatedOverscrollPx = if (consumed.y < 0f) {
+                val next = if (consumed.y < 0f) {
                     0f
                 } else {
                     accumulatePullOverscroll(
@@ -134,27 +163,67 @@ fun Modifier.eInkPullToRefresh(
                         isUserInput = source == NestedScrollSource.UserInput,
                     )
                 }
+                updateOverscroll(next)
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (shouldTriggerPullToRefresh(accumulatedOverscrollPx, thresholdPx)) {
-                    accumulatedOverscrollPx = 0f
+                val shouldTrigger = shouldTriggerPullToRefresh(accumulatedOverscrollPx, thresholdPx)
+                updateOverscroll(0f)
+                if (shouldTrigger) {
                     currentOnRefresh()
-                } else {
-                    accumulatedOverscrollPx = 0f
                 }
                 return Velocity.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                accumulatedOverscrollPx = 0f
+                updateOverscroll(0f)
                 return Velocity.Zero
             }
         }
     }
 
     return this.nestedScroll(connection)
+}
+
+@Composable
+private fun EInkPullToRefreshBox(
+    modifier: Modifier,
+    onPullToRefresh: (() -> Unit)?,
+    content: @Composable (scrollModifier: Modifier) -> Unit,
+) {
+    val style = EInkTheme.style
+    val colors = EInkTheme.colors
+    if (style.isTonal && onPullToRefresh != null) {
+        var pullProgress by remember(onPullToRefresh) { mutableFloatStateOf(0f) }
+        Box(modifier = modifier) {
+            content(
+                Modifier
+                    .fillMaxSize()
+                    .eInkPullToRefresh(
+                        enabled = true,
+                        onPullProgress = { pullProgress = it },
+                        onRefresh = onPullToRefresh,
+                    ),
+            )
+            if (pullProgress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth(fraction = pullProgress.coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(colors.accent),
+                )
+            }
+        }
+    } else {
+        content(
+            modifier.eInkPullToRefresh(
+                enabled = onPullToRefresh != null,
+                onRefresh = onPullToRefresh,
+            ),
+        )
+    }
 }
 
 @Composable
@@ -219,28 +288,30 @@ fun <T> EInkScrollableList(
         lastVisibleIndexProvider = { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index },
     )
 
-    LazyColumn(
-        state = state,
-        contentPadding = contentPadding,
-        modifier = modifier.eInkPullToRefresh(
-            enabled = onPullToRefresh != null,
-            onRefresh = onPullToRefresh,
-        ),
-    ) {
-        itemsIndexed(
-            items = items,
-            key = key,
-        ) { index, item ->
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (showDividers && index > 0) {
-                    EInkDivider(thickness = 1.dp)
+    EInkPullToRefreshBox(
+        modifier = modifier,
+        onPullToRefresh = onPullToRefresh,
+    ) { scrollModifier ->
+        LazyColumn(
+            state = state,
+            contentPadding = contentPadding,
+            modifier = scrollModifier,
+        ) {
+            itemsIndexed(
+                items = items,
+                key = key,
+            ) { index, item ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (showDividers && index > 0) {
+                        EInkDivider(thickness = 1.dp)
+                    }
+                    itemContent(index, item)
                 }
-                itemContent(index, item)
             }
-        }
-        if (footerContent != null) {
-            item(key = "__eink_list_footer__") {
-                footerContent()
+            if (footerContent != null) {
+                item(key = "__eink_list_footer__") {
+                    footerContent()
+                }
             }
         }
     }
@@ -274,22 +345,24 @@ fun <T> EInkScrollableGrid(
         lastVisibleIndexProvider = { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index },
     )
 
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(columns.coerceAtLeast(1)),
-        state = state,
-        contentPadding = contentPadding,
-        horizontalArrangement = horizontalArrangement,
-        verticalArrangement = verticalArrangement,
-        modifier = modifier.eInkPullToRefresh(
-            enabled = onPullToRefresh != null,
-            onRefresh = onPullToRefresh,
-        ),
-    ) {
-        gridItemsIndexed(
-            items = items,
-            key = key,
-        ) { index, item ->
-            itemContent(index, item)
+    EInkPullToRefreshBox(
+        modifier = modifier,
+        onPullToRefresh = onPullToRefresh,
+    ) { scrollModifier ->
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns.coerceAtLeast(1)),
+            state = state,
+            contentPadding = contentPadding,
+            horizontalArrangement = horizontalArrangement,
+            verticalArrangement = verticalArrangement,
+            modifier = scrollModifier,
+        ) {
+            gridItemsIndexed(
+                items = items,
+                key = key,
+            ) { index, item ->
+                itemContent(index, item)
+            }
         }
     }
 }

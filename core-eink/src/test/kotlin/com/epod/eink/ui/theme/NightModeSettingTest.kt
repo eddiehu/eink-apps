@@ -2,9 +2,14 @@ package com.epod.eink.ui.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.components.EInkButtonTone
+import com.epod.eink.ui.components.resolveEInkButtonVisuals
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.peekCachedComposeFontFamily
+import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -142,25 +147,50 @@ class NightModeSettingTest {
 
     @Test
     fun `resolveEInkColors enforces pure B&W when nonEInkMode is false and applies themes when true`() {
-        // E-Ink mode (nonEInkMode = false): custom themes must be ignored
-        assertEquals(
-            DayEInkColors,
-            resolveEInkColors(
-                nightMode = false,
-                nonEInkMode = false,
-                lightTheme = LightColorTheme.SEPIA,
-                darkTheme = DarkColorTheme.NAVY,
-            ),
+        // E-Ink mode (nonEInkMode = false): custom themes must be ignored and all semantic tokens collapse to 2-token B&W
+        val dayResolved = resolveEInkColors(
+            nightMode = false,
+            nonEInkMode = false,
+            lightTheme = LightColorTheme.SEPIA,
+            darkTheme = DarkColorTheme.NAVY,
         )
-        assertEquals(
-            NightEInkColors,
-            resolveEInkColors(
-                nightMode = true,
-                nonEInkMode = false,
-                lightTheme = LightColorTheme.LIGHT_GRAY,
-                darkTheme = DarkColorTheme.DARK_GRAY,
-            ),
+        assertEquals(DayEInkColors, dayResolved)
+        assertEquals(dayResolved.background, dayResolved.surface)
+        assertEquals(dayResolved.background, dayResolved.surfaceSubtle)
+        assertEquals(dayResolved.ink, dayResolved.inkSecondary)
+        assertEquals(dayResolved.ink, dayResolved.inkDisabled)
+        assertEquals(dayResolved.ink, dayResolved.divider)
+        assertEquals(dayResolved.ink, dayResolved.border)
+        assertEquals(dayResolved.ink, dayResolved.borderDisabled)
+        assertEquals(dayResolved.background, dayResolved.trackUnfilled)
+        assertEquals(dayResolved.ink, dayResolved.accent)
+        assertEquals(dayResolved.background, dayResolved.onAccent)
+        assertEquals(dayResolved.ink, dayResolved.danger)
+        assertEquals(dayResolved.background, dayResolved.onDanger)
+        assertEquals(Color.Transparent, dayResolved.scrim)
+        assertEquals(Color.Transparent, dayResolved.pressOverlay)
+
+        val nightResolved = resolveEInkColors(
+            nightMode = true,
+            nonEInkMode = false,
+            lightTheme = LightColorTheme.LIGHT_GRAY,
+            darkTheme = DarkColorTheme.DARK_GRAY,
         )
+        assertEquals(NightEInkColors, nightResolved)
+        assertEquals(nightResolved.background, nightResolved.surface)
+        assertEquals(nightResolved.background, nightResolved.surfaceSubtle)
+        assertEquals(nightResolved.ink, nightResolved.inkSecondary)
+        assertEquals(nightResolved.ink, nightResolved.inkDisabled)
+        assertEquals(nightResolved.ink, nightResolved.divider)
+        assertEquals(nightResolved.ink, nightResolved.border)
+        assertEquals(nightResolved.ink, nightResolved.borderDisabled)
+        assertEquals(nightResolved.background, nightResolved.trackUnfilled)
+        assertEquals(nightResolved.ink, nightResolved.accent)
+        assertEquals(nightResolved.background, nightResolved.onAccent)
+        assertEquals(nightResolved.ink, nightResolved.danger)
+        assertEquals(nightResolved.background, nightResolved.onDanger)
+        assertEquals(Color.Transparent, nightResolved.scrim)
+        assertEquals(Color.Transparent, nightResolved.pressOverlay)
 
         // Non E-Ink mode (nonEInkMode = true): resolves active light/dark theme
         for (lightTheme in LightColorTheme.entries) {
@@ -185,14 +215,156 @@ class NightModeSettingTest {
         }
 
         // Exact palette hex verification
+        assertEquals(Color(0xFFFFFFFF), LightColorTheme.WHITE.colors.background)
+        assertEquals(Color(0xFF141413), LightColorTheme.WHITE.colors.ink)
+        assertEquals(Color(0xFFB44C2E), LightColorTheme.WHITE.colors.accent)
         assertEquals(Color(0xFFF4ECD8), LightColorTheme.SEPIA.colors.background)
         assertEquals(Color(0xFF3B2E22), LightColorTheme.SEPIA.colors.ink)
         assertEquals(Color(0xFFE8E8E6), LightColorTheme.LIGHT_GRAY.colors.background)
         assertEquals(Color(0xFF1F2022), LightColorTheme.LIGHT_GRAY.colors.ink)
+        assertEquals(Color(0xFF000000), DarkColorTheme.BLACK.colors.background)
+        assertEquals(Color(0xFFE0E0E0), DarkColorTheme.BLACK.colors.ink)
+        assertEquals(Color(0xFFE07A52), DarkColorTheme.BLACK.colors.accent)
         assertEquals(Color(0xFF161618), DarkColorTheme.DARK_GRAY.colors.background)
         assertEquals(Color(0xFFE3E1DC), DarkColorTheme.DARK_GRAY.colors.ink)
         assertEquals(Color(0xFF0F1726), DarkColorTheme.NAVY.colors.background)
         assertEquals(Color(0xFFDDE5F2), DarkColorTheme.NAVY.colors.ink)
+        assertEquals(Color(0xFF6CB2F0), DarkColorTheme.NAVY.colors.accent)
+    }
+
+    @Test
+    fun `resolveEInkStyle toggles strict E-Ink vs tonal Non E-Ink metrics and interactions`() {
+        val strict = resolveEInkStyle(nonEInkMode = false)
+        assertEquals(StrictEInkStyle, strict)
+        assertFalse(strict.isTonal)
+        assertEquals(2.dp, strict.controlBorderWidth)
+        assertEquals(2.dp, strict.barDividerWidth)
+        assertEquals(1.5.dp, strict.trackBorderWidth)
+        assertEquals(2.dp, strict.dropdownHaloWidth)
+        assertEquals(0.dp, strict.dropdownShadowElevation)
+        assertFalse(strict.useNativeCursorBlink)
+        assertFalse(strict.usePressIndication)
+        assertFalse(strict.useOverscroll)
+
+        val tonal = resolveEInkStyle(nonEInkMode = true)
+        assertEquals(TonalNonEInkStyle, tonal)
+        assertTrue(tonal.isTonal)
+        assertEquals(1.dp, tonal.controlBorderWidth)
+        assertEquals(1.dp, tonal.barDividerWidth)
+        assertEquals(0.dp, tonal.trackBorderWidth)
+        assertEquals(0.dp, tonal.dropdownHaloWidth)
+        assertEquals(6.dp, tonal.dropdownShadowElevation)
+        assertTrue(tonal.useNativeCursorBlink)
+        assertTrue(tonal.usePressIndication)
+        assertTrue(tonal.useOverscroll)
+    }
+
+    @Test
+    fun `buildEInkTypography relaxes body and caption weights when relaxedWeights is true`() {
+        val strictFromSelection = buildEInkTypography(relaxedWeights = false)
+        val tonalFromSelection = buildEInkTypography(relaxedWeights = true)
+        assertEquals(FontWeight.Medium, strictFromSelection.body.fontWeight)
+        assertEquals(FontWeight.SemiBold, strictFromSelection.caption.fontWeight)
+        assertEquals(FontWeight.Normal, tonalFromSelection.body.fontWeight)
+        assertEquals(FontWeight.Medium, tonalFromSelection.caption.fontWeight)
+        assertEquals(strictFromSelection.body.fontSize, tonalFromSelection.body.fontSize)
+        assertEquals(strictFromSelection.body.lineHeight, tonalFromSelection.body.lineHeight)
+        assertEquals(strictFromSelection.caption.fontSize, tonalFromSelection.caption.fontSize)
+        assertEquals(strictFromSelection.caption.lineHeight, tonalFromSelection.caption.lineHeight)
+
+        val strictFromFamily = buildEInkTypography(FontFamily.SansSerif, relaxedWeights = false)
+        val tonalFromFamily = buildEInkTypography(FontFamily.SansSerif, relaxedWeights = true)
+        assertEquals(FontWeight.Medium, strictFromFamily.body.fontWeight)
+        assertEquals(FontWeight.SemiBold, strictFromFamily.caption.fontWeight)
+        assertEquals(FontWeight.Normal, tonalFromFamily.body.fontWeight)
+        assertEquals(FontWeight.Medium, tonalFromFamily.caption.fontWeight)
+    }
+
+    @Test
+    fun `all six Non E-Ink palettes meet WCAG 2_1 contrast thresholds`() {
+        val allPalettes = LightColorTheme.entries.map { it.name to it.colors } +
+            DarkColorTheme.entries.map { it.name to it.colors }
+        for ((name, colors) in allPalettes) {
+            assertTrue("$name ink/background < 7.0", wcagContrast(colors.ink, colors.background) >= 7.0)
+            assertTrue("$name inkSecondary/background < 4.5", wcagContrast(colors.inkSecondary, colors.background) >= 4.5)
+            assertTrue("$name inkSecondary/surface < 4.5", wcagContrast(colors.inkSecondary, colors.surface) >= 4.5)
+            assertTrue("$name accent/background < 4.5", wcagContrast(colors.accent, colors.background) >= 4.5)
+            assertTrue("$name onAccent/accent < 4.5", wcagContrast(colors.onAccent, colors.accent) >= 4.5)
+            assertTrue("$name danger/background < 4.5", wcagContrast(colors.danger, colors.background) >= 4.5)
+            assertTrue("$name onDanger/danger < 4.5", wcagContrast(colors.onDanger, colors.danger) >= 4.5)
+        }
+    }
+
+    @Test
+    fun `resolveEInkButtonVisuals collapses in E-Ink mode and distinguishes tones in Non E-Ink mode`() {
+        val eInkFilledPrimary = resolveEInkButtonVisuals(
+            colors = DayEInkColors,
+            filled = true,
+            enabled = true,
+            tone = EInkButtonTone.PRIMARY,
+        )
+        assertEquals(DayEInkColors.ink, eInkFilledPrimary.background)
+        assertEquals(DayEInkColors.background, eInkFilledPrimary.foreground)
+        assertEquals(DayEInkColors.ink, eInkFilledPrimary.border)
+
+        val eInkFilledDestructive = resolveEInkButtonVisuals(
+            colors = DayEInkColors,
+            filled = true,
+            enabled = true,
+            tone = EInkButtonTone.DESTRUCTIVE,
+        )
+        assertEquals(eInkFilledPrimary, eInkFilledDestructive)
+
+        val whiteColors = LightColorTheme.WHITE.colors
+        val tonalPrimary = resolveEInkButtonVisuals(
+            colors = whiteColors,
+            filled = true,
+            enabled = true,
+            tone = EInkButtonTone.PRIMARY,
+        )
+        assertEquals(whiteColors.accent, tonalPrimary.background)
+        assertEquals(whiteColors.onAccent, tonalPrimary.foreground)
+        assertEquals(whiteColors.accent, tonalPrimary.border)
+
+        val tonalNeutral = resolveEInkButtonVisuals(
+            colors = whiteColors,
+            filled = true,
+            enabled = true,
+            tone = EInkButtonTone.NEUTRAL,
+        )
+        assertEquals(whiteColors.ink, tonalNeutral.background)
+        assertEquals(whiteColors.background, tonalNeutral.foreground)
+        assertEquals(whiteColors.ink, tonalNeutral.border)
+
+        val tonalDestructive = resolveEInkButtonVisuals(
+            colors = whiteColors,
+            filled = true,
+            enabled = true,
+            tone = EInkButtonTone.DESTRUCTIVE,
+        )
+        assertEquals(whiteColors.danger, tonalDestructive.background)
+        assertEquals(whiteColors.onDanger, tonalDestructive.foreground)
+        assertEquals(whiteColors.danger, tonalDestructive.border)
+
+        val tonalOutlinedDestructive = resolveEInkButtonVisuals(
+            colors = whiteColors,
+            filled = false,
+            enabled = true,
+            tone = EInkButtonTone.DESTRUCTIVE,
+        )
+        assertEquals(Color.Transparent, tonalOutlinedDestructive.background)
+        assertEquals(whiteColors.danger, tonalOutlinedDestructive.foreground)
+        assertEquals(whiteColors.danger, tonalOutlinedDestructive.border)
+
+        val tonalDisabled = resolveEInkButtonVisuals(
+            colors = whiteColors,
+            filled = true,
+            enabled = false,
+            tone = EInkButtonTone.PRIMARY,
+        )
+        assertEquals(Color.Transparent, tonalDisabled.background)
+        assertEquals(whiteColors.inkDisabled, tonalDisabled.foreground)
+        assertEquals(whiteColors.borderDisabled, tonalDisabled.border)
     }
 
     @Test
@@ -209,5 +381,23 @@ class NightModeSettingTest {
                 darkTheme = DarkColorTheme.NAVY,
             ),
         )
+    }
+
+    private fun wcagContrast(foreground: Color, background: Color): Double {
+        val l1 = relativeLuminance(foreground)
+        val l2 = relativeLuminance(background)
+        val lighter = maxOf(l1, l2)
+        val darker = minOf(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private fun relativeLuminance(color: Color): Double {
+        fun linearize(channel: Float): Double {
+            val c = channel.toDouble()
+            return if (c <= 0.03928) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * linearize(color.red) +
+            0.7152 * linearize(color.green) +
+            0.0722 * linearize(color.blue)
     }
 }

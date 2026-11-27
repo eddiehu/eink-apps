@@ -143,6 +143,7 @@ fun EInkTextField(
     isPassword: Boolean = false,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val scrollState = rememberScrollState()
     var isFocused by remember { mutableStateOf(false) }
     var textLayoutProvider by remember { mutableStateOf<(() -> TextLayoutResult?)?>(null) }
@@ -213,51 +214,57 @@ fun EInkTextField(
         scrollState = scrollState,
         textStyle = EInkTypography.body.copy(color = colors.ink),
         // Color.Unspecified suppresses Compose Foundation's 2 Hz cursor blink coroutine on E-Ink
-        cursorBrush = SolidColor(Color.Unspecified),
+        cursorBrush = SolidColor(if (style.useNativeCursorBlink) colors.accent else Color.Unspecified),
         outputTransformation = outputTransformation,
         keyboardOptions = keyboardOptions,
         onKeyboardAction = onKeyboardAction,
         onTextLayout = { getResult -> textLayoutProvider = getResult },
         decorator = { innerTextField ->
+            val boxBackground = if (style.isTonal) colors.surface else colors.background
+            val borderWidth = if (isFocused && style.isTonal) 2.dp else style.controlBorderWidth
+            val borderColor = if (isFocused && style.isTonal) colors.accent else colors.border
+            val cursorModifier = if (!style.useNativeCursorBlink) {
+                Modifier
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        if (isFocused) {
+                            val layout = textLayoutProvider?.invoke()
+                            val cursorWidthPx = 2.dp.toPx()
+                            if (layout != null && state.selection.collapsed) {
+                                val len = layout.layoutInput.text.length
+                                val offset = state.selection.start.coerceIn(0, len)
+                                val rect = layout.getCursorRect(offset)
+                                val x = (rect.left - scrollState.value)
+                                    .coerceIn(0f, (size.width - cursorWidthPx).coerceAtLeast(0f))
+                                drawRect(
+                                    color = colors.ink,
+                                    topLeft = Offset(x, rect.top),
+                                    size = Size(cursorWidthPx, (rect.bottom - rect.top).coerceAtLeast(1f)),
+                                )
+                            } else if (layout == null) {
+                                drawRect(
+                                    color = colors.ink,
+                                    topLeft = Offset(0f, 0f),
+                                    size = Size(cursorWidthPx, size.height),
+                                )
+                            }
+                        }
+                    }
+            } else {
+                Modifier.fillMaxWidth()
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(EInkButtonShape)
-                    .background(colors.background, EInkButtonShape)
-                    .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
+                    .background(boxBackground, EInkButtonShape)
+                    .border(width = borderWidth, color = borderColor, shape = EInkButtonShape)
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .drawWithContent {
-                            drawContent()
-                            if (isFocused) {
-                                val layout = textLayoutProvider?.invoke()
-                                val cursorWidthPx = 2.dp.toPx()
-                                if (layout != null && state.selection.collapsed) {
-                                    val len = layout.layoutInput.text.length
-                                    val offset = state.selection.start.coerceIn(0, len)
-                                    val rect = layout.getCursorRect(offset)
-                                    val x = (rect.left - scrollState.value)
-                                        .coerceIn(0f, (size.width - cursorWidthPx).coerceAtLeast(0f))
-                                    drawRect(
-                                        color = colors.ink,
-                                        topLeft = Offset(x, rect.top),
-                                        size = Size(cursorWidthPx, (rect.bottom - rect.top).coerceAtLeast(1f)),
-                                    )
-                                } else if (layout == null) {
-                                    drawRect(
-                                        color = colors.ink,
-                                        topLeft = Offset(0f, 0f),
-                                        size = Size(cursorWidthPx, size.height),
-                                    )
-                                }
-                            }
-                        },
-                ) {
+                Box(modifier = cursorModifier) {
                     innerTextField()
                 }
             }

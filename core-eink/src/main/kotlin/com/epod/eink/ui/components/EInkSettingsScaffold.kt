@@ -105,7 +105,7 @@ fun EInkSettingSection(
     Column(modifier = modifier) {
         BasicText(
             text = title,
-            style = EInkTypography.sectionLabel.copy(color = colors.ink),
+            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
         )
         Spacer(modifier = Modifier.height(labelGap))
         content()
@@ -384,7 +384,7 @@ fun EInkSettingsScaffold(
                             BasicText(
                                 text = folderSubtitle,
                                 style = EInkTypography.caption.copy(
-                                    color = colors.ink,
+                                    color = colors.inkSecondary,
                                     fontFeatureSettings = "tnum",
                                 ),
                                 maxLines = 2,
@@ -422,7 +422,7 @@ fun EInkSettingsScaffold(
                     if (accountSubtitle != null) {
                         BasicText(
                             text = accountSubtitle,
-                            style = EInkTypography.body.copy(color = colors.ink),
+                            style = EInkTypography.body.copy(color = colors.inkSecondary),
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                     }
@@ -454,6 +454,7 @@ fun EInkSettingsScaffold(
                                     onSignOut()
                                 },
                                 filled = true,
+                                tone = EInkButtonTone.DESTRUCTIVE,
                                 minHeight = controlMinHeight,
                                 contentPadding = buttonContentPadding,
                                 modifier = Modifier.defaultMinSize(minWidth = confirmMinWidth),

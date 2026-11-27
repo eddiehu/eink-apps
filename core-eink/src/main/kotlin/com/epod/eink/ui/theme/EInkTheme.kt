@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.OverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,8 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
@@ -89,6 +92,20 @@ data class EInkColors(
     val background: Color,
     val ink: Color,
     val isNightMode: Boolean,
+    val surface: Color = background,
+    val surfaceSubtle: Color = background,
+    val inkSecondary: Color = ink,
+    val inkDisabled: Color = ink,
+    val divider: Color = ink,
+    val border: Color = ink,
+    val borderDisabled: Color = ink,
+    val trackUnfilled: Color = background,
+    val accent: Color = ink,
+    val onAccent: Color = background,
+    val danger: Color = ink,
+    val onDanger: Color = background,
+    val scrim: Color = Color.Transparent,
+    val pressOverlay: Color = Color.Transparent,
 )
 
 val DayEInkColors = EInkColors(
@@ -108,9 +125,75 @@ enum class LightColorTheme(
     val label: String,
     val colors: EInkColors,
 ) {
-    WHITE("white", "White", DayEInkColors),
-    LIGHT_GRAY("light_gray", "Light", EInkColors(Color(0xFFE8E8E6), Color(0xFF1F2022), isNightMode = false)),
-    SEPIA("sepia", "Sepia", EInkColors(Color(0xFFF4ECD8), Color(0xFF3B2E22), isNightMode = false));
+    WHITE(
+        storageKey = "white",
+        label = "White",
+        colors = EInkColors(
+            background = Color(0xFFFFFFFF),
+            ink = Color(0xFF141413),
+            isNightMode = false,
+            surface = Color(0xFFF6F5F3),
+            surfaceSubtle = Color(0xFFECEAE6),
+            inkSecondary = Color(0xFF595754),
+            inkDisabled = Color(0xFF9B9893),
+            divider = Color(0xFFE2E0DC),
+            border = Color(0xFFC4C1BB),
+            borderDisabled = Color(0xFFDEDCD8),
+            trackUnfilled = Color(0xFFE4E2DE),
+            accent = Color(0xFFB44C2E),
+            onAccent = Color(0xFFFFFFFF),
+            danger = Color(0xFFB83227),
+            onDanger = Color(0xFFFFFFFF),
+            scrim = Color(0x5C000000),
+            pressOverlay = Color(0x1A141413),
+        ),
+    ),
+    LIGHT_GRAY(
+        storageKey = "light_gray",
+        label = "Light",
+        colors = EInkColors(
+            background = Color(0xFFE8E8E6),
+            ink = Color(0xFF1F2022),
+            isNightMode = false,
+            surface = Color(0xFFF2F2F0),
+            surfaceSubtle = Color(0xFFDCDCD8),
+            inkSecondary = Color(0xFF555659),
+            inkDisabled = Color(0xFF8E8F91),
+            divider = Color(0xFFCFCFCC),
+            border = Color(0xFFADAEAA),
+            borderDisabled = Color(0xFFC8C8C4),
+            trackUnfilled = Color(0xFFD2D2CE),
+            accent = Color(0xFFA64428),
+            onAccent = Color(0xFFFFFFFF),
+            danger = Color(0xFFAE2D24),
+            onDanger = Color(0xFFFFFFFF),
+            scrim = Color(0x5C000000),
+            pressOverlay = Color(0x1A1F2022),
+        ),
+    ),
+    SEPIA(
+        storageKey = "sepia",
+        label = "Sepia",
+        colors = EInkColors(
+            background = Color(0xFFF4ECD8),
+            ink = Color(0xFF3B2E22),
+            isNightMode = false,
+            surface = Color(0xFFFBF5E6),
+            surfaceSubtle = Color(0xFFE8DEC4),
+            inkSecondary = Color(0xFF6B5846),
+            inkDisabled = Color(0xFFA08E7A),
+            divider = Color(0xFFDDD1B5),
+            border = Color(0xFFBFB08F),
+            borderDisabled = Color(0xFFD7CAAF),
+            trackUnfilled = Color(0xFFE1D6BC),
+            accent = Color(0xFFA84924),
+            onAccent = Color(0xFFFFFBF4),
+            danger = Color(0xFFB23026),
+            onDanger = Color(0xFFFFFBF4),
+            scrim = Color(0x5C000000),
+            pressOverlay = Color(0x1A3B2E22),
+        ),
+    );
 
     companion object {
         const val DEFAULT_PREF_KEY = "light_color_theme"
@@ -143,9 +226,75 @@ enum class DarkColorTheme(
     val label: String,
     val colors: EInkColors,
 ) {
-    BLACK("black", "Black", NightEInkColors),
-    DARK_GRAY("dark_gray", "Dark", EInkColors(Color(0xFF161618), Color(0xFFE3E1DC), isNightMode = true)),
-    NAVY("navy", "Navy", EInkColors(Color(0xFF0F1726), Color(0xFFDDE5F2), isNightMode = true));
+    BLACK(
+        storageKey = "black",
+        label = "Black",
+        colors = EInkColors(
+            background = Color(0xFF000000),
+            ink = Color(0xFFE0E0E0),
+            isNightMode = true,
+            surface = Color(0xFF121214),
+            surfaceSubtle = Color(0xFF1E1E22),
+            inkSecondary = Color(0xFF9A9A9E),
+            inkDisabled = Color(0xFF5E5E63),
+            divider = Color(0xFF26262A),
+            border = Color(0xFF3E3E44),
+            borderDisabled = Color(0xFF2A2A2F),
+            trackUnfilled = Color(0xFF28282D),
+            accent = Color(0xFFE07A52),
+            onAccent = Color(0xFF140B07),
+            danger = Color(0xFFE56B63),
+            onDanger = Color(0xFF180807),
+            scrim = Color(0x8C000000),
+            pressOverlay = Color(0x1FE0E0E0),
+        ),
+    ),
+    DARK_GRAY(
+        storageKey = "dark_gray",
+        label = "Dark",
+        colors = EInkColors(
+            background = Color(0xFF161618),
+            ink = Color(0xFFE3E1DC),
+            isNightMode = true,
+            surface = Color(0xFF212124),
+            surfaceSubtle = Color(0xFF2C2C30),
+            inkSecondary = Color(0xFFA29F99),
+            inkDisabled = Color(0xFF686662),
+            divider = Color(0xFF2E2E32),
+            border = Color(0xFF48484E),
+            borderDisabled = Color(0xFF333338),
+            trackUnfilled = Color(0xFF303036),
+            accent = Color(0xFFE2815A),
+            onAccent = Color(0xFF170C08),
+            danger = Color(0xFFE87068),
+            onDanger = Color(0xFF190908),
+            scrim = Color(0x8C000000),
+            pressOverlay = Color(0x1FE3E1DC),
+        ),
+    ),
+    NAVY(
+        storageKey = "navy",
+        label = "Navy",
+        colors = EInkColors(
+            background = Color(0xFF0F1726),
+            ink = Color(0xFFDDE5F2),
+            isNightMode = true,
+            surface = Color(0xFF182338),
+            surfaceSubtle = Color(0xFF22304A),
+            inkSecondary = Color(0xFF97A7C2),
+            inkDisabled = Color(0xFF5D6D87),
+            divider = Color(0xFF25344E),
+            border = Color(0xFF3B4F72),
+            borderDisabled = Color(0xFF2A3A56),
+            trackUnfilled = Color(0xFF263652),
+            accent = Color(0xFF6CB2F0),
+            onAccent = Color(0xFF091524),
+            danger = Color(0xFFEC7470),
+            onDanger = Color(0xFF1C0A0A),
+            scrim = Color(0x8C000000),
+            pressOverlay = Color(0x1FDDE5F2),
+        ),
+    );
 
     companion object {
         const val DEFAULT_PREF_KEY = "dark_color_theme"
@@ -186,6 +335,48 @@ fun resolveEInkColors(
 
 val LocalEInkColors = staticCompositionLocalOf { DayEInkColors }
 
+@Immutable
+data class EInkStyle(
+    val isTonal: Boolean,
+    val controlBorderWidth: Dp,
+    val barDividerWidth: Dp,
+    val trackBorderWidth: Dp,
+    val dropdownHaloWidth: Dp,
+    val dropdownShadowElevation: Dp,
+    val useNativeCursorBlink: Boolean,
+    val usePressIndication: Boolean,
+    val useOverscroll: Boolean,
+)
+
+val StrictEInkStyle = EInkStyle(
+    isTonal = false,
+    controlBorderWidth = 2.dp,
+    barDividerWidth = 2.dp,
+    trackBorderWidth = 1.5.dp,
+    dropdownHaloWidth = 2.dp,
+    dropdownShadowElevation = 0.dp,
+    useNativeCursorBlink = false,
+    usePressIndication = false,
+    useOverscroll = false,
+)
+
+val TonalNonEInkStyle = EInkStyle(
+    isTonal = true,
+    controlBorderWidth = 1.dp,
+    barDividerWidth = 1.dp,
+    trackBorderWidth = 0.dp,
+    dropdownHaloWidth = 0.dp,
+    dropdownShadowElevation = 6.dp,
+    useNativeCursorBlink = true,
+    usePressIndication = true,
+    useOverscroll = true,
+)
+
+fun resolveEInkStyle(nonEInkMode: Boolean): EInkStyle =
+    if (nonEInkMode) TonalNonEInkStyle else StrictEInkStyle
+
+val LocalEInkStyle = staticCompositionLocalOf { StrictEInkStyle }
+
 /**
  * High-legibility typography tuned for 217 PPI E Ink Carta 1300 panels.
  * Uses Medium / SemiBold / Bold weights so thin strokes never drop out.
@@ -207,6 +398,7 @@ fun buildEInkTypography(
     selection: EInkFontSelection = EInkFontSelection(),
     userFonts: List<EInkFontFamily> = emptyList(),
     context: Context? = null,
+    relaxedWeights: Boolean = false,
 ): EInkTypographySpec {
     val resolvedFamily = EInkFontCatalog.resolveOrFallback(
         fontId = selection.fontId,
@@ -217,10 +409,13 @@ fun buildEInkTypography(
         preferredWeight = EInkFontWeight.REGULAR,
         context = context,
     )
-    return buildEInkTypography(composeFontFamily)
+    return buildEInkTypography(composeFontFamily, relaxedWeights = relaxedWeights)
 }
 
-fun buildEInkTypography(composeFontFamily: FontFamily): EInkTypographySpec {
+fun buildEInkTypography(
+    composeFontFamily: FontFamily,
+    relaxedWeights: Boolean = false,
+): EInkTypographySpec {
     val noFontPadding = PlatformTextStyle(includeFontPadding = false)
 
     return EInkTypographySpec(
@@ -263,7 +458,7 @@ fun buildEInkTypography(composeFontFamily: FontFamily): EInkTypographySpec {
         ),
         body = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = FontWeight.Medium,
+            fontWeight = if (relaxedWeights) FontWeight.Normal else FontWeight.Medium,
             fontSize = 15.sp,
             lineHeight = 21.sp,
             platformStyle = noFontPadding,
@@ -277,7 +472,7 @@ fun buildEInkTypography(composeFontFamily: FontFamily): EInkTypographySpec {
         ),
         caption = TextStyle(
             fontFamily = composeFontFamily,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = if (relaxedWeights) FontWeight.Medium else FontWeight.SemiBold,
             fontSize = 13.sp,
             lineHeight = 17.sp,
             platformStyle = noFontPadding,
@@ -329,6 +524,9 @@ object EInkTypography {
 object EInkTheme {
     val colors: EInkColors
         @Composable get() = LocalEInkColors.current
+
+    val style: EInkStyle
+        @Composable get() = LocalEInkStyle.current
 
     val typography: EInkTypographySpec
         @Composable get() = LocalEInkTypography.current
@@ -403,6 +601,7 @@ fun EInkTheme(
     customFontGeneration: Long = 0L,
     content: @Composable () -> Unit,
 ) {
+    val style = resolveEInkStyle(nonEInkMode)
     val palette = resolveEInkColors(
         nightMode = nightMode,
         nonEInkMode = nonEInkMode,
@@ -421,20 +620,28 @@ fun EInkTheme(
         preferredWeight = EInkFontWeight.REGULAR,
         customFontGeneration = customFontGeneration,
     )
-    val typographySpec = remember(composeFontFamily) {
-        buildEInkTypography(composeFontFamily)
+    val typographySpec = remember(composeFontFamily, nonEInkMode) {
+        buildEInkTypography(composeFontFamily, relaxedWeights = nonEInkMode)
     }
-    val selectionColors = remember(palette.ink) {
+    val selectionColors = remember(palette.accent) {
         TextSelectionColors(
-            handleColor = palette.ink,
-            backgroundColor = palette.ink.copy(alpha = 0.25f),
+            handleColor = palette.accent,
+            backgroundColor = palette.accent.copy(alpha = 0.25f),
         )
+    }
+    val overscrollConfig = remember(style.useOverscroll, palette.inkSecondary) {
+        if (style.useOverscroll) {
+            OverscrollConfiguration(glowColor = palette.inkSecondary.copy(alpha = 0.25f))
+        } else {
+            null
+        }
     }
     CompositionLocalProvider(
         LocalEInkColors provides palette,
+        LocalEInkStyle provides style,
         LocalEInkTypography provides typographySpec,
         LocalTextSelectionColors provides selectionColors,
-        LocalOverscrollConfiguration provides null,
+        LocalOverscrollConfiguration provides overscrollConfig,
     ) {
         content()
     }

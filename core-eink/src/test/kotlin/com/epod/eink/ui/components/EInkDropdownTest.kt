@@ -5,6 +5,9 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.DayEInkColors
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightEInkColors
+import com.epod.eink.ui.theme.StrictEInkStyle
+import com.epod.eink.ui.theme.TonalNonEInkStyle
+import com.epod.eink.ui.theme.resolveEInkStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -305,5 +308,28 @@ class EInkDropdownTest {
             "Fonts · 0 fonts",
             formatCustomFontFolderSubtitle(folderName = "Fonts", importedFamilyCount = -2),
         )
+    }
+
+    @Test
+    fun `computeAnchoredDropdownPlacement works cleanly with zero halo in tonal style`() {
+        assertEquals(0f, TonalNonEInkStyle.dropdownHaloWidth.value, 0.001f)
+        assertEquals(2f, StrictEInkStyle.dropdownHaloWidth.value, 0.001f)
+        assertEquals(TonalNonEInkStyle, resolveEInkStyle(nonEInkMode = true))
+
+        val tonalPlacement = computeAnchoredDropdownPlacement(
+            hostWidthPx = 480f,
+            hostHeightPx = 800f,
+            anchor = EInkAnchorRectPx(left = 340f, top = 120f, right = 468f, bottom = 174f),
+            outerMenuWidthPx = 194f,
+            outerMenuHeightPx = 154f,
+            haloPx = 0f,
+            verticalGapPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        assertFalse(tonalPlacement.opensUpward)
+        // inkLeft = 468 - 194 = 274; outerX = 274 - 0 = 274
+        assertEquals(274, tonalPlacement.xPx)
+        // belowInkTop = 174 + 3 = 177; outerY = 177 - 0 = 177
+        assertEquals(177, tonalPlacement.yPx)
     }
 }

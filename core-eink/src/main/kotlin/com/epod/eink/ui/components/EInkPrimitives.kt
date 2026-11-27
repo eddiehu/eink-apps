@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.os.PowerManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +17,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -49,13 +52,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -74,11 +82,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.epod.eink.ui.theme.EInkColors
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -151,8 +161,56 @@ private fun queryPowerInteractive(context: Context): Boolean {
     return pm.isInteractive
 }
 
+private class TonalPressIndication(
+    private val pressOverlayColor: Color,
+) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        TonalPressIndicationNode(interactionSource, pressOverlayColor)
+
+    override fun equals(other: Any?): Boolean =
+        other is TonalPressIndication && other.pressOverlayColor == pressOverlayColor
+
+    override fun hashCode(): Int = pressOverlayColor.hashCode()
+}
+
+private class TonalPressIndicationNode(
+    private val interactionSource: InteractionSource,
+    private val pressOverlayColor: Color,
+) : Modifier.Node(), DrawModifierNode {
+    private var isPressed = false
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            var pressCount = 0
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> pressCount++
+                    is PressInteraction.Release, is PressInteraction.Cancel ->
+                        pressCount = (pressCount - 1).coerceAtLeast(0)
+                }
+                val pressedNow = pressCount > 0
+                if (pressedNow != isPressed) {
+                    isPressed = pressedNow
+                    invalidateDraw()
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        isPressed = false
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        if (isPressed && pressOverlayColor.alpha > 0f) {
+            drawRect(color = pressOverlayColor)
+        }
+    }
+}
+
 /**
- * Zero-ripple, zero-animation clickable modifier for E-Ink screens.
+ * Clickable modifier with zero indication on E-Ink and subtle tonal press feedback in Non E-Ink mode.
  */
 @Composable
 fun Modifier.eInkClickable(
@@ -161,7 +219,12 @@ fun Modifier.eInkClickable(
     contentDescription: String? = null,
     onClick: () -> Unit,
 ): Modifier {
+    val style = EInkTheme.style
+    val colors = EInkTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
+    val indication = remember(style.usePressIndication, colors.pressOverlay) {
+        if (style.usePressIndication) TonalPressIndication(colors.pressOverlay) else null
+    }
     val semanticModifier = if (contentDescription != null) {
         this.semantics { this.contentDescription = contentDescription }
     } else {
@@ -169,7 +232,7 @@ fun Modifier.eInkClickable(
     }
     return semanticModifier.clickable(
         interactionSource = interactionSource,
-        indication = null,
+        indication = indication,
         enabled = enabled,
         role = role,
         onClick = onClick,
@@ -177,7 +240,7 @@ fun Modifier.eInkClickable(
 }
 
 /**
- * Zero-ripple, zero-animation combined clickable modifier for E-Ink screens.
+ * Combined clickable modifier with zero indication on E-Ink and subtle tonal press feedback in Non E-Ink mode.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -188,7 +251,12 @@ fun Modifier.eInkCombinedClickable(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier {
+    val style = EInkTheme.style
+    val colors = EInkTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
+    val indication = remember(style.usePressIndication, colors.pressOverlay) {
+        if (style.usePressIndication) TonalPressIndication(colors.pressOverlay) else null
+    }
     val semanticModifier = if (contentDescription != null) {
         this.semantics { this.contentDescription = contentDescription }
     } else {
@@ -196,7 +264,7 @@ fun Modifier.eInkCombinedClickable(
     }
     return semanticModifier.combinedClickable(
         interactionSource = interactionSource,
-        indication = null,
+        indication = indication,
         enabled = enabled,
         role = role,
         onLongClick = onLongClick,
@@ -364,6 +432,60 @@ fun Modifier.eInkDirectionalSwipe(
     }
 }
 
+enum class EInkButtonTone {
+    PRIMARY,
+    NEUTRAL,
+    DESTRUCTIVE,
+}
+
+internal data class EInkButtonVisuals(
+    val background: Color,
+    val foreground: Color,
+    val border: Color,
+)
+
+internal fun resolveEInkButtonVisuals(
+    colors: EInkColors,
+    filled: Boolean,
+    enabled: Boolean,
+    tone: EInkButtonTone,
+): EInkButtonVisuals = when {
+    !enabled -> EInkButtonVisuals(
+        background = Color.Transparent,
+        foreground = colors.inkDisabled,
+        border = colors.borderDisabled,
+    )
+    filled -> when (tone) {
+        EInkButtonTone.PRIMARY -> EInkButtonVisuals(
+            background = colors.accent,
+            foreground = colors.onAccent,
+            border = colors.accent,
+        )
+        EInkButtonTone.NEUTRAL -> EInkButtonVisuals(
+            background = colors.ink,
+            foreground = colors.background,
+            border = colors.ink,
+        )
+        EInkButtonTone.DESTRUCTIVE -> EInkButtonVisuals(
+            background = colors.danger,
+            foreground = colors.onDanger,
+            border = colors.danger,
+        )
+    }
+    else -> when (tone) {
+        EInkButtonTone.PRIMARY, EInkButtonTone.NEUTRAL -> EInkButtonVisuals(
+            background = Color.Transparent,
+            foreground = colors.ink,
+            border = colors.border,
+        )
+        EInkButtonTone.DESTRUCTIVE -> EInkButtonVisuals(
+            background = Color.Transparent,
+            foreground = colors.danger,
+            border = colors.danger,
+        )
+    }
+}
+
 @Composable
 fun EInkDivider(
     modifier: Modifier = Modifier,
@@ -374,7 +496,7 @@ fun EInkDivider(
         modifier = modifier
             .fillMaxWidth()
             .height(thickness)
-            .background(colors.ink),
+            .background(colors.divider),
     )
 }
 
@@ -386,33 +508,29 @@ fun EInkButton(
     filled: Boolean = false,
     enabled: Boolean = true,
     minHeight: Dp = 48.dp,
-    borderWidth: Dp = 2.dp,
+    borderWidth: Dp = EInkTheme.style.controlBorderWidth,
     shape: Shape = EInkButtonShape,
     contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
     contentDescription: String? = null,
     textStyle: TextStyle = EInkTypography.button,
     leadingIcon: (@Composable (Color) -> Unit)? = null,
     trailingIcon: (@Composable (Color) -> Unit)? = null,
+    tone: EInkButtonTone = EInkButtonTone.PRIMARY,
 ) {
-    val colors = EInkTheme.colors
-    val bgColor = when {
-        !enabled -> colors.background
-        filled -> colors.ink
-        else -> colors.background
-    }
-    val fgColor = when {
-        !enabled -> colors.ink
-        filled -> colors.background
-        else -> colors.ink
-    }
+    val visuals = resolveEInkButtonVisuals(
+        colors = EInkTheme.colors,
+        filled = filled,
+        enabled = enabled,
+        tone = tone,
+    )
     val effectiveBorderWidth = if (enabled) borderWidth else 1.dp
 
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
             .clip(shape)
-            .background(bgColor, shape)
-            .border(width = effectiveBorderWidth, color = colors.ink, shape = shape)
+            .background(visuals.background, shape)
+            .border(width = effectiveBorderWidth, color = visuals.border, shape = shape)
             .eInkClickable(
                 enabled = enabled,
                 contentDescription = contentDescription,
@@ -424,7 +542,7 @@ fun EInkButton(
         if (leadingIcon == null && trailingIcon == null) {
             BasicText(
                 text = text,
-                style = textStyle.copy(color = fgColor),
+                style = textStyle.copy(color = visuals.foreground),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -433,14 +551,14 @@ fun EInkButton(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                leadingIcon?.invoke(fgColor)
+                leadingIcon?.invoke(visuals.foreground)
                 BasicText(
                     text = text,
-                    style = textStyle.copy(color = fgColor),
+                    style = textStyle.copy(color = visuals.foreground),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                trailingIcon?.invoke(fgColor)
+                trailingIcon?.invoke(visuals.foreground)
             }
         }
     }
@@ -454,29 +572,25 @@ fun EInkIconButton(
     filled: Boolean = false,
     enabled: Boolean = true,
     buttonSize: Dp = 48.dp,
-    borderWidth: Dp = 2.dp,
+    borderWidth: Dp = EInkTheme.style.controlBorderWidth,
     shape: Shape = EInkButtonShape,
+    tone: EInkButtonTone = EInkButtonTone.PRIMARY,
     icon: @Composable (Color) -> Unit,
 ) {
-    val colors = EInkTheme.colors
-    val bgColor = when {
-        !enabled -> colors.background
-        filled -> colors.ink
-        else -> colors.background
-    }
-    val fgColor = when {
-        !enabled -> colors.ink
-        filled -> colors.background
-        else -> colors.ink
-    }
+    val visuals = resolveEInkButtonVisuals(
+        colors = EInkTheme.colors,
+        filled = filled,
+        enabled = enabled,
+        tone = tone,
+    )
     val effectiveBorderWidth = if (enabled) borderWidth else 1.dp
 
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = buttonSize, minHeight = buttonSize)
             .clip(shape)
-            .background(bgColor, shape)
-            .border(width = effectiveBorderWidth, color = colors.ink, shape = shape)
+            .background(visuals.background, shape)
+            .border(width = effectiveBorderWidth, color = visuals.border, shape = shape)
             .eInkClickable(
                 enabled = enabled,
                 contentDescription = contentDescription,
@@ -484,7 +598,7 @@ fun EInkIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        icon(fgColor)
+        icon(visuals.foreground)
     }
 }
 
@@ -534,6 +648,7 @@ fun EInkTopBar(
     rightContent: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -564,7 +679,7 @@ fun EInkTopBar(
                     content = rightContent,
                 )
             }
-            EInkDivider(thickness = 2.dp)
+            EInkDivider(thickness = style.barDividerWidth)
         }
     }
 }
@@ -612,6 +727,7 @@ fun EInkCollapseTopBar(
     onSwipeRight: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -633,7 +749,7 @@ fun EInkCollapseTopBar(
             modifier = Modifier.weight(1f),
         )
     }
-    EInkDivider(thickness = 2.dp)
+    EInkDivider(thickness = style.barDividerWidth)
 }
 
 @Composable
@@ -716,19 +832,21 @@ private fun <T> EInkSegmentedToggleFrame(
     segmentContent: @Composable (option: T, fgColor: Color) -> Unit,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val innerRuleWidth = if (style.isTonal) 1.dp else 1.5.dp
     Row(
         modifier = modifier
             .height(IntrinsicSize.Min)
             .clip(shape)
-            .border(width = 2.dp, color = colors.ink, shape = shape),
+            .border(width = style.controlBorderWidth, color = colors.border, shape = shape),
     ) {
         options.forEachIndexed { index, option ->
             if (index > 0) {
                 Box(
                     modifier = Modifier
-                        .width(1.5.dp)
+                        .width(innerRuleWidth)
                         .fillMaxHeight()
-                        .background(colors.ink),
+                        .background(colors.divider),
                 )
             }
             val isSelected = index == selectedIndex
@@ -736,7 +854,7 @@ private fun <T> EInkSegmentedToggleFrame(
             Box(
                 modifier = widthModifier
                     .defaultMinSize(minHeight = minHeight)
-                    .background(if (isSelected) colors.ink else colors.background)
+                    .background(if (isSelected) colors.accent else Color.Transparent)
                     .semantics { selected = isSelected }
                     .eInkClickable(
                         role = Role.Tab,
@@ -745,7 +863,7 @@ private fun <T> EInkSegmentedToggleFrame(
                     .padding(horizontal = horizontalPadding, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                segmentContent(option, if (isSelected) colors.background else colors.ink)
+                segmentContent(option, if (isSelected) colors.onAccent else colors.ink)
             }
         }
     }
@@ -769,7 +887,6 @@ fun EInkPagerBar(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
-            .background(colors.background)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -779,7 +896,6 @@ fun EInkPagerBar(
                 text = "Prev",
                 onClick = onPrev,
                 minHeight = 32.dp,
-                borderWidth = 2.dp,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 textStyle = EInkTypography.caption,
                 leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true, modifier = Modifier.size(12.dp)) },
@@ -801,7 +917,6 @@ fun EInkPagerBar(
                 text = "Next",
                 onClick = onNext,
                 minHeight = 32.dp,
-                borderWidth = 2.dp,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 textStyle = EInkTypography.caption,
                 trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false, modifier = Modifier.size(12.dp)) },
@@ -824,6 +939,7 @@ fun EInkSeekBar(
     touchHeight: Dp = 28.dp,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     var dragFraction by remember(durationMs) { mutableStateOf<Float?>(null) }
 
     val committedFraction = if (durationMs > 0L) {
@@ -894,38 +1010,47 @@ fun EInkSeekBar(
             val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
             val trackTop = (size.height - trackHeight) / 2f
             val thumbX = thumbRadius + activeFraction * usableWidth
+            val activeColor = if (enabled) colors.accent else colors.inkDisabled
+            val trackCorner = if (style.isTonal) CornerRadius(trackHeight / 2f, trackHeight / 2f) else CornerRadius.Zero
 
-            // Unfilled track background + crisp border
-            drawRect(
-                color = colors.background,
+            // Unfilled track background (+ border only when trackBorderWidth > 0.dp)
+            drawRoundRect(
+                color = colors.trackUnfilled,
                 topLeft = Offset(thumbRadius, trackTop),
                 size = Size(usableWidth, trackHeight),
+                cornerRadius = trackCorner,
             )
-            drawRect(
-                color = colors.ink,
-                topLeft = Offset(thumbRadius, trackTop),
-                size = Size(usableWidth, trackHeight),
-                style = Stroke(width = 1.5.dp.toPx()),
-            )
+            if (style.trackBorderWidth > 0.dp) {
+                drawRoundRect(
+                    color = if (enabled) colors.border else colors.borderDisabled,
+                    topLeft = Offset(thumbRadius, trackTop),
+                    size = Size(usableWidth, trackHeight),
+                    cornerRadius = trackCorner,
+                    style = Stroke(width = style.trackBorderWidth.toPx()),
+                )
+            }
 
             // Filled progress bar
             val fillWidth = (thumbX - thumbRadius).coerceAtLeast(0f)
             if (fillWidth > 0f) {
-                drawRect(
-                    color = colors.ink,
+                drawRoundRect(
+                    color = activeColor,
                     topLeft = Offset(thumbRadius, trackTop),
                     size = Size(fillWidth, trackHeight),
+                    cornerRadius = trackCorner,
                 )
             }
 
-            // Solid high-contrast thumb with thin contrast ring so it stays visible over solid fill
+            // Contrast ring around thumb in strict E-Ink mode so it stays visible over solid ink fill
+            if (!style.isTonal) {
+                drawCircle(
+                    color = colors.background,
+                    radius = thumbRadius + 1.5.dp.toPx(),
+                    center = Offset(thumbX, size.height / 2f),
+                )
+            }
             drawCircle(
-                color = colors.background,
-                radius = thumbRadius + 1.5.dp.toPx(),
-                center = Offset(thumbX, size.height / 2f),
-            )
-            drawCircle(
-                color = colors.ink,
+                color = activeColor,
                 radius = thumbRadius,
                 center = Offset(thumbX, size.height / 2f),
             )

@@ -153,7 +153,7 @@ fun EInkDevSettingsScreen(
                         }
                         BasicText(
                             text = previewSummary,
-                            style = EInkTypography.caption.copy(color = colors.ink),
+                            style = EInkTypography.caption.copy(color = colors.inkSecondary),
                         )
                     }
 
@@ -176,7 +176,7 @@ fun EInkDevSettingsScreen(
                                 BasicText(
                                     text = cutoutDiagnosticsSummary,
                                     style = EInkTypography.caption.copy(
-                                        color = colors.ink,
+                                        color = colors.inkSecondary,
                                         fontFeatureSettings = "tnum",
                                     ),
                                 )
@@ -219,7 +219,7 @@ fun EInkDevSettingsScreen(
                         BasicText(
                             text = String.format(Locale.US, "Java heap: %.1f MB", perfSnapshot.javaHeapUsedMb),
                             style = EInkTypography.caption.copy(
-                                color = colors.ink,
+                                color = colors.inkSecondary,
                                 fontFeatureSettings = "tnum",
                             ),
                         )

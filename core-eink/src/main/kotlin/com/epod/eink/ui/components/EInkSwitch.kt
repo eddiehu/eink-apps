@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -81,6 +82,7 @@ fun EInkSwitch(
     contentDescription: String? = null,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val metrics = computeEInkSwitchMetrics(
         checked = checked,
         enabled = enabled,
@@ -119,7 +121,7 @@ fun EInkSwitch(
             ),
         ) {
             val rOuter = size.height / 2f
-            val strokePx = metrics.borderWidthDp.dp.toPx()
+            val strokePx = (if (enabled) style.controlBorderWidth else 1.dp).toPx()
             val halfStroke = strokePx / 2f
             val thumbRadiusPx = metrics.thumbRadiusDp.dp.toPx()
             val thumbCenterXPx = metrics.thumbCenterXDp.dp.toPx()
@@ -127,25 +129,28 @@ fun EInkSwitch(
 
             if (checked && enabled) {
                 drawRoundRect(
-                    color = colors.ink,
+                    color = colors.accent,
                     cornerRadius = CornerRadius(rOuter, rOuter),
                 )
                 drawCircle(
-                    color = colors.background,
+                    color = colors.onAccent,
                     radius = thumbRadiusPx,
                     center = thumbCenter,
                 )
             } else {
                 val innerRadius = (rOuter - halfStroke).coerceAtLeast(0f)
                 val innerSize = Size(size.width - strokePx, size.height - strokePx)
+                val borderColor = if (enabled) colors.border else colors.borderDisabled
+                if (!style.isTonal) {
+                    drawRoundRect(
+                        color = colors.background,
+                        topLeft = Offset(halfStroke, halfStroke),
+                        size = innerSize,
+                        cornerRadius = CornerRadius(innerRadius, innerRadius),
+                    )
+                }
                 drawRoundRect(
-                    color = colors.background,
-                    topLeft = Offset(halfStroke, halfStroke),
-                    size = innerSize,
-                    cornerRadius = CornerRadius(innerRadius, innerRadius),
-                )
-                drawRoundRect(
-                    color = colors.ink,
+                    color = borderColor,
                     topLeft = Offset(halfStroke, halfStroke),
                     size = innerSize,
                     cornerRadius = CornerRadius(innerRadius, innerRadius),
@@ -153,13 +158,19 @@ fun EInkSwitch(
                 )
                 if (enabled) {
                     drawCircle(
-                        color = colors.ink,
+                        color = colors.inkSecondary,
+                        radius = thumbRadiusPx,
+                        center = thumbCenter,
+                    )
+                } else if (style.isTonal) {
+                    drawCircle(
+                        color = colors.inkDisabled,
                         radius = thumbRadiusPx,
                         center = thumbCenter,
                     )
                 } else {
                     drawCircle(
-                        color = colors.ink,
+                        color = colors.inkDisabled,
                         radius = (thumbRadiusPx - halfStroke).coerceAtLeast(1f),
                         center = thumbCenter,
                         style = Stroke(width = strokePx),
@@ -181,6 +192,7 @@ fun EInkSwitchSettingRow(
     contentDescription: String = title,
 ) {
     val colors = EInkTheme.colors
+    val labelColor = if (enabled) colors.ink else colors.inkDisabled
     BoxWithConstraints(modifier = modifier) {
         val isStacked = shouldStackSwitchSettingRow(availableWidthDp = maxWidth.value)
         if (!isStacked) {
@@ -191,7 +203,7 @@ fun EInkSwitchSettingRow(
             ) {
                 BasicText(
                     text = title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                    style = EInkTypography.sectionLabel.copy(color = labelColor),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -211,7 +223,7 @@ fun EInkSwitchSettingRow(
             ) {
                 BasicText(
                     text = title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                    style = EInkTypography.sectionLabel.copy(color = labelColor),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )

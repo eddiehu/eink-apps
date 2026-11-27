@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -227,7 +228,7 @@ fun EInkUiFontPickerScreen(
             horizontalPadding = 10.dp,
             backTextStyle = EInkTypography.headerTitle,
         )
-        EInkDivider(thickness = 2.dp)
+        EInkDivider(thickness = EInkTheme.style.barDividerWidth)
 
         // Full pangram sample strip for active UI font (UI weight is determined by EInkTypography)
         val sampleFontFamily = rememberResolvedComposeFontFamily(
@@ -343,18 +344,18 @@ fun EInkCompactFontPickerSheet(
         modifier
             .fillMaxWidth()
             .height(sheetHeight)
-            .background(colors.background)
+            .background(colors.surface)
     } else {
         modifier
             .fillMaxWidth()
-            .background(colors.background)
+            .background(colors.surface)
     }
 
     Column(
         modifier = outerModifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        EInkDivider(thickness = 2.dp)
+        EInkDivider(thickness = EInkTheme.style.barDividerWidth)
         Column(
             modifier = (if (sheetHeight != null) Modifier.weight(1f) else Modifier)
                 .widthIn(max = 680.dp)
@@ -623,7 +624,6 @@ private fun ScrollableFontLazyList(
     onSelectFont: (EInkFontFamily) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = EInkTheme.colors
     val listState = rememberLazyListState()
     LaunchedEffect(selectedCategory) {
         listState.scrollToItem(0)
@@ -631,9 +631,7 @@ private fun ScrollableFontLazyList(
     val dividerIndex = computeUserBundledDividerIndex(categoryFonts)
     LazyColumn(
         state = listState,
-        modifier = modifier
-            .fillMaxWidth()
-            .background(colors.background),
+        modifier = modifier.fillMaxWidth(),
     ) {
         itemsIndexed(
             items = categoryFonts,
@@ -665,14 +663,12 @@ private fun FontPickerHeaderRow(
     backTextStyle: androidx.compose.ui.text.TextStyle,
     showWeightToggle: Boolean = true,
 ) {
-    val colors = EInkTheme.colors
     val density = LocalDensity.current
     val toggleMinWidth = computeFontPickerWeightToggleMinWidthDp(density.fontScale).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = headerHeight)
-            .background(colors.background)
             .padding(horizontal = horizontalPadding, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -734,12 +730,9 @@ private fun FontPageList(
     onSelectFont: (EInkFontFamily) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = EInkTheme.colors
     val dividerIndex = computeUserBundledDividerIndex(pageItems)
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(colors.background),
+        modifier = modifier.fillMaxWidth(),
     ) {
         pageItems.forEachIndexed { localIdx, font ->
             if (dividerIndex == localIdx) {
@@ -765,16 +758,18 @@ private fun FontPickerRow(
     onClick: () -> Unit,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val previewFamily = rememberResolvedComposeFontFamily(
         family = font,
         preferredWeight = preferredWeight,
     )
     val previewWeight = resolvePreviewFontWeight(font, preferredWeight)
+    val rowBg = if (isActive && style.isTonal) colors.surfaceSubtle else Color.Transparent
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = rowHeight)
-            .background(colors.background)
+            .background(rowBg)
             .semantics { selected = isActive }
             .eInkClickable(
                 role = Role.RadioButton,
@@ -799,7 +794,7 @@ private fun FontPickerRow(
         BasicText(
             text = ROW_SAMPLE_TEXT,
             style = EInkTypography.caption.copy(
-                color = colors.ink,
+                color = colors.inkSecondary,
                 fontFamily = previewFamily,
                 fontWeight = previewWeight,
                 fontFeatureSettings = "tnum",
@@ -810,7 +805,7 @@ private fun FontPickerRow(
         )
         if (isActive) {
             CheckmarkGlyph(
-                color = colors.ink,
+                color = colors.accent,
                 modifier = Modifier.size(15.dp),
             )
         } else {

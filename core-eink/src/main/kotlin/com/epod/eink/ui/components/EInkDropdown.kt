@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -326,6 +327,7 @@ fun EInkSelectButton(
     pickerId: String? = null,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val pickerState = LocalEInkPickerState.current
     var lastCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     if (pickerId != null) {
@@ -343,14 +345,16 @@ fun EInkSelectButton(
     } else {
         Modifier
     }
+    val bgColor = if (style.isTonal) colors.surface else colors.background
+    val borderColor = if (isOpen) colors.accent else colors.border
 
     Box(
         modifier = modifier
             .then(anchorModifier)
             .defaultMinSize(minHeight = minHeight)
             .clip(EInkButtonShape)
-            .background(colors.background, EInkButtonShape)
-            .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
+            .background(bgColor, EInkButtonShape)
+            .border(width = style.controlBorderWidth, color = borderColor, shape = EInkButtonShape)
             .eInkClickable(
                 role = Role.Button,
                 contentDescription = contentDescription,
@@ -377,13 +381,13 @@ fun EInkSelectButton(
                 }
                 if (trailingChevronSideways) {
                     ChevronGlyph(
-                        color = colors.ink,
+                        color = colors.inkSecondary,
                         directionLeft = false,
                         modifier = Modifier.size(12.dp),
                     )
                 } else {
                     VerticalChevronGlyph(
-                        color = colors.ink,
+                        color = colors.inkSecondary,
                         directionDown = !isOpen,
                         modifier = Modifier.size(12.dp),
                     )
@@ -441,7 +445,7 @@ fun EInkSettingRow(
             ) {
                 BasicText(
                     text = title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -460,7 +464,7 @@ fun EInkSettingRow(
             ) {
                 BasicText(
                     text = title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -606,7 +610,7 @@ fun EInkPickerBody(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(1.dp)
-                            .background(colors.ink),
+                            .background(colors.divider),
                     )
                 }
                 val globalIndex = startIndex + localIdx
@@ -626,7 +630,7 @@ fun EInkPickerBody(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(1.dp)
-                            .background(colors.ink),
+                            .background(colors.divider),
                     )
                 }
                 Row(
@@ -648,7 +652,7 @@ fun EInkPickerBody(
                         modifier = Modifier
                             .width(1.dp)
                             .fillMaxHeight()
-                            .background(colors.ink),
+                            .background(colors.divider),
                     )
                     if (pair.size > 1) {
                         val rightIndex = startIndex + rowIdx * 2 + 1
@@ -665,8 +669,7 @@ fun EInkPickerBody(
                         Spacer(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .background(colors.background),
+                                .fillMaxHeight(),
                         )
                     }
                 }
@@ -678,7 +681,7 @@ fun EInkPickerBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(colors.ink),
+                    .background(colors.divider),
             )
             EInkPagerBar(
                 currentPage = clampedPage,
@@ -699,12 +702,14 @@ private fun EInkPickerOptionCell(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val baseStyle = item.textStyleOverride ?: EInkTypography.button
     val weight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+    val cellBg = if (isSelected && style.isTonal) colors.surfaceSubtle else Color.Transparent
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
-            .background(colors.background)
+            .background(cellBg)
             .semantics { selected = isSelected }
             .eInkClickable(
                 role = Role.RadioButton,
@@ -716,7 +721,7 @@ private fun EInkPickerOptionCell(
     ) {
         if (isSelected) {
             CheckmarkGlyph(
-                color = colors.ink,
+                color = colors.accent,
                 modifier = Modifier.size(14.dp),
             )
         } else {
@@ -737,7 +742,7 @@ private fun EInkPickerOptionCell(
             BasicText(
                 text = item.trailingSampleText,
                 style = baseStyle.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontWeight = weight,
                 ),
                 maxLines = 1,
@@ -755,6 +760,8 @@ fun EInkPickerHost(
 ) {
     val activePicker = pickerState.activePicker
     val density = LocalDensity.current
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
     CompositionLocalProvider(LocalEInkPickerState provides pickerState) {
         Box(
             modifier = modifier
@@ -769,6 +776,7 @@ fun EInkPickerHost(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(colors.scrim)
                         .pointerInput(activePicker.id) {
                             detectTapGestures { pickerState.dismiss() }
                         },
@@ -796,7 +804,7 @@ fun EInkPickerHost(
                         columns = activePicker.columns,
                         hasTrailingSample = hasTrailingSample,
                     )
-                    val haloPx = with(density) { 2.dp.toPx() }
+                    val haloPx = with(density) { style.dropdownHaloWidth.toPx() }
                     val verticalGapPx = with(density) { 2.dp.toPx() }
                     val edgeMarginPx = with(density) { 8.dp.toPx() }
                     val maxAllowedOuterWidthPx = (
@@ -848,18 +856,28 @@ fun EInkAnchoredDropdownMenu(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val haloShape = RoundedCornerShape(6.dp)
-    Box(
-        modifier = modifier
+    val outerModifier = if (style.dropdownHaloWidth > 0.dp) {
+        modifier
             .background(colors.background, haloShape)
-            .padding(2.dp),
-    ) {
+            .padding(style.dropdownHaloWidth)
+    } else {
+        modifier
+    }
+    val shadowModifier = if (style.dropdownShadowElevation > 0.dp) {
+        Modifier.shadow(style.dropdownShadowElevation, EInkButtonShape)
+    } else {
+        Modifier
+    }
+    Box(modifier = outerModifier) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(shadowModifier)
                 .clip(EInkButtonShape)
-                .background(colors.background, EInkButtonShape)
-                .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
+                .background(colors.surface, EInkButtonShape)
+                .border(width = style.controlBorderWidth, color = colors.border, shape = EInkButtonShape)
                 .pointerInput(picker.id) {
                     detectTapGestures { /* Consume taps inside dropdown menu */ }
                 }

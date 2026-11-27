@@ -7,6 +7,7 @@ import androidx.compose.ui.autofill.AutofillNode
 import androidx.compose.ui.autofill.AutofillTree
 import androidx.compose.ui.autofill.AutofillType
 import androidx.compose.ui.text.TextRange
+import com.epod.eink.ui.theme.resolveEInkStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -83,5 +84,16 @@ class EInkTextFieldTest {
         tree.children.remove(node.id)
         tree.performAutofill(node.id, "should-not-apply")
         assertEquals("newsecret pass", state.text.toString())
+    }
+
+    @Test
+    fun `resolveEInkStyle enables native cursor blink only in Non E-Ink mode`() {
+        val strictStyle = resolveEInkStyle(nonEInkMode = false)
+        assertFalse(strictStyle.useNativeCursorBlink)
+        assertEquals(2f, strictStyle.controlBorderWidth.value, 0.001f)
+
+        val tonalStyle = resolveEInkStyle(nonEInkMode = true)
+        assertTrue(tonalStyle.useNativeCursorBlink)
+        assertEquals(1f, tonalStyle.controlBorderWidth.value, 0.001f)
     }
 }
