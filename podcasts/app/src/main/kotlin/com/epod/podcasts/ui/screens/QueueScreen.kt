@@ -52,6 +52,7 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.EInkTopRefreshBar
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.PendingCircleGlyph
@@ -222,7 +223,9 @@ fun QueueScreen(
                             Modifier.eInkVerticalSwipe(
                                 onSwipeUp = if (nowPlaying != null) onOpenNowPlaying else null,
                                 onSwipeDown = {
-                                    refreshToastTrigger++
+                                    if (!nonEInkMode) {
+                                        refreshToastTrigger++
+                                    }
                                     onSyncNow()
                                 },
                             )
@@ -264,11 +267,8 @@ fun QueueScreen(
                         items = upNextEpisodes,
                         state = queueListState,
                         key = { _, ep -> ep.uuid },
-                        onPullToRefresh = {
-                            refreshToastTrigger++
-                            onSyncNow()
-                        },
-                        isRefreshing = showRefreshingToast || isSyncing,
+                        onPullToRefresh = onSyncNow,
+                        isRefreshing = isSyncing,
                         modifier = Modifier.fillMaxSize(),
                     ) { index, episode ->
                         val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (index + 1)
@@ -368,7 +368,15 @@ fun QueueScreen(
                     }
                 }
 
-                if (showRefreshingToast) {
+                if (nonEInkMode && !useScrollableList && isSyncing) {
+                    EInkTopRefreshBar(
+                        pullProgress = 0f,
+                        isRefreshing = true,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                }
+
+                if (!nonEInkMode && showRefreshingToast) {
                     EInkToastBanner(
                         text = "Refreshing…",
                         modifier = Modifier

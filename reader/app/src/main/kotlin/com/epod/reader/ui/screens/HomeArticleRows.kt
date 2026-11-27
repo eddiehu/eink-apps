@@ -24,12 +24,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.eInkClickable
@@ -102,26 +105,55 @@ internal fun HomeTabEmptyBody(
     }
 }
 
+internal const val ROUTINE_SYNC_BANNER_DELAY_MS = 1_500L
+internal const val ROUTINE_SYNC_BANNER_MAX_START_FRACTION = 0.60f
+
+internal fun shouldShowHomeSyncBanner(
+    isListEmpty: Boolean,
+    progress: SyncProgress,
+    routineDelayElapsed: Boolean,
+    routineBannerLatched: Boolean,
+): Boolean {
+    if (isListEmpty || !progress.active) return false
+    if (progress.isInitialSync) return true
+    if (progress.total <= 0) return false
+    if (routineBannerLatched) return true
+    if (!routineDelayElapsed) return false
+    val fraction = progress.fraction ?: 0f
+    return fraction < ROUTINE_SYNC_BANNER_MAX_START_FRACTION
+}
+
 @Composable
 internal fun HomeSyncProgressBanner(
     progress: SyncProgress,
+    modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val label = progress.message.ifBlank { "Syncing with Readwise…" }
     val countText = formatSyncCountLabel(progress)
+    val shadowMod = if (style.dropdownShadowElevation > 0.dp) {
+        Modifier.shadow(4.dp, EInkButtonShape)
+    } else {
+        Modifier
+    }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .background(colors.background)
-            .padding(horizontal = horizontalPadding, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = horizontalPadding, vertical = 8.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 680.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .then(shadowMod)
+                .clip(EInkButtonShape)
+                .background(colors.surface, EInkButtonShape)
+                .border(width = style.subtleBorderWidth, color = colors.border, shape = EInkButtonShape)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(

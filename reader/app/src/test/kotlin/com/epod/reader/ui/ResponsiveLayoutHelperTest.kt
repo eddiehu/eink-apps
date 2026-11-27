@@ -4,6 +4,7 @@ import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.SyncProgress
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EmbedKind
@@ -43,6 +44,7 @@ import com.epod.reader.ui.screens.resolveDualPaneTapTarget
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
+import com.epod.reader.ui.screens.shouldShowHomeSyncBanner
 import com.epod.reader.ui.screens.shouldStackFormattingRow
 import com.epod.reader.ui.screens.shouldUseCompactLandscapeBookRow
 import com.epod.reader.ui.screens.shouldUseEqualHomeToggleWeights
@@ -938,5 +940,41 @@ class ResponsiveLayoutHelperTest {
         assertEquals(218, metrics[2].totalItemHeightPx)
         // Page 3 empty non-zero index -> 0 height
         assertEquals(0, metrics[3].totalItemHeightPx)
+    }
+
+    @Test
+    fun `shouldShowHomeSyncBanner enforces empty list, initial sync, 1_5s delay, under-60 percent rule, and latch`() {
+        val initialEarly = SyncProgress(active = true, isInitialSync = true, completed = 0, total = 0)
+        val initialLate = SyncProgress(active = true, isInitialSync = true, completed = 80, total = 100)
+        val routineNoTotal = SyncProgress(active = true, isInitialSync = false, completed = 0, total = 0)
+        val routine59 = SyncProgress(active = true, isInitialSync = false, completed = 59, total = 100)
+        val routine60 = SyncProgress(active = true, isInitialSync = false, completed = 60, total = 100)
+        val routine75 = SyncProgress(active = true, isInitialSync = false, completed = 75, total = 100)
+        val routine95 = SyncProgress(active = true, isInitialSync = false, completed = 95, total = 100)
+        val inactive = SyncProgress(active = false, isInitialSync = true, completed = 10, total = 100)
+
+        // Empty list or inactive sync -> never shown
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = true, progress = initialEarly, routineDelayElapsed = true, routineBannerLatched = true))
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = inactive, routineDelayElapsed = true, routineBannerLatched = true))
+
+        // Initial sync -> shown immediately even when delay hasn't elapsed, total == 0, or fraction >= 60%
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = initialEarly, routineDelayElapsed = false, routineBannerLatched = false))
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = initialLate, routineDelayElapsed = false, routineBannerLatched = false))
+
+        // Routine sync before 1.5s -> hidden
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine59, routineDelayElapsed = false, routineBannerLatched = false))
+
+        // Routine sync after 1.5s with total == 0 -> hidden
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineNoTotal, routineDelayElapsed = true, routineBannerLatched = false))
+
+        // Routine sync after 1.5s at 59% -> shown; at 60% or 75% -> hidden
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine59, routineDelayElapsed = true, routineBannerLatched = false))
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine60, routineDelayElapsed = true, routineBannerLatched = false))
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine75, routineDelayElapsed = true, routineBannerLatched = false))
+
+        // Once latched, stays shown at 60% and 95% while active == true
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine60, routineDelayElapsed = true, routineBannerLatched = true))
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine95, routineDelayElapsed = true, routineBannerLatched = true))
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine95.copy(active = false), routineDelayElapsed = true, routineBannerLatched = true))
     }
 }

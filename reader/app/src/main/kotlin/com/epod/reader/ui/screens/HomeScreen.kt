@@ -222,6 +222,25 @@ fun HomeScreen(
         }
     }
 
+    val syncSessionActive = isSyncing || displayedSyncProgress.active
+    var routineDelayElapsed by remember { mutableStateOf(false) }
+    var routineBannerLatched by remember { mutableStateOf(false) }
+    LaunchedEffect(syncSessionActive, isScreenInteractive, lifecycleOwner, syncProgressFlow) {
+        if (!syncSessionActive) {
+            routineDelayElapsed = false
+            routineBannerLatched = false
+            return@LaunchedEffect
+        }
+        if (!isScreenInteractive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!routineDelayElapsed) {
+                delay(ROUTINE_SYNC_BANNER_DELAY_MS)
+                displayedSyncProgress = syncProgressFlow.value
+                routineDelayElapsed = true
+            }
+        }
+    }
+
     LaunchedEffect(refreshToastTrigger) {
         if (refreshToastTrigger == 0) return@LaunchedEffect
         showRefreshingToast = true
@@ -313,9 +332,17 @@ fun HomeScreen(
                 HomeTab.BOOKS -> activeBookLibraryItems.size
             }
             val currentListIsEmpty = activeSliceItemCount == 0
-            val showTopSyncBanner = !currentListIsEmpty &&
-                displayedSyncProgress.active &&
-                (displayedSyncProgress.isInitialSync || displayedSyncProgress.total > 0)
+            val showTopSyncBanner = shouldShowHomeSyncBanner(
+                isListEmpty = currentListIsEmpty,
+                progress = displayedSyncProgress,
+                routineDelayElapsed = routineDelayElapsed,
+                routineBannerLatched = routineBannerLatched,
+            )
+            LaunchedEffect(showTopSyncBanner, displayedSyncProgress.isInitialSync) {
+                if (showTopSyncBanner && !displayedSyncProgress.isInitialSync) {
+                    routineBannerLatched = true
+                }
+            }
             val isRefreshingIndicator = isSyncing && !showTopSyncBanner
 
             val activeFeedSlice = when (feedFilter) {
@@ -619,34 +646,26 @@ fun HomeScreen(
                     latestOnFeedItemsPerPageChange(measuredFeedItemsPerPage)
                 }
 
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (showTopSyncBanner) {
-                        HomeSyncProgressBanner(
-                            progress = displayedSyncProgress,
-                            horizontalPadding = rowHorizPadDp,
-                        )
-                        EInkDivider(thickness = 1.dp)
-                    }
-
-                    val useScrollableList = nonEInkMode && !currentListIsEmpty
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .then(
-                                if (useScrollableList) {
-                                    Modifier
-                                } else {
-                                    Modifier.eInkVerticalSwipe(
-                                        threshold = 56.dp,
-                                        onSwipeDown = {
+                val useScrollableList = nonEInkMode && !currentListIsEmpty
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (useScrollableList) {
+                                Modifier
+                            } else {
+                                Modifier.eInkVerticalSwipe(
+                                    threshold = 56.dp,
+                                    onSwipeDown = {
+                                        if (!nonEInkMode) {
                                             refreshToastTrigger++
-                                            onSyncNow()
-                                        },
-                                    )
-                                },
-                            ),
-                    ) {
+                                        }
+                                        onSyncNow()
+                                    },
+                                )
+                            },
+                        ),
+                ) {
                         when (selectedTab) {
                             HomeTab.FEED -> {
                                 val onPageChange = when (feedFilter) {
@@ -727,10 +746,7 @@ fun HomeScreen(
                                                     items = activeFeedItems,
                                                     state = listState,
                                                     key = { _, doc -> doc.id },
-                                                    onPullToRefresh = {
-                                                        refreshToastTrigger++
-                                                        onSyncNow()
-                                                    },
+                                                    onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
                                                     onNearEnd = scrollableNearEnd,
                                                     isLoadingMore = feedFilter == FeedFilter.SEEN && isLoadingMoreFeed,
@@ -813,10 +829,7 @@ fun HomeScreen(
                                                     items = activeArticles,
                                                     state = listState,
                                                     key = { _, doc -> doc.id },
-                                                    onPullToRefresh = {
-                                                        refreshToastTrigger++
-                                                        onSyncNow()
-                                                    },
+                                                    onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
                                                     onNearEnd = if (syncError == null) swipePastEndHandler else null,
                                                     isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
@@ -888,10 +901,7 @@ fun HomeScreen(
                                                     items = activeBookLibraryItems,
                                                     state = listState,
                                                     key = { _, item -> item.stableKey },
-                                                    onPullToRefresh = {
-                                                        refreshToastTrigger++
-                                                        onSyncNow()
-                                                    },
+                                                    onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, item ->
@@ -923,10 +933,7 @@ fun HomeScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                                     key = { _, item -> item.stableKey },
-                                                    onPullToRefresh = {
-                                                        refreshToastTrigger++
-                                                        onSyncNow()
-                                                    },
+                                                    onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, item ->
@@ -1004,7 +1011,15 @@ fun HomeScreen(
                             }
                         }
 
-                        if (showRefreshingToast) {
+                        if (showTopSyncBanner) {
+                            HomeSyncProgressBanner(
+                                progress = displayedSyncProgress,
+                                horizontalPadding = rowHorizPadDp,
+                                modifier = Modifier.align(Alignment.TopCenter),
+                            )
+                        }
+
+                        if (!nonEInkMode && showRefreshingToast) {
                             EInkToastBanner(
                                 text = "Refreshing…",
                                 modifier = Modifier
@@ -1014,7 +1029,6 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
 
             EInkCollapsibleBar(
                 collapseFraction = barCollapseState.collapseFraction,

@@ -186,6 +186,61 @@ class EInkScrollableTest {
     }
 
     @Test
+    fun `computeIndeterminateSweepSpan handles boundaries, mid-cycle sweep, wrap-around, and non-finite inputs`() {
+        val atStart = computeIndeterminateSweepSpan(0f)
+        assertEquals(0f, atStart.startFraction, 0.001f)
+        assertEquals(0f, atStart.endFraction, 0.001f)
+
+        val atTailStart = computeIndeterminateSweepSpan(0.22f)
+        assertEquals(0f, atTailStart.startFraction, 0.001f)
+        assertTrue(atTailStart.endFraction > 0f && atTailStart.endFraction < 1f)
+
+        val atMid = computeIndeterminateSweepSpan(0.5f)
+        assertTrue(atMid.startFraction > 0f)
+        assertTrue(atMid.endFraction > atMid.startFraction)
+        assertTrue(atMid.endFraction <= 1f)
+
+        val atHeadEnd = computeIndeterminateSweepSpan(0.72f)
+        assertTrue(atHeadEnd.startFraction > 0f && atHeadEnd.startFraction < 1f)
+        assertEquals(1f, atHeadEnd.endFraction, 0.001f)
+
+        val atOne = computeIndeterminateSweepSpan(1f)
+        assertEquals(0f, atOne.startFraction, 0.001f)
+        assertEquals(0f, atOne.endFraction, 0.001f)
+
+        // Monotonic mid-cycle sweep check across 0.25..0.70
+        var prevMid = computeIndeterminateSweepSpan(0.25f)
+        for (step in 3..7) {
+            val phase = step * 0.1f
+            val cur = computeIndeterminateSweepSpan(phase)
+            assertTrue("Expected end >= start at phase=$phase", cur.endFraction >= cur.startFraction)
+            assertTrue("Expected non-empty span at phase=$phase", cur.endFraction > cur.startFraction)
+            assertTrue("Expected advancing tail at phase=$phase", cur.startFraction >= prevMid.startFraction)
+            assertTrue("Expected advancing head at phase=$phase", cur.endFraction >= prevMid.endFraction)
+            prevMid = cur
+        }
+
+        // Wrap-around matches modulo 1
+        val wrapPositive = computeIndeterminateSweepSpan(1.5f)
+        assertEquals(atMid.startFraction, wrapPositive.startFraction, 0.0001f)
+        assertEquals(atMid.endFraction, wrapPositive.endFraction, 0.0001f)
+
+        val atThreeQuarters = computeIndeterminateSweepSpan(0.75f)
+        val wrapNegative = computeIndeterminateSweepSpan(-0.25f)
+        assertEquals(atThreeQuarters.startFraction, wrapNegative.startFraction, 0.0001f)
+        assertEquals(atThreeQuarters.endFraction, wrapNegative.endFraction, 0.0001f)
+
+        // Non-finite inputs clamp safely to zero span
+        val nanSpan = computeIndeterminateSweepSpan(Float.NaN)
+        assertEquals(0f, nanSpan.startFraction, 0.001f)
+        assertEquals(0f, nanSpan.endFraction, 0.001f)
+
+        val infSpan = computeIndeterminateSweepSpan(Float.POSITIVE_INFINITY)
+        assertEquals(0f, infSpan.startFraction, 0.001f)
+        assertEquals(0f, infSpan.endFraction, 0.001f)
+    }
+
+    @Test
     fun `stepBarCollapsePx advances on user scroll deltas, clamps bounds, and resets when disabled or locked`() {
         var collapse = stepBarCollapsePx(0f, scrollDeltaY = -24f, maxCollapsePx = 100f, enabled = true, lockExpanded = false)
         assertEquals(24f, collapse, 0.001f)

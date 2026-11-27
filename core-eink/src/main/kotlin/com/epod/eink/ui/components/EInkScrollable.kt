@@ -1,6 +1,6 @@
 package com.epod.eink.ui.components
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,10 +28,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -40,10 +42,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.epod.eink.ui.theme.EInkTheme
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 
 const val NON_EINK_POLL_INTERVAL_MS = 1_000L
 
@@ -107,6 +113,41 @@ internal fun unwindPullOverscrollOnPreScroll(
     )
 }
 
+internal const val PULL_REFRESH_SWEEP_PERIOD_MS = 1_150L
+internal const val PULL_REFRESH_FADE_OUT_MS = 160L
+internal const val PULL_REFRESH_HOLD_MS = 450L
+
+internal data class IndeterminateBarSpan(
+    val startFraction: Float,
+    val endFraction: Float,
+)
+
+private fun easeOutCubic(t: Float): Float {
+    val inv = 1f - t
+    return 1f - inv * inv * inv
+}
+
+private fun easeInOutCubic(t: Float): Float = if (t < 0.5f) {
+    4f * t * t * t
+} else {
+    val k = -2f * t + 2f
+    1f - (k * k * k) / 2f
+}
+
+internal fun computeIndeterminateSweepSpan(phase: Float): IndeterminateBarSpan {
+    val p = if (!phase.isFinite()) {
+        0f
+    } else {
+        val raw = phase % 1f
+        if (raw < 0f) raw + 1f else raw
+    }
+    val head = easeOutCubic((p / 0.72f).coerceIn(0f, 1f))
+    val tail = easeInOutCubic(((p - 0.22f) / 0.78f).coerceIn(0f, 1f))
+    val start = tail.coerceIn(0f, 1f)
+    val end = head.coerceIn(start, 1f)
+    return IndeterminateBarSpan(startFraction = start, endFraction = end)
+}
+
 internal fun computePullBarVisibleFraction(
     pullProgress: Float,
     isRefreshing: Boolean,
@@ -117,6 +158,150 @@ internal fun computePullBarVisibleFraction(
     pullProgress.coerceIn(0f, 1f)
 } else {
     0f
+}
+
+/**
+ * Animated 2.dp top pull/indeterminate sweep refresh bar for tonal Non E-Ink mode.
+ * No-ops completely in strict E-Ink mode and gates animation frames to `RESUMED` + interactive screen.
+ */
+@Composable
+fun EInkTopRefreshBar(
+    pullProgress: Float,
+    isRefreshing: Boolean,
+    holdActive: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    if (!EInkTheme.style.isTonal) return
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isScreenInteractive = rememberIsScreenInteractive()
+    var sweepPhase by remember { mutableFloatStateOf(0f) }
+    var fadeAlpha by remember { mutableFloatStateOf(0f) }
+    var isFadingOut by remember { mutableStateOf(false) }
+    var hadActiveSweep by remember { mutableStateOf(false) }
+
+    val isSweeping = isRefreshing || holdActive
+    val isPulling = !isSweeping && pullProgress.isFinite() && pullProgress > 0f
+
+    LaunchedEffect(isSweeping, isPulling, isScreenInteractive, lifecycleOwner) {
+        when {
+            isSweeping -> {
+                hadActiveSweep = true
+                isFadingOut = false
+                fadeAlpha = 1f
+                if (!isScreenInteractive) return@LaunchedEffect
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    var lastNanos = 0L
+                    val periodNs = PULL_REFRESH_SWEEP_PERIOD_MS * 1_000_000f
+                    while (isActive) {
+                        withFrameNanos { frameTimeNanos ->
+                            if (lastNanos != 0L) {
+                                val dtNs = (frameTimeNanos - lastNanos).coerceAtLeast(0L)
+                                sweepPhase = (sweepPhase + dtNs.toFloat() / periodNs) % 1f
+                            }
+                            lastNanos = frameTimeNanos
+                        }
+                    }
+                }
+            }
+
+            isPulling -> {
+                hadActiveSweep = false
+                isFadingOut = false
+                fadeAlpha = 1f
+                sweepPhase = 0f
+            }
+
+            else -> {
+                if (!hadActiveSweep) {
+                    isFadingOut = false
+                    fadeAlpha = 0f
+                    sweepPhase = 0f
+                    return@LaunchedEffect
+                }
+                if (!isScreenInteractive) {
+                    hadActiveSweep = false
+                    isFadingOut = false
+                    fadeAlpha = 0f
+                    sweepPhase = 0f
+                    return@LaunchedEffect
+                }
+                isFadingOut = true
+                fadeAlpha = 1f
+                val fadeDurationNs = PULL_REFRESH_FADE_OUT_MS * 1_000_000f
+                val periodNs = PULL_REFRESH_SWEEP_PERIOD_MS * 1_000_000f
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    var startNanos = 0L
+                    var lastNanos = 0L
+                    var finished = false
+                    while (isActive && !finished) {
+                        withFrameNanos { frameTimeNanos ->
+                            if (startNanos == 0L) {
+                                startNanos = frameTimeNanos
+                                lastNanos = frameTimeNanos
+                            }
+                            val dtNs = (frameTimeNanos - lastNanos).coerceAtLeast(0L)
+                            lastNanos = frameTimeNanos
+                            sweepPhase = (sweepPhase + dtNs.toFloat() / periodNs) % 1f
+                            val elapsedNs = (frameTimeNanos - startNanos).coerceAtLeast(0L)
+                            if (elapsedNs >= fadeDurationNs) {
+                                fadeAlpha = 0f
+                                finished = true
+                            } else {
+                                fadeAlpha = (1f - elapsedNs.toFloat() / fadeDurationNs).coerceIn(0f, 1f)
+                            }
+                        }
+                    }
+                    if (finished) {
+                        isFadingOut = false
+                        hadActiveSweep = false
+                        sweepPhase = 0f
+                    }
+                }
+            }
+        }
+    }
+
+    if (isSweeping || isPulling || isFadingOut) {
+        val colors = EInkTheme.colors
+        val currentPullProgress by rememberUpdatedState(pullProgress)
+        Canvas(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(2.dp),
+        ) {
+            val pull = currentPullProgress
+            if (!isSweeping && !isFadingOut && pull.isFinite() && pull > 0f) {
+                val clamped = pull.coerceIn(0f, 1f)
+                val barWidth = size.width * clamped
+                val left = (size.width - barWidth) * 0.5f
+                if (barWidth > 0f) {
+                    drawRect(
+                        color = colors.accent,
+                        topLeft = Offset(left, 0f),
+                        size = Size(barWidth, size.height),
+                    )
+                }
+            } else {
+                val alpha = fadeAlpha.coerceIn(0f, 1f)
+                if (alpha <= 0f) return@Canvas
+                drawRect(
+                    color = colors.trackUnfilled.copy(alpha = colors.trackUnfilled.alpha * alpha),
+                    topLeft = Offset.Zero,
+                    size = size,
+                )
+                val span = computeIndeterminateSweepSpan(sweepPhase)
+                val spanWidth = (span.endFraction - span.startFraction).coerceAtLeast(0f) * size.width
+                if (spanWidth > 0f) {
+                    drawRect(
+                        color = colors.accent.copy(alpha = colors.accent.alpha * alpha),
+                        topLeft = Offset(span.startFraction * size.width, 0f),
+                        size = Size(spanWidth, size.height),
+                    )
+                }
+            }
+        }
+    }
 }
 
 private const val COLLAPSE_FLING_VELOCITY_THRESHOLD_PX_PER_SEC = 150f
@@ -463,7 +648,6 @@ private fun EInkPullToRefreshBox(
     content: @Composable (scrollModifier: Modifier) -> Unit,
 ) {
     val style = EInkTheme.style
-    val colors = EInkTheme.colors
     if (style.isTonal && (onPullToRefresh != null || isRefreshing)) {
         var pullProgress by remember { mutableFloatStateOf(0f) }
         var holdTrigger by remember { mutableIntStateOf(0) }
@@ -479,7 +663,7 @@ private fun EInkPullToRefreshBox(
         LaunchedEffect(holdTrigger) {
             if (holdTrigger > 0) {
                 holdActive = true
-                delay(500L)
+                delay(PULL_REFRESH_HOLD_MS)
                 holdActive = false
             }
         }
@@ -499,20 +683,12 @@ private fun EInkPullToRefreshBox(
                         },
                     ),
             )
-            val visibleFraction = computePullBarVisibleFraction(
+            EInkTopRefreshBar(
                 pullProgress = pullProgress,
                 isRefreshing = isRefreshing,
                 holdActive = holdActive,
+                modifier = Modifier.align(Alignment.TopCenter),
             )
-            if (visibleFraction > 0f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth(fraction = visibleFraction)
-                        .height(2.dp)
-                        .background(colors.accent),
-                )
-            }
         }
     } else {
         content(
