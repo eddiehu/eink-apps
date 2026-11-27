@@ -9,12 +9,25 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.CharacterStyle
 import android.text.style.MetricAffectingSpan
 import android.text.style.UnderlineSpan
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontWeight
+
+internal class LinkAccentSpan : CharacterStyle() {
+    @Volatile
+    var colorArgb: Int = 0
+
+    override fun updateDrawState(tp: TextPaint) {
+        val c = colorArgb
+        if (c != 0) {
+            tp.color = c
+        }
+    }
+}
 
 class AndroidStaticLayoutMeasurer internal constructor(
     context: Context? = null,
@@ -294,7 +307,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
         typefaceCache.containsKey(key)
     }
 
-    private fun buildSpannable(
+    internal fun buildSpannable(
         rich: RichText,
         baseFontId: String,
         baseFontWeight: EInkFontWeight,
@@ -302,6 +315,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
         codeFontId: String,
         codeFontWeight: EInkFontWeight,
         customFontGeneration: Long,
+        onSpanAdded: ((Any, Int, Int) -> Unit)? = null,
     ): SpannableStringBuilder {
         val hasBold = rich.spans.any { it.style == InlineStyle.BOLD }
         val hasItalic = rich.spans.any { it.style == InlineStyle.ITALIC }
@@ -337,14 +351,18 @@ class AndroidStaticLayoutMeasurer internal constructor(
         }
 
         val ssb = SpannableStringBuilder(rich.plainText)
-        val len = ssb.length
+        val len = rich.plainText.length
+        fun addSpan(span: Any, start: Int, end: Int) {
+            ssb.setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            onSpanAdded?.invoke(span, start, end)
+        }
         for (span in rich.spans) {
             val s = span.start.coerceIn(0, len)
             val e = span.end.coerceIn(0, len)
             if (e <= s) continue
             when (span.style) {
                 InlineStyle.UNDERLINE -> {
-                    ssb.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    addSpan(UnderlineSpan(), s, e)
                 }
 
                 InlineStyle.CODE -> {
@@ -354,16 +372,11 @@ class AndroidStaticLayoutMeasurer internal constructor(
                         style = Typeface.NORMAL,
                         customFontGeneration = customFontGeneration,
                     )
-                    ssb.setSpan(
-                        ResolvedTypefaceSpan(monoTf, overrideFamily = true),
-                        s,
-                        e,
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                    )
+                    addSpan(ResolvedTypefaceSpan(monoTf, overrideFamily = true), s, e)
                 }
 
                 InlineStyle.BOLD -> {
-                    ssb.setSpan(
+                    addSpan(
                         InlineWeightStyleSpan(
                             styleFlag = Typeface.BOLD,
                             baseStyle = baseStyle,
@@ -373,12 +386,11 @@ class AndroidStaticLayoutMeasurer internal constructor(
                         ),
                         s,
                         e,
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                     )
                 }
 
                 InlineStyle.ITALIC -> {
-                    ssb.setSpan(
+                    addSpan(
                         InlineWeightStyleSpan(
                             styleFlag = Typeface.ITALIC,
                             baseStyle = baseStyle,
@@ -388,7 +400,6 @@ class AndroidStaticLayoutMeasurer internal constructor(
                         ),
                         s,
                         e,
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                     )
                 }
             }
@@ -397,7 +408,8 @@ class AndroidStaticLayoutMeasurer internal constructor(
             val s = link.start.coerceIn(0, len)
             val e = link.end.coerceIn(0, len)
             if (e <= s) continue
-            ssb.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            addSpan(UnderlineSpan(), s, e)
+            addSpan(LinkAccentSpan(), s, e)
         }
         return ssb
     }
@@ -512,10 +524,22 @@ class AndroidStaticLayoutMeasurer internal constructor(
     companion object {
         internal const val MAX_TYPEFACE_CACHE_ENTRIES = 48
 
+        internal fun applyLinkColorToSpanned(
+            spanned: Spanned?,
+            linkColorArgb: Int,
+        ) {
+            if (spanned == null) return
+            val linkSpans = spanned.getSpans(0, spanned.length, LinkAccentSpan::class.java) ?: return
+            for (span in linkSpans) {
+                span.colorArgb = linkColorArgb
+            }
+        }
+
         fun drawTextSlice(
             canvas: Canvas,
             slice: PageSlice.TextSlice,
             textColorArgb: Int,
+            linkColorArgb: Int = textColorArgb,
         ) {
             val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return
             staticLayout.paint.color = textColorArgb
@@ -540,6 +564,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 widthPx = slice.widthPx,
                 heightPx = slice.heightPx,
                 textColorArgb = textColorArgb,
+                linkColorArgb = linkColorArgb,
             )
         }
 
@@ -552,12 +577,14 @@ class AndroidStaticLayoutMeasurer internal constructor(
             widthPx: Int,
             heightPx: Int,
             textColorArgb: Int,
+            linkColorArgb: Int = textColorArgb,
         ) {
             if (widthPx <= 0 || heightPx <= 0 || firstLine < 0 || firstLine >= measuredParagraph.lineCount) {
                 return
             }
             val staticLayout = measuredParagraph.renderHandle as? StaticLayout ?: return
             staticLayout.paint.color = textColorArgb
+            applyLinkColorToSpanned(staticLayout.text as? Spanned, linkColorArgb)
             val sliceTop = measuredParagraph.getLineTop(firstLine)
             canvas.save()
             canvas.clipRect(

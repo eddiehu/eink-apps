@@ -289,6 +289,8 @@ fun ReaderScreen(
                         val latestOnDismissLinkActionSheet by rememberUpdatedState(onDismissLinkActionSheet)
                         val paints = rememberReaderDrawPaints(
                             inkArgb = colors.ink.toArgb(),
+                            secondaryInkArgb = colors.inkSecondary.toArgb(),
+                            accentArgb = colors.accent.toArgb(),
                             formatting = formatting,
                         )
 
@@ -480,6 +482,8 @@ fun ReaderScreen(
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
                         val paints = rememberReaderDrawPaints(
                             inkArgb = colors.ink.toArgb(),
+                            secondaryInkArgb = colors.inkSecondary.toArgb(),
+                            accentArgb = colors.accent.toArgb(),
                             formatting = formatting,
                         )
                         val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
@@ -629,6 +633,7 @@ fun ReaderScreen(
                                                     loadInlineImageBitmap = loadInlineImageBitmap,
                                                     loadAnimatedMediaFile = loadAnimatedMediaFile,
                                                     modifier = Modifier.fillMaxSize(),
+                                                    isScrollableMode = true,
                                                 )
                                             }
                                         }
@@ -693,7 +698,7 @@ fun ReaderScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.background)
+                        .background(colors.surface)
                         .pointerInput(Unit) {
                             detectTapGestures { /* Consume overlay taps */ }
                         },
@@ -765,7 +770,7 @@ fun ReaderScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = maxSheetHeight)
-                                    .background(colors.background)
+                                    .background(colors.surface)
                                     .pointerInput(Unit) {
                                         detectTapGestures { /* Consume overlay taps */ }
                                     },
@@ -800,12 +805,12 @@ fun ReaderScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.background)
+                        .background(colors.surface)
                         .pointerInput(Unit) {
                             detectTapGestures { /* Consume overlay taps */ }
                         },
                 ) {
-                    EInkDivider(thickness = 2.dp)
+                    EInkDivider(thickness = EInkTheme.style.barDividerWidth)
                     ReaderBottomOverlayBar(
                         doc = doc,
                         hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),

@@ -1,6 +1,7 @@
 package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -68,6 +69,7 @@ fun QueueScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val density = LocalDensity.current
     var currentPage by remember { mutableIntStateOf(0) }
     var totalPages by remember { mutableIntStateOf(1) }
@@ -116,7 +118,6 @@ fun QueueScreen(
                         text = "${safePage + 1} / $totalPages",
                         onClick = { if (currentPage > 0) currentPage = 0 },
                         minHeight = 32.dp,
-                        borderWidth = 2.dp,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         contentDescription = if (safePage > 0) {
                             "Page ${safePage + 1} of $totalPages, tap to return to page 1"
@@ -172,7 +173,7 @@ fun QueueScreen(
                     BasicText(
                         text = "Your Up Next queue is empty.",
                         style = EInkTypography.body.copy(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             textAlign = TextAlign.Center,
                         ),
                     )
@@ -187,7 +188,7 @@ fun QueueScreen(
                     BasicText(
                         text = "No more episodes up next.",
                         style = EInkTypography.body.copy(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             textAlign = TextAlign.Center,
                         ),
                     )
@@ -298,19 +299,25 @@ fun QueueScreen(
             }
 
             if (showRefreshingToast) {
+                val toastBg = if (style.isTonal) colors.surface else colors.ink
+                val toastFg = if (style.isTonal) colors.ink else colors.background
+                val toastModifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+                    .clip(EInkButtonShape)
+                    .background(toastBg, EInkButtonShape)
+                    .let { base ->
+                        if (style.isTonal) base.border(1.dp, colors.border, EInkButtonShape) else base
+                    }
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp)
-                        .clip(EInkButtonShape)
-                        .background(colors.ink, EInkButtonShape)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    modifier = toastModifier,
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
                         text = "Refreshing…",
                         style = EInkTypography.caption.copy(
-                            color = colors.background,
+                            color = toastFg,
                             fontWeight = FontWeight.Bold,
                         ),
                         maxLines = 1,
@@ -320,7 +327,7 @@ fun QueueScreen(
         }
 
         if (nowPlaying != null) {
-            EInkDivider(thickness = 2.dp)
+            EInkDivider(thickness = style.barDividerWidth)
             PinnedNowPlayingBar(
                 episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
                 isPlaying = isPlaying,
@@ -369,7 +376,7 @@ private fun QueueEpisodeRow(
                 BasicText(
                     text = sourceLine,
                     style = EInkTypography.caption.copy(
-                        color = colors.ink,
+                        color = colors.inkSecondary,
                         fontFeatureSettings = "tnum",
                     ),
                     maxLines = 1,
@@ -383,22 +390,22 @@ private fun QueueEpisodeRow(
                     BasicText(
                         text = EInkFormatters.formatQueueEpisodeMeta(episode),
                         style = EInkTypography.caption.copy(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             fontFeatureSettings = "tnum",
                         ),
                         maxLines = 1,
                     )
                     when (episode.downloadStatus) {
                         DownloadStatus.DOWNLOADED -> CheckmarkGlyph(
-                            color = colors.ink,
+                            color = colors.accent,
                             modifier = Modifier.size(11.dp),
                         )
                         DownloadStatus.DOWNLOADING -> DownloadArrowGlyph(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             modifier = Modifier.size(11.dp),
                         )
                         DownloadStatus.PENDING -> PendingCircleGlyph(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             modifier = Modifier.size(10.dp),
                         )
                         DownloadStatus.FAILED -> Unit
@@ -421,7 +428,7 @@ private fun PinnedNowPlayingBar(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
-            .background(colors.background)
+            .background(colors.surface)
             .eInkVerticalSwipe(
                 threshold = 36.dp,
                 onSwipeUp = onOpenNowPlaying,

@@ -311,7 +311,7 @@ fun BookCoverFallback(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
+            .background(colors.surface)
             .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -333,7 +333,7 @@ fun BookCoverFallback(
             BasicText(
                 text = author,
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontWeight = FontWeight.Medium,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,

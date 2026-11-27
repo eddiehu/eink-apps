@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -143,7 +144,7 @@ private fun DescriptionContent(
             ) {
                 BasicText(
                     text = placeholderText,
-                    style = EInkTypography.body.copy(color = colors.ink),
+                    style = EInkTypography.body.copy(color = colors.inkSecondary),
                 )
             }
         }
@@ -253,7 +254,7 @@ private fun DescriptionEpisodeHeader(
         if (podcastTitle.isNotEmpty()) {
             BasicText(
                 text = podcastTitle.uppercase(),
-                style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
@@ -276,13 +277,17 @@ private fun DescriptionEpisodeHeader(
     }
 }
 
-internal fun buildShowNotesAnnotatedString(block: ShowNotesBlock): AnnotatedString =
+internal fun buildShowNotesAnnotatedString(
+    block: ShowNotesBlock,
+    linkColor: Color = Color.Unspecified,
+): AnnotatedString =
     buildAnnotatedString {
         append(block.text)
         for (span in block.timestamps) {
             if (span.startIndex in 0 until span.endIndex && span.endIndex <= block.text.length) {
                 addStyle(
                     style = SpanStyle(
+                        color = linkColor,
                         fontWeight = FontWeight.Bold,
                         textDecoration = TextDecoration.Underline,
                     ),
@@ -299,7 +304,10 @@ private fun ShowNotesBlockText(
     style: TextStyle,
     onTimestampClick: (Long) -> Unit,
 ) {
-    val annotated = remember(block) { buildShowNotesAnnotatedString(block) }
+    val linkColor = EInkTheme.colors.accent
+    val annotated = remember(block, linkColor) {
+        buildShowNotesAnnotatedString(block, linkColor = linkColor)
+    }
 
     var layoutResult by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
 

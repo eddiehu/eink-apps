@@ -48,6 +48,7 @@ fun LoginScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val clipboardManager = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
     val tokenState = rememberTextFieldState()
@@ -73,14 +74,14 @@ fun LoginScreen(
         Spacer(modifier = Modifier.height(4.dp))
         BasicText(
             text = "Sign in with Readwise",
-            style = EInkTypography.body.copy(color = colors.ink),
+            style = EInkTypography.body.copy(color = colors.inkSecondary),
         )
 
         Spacer(modifier = Modifier.height(22.dp))
 
         BasicText(
             text = "ACCESS TOKEN",
-            style = EInkTypography.sectionLabel.copy(color = colors.ink),
+            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
         )
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -113,7 +114,6 @@ fun LoginScreen(
                     }
                 },
                 minHeight = 48.dp,
-                borderWidth = 2.dp,
                 contentDescription = "Paste Readwise access token from clipboard",
                 modifier = Modifier.defaultMinSize(minWidth = 68.dp),
             )
@@ -122,7 +122,7 @@ fun LoginScreen(
         Spacer(modifier = Modifier.height(8.dp))
         BasicText(
             text = "Get your token at readwise.io/access_token",
-            style = EInkTypography.caption.copy(color = colors.ink),
+            style = EInkTypography.caption.copy(color = colors.inkSecondary),
         )
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -154,12 +154,12 @@ fun LoginScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(width = 2.dp, color = colors.ink, shape = EInkButtonShape)
+                        .border(width = style.controlBorderWidth, color = colors.danger, shape = EInkButtonShape)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     BasicText(
                         text = loginState.errorMessage,
-                        style = EInkTypography.caption.copy(color = colors.ink),
+                        style = EInkTypography.caption.copy(color = colors.danger),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )

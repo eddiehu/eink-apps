@@ -123,7 +123,7 @@ internal fun ReaderErrorBox(
         BasicText(
             text = message,
             style = EInkTypography.body.copy(
-                color = colors.ink,
+                color = colors.danger,
                 textAlign = TextAlign.Center,
             ),
         )
@@ -202,7 +202,7 @@ internal fun FinalPageInlineActionBar(
                 ) { fgColor ->
                     HeartGlyph(
                         filled = doc.isFavorite,
-                        color = fgColor,
+                        color = if (doc.isFavorite) colors.accent else fgColor,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -220,7 +220,7 @@ internal fun FinalPageInlineActionBar(
                 ) { fgColor ->
                     HeartGlyph(
                         filled = doc.isFavorite,
-                        color = fgColor,
+                        color = if (doc.isFavorite) colors.accent else fgColor,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -245,11 +245,12 @@ internal fun ReaderTopOverlayBar(
     onBack: () -> Unit,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
-            .background(colors.background)
+            .background(colors.surface)
             .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -289,7 +290,7 @@ internal fun ReaderTopOverlayBar(
                 )
                 if (showExternalLinkIndicator) {
                     ExternalLinkGlyph(
-                        color = colors.ink,
+                        color = colors.accent,
                         modifier = Modifier.size(12.dp),
                     )
                 }
@@ -304,7 +305,7 @@ internal fun ReaderTopOverlayBar(
             )
         }
     }
-    EInkDivider(thickness = 2.dp)
+    EInkDivider(thickness = style.barDividerWidth)
 }
 
 @Composable
@@ -332,7 +333,7 @@ internal fun ReaderBottomOverlayBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 52.dp)
-                .background(colors.background)
+                .background(colors.surface)
                 .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -372,7 +373,7 @@ internal fun ReaderBottomOverlayBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 52.dp)
-                .background(colors.background)
+                .background(colors.surface)
                 .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
@@ -396,7 +397,6 @@ internal fun ReaderBottomOverlayBar(
                 onClick = onToggleFormatting,
                 filled = showFormattingSheet,
                 minHeight = 40.dp,
-                borderWidth = 2.dp,
                 contentPadding = PaddingValues(0.dp),
                 textStyle = EInkTypography.button.copy(fontWeight = FontWeight.Bold),
                 modifier = Modifier.size(40.dp),
@@ -410,7 +410,7 @@ internal fun ReaderBottomOverlayBar(
             ) { fgColor ->
                 HeartGlyph(
                     filled = doc?.isFavorite == true,
-                    color = fgColor,
+                    color = if (doc?.isFavorite == true) colors.accent else fgColor,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -538,6 +538,7 @@ internal fun ReaderBottomProgressBar(
     barHeight: Dp = 4.dp,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val clamped = (progress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
     val percent = EInkFormatters.formatProgressPercent(clamped)
 
@@ -557,20 +558,22 @@ internal fun ReaderBottomProgressBar(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
-        drawRect(color = colors.background, size = size)
+        drawRect(color = colors.trackUnfilled, size = size)
 
-        val borderPx = floor(1.dp.toPx()).coerceAtLeast(1f).coerceAtMost(h / 2f)
-        // Top and bottom integer-snapped borders frame the unfilled portion as a crisp 2-token track.
-        drawRect(
-            color = colors.ink,
-            topLeft = Offset.Zero,
-            size = Size(w, borderPx),
-        )
-        drawRect(
-            color = colors.ink,
-            topLeft = Offset(0f, h - borderPx),
-            size = Size(w, borderPx),
-        )
+        if (style.trackBorderWidth > 0.dp) {
+            val borderPx = floor(1.dp.toPx()).coerceAtLeast(1f).coerceAtMost(h / 2f)
+            // Top and bottom integer-snapped borders frame the unfilled portion as a crisp 2-token track.
+            drawRect(
+                color = colors.border,
+                topLeft = Offset.Zero,
+                size = Size(w, borderPx),
+            )
+            drawRect(
+                color = colors.border,
+                topLeft = Offset(0f, h - borderPx),
+                size = Size(w, borderPx),
+            )
+        }
 
         val fillWidthPx = when {
             clamped <= 0f -> 0f
@@ -579,7 +582,7 @@ internal fun ReaderBottomProgressBar(
         }
         if (fillWidthPx > 0f) {
             drawRect(
-                color = colors.ink,
+                color = colors.accent,
                 topLeft = Offset.Zero,
                 size = Size(fillWidthPx, h),
             )
@@ -621,7 +624,7 @@ internal fun ReaderBottomStatusStrip(
             BasicText(
                 text = statusClockBatteryLabel,
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
                     fontFeatureSettings = "tnum",
@@ -632,7 +635,7 @@ internal fun ReaderBottomStatusStrip(
             BasicText(
                 text = rightLabel,
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
                     textAlign = TextAlign.End,
@@ -645,7 +648,7 @@ internal fun ReaderBottomStatusStrip(
                 BasicText(
                     text = chapterTitle,
                     style = EInkTypography.caption.copy(
-                        color = colors.ink,
+                        color = colors.inkSecondary,
                         fontSize = 11.sp,
                         lineHeight = 14.sp,
                         textAlign = TextAlign.Center,
@@ -844,12 +847,14 @@ internal fun ReaderLinkActionSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     BackHandler(enabled = true) { latestOnDismiss() }
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(colors.scrim)
             .pointerInput(Unit) {
                 detectTapGestures { latestOnDismiss() }
             },
@@ -859,12 +864,12 @@ internal fun ReaderLinkActionSheet(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
-                .background(colors.background)
+                .background(colors.surface)
                 .pointerInput(Unit) {
                     detectTapGestures { /* Consume taps inside sheet */ }
                 },
         ) {
-            EInkDivider(thickness = 2.dp)
+            EInkDivider(thickness = style.barDividerWidth)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -878,7 +883,7 @@ internal fun ReaderLinkActionSheet(
                 )
                 BasicText(
                     text = url,
-                    style = EInkTypography.caption.copy(color = colors.ink),
+                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -886,7 +891,7 @@ internal fun ReaderLinkActionSheet(
                     BasicText(
                         text = error,
                         style = EInkTypography.caption.copy(
-                            color = colors.ink,
+                            color = colors.danger,
                             fontWeight = FontWeight.Bold,
                         ),
                     )

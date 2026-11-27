@@ -194,6 +194,7 @@ fun HomeScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val articleCharsPerMinute =
         readingCharsPerMinuteByTab[HomeTabKey.LATER] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
@@ -445,7 +446,6 @@ fun HomeScreen(
                                 onClick = onResetPageToZero,
                                 modifier = Modifier.weight(1f, fill = false),
                                 minHeight = 32.dp,
-                                borderWidth = 2.dp,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 contentDescription = "Page ${activePage + 1} of $activeTotalPages, tap to jump to page 1",
                                 textStyle = EInkTypography.caption.copy(
@@ -464,7 +464,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 32.dp)
                                 .background(colors.background, EInkButtonShape)
-                                .border(2.dp, colors.ink, EInkButtonShape)
+                                .border(style.controlBorderWidth, colors.border, EInkButtonShape)
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                 .semantics(mergeDescendants = true) {
                                     contentDescription = counterDescription
@@ -474,7 +474,7 @@ fun HomeScreen(
                             BasicText(
                                 text = counterLabel,
                                 style = EInkTypography.caption.copy(
-                                    color = colors.ink,
+                                    color = colors.inkSecondary,
                                     fontWeight = FontWeight.Bold,
                                     fontFeatureSettings = "tnum",
                                 ),
@@ -635,7 +635,6 @@ fun HomeScreen(
                                                                 text = "Mark All Seen",
                                                                 onClick = onMarkAllFeedUnseenSeen,
                                                                 minHeight = 36.dp,
-                                                                borderWidth = 2.dp,
                                                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                                             )
                                                         }
@@ -946,19 +945,28 @@ fun HomeScreen(
                         }
 
                         if (showRefreshingToast) {
+                            val toastBg = if (style.isTonal) colors.surface else colors.ink
+                            val toastFg = if (style.isTonal) colors.ink else colors.background
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(bottom = 12.dp)
                                     .clip(EInkButtonShape)
-                                    .background(colors.ink, EInkButtonShape)
+                                    .background(toastBg, EInkButtonShape)
+                                    .then(
+                                        if (style.isTonal) {
+                                            Modifier.border(1.dp, colors.border, EInkButtonShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .padding(horizontal = 14.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 BasicText(
                                     text = "Refreshing…",
                                     style = EInkTypography.caption.copy(
-                                        color = colors.background,
+                                        color = toastFg,
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     maxLines = 1,
@@ -970,7 +978,7 @@ fun HomeScreen(
             }
 
             if (selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
-                EInkDivider(thickness = 1.5.dp)
+                EInkDivider(thickness = if (style.isTonal) style.barDividerWidth else 1.5.dp)
                 HomeContinueReadingBar(
                     book = continueReadingBook,
                     isDownloading = continueReadingBook.id in activeDownloads,
@@ -980,7 +988,7 @@ fun HomeScreen(
                 )
             }
 
-            EInkDivider(thickness = 2.dp)
+            EInkDivider(thickness = style.barDividerWidth)
             HomeBottomTabBar(
                 selectedTab = selectedTab,
                 onSelectTab = onSelectTab,
@@ -1141,6 +1149,8 @@ private fun HomeBottomTabBar(
     onSelectTab: (HomeTab) -> Unit,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val innerRuleWidth = if (style.isTonal) 1.dp else 1.5.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1156,9 +1166,9 @@ private fun HomeBottomTabBar(
             if (index > 0) {
                 Box(
                     modifier = Modifier
-                        .width(1.5.dp)
+                        .width(innerRuleWidth)
                         .fillMaxHeight()
-                        .background(colors.ink),
+                        .background(colors.divider),
                 )
             }
             val isSelected = selectedTab == tab
@@ -1166,7 +1176,7 @@ private fun HomeBottomTabBar(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(if (isSelected) colors.ink else colors.background)
+                    .background(if (isSelected) colors.accent else colors.background)
                     .semantics { selected = isSelected }
                     .eInkClickable(role = Role.Tab) { onSelectTab(tab) },
                 contentAlignment = Alignment.Center,
@@ -1174,7 +1184,7 @@ private fun HomeBottomTabBar(
                 BasicText(
                     text = label,
                     style = EInkTypography.button.copy(
-                        color = if (isSelected) colors.background else colors.ink,
+                        color = if (isSelected) colors.onAccent else colors.inkSecondary,
                     ),
                     maxLines = 1,
                 )
@@ -1196,7 +1206,7 @@ private fun HomeContinueReadingBar(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 42.dp)
-            .background(colors.background)
+            .background(colors.surface)
             .eInkCombinedClickable(
                 contentDescription = EInkFormatters.formatContinueReadingContentDescription(book, isDownloading),
                 onLongClick = onOpenBookDetails,
@@ -1227,14 +1237,14 @@ private fun HomeContinueReadingBar(
             BasicText(
                 text = EInkFormatters.formatBookStatusLabel(book, isDownloading),
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontWeight = FontWeight.Bold,
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
             )
             ChevronGlyph(
-                color = colors.ink,
+                color = colors.inkSecondary,
                 directionLeft = false,
                 modifier = Modifier.size(12.dp),
             )

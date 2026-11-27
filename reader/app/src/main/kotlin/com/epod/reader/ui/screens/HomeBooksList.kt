@@ -1,6 +1,7 @@
 package com.epod.reader.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -241,21 +242,21 @@ private fun SingleBookListRow(
                     if (book.isFavorite) {
                         HeartGlyph(
                             filled = true,
-                            color = colors.ink,
+                            color = colors.accent,
                             modifier = Modifier.size(11.dp),
                             contentDescription = "Favorite",
                         )
                     }
                     if (!book.isDownloaded && !isDownloading && book.bookListProgress <= 0f) {
                         CloudDownloadGlyph(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             modifier = Modifier.size(11.dp),
                         )
                     }
                     BasicText(
                         text = metaLine,
                         style = EInkTypography.caption.copy(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             fontFeatureSettings = "tnum",
                         ),
                         maxLines = 1,
@@ -268,7 +269,7 @@ private fun SingleBookListRow(
                 contentDescription = "Book details for $baseTitle",
                 onClick = onOpenDetails,
                 buttonSize = 32.dp,
-                borderWidth = 1.5.dp,
+                borderWidth = if (EInkTheme.style.isTonal) EInkTheme.style.controlBorderWidth else 1.5.dp,
                 modifier = Modifier.size(32.dp),
             ) { fgColor ->
                 MoreHorizontalGlyph(
@@ -291,6 +292,7 @@ private fun SeriesStackListRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val nextBook = stack.nextBook
     val nextIdx = EInkFormatters.formatSeriesIndexLabel(nextBook?.seriesIndex)
     val nextText = nextBook?.let { nb ->
@@ -330,15 +332,24 @@ private fun SeriesStackListRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                val badgeBg = if (style.isTonal) colors.surfaceSubtle else colors.ink
+                val badgeFg = if (style.isTonal) colors.ink else colors.background
                 Box(
                     modifier = Modifier
-                        .background(colors.ink)
+                        .background(badgeBg)
+                        .then(
+                            if (style.isTonal) {
+                                Modifier.border(width = 1.dp, color = colors.border)
+                            } else {
+                                Modifier
+                            },
+                        )
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
                     BasicText(
                         text = "${stack.totalCount} BOOKS",
                         style = EInkTypography.caption.copy(
-                            color = colors.background,
+                            color = badgeFg,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp,
                             lineHeight = 13.sp,
@@ -351,7 +362,7 @@ private fun SeriesStackListRow(
             BasicText(
                 text = metaLine,
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,

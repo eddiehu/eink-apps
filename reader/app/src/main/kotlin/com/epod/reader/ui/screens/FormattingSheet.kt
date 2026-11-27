@@ -96,6 +96,7 @@ fun FormattingSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val pickerState = LocalEInkPickerState.current
     val showLayoutToggle = supportsDualPane && (!nonEInkMode || paginationEnabled)
     var showFontPicker by remember { mutableStateOf(false) }
@@ -107,7 +108,7 @@ fun FormattingSheet(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.background)
+            .background(colors.surface)
             .pointerInput(Unit) {
                 detectTapGestures { /* Consume taps inside formatting sheet */ }
             },
@@ -125,7 +126,7 @@ fun FormattingSheet(
                 onBack = { showFontPicker = false },
             )
         } else {
-            EInkDivider(thickness = 2.dp)
+            EInkDivider(thickness = style.barDividerWidth)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -467,7 +468,6 @@ private fun FormattingStepper(
             onClick = onDecrement,
             enabled = canDecrement,
             minHeight = minHeight,
-            borderWidth = 2.dp,
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
             modifier = Modifier.defaultMinSize(minWidth = 30.dp),
         )
@@ -487,7 +487,6 @@ private fun FormattingStepper(
             onClick = onIncrement,
             enabled = canIncrement,
             minHeight = minHeight,
-            borderWidth = 2.dp,
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
             modifier = Modifier.defaultMinSize(minWidth = 30.dp),
         )
@@ -513,7 +512,7 @@ private fun FormattingRow(
         ) {
             BasicText(
                 text = label,
-                style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
                 maxLines = 1,
                 softWrap = false,
             )
@@ -532,7 +531,7 @@ private fun FormattingRow(
         ) {
             BasicText(
                 text = label,
-                style = EInkTypography.sectionLabel.copy(color = colors.ink),
+                style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier.width(labelWidth),

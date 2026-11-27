@@ -115,7 +115,7 @@ private fun ChaptersContent(
                 } else {
                     "No chapters found for this episode."
                 },
-                style = EInkTypography.body.copy(color = colors.ink),
+                style = EInkTypography.body.copy(color = colors.inkSecondary),
             )
         }
         return
@@ -212,8 +212,18 @@ private fun ChapterRow(
     onClick: () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    val rowBg = if (isActive) colors.ink else colors.background
-    val rowFg = if (isActive) colors.background else colors.ink
+    val style = EInkTheme.style
+    val rowBg = if (isActive) {
+        if (style.isTonal) colors.surfaceSubtle else colors.ink
+    } else {
+        colors.background
+    }
+    val rowTitleFg = if (isActive) {
+        if (style.isTonal) colors.accent else colors.background
+    } else {
+        colors.ink
+    }
+    val rowTimeFg = if (isActive) rowTitleFg else colors.inkSecondary
 
     Row(
         modifier = Modifier
@@ -233,14 +243,14 @@ private fun ChapterRow(
             if (isActive) {
                 PlayPauseGlyph(
                     isPlaying = false,
-                    color = rowFg,
+                    color = rowTitleFg,
                     modifier = Modifier.size(10.dp),
                 )
             }
             BasicText(
                 text = EInkFormatters.formatClockTime(chapter.startTimeMs),
                 style = EInkTypography.caption.copy(
-                    color = rowFg,
+                    color = rowTimeFg,
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
@@ -248,7 +258,7 @@ private fun ChapterRow(
         }
         BasicText(
             text = chapter.title,
-            style = EInkTypography.rowTitle.copy(color = rowFg),
+            style = EInkTypography.rowTitle.copy(color = rowTitleFg),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),

@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkAutofillType
 import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkTextField
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -79,14 +80,14 @@ fun LoginScreen(
         Spacer(modifier = Modifier.height(4.dp))
         BasicText(
             text = "Sign in with Pocket Casts",
-            style = EInkTypography.body.copy(color = colors.ink),
+            style = EInkTypography.body.copy(color = colors.inkSecondary),
         )
 
         Spacer(modifier = Modifier.height(22.dp))
 
         BasicText(
             text = "EMAIL",
-            style = EInkTypography.sectionLabel.copy(color = colors.ink),
+            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
         )
         Spacer(modifier = Modifier.height(6.dp))
         EInkTextField(
@@ -104,7 +105,7 @@ fun LoginScreen(
 
         BasicText(
             text = "PASSWORD",
-            style = EInkTypography.sectionLabel.copy(color = colors.ink),
+            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
         )
         Spacer(modifier = Modifier.height(6.dp))
         Row(
@@ -138,7 +139,6 @@ fun LoginScreen(
                 text = if (passwordVisible) "Hide" else "Show",
                 onClick = { passwordVisible = !passwordVisible },
                 minHeight = 48.dp,
-                borderWidth = 2.dp,
                 contentDescription = if (passwordVisible) "Hide password" else "Show password",
                 modifier = Modifier.defaultMinSize(minWidth = 64.dp),
             )
@@ -149,12 +149,16 @@ fun LoginScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(width = 2.dp, color = colors.ink)
+                    .border(
+                        width = EInkTheme.style.controlBorderWidth,
+                        color = colors.danger,
+                        shape = EInkButtonShape,
+                    )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 BasicText(
                     text = loginState.errorMessage,
-                    style = EInkTypography.caption.copy(color = colors.ink),
+                    style = EInkTypography.caption.copy(color = colors.danger),
                 )
             }
         }

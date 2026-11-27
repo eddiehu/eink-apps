@@ -71,6 +71,7 @@ sealed interface PageSlice {
         val listPrefixX: Int = 0,
         val links: List<InlineLinkSpan> = emptyList(),
         val blockLinkUrl: String? = null,
+        val role: TextSliceRole = TextSliceRole.BODY,
     ) : PageSlice
 
     data class RuleSlice(
@@ -922,6 +923,7 @@ class PageLayoutEngine(
                                 listPrefixX = spec.listPrefixX,
                                 links = sliceLinks,
                                 blockLinkUrl = blockLinkUrl,
+                                role = spec.role,
                             ),
                             charStart = blockGlobalStart + localStart,
                             charEnd = blockGlobalStart + localEnd,
@@ -1320,6 +1322,7 @@ class PageLayoutEngine(
                     topGapPx = headingTopGapPx,
                     bottomGapPx = headingBottomGapPx,
                     isHeading = true,
+                    role = TextSliceRole.HEADING,
                 )
             }
 
@@ -1342,6 +1345,7 @@ class PageLayoutEngine(
                     textWidthPx = contentWidthPx,
                     topGapPx = 0,
                     bottomGapPx = (bodyTextSizePx * 0.55f).roundToInt().coerceAtLeast(6),
+                    role = TextSliceRole.META,
                 )
             }
 
@@ -1364,6 +1368,7 @@ class PageLayoutEngine(
                         textWidthPx = contentWidthPx,
                         topGapPx = 0,
                         bottomGapPx = paragraphGapPx,
+                        role = TextSliceRole.CAPTION,
                     )
                 } else {
                     TextBlockSpec(
@@ -1382,6 +1387,7 @@ class PageLayoutEngine(
                         textWidthPx = contentWidthPx,
                         topGapPx = 0,
                         bottomGapPx = paragraphGapPx,
+                        role = TextSliceRole.BODY,
                     )
                 }
             }
@@ -1414,6 +1420,7 @@ class PageLayoutEngine(
                     quoteBarX = contentLeftPx + (4f * density).roundToInt(),
                     quoteBarWidthPx = barWidthPx,
                     quoteGroupId = block.quoteGroupId,
+                    role = TextSliceRole.BLOCKQUOTE,
                 )
             }
 
@@ -1438,6 +1445,7 @@ class PageLayoutEngine(
                     bottomGapPx = (paragraphGapPx * 0.65f).roundToInt().coerceAtLeast(4),
                     listPrefix = block.prefix,
                     listPrefixX = contentLeftPx + depthIndent,
+                    role = TextSliceRole.BODY,
                 )
             }
 
@@ -1459,6 +1467,7 @@ class PageLayoutEngine(
                     textWidthPx = (contentWidthPx - 2 * padPx).coerceAtLeast(48),
                     topGapPx = (paragraphGapPx / 2),
                     bottomGapPx = paragraphGapPx,
+                    role = TextSliceRole.CODE_BLOCK,
                 )
             }
 
@@ -1479,6 +1488,7 @@ class PageLayoutEngine(
         val quoteGroupId: Int = 0,
         val listPrefix: String? = null,
         val listPrefixX: Int = 0,
+        val role: TextSliceRole = TextSliceRole.BODY,
     )
 
     private data class SliceBounds(

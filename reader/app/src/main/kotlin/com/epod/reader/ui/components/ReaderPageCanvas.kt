@@ -33,6 +33,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -49,6 +50,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -64,6 +66,7 @@ import com.epod.reader.engine.EmbedKind
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.engine.computePageQuoteBarRuns
 import com.epod.reader.engine.resolveExternalHttpUrl
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +77,8 @@ import kotlin.math.roundToInt
 
 internal data class ReaderDrawPaints(
     val inkArgb: Int,
+    val secondaryInkArgb: Int,
+    val accentArgb: Int,
     val badgeTextPaint: Paint,
     val fallbackTextPaint: TextPaint,
     val embedMetrics: EmbedCardMetrics,
@@ -87,19 +92,21 @@ internal data class ReaderDrawPaints(
 @Composable
 internal fun rememberReaderDrawPaints(
     inkArgb: Int,
+    secondaryInkArgb: Int,
+    accentArgb: Int,
     formatting: ReaderFormatting,
 ): ReaderDrawPaints {
     val density = LocalDensity.current
-    val badgeTextPaint = remember(inkArgb, density.density) {
+    val badgeTextPaint = remember(secondaryInkArgb, density.density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
+            color = secondaryInkArgb
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textSize = with(density) { 10.sp.toPx() }
         }
     }
-    val fallbackTextPaint = remember(inkArgb, density.density) {
+    val fallbackTextPaint = remember(secondaryInkArgb, density.density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
+            color = secondaryInkArgb
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             textSize = with(density) { 12.sp.toPx() }
         }
@@ -123,16 +130,16 @@ internal fun rememberReaderDrawPaints(
             textSize = embedMetrics.titleTextSizePx
         }
     }
-    val embedUrlPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
+    val embedUrlPaint = remember(secondaryInkArgb, embedMetrics.smallTextSizePx) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
+            color = secondaryInkArgb
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             textSize = embedMetrics.smallTextSizePx
         }
     }
-    val embedMetaPaint = remember(inkArgb, embedMetrics.smallTextSizePx) {
+    val embedMetaPaint = remember(secondaryInkArgb, embedMetrics.smallTextSizePx) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inkArgb
+            color = secondaryInkArgb
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             fontFeatureSettings = "tnum"
             textSize = embedMetrics.smallTextSizePx
@@ -147,6 +154,8 @@ internal fun rememberReaderDrawPaints(
     }
     return remember(
         inkArgb,
+        secondaryInkArgb,
+        accentArgb,
         badgeTextPaint,
         fallbackTextPaint,
         embedMetrics,
@@ -158,6 +167,8 @@ internal fun rememberReaderDrawPaints(
     ) {
         ReaderDrawPaints(
             inkArgb = inkArgb,
+            secondaryInkArgb = secondaryInkArgb,
+            accentArgb = accentArgb,
             badgeTextPaint = badgeTextPaint,
             fallbackTextPaint = fallbackTextPaint,
             embedMetrics = embedMetrics,
@@ -304,8 +315,10 @@ internal fun ReaderPageView(
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?) -> File?,
     modifier: Modifier = Modifier,
+    isScrollableMode: Boolean = false,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val pageImagePaths = remember(page) {
         page.items
             .mapNotNull { slice ->
@@ -383,7 +396,7 @@ internal fun ReaderPageView(
             translate(left = 0f, top = -trimTopPx.toFloat()) {
                 for (run in computePageQuoteBarRuns(page.items)) {
                     drawRect(
-                        color = colors.ink,
+                        color = colors.border,
                         topLeft = Offset(run.xPx.toFloat(), run.topPx.toFloat()),
                         size = Size(run.widthPx.toFloat(), (run.bottomPx - run.topPx).toFloat()),
                     )
@@ -392,17 +405,38 @@ internal fun ReaderPageView(
                 for (slice in page.items) {
                     when (slice) {
                         is PageSlice.TextSlice -> {
+                            if (style.isTonal && slice.role == TextSliceRole.CODE_BLOCK) {
+                                drawTonalCodeBlockBackground(
+                                    slice = slice,
+                                    pageIndex = page.pageIndex,
+                                    trimTopPx = trimTopPx,
+                                    isScrollableMode = isScrollableMode,
+                                    surfaceColor = colors.surfaceSubtle,
+                                    strokeColor = colors.divider,
+                                )
+                            }
+                            val textColorArgb = when (slice.role) {
+                                TextSliceRole.META,
+                                TextSliceRole.CAPTION,
+                                TextSliceRole.BLOCKQUOTE,
+                                -> paints.secondaryInkArgb
+                                TextSliceRole.BODY,
+                                TextSliceRole.HEADING,
+                                TextSliceRole.CODE_BLOCK,
+                                -> paints.inkArgb
+                            }
                             AndroidStaticLayoutMeasurer.drawTextSlice(
                                 canvas = nativeCanvas,
                                 slice = slice,
-                                textColorArgb = paints.inkArgb,
+                                textColorArgb = textColorArgb,
+                                linkColorArgb = paints.accentArgb,
                             )
                         }
 
                         is PageSlice.RuleSlice -> {
                             val midY = slice.yPx + slice.heightPx * 0.5f
                             drawLine(
-                                color = colors.ink,
+                                color = colors.divider,
                                 start = Offset(slice.xPx.toFloat(), midY),
                                 end = Offset((slice.xPx + slice.widthPx).toFloat(), midY),
                                 strokeWidth = slice.heightPx.toFloat().coerceAtLeast(1f),
@@ -432,12 +466,12 @@ internal fun ReaderPageView(
                                     val left = slice.xPx + slice.widthPx - insetPx - badgeW
                                     val top = slice.yPx + slice.heightPx - insetPx - badgeH
                                     drawRect(
-                                        color = colors.background,
+                                        color = colors.surfaceSubtle,
                                         topLeft = Offset(left, top),
                                         size = Size(badgeW, badgeH),
                                     )
                                     drawRect(
-                                        color = colors.ink,
+                                        color = colors.border,
                                         topLeft = Offset(left, top),
                                         size = Size(badgeW, badgeH),
                                         style = Stroke(width = borderPx),
@@ -447,12 +481,17 @@ internal fun ReaderPageView(
                                     nativeCanvas.drawText("GIF", textX, textY, paints.badgeTextPaint)
                                 }
                             } else {
+                                drawRect(
+                                    color = colors.surfaceSubtle,
+                                    topLeft = Offset(slice.xPx.toFloat(), slice.yPx.toFloat()),
+                                    size = Size(slice.widthPx.toFloat(), slice.heightPx.toFloat()),
+                                )
                                 val strokePx = 1.dp.toPx()
                                 val halfStroke = strokePx * 0.5f
                                 val rectW = (slice.widthPx.toFloat() - strokePx).coerceAtLeast(1f)
                                 val rectH = (slice.heightPx.toFloat() - strokePx).coerceAtLeast(1f)
                                 drawRect(
-                                    color = colors.ink,
+                                    color = colors.border,
                                     topLeft = Offset(slice.xPx + halfStroke, slice.yPx + halfStroke),
                                     size = Size(rectW, rectH),
                                     style = Stroke(width = strokePx),
@@ -496,8 +535,14 @@ internal fun ReaderPageView(
                                 thumbnail = slice.thumbnailLocalPath?.let { decodedImages[it] },
                                 metrics = paints.embedMetrics,
                                 canOpenExternalUrls = canOpenExternalUrls,
-                                backgroundColor = colors.background,
+                                surfaceColor = colors.surface,
+                                borderColor = colors.border,
+                                dividerColor = colors.divider,
+                                accentColor = colors.accent,
                                 inkColor = colors.ink,
+                                inkArgb = paints.inkArgb,
+                                accentArgb = paints.accentArgb,
+                                borderWidth = if (style.isTonal) style.controlBorderWidth else 1.5.dp,
                                 providerPaint = paints.embedProviderPaint,
                                 titlePaint = paints.embedTitlePaint,
                                 urlPaint = paints.embedUrlPaint,
@@ -587,12 +632,13 @@ private fun AnimatedGifSliceOverlay(
         }
     }
 
+    val bgArgb = EInkTheme.colors.background.toArgb()
     val activeDrawable = drawable
     if (activeDrawable != null) {
         AndroidView(
             factory = { ctx ->
                 ImageView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.WHITE)
+                    setBackgroundColor(bgArgb)
                     isClickable = false
                     isLongClickable = false
                     isFocusable = false
@@ -602,6 +648,7 @@ private fun AnimatedGifSliceOverlay(
                 }
             },
             update = { view ->
+                view.setBackgroundColor(bgArgb)
                 if (view.drawable !== activeDrawable) {
                     view.setImageDrawable(activeDrawable)
                 }
@@ -621,13 +668,117 @@ private fun AnimatedGifSliceOverlay(
     }
 }
 
+private fun DrawScope.drawTonalCodeBlockBackground(
+    slice: PageSlice.TextSlice,
+    pageIndex: Int,
+    trimTopPx: Int,
+    isScrollableMode: Boolean,
+    surfaceColor: Color,
+    strokeColor: Color,
+) {
+    val hPad = 8.dp.toPx()
+    val vPad = 4.dp.toPx()
+    val strokePx = 1.dp.toPx()
+    val cornerPx = 4.dp.toPx()
+    val continuesAbove = isScrollableMode && slice.firstLine > 0
+    val continuesBelow = isScrollableMode && slice.lastLine < slice.measuredParagraph.lineCount - 1
+    val left = slice.xPx - hPad
+    val right = slice.xPx + slice.widthPx + hPad
+    val top = when {
+        continuesAbove -> slice.yPx.toFloat()
+        isScrollableMode && pageIndex == 0 -> maxOf(slice.yPx - vPad, trimTopPx.toFloat())
+        else -> slice.yPx - vPad
+    }
+    val bottom = if (continuesBelow) {
+        (slice.yPx + slice.heightPx).toFloat()
+    } else {
+        slice.yPx + slice.heightPx + vPad
+    }
+    val rectWidth = (right - left).coerceAtLeast(1f)
+    val rectHeight = (bottom - top).coerceAtLeast(1f)
+
+    if (!continuesAbove && !continuesBelow) {
+        drawRoundRect(
+            color = surfaceColor,
+            topLeft = Offset(left, top),
+            size = Size(rectWidth, rectHeight),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+        )
+        drawRoundRect(
+            color = strokeColor,
+            topLeft = Offset(left, top),
+            size = Size(rectWidth, rectHeight),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+            style = Stroke(width = strokePx),
+        )
+        return
+    }
+
+    val r = cornerPx.coerceAtMost(minOf(rectWidth, rectHeight) * 0.5f)
+    if (continuesAbove && continuesBelow) {
+        drawRect(
+            color = surfaceColor,
+            topLeft = Offset(left, top),
+            size = Size(rectWidth, rectHeight),
+        )
+        drawLine(color = strokeColor, start = Offset(left, top), end = Offset(left, bottom), strokeWidth = strokePx)
+        drawLine(color = strokeColor, start = Offset(right, top), end = Offset(right, bottom), strokeWidth = strokePx)
+    } else if (!continuesAbove) {
+        val fillPath = Path().apply {
+            moveTo(left, bottom)
+            lineTo(left, top + r)
+            quadraticTo(left, top, left + r, top)
+            lineTo(right - r, top)
+            quadraticTo(right, top, right, top + r)
+            lineTo(right, bottom)
+            close()
+        }
+        val strokePath = Path().apply {
+            moveTo(left, bottom)
+            lineTo(left, top + r)
+            quadraticTo(left, top, left + r, top)
+            lineTo(right - r, top)
+            quadraticTo(right, top, right, top + r)
+            lineTo(right, bottom)
+        }
+        drawPath(path = fillPath, color = surfaceColor)
+        drawPath(path = strokePath, color = strokeColor, style = Stroke(width = strokePx))
+    } else {
+        val fillPath = Path().apply {
+            moveTo(left, top)
+            lineTo(left, bottom - r)
+            quadraticTo(left, bottom, left + r, bottom)
+            lineTo(right - r, bottom)
+            quadraticTo(right, bottom, right, bottom - r)
+            lineTo(right, top)
+            close()
+        }
+        val strokePath = Path().apply {
+            moveTo(left, top)
+            lineTo(left, bottom - r)
+            quadraticTo(left, bottom, left + r, bottom)
+            lineTo(right - r, bottom)
+            quadraticTo(right, bottom, right, bottom - r)
+            lineTo(right, top)
+        }
+        drawPath(path = fillPath, color = surfaceColor)
+        drawPath(path = strokePath, color = strokeColor, style = Stroke(width = strokePx))
+    }
+}
+
 private fun DrawScope.drawEmbedSlice(
     slice: PageSlice.EmbedSlice,
     thumbnail: ImageBitmap?,
     metrics: EmbedCardMetrics,
     canOpenExternalUrls: Boolean,
-    backgroundColor: Color,
+    surfaceColor: Color,
+    borderColor: Color,
+    dividerColor: Color,
+    accentColor: Color,
     inkColor: Color,
+    inkArgb: Int,
+    accentArgb: Int,
+    borderWidth: Dp,
     providerPaint: TextPaint,
     titlePaint: TextPaint,
     urlPaint: TextPaint,
@@ -641,7 +792,7 @@ private fun DrawScope.drawEmbedSlice(
     val nativeCanvas = drawContext.canvas.nativeCanvas
 
     drawRect(
-        color = backgroundColor,
+        color = surfaceColor,
         topLeft = Offset(cardLeft, cardTop),
         size = Size(cardWidth, cardHeight),
     )
@@ -684,7 +835,7 @@ private fun DrawScope.drawEmbedSlice(
             val radiusPx = 20.dp.toPx().coerceAtMost(minOf(dstW, dstH) * 0.38f)
             if (radiusPx >= 6f) {
                 drawCircle(
-                    color = backgroundColor,
+                    color = surfaceColor,
                     radius = radiusPx,
                     center = Offset(cx, cy),
                 )
@@ -708,7 +859,7 @@ private fun DrawScope.drawEmbedSlice(
 
         val dividerY = (slice.yPx + slice.thumbnailHeightPx).toFloat()
         drawLine(
-            color = inkColor,
+            color = dividerColor,
             start = Offset(cardLeft, dividerY),
             end = Offset(cardLeft + cardWidth, dividerY),
             strokeWidth = 1.dp.toPx(),
@@ -829,21 +980,21 @@ private fun DrawScope.drawEmbedSlice(
             val arrowTop = row1MidY - arrowSize * 0.5f
             val arrowBottom = arrowTop + arrowSize
             drawLine(
-                color = inkColor,
+                color = accentColor,
                 start = Offset(arrowLeft + 1.dp.toPx(), arrowBottom - 1.dp.toPx()),
                 end = Offset(arrowRight, arrowTop),
                 strokeWidth = strokePx,
                 cap = StrokeCap.Square,
             )
             drawLine(
-                color = inkColor,
+                color = accentColor,
                 start = Offset(arrowRight - arrowSize * 0.58f, arrowTop),
                 end = Offset(arrowRight, arrowTop),
                 strokeWidth = strokePx,
                 cap = StrokeCap.Square,
             )
             drawLine(
-                color = inkColor,
+                color = accentColor,
                 start = Offset(arrowRight, arrowTop),
                 end = Offset(arrowRight, arrowTop + arrowSize * 0.58f),
                 strokeWidth = strokePx,
@@ -891,7 +1042,8 @@ private fun DrawScope.drawEmbedSlice(
                     yPx = bodyTopY,
                     widthPx = innerW,
                     heightPx = slice.bodyHeightPx,
-                    textColorArgb = providerPaint.color,
+                    textColorArgb = inkArgb,
+                    linkColorArgb = accentArgb,
                 )
             } else if (!bodyPlainText.isNullOrEmpty()) {
                 val fallbackBodyLayout = StaticLayout.Builder
@@ -953,10 +1105,10 @@ private fun DrawScope.drawEmbedSlice(
         nativeCanvas.restore()
     }
 
-    val borderPx = 1.5.dp.toPx()
+    val borderPx = borderWidth.toPx()
     val halfBorder = borderPx * 0.5f
     drawRect(
-        color = inkColor,
+        color = borderColor,
         topLeft = Offset(cardLeft + halfBorder, cardTop + halfBorder),
         size = Size(
             (cardWidth - borderPx).coerceAtLeast(1f),
@@ -1093,6 +1245,8 @@ private fun ReaderSocialEmbedCardKompaktPreview() {
             val formatting = ReaderFormatting()
             val paints = rememberReaderDrawPaints(
                 inkArgb = EInkTheme.colors.ink.toArgb(),
+                secondaryInkArgb = EInkTheme.colors.inkSecondary.toArgb(),
+                accentArgb = EInkTheme.colors.accent.toArgb(),
                 formatting = formatting,
             )
             val metrics = paints.embedMetrics

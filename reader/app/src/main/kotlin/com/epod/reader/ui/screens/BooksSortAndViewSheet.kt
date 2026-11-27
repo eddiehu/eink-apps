@@ -47,11 +47,13 @@ internal fun BooksSortAndViewSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     BackHandler(enabled = true, onBack = onDismiss)
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(colors.scrim)
             .pointerInput(Unit) {
                 detectTapGestures { onDismiss() }
             },
@@ -61,12 +63,12 @@ internal fun BooksSortAndViewSheet(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
-                .background(colors.background)
+                .background(colors.surface)
                 .pointerInput(Unit) {
                     detectTapGestures { /* Consume taps inside sheet */ }
                 },
         ) {
-            EInkDivider(thickness = 2.dp)
+            EInkDivider(thickness = style.barDividerWidth)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -145,7 +145,7 @@ internal fun HomeSyncProgressBanner(
                     BasicText(
                         text = countText,
                         style = EInkTypography.caption.copy(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             fontFeatureSettings = "tnum",
                         ),
                         maxLines = 1,
@@ -193,7 +193,7 @@ private fun HomeSyncEmptyState(
             BasicText(
                 text = countText,
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontFeatureSettings = "tnum",
                     textAlign = TextAlign.Center,
                 ),
@@ -209,19 +209,27 @@ private fun EInkSyncProgressBar(
     barHeight: Dp,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val fillFraction = fraction?.coerceIn(0f, 1f) ?: 0.22f
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(barHeight)
-            .border(width = 1.5.dp, color = colors.ink),
+            .background(colors.trackUnfilled)
+            .then(
+                if (style.trackBorderWidth > 0.dp) {
+                    Modifier.border(width = style.trackBorderWidth, color = colors.border)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         if (fillFraction > 0f) {
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .fillMaxWidth(fillFraction)
-                    .background(colors.ink),
+                    .background(colors.accent),
             )
         }
     }
@@ -252,7 +260,7 @@ private fun HomeEmptyState(message: String) {
         BasicText(
             text = message,
             style = EInkTypography.body.copy(
-                color = colors.ink,
+                color = colors.inkSecondary,
                 textAlign = TextAlign.Center,
             ),
         )
@@ -411,7 +419,7 @@ internal fun FeedArticleRow(
         BasicText(
             text = doc.title.ifBlank { "Untitled Article" },
             style = EInkTypography.rowTitle.copy(
-                color = colors.ink,
+                color = if (isSeenDisplay) colors.inkSecondary else colors.ink,
                 fontWeight = if (isSeenDisplay) FontWeight.Normal else FontWeight.Bold,
             ),
             maxLines = titleMaxLines.coerceIn(1, 2),
@@ -425,21 +433,21 @@ internal fun FeedArticleRow(
             if (doc.isFavorite) {
                 HeartGlyph(
                     filled = true,
-                    color = colors.ink,
+                    color = colors.accent,
                     modifier = Modifier.size(11.dp),
                     contentDescription = "Favorite",
                 )
             }
             if (isSeenDisplay) {
                 EyeGlyph(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     modifier = Modifier.size(14.dp),
                 )
             }
             BasicText(
                 text = EInkFormatters.formatFeedMeta(doc, isDownloading, readingCharsPerMinute),
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
@@ -450,7 +458,7 @@ internal fun FeedArticleRow(
             BasicText(
                 text = doc.summary,
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontWeight = FontWeight.Normal,
                 ),
                 maxLines = snippetMaxLines.coerceIn(1, 2),
@@ -562,7 +570,7 @@ internal fun SavedArticleRow(
             if (doc.isFavorite) {
                 HeartGlyph(
                     filled = true,
-                    color = colors.ink,
+                    color = colors.accent,
                     modifier = Modifier.size(11.dp),
                     contentDescription = "Favorite",
                 )
@@ -570,7 +578,7 @@ internal fun SavedArticleRow(
             BasicText(
                 text = EInkFormatters.formatArticleMeta(doc, isDownloading, readingCharsPerMinute),
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,

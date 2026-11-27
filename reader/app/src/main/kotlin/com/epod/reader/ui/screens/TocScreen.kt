@@ -55,6 +55,7 @@ fun TocScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
@@ -101,7 +102,6 @@ fun TocScreen(
                         text = "${safePage + 1} / $tocTotalPages",
                         onClick = { if (tocPage > 0) onTocPageChange(0) },
                         minHeight = 32.dp,
-                        borderWidth = 2.dp,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         textStyle = EInkTypography.caption.copy(
                             fontWeight = FontWeight.Bold,
@@ -128,7 +128,7 @@ fun TocScreen(
                     BasicText(
                         text = "No table of contents available.",
                         style = EInkTypography.body.copy(
-                            color = colors.ink,
+                            color = colors.inkSecondary,
                             textAlign = TextAlign.Center,
                         ),
                     )
@@ -187,11 +187,21 @@ fun TocScreen(
                             val entry = indexed.value
                             val isActive = indexed.index == activeTocIndex
                             val indentDp = (entry.depth.coerceIn(0, 3) * 12).dp
+                            val rowBg = when {
+                                !isActive -> colors.background
+                                style.isTonal -> colors.surfaceSubtle
+                                else -> colors.ink
+                            }
+                            val rowFg = when {
+                                !isActive -> colors.ink
+                                style.isTonal -> colors.accent
+                                else -> colors.background
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 46.dp)
-                                    .background(if (isActive) colors.ink else colors.background)
+                                    .background(rowBg)
                                     .semantics { selected = isActive }
                                     .eInkClickable(onClick = { onSelectEntry(entry) })
                                     .padding(horizontal = tocRowHorizPadDp, vertical = 10.dp),
@@ -207,7 +217,8 @@ fun TocScreen(
                                     BasicText(
                                         text = entry.title.ifBlank { "Chapter ${indexed.index + 1}" },
                                         style = EInkTypography.rowTitle.copy(
-                                            color = if (isActive) colors.background else colors.ink,
+                                            color = rowFg,
+                                            fontWeight = FontWeight.Bold,
                                         ),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,

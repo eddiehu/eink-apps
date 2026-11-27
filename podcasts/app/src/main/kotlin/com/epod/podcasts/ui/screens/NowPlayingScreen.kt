@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -178,6 +179,7 @@ fun NowPlayingScreen(
                 podcastTitle = podcastTitle,
                 displayTitle = displayTitle,
                 statusOverride = statusOverride,
+                isErrorStatus = !playbackState.errorMessage.isNullOrBlank(),
                 hasChapters = hasChapters,
                 canPrevChapter = canPrevChapter,
                 canNextChapter = canNextChapter,
@@ -218,7 +220,6 @@ fun NowPlayingScreen(
                     onClick = onSkipBack15s,
                     enabled = hasEpisode,
                     minHeight = 44.dp,
-                    borderWidth = 2.dp,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f),
                 )
@@ -236,7 +237,6 @@ fun NowPlayingScreen(
                     onClick = onSkipForward30s,
                     enabled = hasEpisode,
                     minHeight = 44.dp,
-                    borderWidth = 2.dp,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f),
                 )
@@ -259,9 +259,9 @@ private fun NowPlayingSeekRow(
 ) {
     val colors = EInkTheme.colors
     val captionStyle = EInkTypography.caption
-    val timestampBaseStyle = remember(colors.ink, captionStyle) {
+    val timestampBaseStyle = remember(colors.inkSecondary, captionStyle) {
         captionStyle.copy(
-            color = colors.ink,
+            color = colors.inkSecondary,
             fontSize = 12.sp,
             lineHeight = 16.sp,
             fontFeatureSettings = "tnum",
@@ -359,7 +359,6 @@ private fun NowPlayingTopBar(
                             onClick = { onSpeedSelected(preset) },
                             filled = isSelected,
                             minHeight = 32.dp,
-                            borderWidth = 2.dp,
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
                             textStyle = compactLabelStyle,
                             modifier = Modifier.weight(1f),
@@ -378,7 +377,6 @@ private fun NowPlayingTopBar(
                             onClick = { onSpeedSelected(preset) },
                             filled = isSelected,
                             minHeight = 32.dp,
-                            borderWidth = 2.dp,
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
                             textStyle = compactLabelStyle,
                             modifier = Modifier.weight(1f),
@@ -417,7 +415,6 @@ private fun NowPlayingTopBar(
                                 onClick = onSpeedButtonClicked,
                                 enabled = hasEpisode,
                                 minHeight = 32.dp,
-                                borderWidth = 2.dp,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 contentDescription = "Playback speed ${EInkFormatters.formatPlaybackSpeed(playbackSpeed)}",
                                 textStyle = compactLabelStyle,
@@ -445,7 +442,6 @@ private fun NowPlayingTopBar(
                                 onClick = { onSpeedSelected(preset) },
                                 filled = isSelected,
                                 minHeight = 32.dp,
-                                borderWidth = 2.dp,
                                 contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
                                 textStyle = compactLabelStyle,
                                 modifier = Modifier.weight(1f),
@@ -468,7 +464,6 @@ private fun NowPlayingTopBar(
                             onClick = onConfirmMarkPlayed,
                             filled = true,
                             minHeight = 32.dp,
-                            borderWidth = 2.dp,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             textStyle = compactLabelStyle,
                             modifier = Modifier.defaultMinSize(minWidth = 56.dp),
@@ -478,7 +473,6 @@ private fun NowPlayingTopBar(
                             onClick = onCancelMarkPlayed,
                             filled = false,
                             minHeight = 32.dp,
-                            borderWidth = 2.dp,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             textStyle = compactLabelStyle,
                             modifier = Modifier.defaultMinSize(minWidth = 56.dp),
@@ -488,7 +482,7 @@ private fun NowPlayingTopBar(
             }
         }
     }
-    EInkDivider(thickness = 2.dp)
+    EInkDivider(thickness = EInkTheme.style.barDividerWidth)
 }
 
 internal fun shouldWrapSpeedStrip(
@@ -505,6 +499,7 @@ private fun ArtworkAndMetadataSection(
     podcastTitle: String,
     displayTitle: String,
     statusOverride: String?,
+    isErrorStatus: Boolean,
     hasChapters: Boolean,
     canPrevChapter: Boolean,
     canNextChapter: Boolean,
@@ -518,6 +513,7 @@ private fun ArtworkAndMetadataSection(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
 
     // Instant E-Ink gesture zone: down -> Queue, right -> Chapters (left pane), left -> Description (right pane)
     Layout(
@@ -537,7 +533,7 @@ private fun ArtworkAndMetadataSection(
                 BasicText(
                     text = statusOverride ?: podcastTitle.uppercase(),
                     style = EInkTypography.sectionLabel.copy(
-                        color = colors.ink,
+                        color = if (isErrorStatus) colors.danger else colors.inkSecondary,
                         lineHeight = 15.sp,
                         textAlign = TextAlign.Center,
                     ),
@@ -634,7 +630,7 @@ private fun ArtworkAndMetadataSection(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(colors.background),
+                    .background(if (imageBitmap != null) colors.background else colors.surface),
                 contentAlignment = Alignment.Center,
             ) {
                 if (imageBitmap != null) {
@@ -653,8 +649,10 @@ private fun ArtworkAndMetadataSection(
                 }
             }
 
-            // Child 2: Crisp 2.dp ink bottom divider (edge-to-edge) or 4-sided frame (inset)
-            Box(modifier = Modifier.background(colors.ink))
+            // Child 2: Bottom divider (edge-to-edge)
+            Box(modifier = Modifier.background(colors.divider))
+            // Child 3: 4-sided frame (inset)
+            Box(modifier = Modifier.background(colors.border))
         },
     ) { measurables, constraints ->
         val totalW = constraints.maxWidth
@@ -666,7 +664,7 @@ private fun ArtworkAndMetadataSection(
         val remainingForArt = (totalH - metaPlaceable.height).coerceAtLeast(0)
 
         val maxArtSidePx = minOf(totalW, 480.dp.roundToPx())
-        val strokePx = 2.dp.roundToPx()
+        val strokePx = style.barDividerWidth.roundToPx().coerceAtLeast(1)
         val isEdgeToEdge = totalW <= maxArtSidePx && remainingForArt >= totalW + strokePx
 
         if (isEdgeToEdge) {
@@ -688,7 +686,7 @@ private fun ArtworkAndMetadataSection(
                 (remainingForArt - insetPadPx * 2).coerceAtLeast(0),
             )
             val innerSide = (outerSide - strokePx * 2).coerceAtLeast(0)
-            val framePlaceable = measurables[2].measure(Constraints.fixed(outerSide, outerSide))
+            val framePlaceable = measurables[3].measure(Constraints.fixed(outerSide, outerSide))
             val artPlaceable = measurables[1].measure(Constraints.fixed(innerSide, innerSide))
 
             val spareH = (totalH - outerSide - metaPlaceable.height).coerceAtLeast(0)
@@ -718,16 +716,18 @@ private fun PlayPauseTransportButton(
     minHeight: Dp = 40.dp,
 ) {
     val colors = EInkTheme.colors
-    val fill = if (enabled) colors.ink else colors.background
-    val glyphColor = if (enabled) colors.background else colors.ink
-    val borderWidth = if (enabled) 2.dp else 1.dp
+    val style = EInkTheme.style
+    val fill = if (enabled) colors.accent else Color.Transparent
+    val glyphColor = if (enabled) colors.onAccent else colors.inkDisabled
+    val borderWidth = if (enabled) style.controlBorderWidth else 1.dp
+    val borderColor = if (enabled) colors.accent else colors.borderDisabled
 
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
             .clip(EInkButtonShape)
             .background(fill, EInkButtonShape)
-            .border(width = borderWidth, color = colors.ink, shape = EInkButtonShape)
+            .border(width = borderWidth, color = borderColor, shape = EInkButtonShape)
             .eInkClickable(
                 enabled = enabled,
                 contentDescription = if (isPlaying) "Pause" else "Play",

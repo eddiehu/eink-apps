@@ -128,17 +128,17 @@ fun SettingsScreen(
                     ) {
                         BasicText(
                             text = "Status: Unrestricted",
-                            style = EInkTypography.body.copy(color = colors.ink),
+                            style = EInkTypography.body.copy(color = colors.inkSecondary),
                         )
                         CheckmarkGlyph(
-                            color = colors.ink,
+                            color = colors.accent,
                             modifier = Modifier.size(14.dp),
                         )
                     }
                 } else {
                     BasicText(
                         text = "Status: Restricted",
-                        style = EInkTypography.body.copy(color = colors.ink),
+                        style = EInkTypography.body.copy(color = colors.inkSecondary),
                     )
                 }
                 if (!isUnrestrictedBattery) {

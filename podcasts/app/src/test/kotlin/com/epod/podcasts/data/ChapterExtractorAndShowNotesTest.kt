@@ -1,5 +1,8 @@
 package com.epod.podcasts.data
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto
@@ -8,6 +11,7 @@ import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.ui.screens.ShowNotesBlockMeasurer
 import com.epod.podcasts.ui.screens.ShowNotesLineLayout
+import com.epod.podcasts.ui.screens.buildShowNotesAnnotatedString
 import com.epod.podcasts.ui.screens.paginateShowNotesBlocksWithMeasurer
 import com.epod.podcasts.ui.screens.sliceBlockRangeWithTimestamps
 import java.io.ByteArrayOutputStream
@@ -1300,5 +1304,30 @@ class ChapterExtractorAndShowNotesTest {
             }
         }
         return out.toByteArray()
+    }
+
+    @Test
+    fun `buildShowNotesAnnotatedString applies linkColor and bold underline to valid timestamp spans`() {
+        val block = ShowNotesBlock(
+            text = "Intro at 01:23 and wrap at 12:34",
+            timestamps = listOf(
+                TimestampSpan(startIndex = 9, endIndex = 14, label = "01:23", positionMs = 83_000L),
+                TimestampSpan(startIndex = 27, endIndex = 32, label = "12:34", positionMs = 754_000L),
+            ),
+        )
+
+        val navyAccent = Color(0xFF1A4D7C)
+        val styled = buildShowNotesAnnotatedString(block, linkColor = navyAccent)
+        assertEquals(2, styled.spanStyles.size)
+        styled.spanStyles.forEachIndexed { idx, range ->
+            assertEquals(navyAccent, range.item.color)
+            assertEquals(FontWeight.Bold, range.item.fontWeight)
+            assertEquals(TextDecoration.Underline, range.item.textDecoration)
+            assertEquals(block.timestamps[idx].startIndex, range.start)
+            assertEquals(block.timestamps[idx].endIndex, range.end)
+        }
+
+        val defaultStyled = buildShowNotesAnnotatedString(block)
+        assertEquals(Color.Unspecified, defaultStyled.spanStyles.first().item.color)
     }
 }

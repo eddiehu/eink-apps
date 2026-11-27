@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.theme.EInkTheme
@@ -50,6 +51,7 @@ internal fun BookDetailsSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     BackHandler(enabled = true, onBack = onDismiss)
 
     val seriesIdx = EInkFormatters.formatSeriesIndexLabel(book.seriesIndex)
@@ -84,6 +86,7 @@ internal fun BookDetailsSheet(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(colors.scrim)
             .pointerInput(Unit) {
                 detectTapGestures { onDismiss() }
             },
@@ -93,12 +96,12 @@ internal fun BookDetailsSheet(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
-                .background(colors.background)
+                .background(colors.surface)
                 .pointerInput(Unit) {
                     detectTapGestures { /* Consume taps inside sheet */ }
                 },
         ) {
-            EInkDivider(thickness = 2.dp)
+            EInkDivider(thickness = style.barDividerWidth)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -125,7 +128,7 @@ internal fun BookDetailsSheet(
                             BasicText(
                                 text = primaryMeta,
                                 style = EInkTypography.caption.copy(
-                                    color = colors.ink,
+                                    color = colors.inkSecondary,
                                     fontFeatureSettings = "tnum",
                                 ),
                                 maxLines = 2,
@@ -135,7 +138,7 @@ internal fun BookDetailsSheet(
                         BasicText(
                             text = secondaryMeta,
                             style = EInkTypography.caption.copy(
-                                color = colors.ink,
+                                color = colors.inkSecondary,
                                 fontWeight = FontWeight.Normal,
                                 fontFeatureSettings = "tnum",
                             ),
@@ -151,7 +154,7 @@ internal fun BookDetailsSheet(
                     ) { fgColor ->
                         HeartGlyph(
                             filled = book.isFavorite,
-                            color = fgColor,
+                            color = if (book.isFavorite) colors.accent else fgColor,
                             modifier = Modifier.size(17.dp),
                         )
                     }
@@ -162,7 +165,7 @@ internal fun BookDetailsSheet(
                 BasicText(
                     text = "STATUS",
                     style = EInkTypography.caption.copy(
-                        color = colors.ink,
+                        color = colors.inkSecondary,
                         fontWeight = FontWeight.Bold,
                     ),
                     maxLines = 1,
@@ -227,6 +230,7 @@ internal fun BookDetailsSheet(
                         },
                         filled = false,
                         enabled = !isDownloading,
+                        tone = if (book.isDownloaded) EInkButtonTone.DESTRUCTIVE else EInkButtonTone.PRIMARY,
                         minHeight = 42.dp,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                         textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),

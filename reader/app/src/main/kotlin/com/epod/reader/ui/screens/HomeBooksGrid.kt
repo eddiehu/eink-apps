@@ -189,6 +189,8 @@ internal fun BookGridCell(
     onLongClick: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val coverBorderWidth = if (style.isTonal) 1.dp else 1.5.dp
     val coverBitmap by produceState<Bitmap?>(
         initialValue = peekCachedCover(book.id),
         key1 = book.id,
@@ -209,6 +211,7 @@ internal fun BookGridCell(
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val loadedCoverBg = if (style.isTonal) colors.surfaceSubtle else DayEInkColors.background
         Box(
             modifier = Modifier
                 .then(
@@ -228,9 +231,9 @@ internal fun BookGridCell(
                 modifier = Modifier
                     .aspectRatio(2f / 3f, matchHeightConstraintsFirst = !scrollable)
                     .then(if (scrollable) Modifier.fillMaxSize() else Modifier)
-                    .border(width = 1.5.dp, color = colors.ink)
-                    // Never invert covers in Night Mode; keep paper-white backing behind monochrome art
-                    .background(if (coverBitmap != null) DayEInkColors.background else colors.background),
+                    .border(width = coverBorderWidth, color = colors.border)
+                    // Never invert covers in Night Mode; keep paper-white backing on E-Ink and surfaceSubtle in tonal mode
+                    .background(if (coverBitmap != null) loadedCoverBg else colors.surface),
                 contentAlignment = Alignment.Center,
             ) {
                 val bmp = coverBitmap
@@ -284,36 +287,42 @@ internal fun BookGridCell(
                 modifier = Modifier
                     .weight(1f)
                     .height(4.dp)
-                    .border(width = 1.dp, color = colors.ink)
-                    .background(colors.background),
+                    .background(colors.trackUnfilled)
+                    .then(
+                        if (style.trackBorderWidth > 0.dp) {
+                            Modifier.border(width = 1.dp, color = colors.border)
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 if (progress > 0f) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .fillMaxWidth(progress)
-                            .background(colors.ink),
+                            .background(colors.accent),
                     )
                 }
             }
             if (book.isFavorite) {
                 HeartGlyph(
                     filled = true,
-                    color = colors.ink,
+                    color = colors.accent,
                     modifier = Modifier.size(10.dp),
                     contentDescription = "Favorite",
                 )
             }
             if (!book.isDownloaded && !isDownloading && progress <= 0f) {
                 CloudDownloadGlyph(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     modifier = Modifier.size(11.dp),
                 )
             }
             BasicText(
                 text = EInkFormatters.formatBookStatusLabel(book, isDownloading),
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
                     fontFeatureSettings = "tnum",
@@ -334,6 +343,8 @@ internal fun SeriesStackGridCell(
     scrollable: Boolean = false,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val coverBorderWidth = if (style.isTonal) 1.dp else 1.5.dp
     val rep = stack.representativeBook
     val coverBitmap by produceState<Bitmap?>(
         initialValue = peekCachedCover(rep.id),
@@ -373,30 +384,31 @@ internal fun SeriesStackGridCell(
                     .aspectRatio(2f / 3f, matchHeightConstraintsFirst = !scrollable)
                     .then(if (scrollable) Modifier.fillMaxSize() else Modifier),
             ) {
-                // Back-most stacked card edge (6.dp top-right step, strictly 2-token ink/background)
+                // Back-most stacked card edge (6.dp top-right step)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(start = 6.dp, bottom = 6.dp)
-                        .background(colors.background)
-                        .border(width = 1.5.dp, color = colors.ink),
+                        .background(colors.surface)
+                        .border(width = coverBorderWidth, color = colors.border),
                 )
                 // Middle stacked card edge (3.dp top-right step)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(start = 3.dp, top = 3.dp, end = 3.dp, bottom = 3.dp)
-                        .background(colors.background)
-                        .border(width = 1.5.dp, color = colors.ink),
+                        .background(colors.surface)
+                        .border(width = coverBorderWidth, color = colors.border),
                 )
                 // Front representative book cover
+                val loadedCoverBg = if (style.isTonal) colors.surfaceSubtle else DayEInkColors.background
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = 6.dp, end = 6.dp)
-                        .border(width = 1.5.dp, color = colors.ink)
-                        // Never invert covers in Night Mode; keep paper-white backing behind monochrome art
-                        .background(if (coverBitmap != null) DayEInkColors.background else colors.background),
+                        .border(width = coverBorderWidth, color = colors.border)
+                        // Never invert covers in Night Mode; keep paper-white backing on E-Ink and surfaceSubtle in tonal mode
+                        .background(if (coverBitmap != null) loadedCoverBg else colors.surface),
                     contentAlignment = Alignment.Center,
                 ) {
                     val bmp = coverBitmap
@@ -460,22 +472,28 @@ internal fun SeriesStackGridCell(
                 modifier = Modifier
                     .weight(1f)
                     .height(4.dp)
-                    .border(width = 1.dp, color = colors.ink)
-                    .background(colors.background),
+                    .background(colors.trackUnfilled)
+                    .then(
+                        if (style.trackBorderWidth > 0.dp) {
+                            Modifier.border(width = 1.dp, color = colors.border)
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 if (stackProgress > 0f) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .fillMaxWidth(stackProgress)
-                            .background(colors.ink),
+                            .background(colors.accent),
                     )
                 }
             }
             BasicText(
                 text = metaLabel,
                 style = EInkTypography.caption.copy(
-                    color = colors.ink,
+                    color = colors.inkSecondary,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
                     fontFeatureSettings = "tnum",
@@ -492,16 +510,20 @@ private fun CoverCornerBadge(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val badgeBg = if (style.isTonal) colors.surfaceSubtle else colors.ink
+    val badgeFg = if (style.isTonal) colors.ink else colors.background
+    val badgeBorder = if (style.isTonal) colors.border else colors.background
     Box(
         modifier = modifier
-            .background(colors.ink)
-            .border(width = 1.dp, color = colors.background)
+            .background(badgeBg)
+            .border(width = 1.dp, color = badgeBorder)
             .padding(horizontal = 4.dp, vertical = 1.dp),
     ) {
         BasicText(
             text = text,
             style = EInkTypography.caption.copy(
-                color = colors.background,
+                color = badgeFg,
                 fontWeight = FontWeight.Bold,
                 fontSize = 9.sp,
                 lineHeight = 11.sp,

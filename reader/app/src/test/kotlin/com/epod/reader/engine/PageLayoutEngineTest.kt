@@ -1,7 +1,9 @@
 package com.epod.reader.engine
 
 import android.graphics.Typeface
+import android.text.Spanned
 import android.text.TextPaint
+import android.text.style.UnderlineSpan
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
@@ -2388,6 +2390,124 @@ class PageLayoutEngineTest {
         )
         assertEquals("https://example.com/card", blockHit?.url)
         assertTrue(blockHit?.isBlockLink == true)
+    }
+
+    @Test
+    fun `LinkAccentSpan applies non-zero color at draw time without invalidating pagination cache`() {
+        val span = LinkAccentSpan()
+        val assignedColors = mutableListOf<Int>()
+        val paint = object : TextPaint() {
+            override fun setColor(color: Int) {
+                assignedColors += color
+            }
+        }
+
+        span.updateDrawState(paint)
+        assertTrue(assignedColors.isEmpty())
+
+        val measurer = AndroidStaticLayoutMeasurer(context = null)
+        val emittedSpans = mutableListOf<Triple<Any, Int, Int>>()
+        measurer.buildSpannable(
+            rich = RichText(
+                plainText = "Read more here",
+                links = listOf(InlineLinkSpan(start = 5, end = 9, url = "https://example.com")),
+            ),
+            baseFontId = "literata",
+            baseFontWeight = EInkFontWeight.REGULAR,
+            baseStyle = Typeface.NORMAL,
+            codeFontId = "jetbrains_mono",
+            codeFontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration = 0L,
+            onSpanAdded = { addedSpan, start, end ->
+                emittedSpans += Triple(addedSpan, start, end)
+            },
+        )
+        assertTrue(emittedSpans.any { it.first is UnderlineSpan && it.second == 5 && it.third == 9 })
+        val addedAccentSpans = emittedSpans.mapNotNull {
+            val accentSpan = it.first as? LinkAccentSpan ?: return@mapNotNull null
+            assertEquals(5, it.second)
+            assertEquals(9, it.third)
+            accentSpan
+        }
+        assertEquals(1, addedAccentSpans.size)
+
+        val secondAccentSpan = LinkAccentSpan()
+        val fakeSpanned = object : Spanned {
+            override val length: Int = 14
+            override fun get(index: Int): Char = 'a'
+            override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = ""
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : Any?> getSpans(start: Int, end: Int, type: Class<T>?): Array<T> =
+                if (type == LinkAccentSpan::class.java) {
+                    arrayOf(addedAccentSpans.first(), secondAccentSpan) as Array<T>
+                } else {
+                    emptyArray<Any>() as Array<T>
+                }
+            override fun getSpanStart(tag: Any?): Int = 0
+            override fun getSpanEnd(tag: Any?): Int = 0
+            override fun getSpanFlags(tag: Any?): Int = 0
+            override fun nextSpanTransition(start: Int, limit: Int, type: Class<*>?): Int = limit
+        }
+
+        val dayAccent = 0xFF000000.toInt()
+        AndroidStaticLayoutMeasurer.applyLinkColorToSpanned(fakeSpanned, dayAccent)
+        addedAccentSpans.first().updateDrawState(paint)
+        secondAccentSpan.updateDrawState(paint)
+        assertEquals(listOf(dayAccent, dayAccent), assignedColors)
+
+        val navyAccent = 0xFF1A4D7C.toInt()
+        AndroidStaticLayoutMeasurer.applyLinkColorToSpanned(fakeSpanned, navyAccent)
+        secondAccentSpan.updateDrawState(paint)
+        assertEquals(navyAccent, assignedColors.last())
+    }
+
+    @Test
+    fun `paginate maps DocBlocks to TextSliceRole and preserves color-agnostic CacheKey`() {
+        val blocks = listOf(
+            DocBlock.Heading(level = 1, text = RichText.plain("Article Heading")),
+            DocBlock.ArticleMeta(text = RichText.plain("Jane Doe · 5 min")),
+            DocBlock.Paragraph(text = RichText.plain("Primary body paragraph text for role verification.")),
+            DocBlock.Paragraph(text = RichText.plain("Figure 1 caption text."), isCaption = true),
+            DocBlock.Blockquote(text = RichText.plain("Quoted passage text.")),
+            DocBlock.CodeBlock(code = "val x = 42\nprintln(x)"),
+        )
+        val doc = ParsedDocument(
+            docId = "roles-doc",
+            title = "Roles Doc",
+            author = "Jane Doe",
+            blocks = blocks,
+            toc = emptyList(),
+            totalChars = 200,
+        )
+        val fmt = ReaderFormatting()
+        val firstPass = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 420,
+            viewportHeightPx = 700,
+            formatting = fmt,
+            finalPageFooterReservePx = 0,
+        )
+        val secondPass = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 420,
+            viewportHeightPx = 700,
+            formatting = fmt,
+            finalPageFooterReservePx = 0,
+        )
+        assertSame(firstPass, secondPass)
+
+        val textSlices = firstPass.pages.flatMap { it.items }.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(
+            listOf(
+                TextSliceRole.HEADING,
+                TextSliceRole.META,
+                TextSliceRole.BODY,
+                TextSliceRole.CAPTION,
+                TextSliceRole.BLOCKQUOTE,
+                TextSliceRole.CODE_BLOCK,
+            ),
+            textSlices.map { it.role },
+        )
     }
 
     private fun allocateTestTypeface(): Typeface {

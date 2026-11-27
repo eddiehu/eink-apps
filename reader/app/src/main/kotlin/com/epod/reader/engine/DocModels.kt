@@ -222,6 +222,8 @@ sealed interface DocBlock {
 
 enum class EmbedKind { YOUTUBE, VIMEO, TWITTER, SPOTIFY, SOCIAL, VIDEO, AUDIO, GENERIC }
 
+enum class TextSliceRole { BODY, HEADING, META, CAPTION, BLOCKQUOTE, CODE_BLOCK }
+
 fun DocBlock.charLength(): Int = when (this) {
     is DocBlock.Heading -> text.length.coerceAtLeast(1)
     is DocBlock.Paragraph -> text.length.coerceAtLeast(1)
