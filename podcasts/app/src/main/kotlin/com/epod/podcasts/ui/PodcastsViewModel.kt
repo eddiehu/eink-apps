@@ -26,6 +26,7 @@ import com.epod.podcasts.data.ParsedShowNotes
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.data.SyncCoordinator
+import com.epod.podcasts.data.SyncStatus
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import kotlinx.coroutines.CoroutineDispatcher
@@ -108,6 +109,7 @@ data class PodcastsUiState(
     val nowPlayingEpisode: QueuedEpisodeEntity? = null,
     val playbackState: PlaybackState = PlaybackState(),
     val topBarMode: NowPlayingTopBarMode = NowPlayingTopBarMode.Default,
+    val isSyncing: Boolean = false,
     val storageStats: StorageStats = StorageStats(0, 0L),
     val loginState: LoginUiState = LoginUiState(),
     val notesState: NotesChaptersUiState = NotesChaptersUiState(),
@@ -289,13 +291,15 @@ class PodcastsViewModel(
         },
         appPreferences.uiFontSelectionFlow,
         customFontStateFlow,
-    ) { base, uiFontSelection, customFontState ->
+        syncCoordinator.syncStatusFlow.map { it is SyncStatus.Syncing }.distinctUntilChanged(),
+    ) { base, uiFontSelection, customFontState, isSyncing ->
         base.copy(
             uiFontSelection = uiFontSelection,
             userFonts = customFontState.userFonts,
             customFontGeneration = customFontState.generation,
             customFontFolderName = customFontState.folderName,
             isScanningCustomFonts = customFontState.isScanning,
+            isSyncing = isSyncing,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -321,6 +325,7 @@ class PodcastsViewModel(
             queue = normalizeQueueForUi(syncCoordinator.queueFlow.value),
             nowPlayingEpisode = normalizeNowPlayingForUi(syncCoordinator.nowPlayingFlow.value),
             playbackState = playerController.playbackStateFlow.value,
+            isSyncing = syncCoordinator.syncStatusFlow.value is SyncStatus.Syncing,
             storageStats = downloadController.storageStatsFlow.value,
         ),
     )

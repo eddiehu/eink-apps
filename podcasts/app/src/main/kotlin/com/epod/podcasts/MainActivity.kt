@@ -296,11 +296,20 @@ private fun PodcastsAppShell(
                     }
 
                     AppRoute.Queue -> {
+                        val nowPlayingPodcastTitle = state.playbackState.podcastTitle
+                            .ifBlank { state.nowPlayingEpisode?.podcastTitle.orEmpty() }
+                        val playbackDurationMs = state.playbackState.durationMs.takeIf { it > 0L }
+                            ?: ((state.nowPlayingEpisode?.durationSec ?: 0L) * 1000L)
                         QueueScreen(
                             queue = state.queue,
                             nowPlayingTitle = state.playbackState.episodeTitle,
                             isPlaying = state.playbackState.isPlaying || state.playbackState.isBuffering,
                             nonEInkMode = state.nonEInkMode,
+                            isSyncing = state.isSyncing,
+                            artworkBitmap = artworkBitmap,
+                            nowPlayingPodcastTitle = nowPlayingPodcastTitle,
+                            playbackPositionMs = state.playbackState.positionMs,
+                            playbackDurationMs = playbackDurationMs,
                             onSyncNow = viewModel::syncNow,
                             onOpenSettings = viewModel::openSettings,
                             onEpisodeClicked = viewModel::onQueueEpisodeClicked,

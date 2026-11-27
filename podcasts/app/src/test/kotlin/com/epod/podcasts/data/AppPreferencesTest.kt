@@ -101,6 +101,11 @@ class AppPreferencesTest {
         migratedDark.setLauncherIconStyle(LauncherIconStyle.SEPIA)
         assertFalse(legacyDarkPrefs.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
         assertEquals(LauncherIconStyle.SEPIA, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
+
+        for (accentStyle in listOf(LauncherIconStyle.ORANGE, LauncherIconStyle.RED, LauncherIconStyle.BLUE)) {
+            migratedDark.setLauncherIconStyle(accentStyle)
+            assertEquals(accentStyle, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
+        }
     }
 
     @Test
@@ -145,7 +150,7 @@ class AppPreferencesTest {
             aliasByName[el.getAttributeNS(androidNs, "name")] = el
         }
 
-        val densities = listOf("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")
+        val densities = listOf("mdpi" to 48, "hdpi" to 72, "xhdpi" to 96, "xxhdpi" to 144, "xxxhdpi" to 192)
         val pngMagic = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
         for (style in LauncherIconStyle.entries) {
             val alias = aliasByName[style.aliasClassSuffix]
@@ -174,11 +179,22 @@ class AppPreferencesTest {
                     "Missing mipmap-anydpi-v26/$resName.xml for ${style.aliasClassSuffix}",
                     resDir.resolve("mipmap-anydpi-v26/$resName.xml").isFile,
                 )
-                for (density in densities) {
+                for ((density, expectedSize) in densities) {
                     val png = resDir.resolve("mipmap-$density/$resName.png")
                     assertTrue("Missing mipmap-$density/$resName.png for ${style.aliasClassSuffix}", png.isFile)
-                    val header = png.inputStream().use { it.readNBytes(4) }
-                    assertTrue("Invalid PNG header in $png", header.contentEquals(pngMagic))
+                    val headerBytes = png.inputStream().use { it.readNBytes(24) }
+                    assertTrue("Missing PNG IHDR in $png", headerBytes.size == 24)
+                    assertTrue("Invalid PNG header in $png", headerBytes.copyOfRange(0, 4).contentEquals(pngMagic))
+                    val width = ((headerBytes[16].toInt() and 0xFF) shl 24) or
+                        ((headerBytes[17].toInt() and 0xFF) shl 16) or
+                        ((headerBytes[18].toInt() and 0xFF) shl 8) or
+                        (headerBytes[19].toInt() and 0xFF)
+                    val height = ((headerBytes[20].toInt() and 0xFF) shl 24) or
+                        ((headerBytes[21].toInt() and 0xFF) shl 16) or
+                        ((headerBytes[22].toInt() and 0xFF) shl 8) or
+                        (headerBytes[23].toInt() and 0xFF)
+                    assertEquals("Unexpected width for $png", expectedSize, width)
+                    assertEquals("Unexpected height for $png", expectedSize, height)
                 }
             }
         }

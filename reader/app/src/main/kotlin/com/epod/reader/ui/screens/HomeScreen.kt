@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,6 +40,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -58,6 +60,7 @@ import com.epod.eink.ui.components.ChevronGlyph
 import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
+import com.epod.eink.ui.components.EInkCollapsibleBar
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkPickerHost
@@ -74,6 +77,7 @@ import com.epod.eink.ui.components.eInkCombinedClickable
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberEInkPickerState
+import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -316,8 +320,120 @@ fun HomeScreen(
                 isKompaktPreview = isKompaktPreview,
             ).dp
 
-            Column(modifier = Modifier.fillMaxSize()) {
-                EInkTopBar(
+            val activeSliceItemCount = when (selectedTab) {
+                HomeTab.FEED -> activeFeedItems.size
+                HomeTab.LATER -> activeArticles.size
+                HomeTab.BOOKS -> activeBookLibraryItems.size
+            }
+            val currentListIsEmpty = activeSliceItemCount == 0
+            val showTopSyncBanner = !currentListIsEmpty &&
+                displayedSyncProgress.active &&
+                (displayedSyncProgress.isInitialSync || displayedSyncProgress.total > 0)
+            val isRefreshingIndicator = isSyncing && !showTopSyncBanner
+
+            val activeFeedSlice = when (feedFilter) {
+                FeedFilter.UNSEEN -> HomeSlice.FEED_UNSEEN
+                FeedFilter.SEEN -> HomeSlice.FEED_SEEN
+            }
+            val feedScrollResetKey = if (feedFilter == FeedFilter.UNSEEN) {
+                feedUnseenScrollResetGeneration
+            } else {
+                0
+            }
+            val activeArticleSlice = when (articleFilter) {
+                ArticleFilter.LATER -> HomeSlice.LATER
+                ArticleFilter.ARCHIVE -> HomeSlice.ARCHIVE
+            }
+            val activeBookSlice = if (isInsideSeriesStack) HomeSlice.BOOKS_SERIES else HomeSlice.BOOKS
+            val activeBookResetKey = if (isInsideSeriesStack) {
+                seriesBooksScrollResetGeneration
+            } else {
+                booksScrollResetGeneration
+            }
+            val isBooksGridScrollable = selectedTab == HomeTab.BOOKS && bookViewMode == BookViewMode.GRID
+
+            val activeListState: LazyListState? = if (nonEInkMode && !currentListIsEmpty && !isBooksGridScrollable) {
+                when (selectedTab) {
+                    HomeTab.FEED -> key(selectedTab, feedFilter, feedScrollResetKey) {
+                        rememberPersistedHomeListState(
+                            slice = activeFeedSlice,
+                            itemCount = activeFeedItems.size,
+                            resetKey = feedScrollResetKey,
+                            getScrollPosition = getHomeScrollPosition,
+                            getScrollGeneration = getHomeScrollGeneration,
+                            onSaveScrollPosition = onSaveHomeScrollPosition,
+                        )
+                    }
+
+                    HomeTab.LATER -> key(selectedTab, articleFilter) {
+                        rememberPersistedHomeListState(
+                            slice = activeArticleSlice,
+                            itemCount = activeArticles.size,
+                            resetKey = 0,
+                            getScrollPosition = getHomeScrollPosition,
+                            getScrollGeneration = getHomeScrollGeneration,
+                            onSaveScrollPosition = onSaveHomeScrollPosition,
+                        )
+                    }
+
+                    HomeTab.BOOKS -> key(selectedTab, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
+                        rememberPersistedHomeListState(
+                            slice = activeBookSlice,
+                            itemCount = activeBookLibraryItems.size,
+                            resetKey = activeBookResetKey,
+                            getScrollPosition = getHomeScrollPosition,
+                            getScrollGeneration = getHomeScrollGeneration,
+                            onSaveScrollPosition = onSaveHomeScrollPosition,
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+            val activeGridState: LazyGridState? = if (nonEInkMode && !currentListIsEmpty && isBooksGridScrollable) {
+                key(selectedTab, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
+                    rememberPersistedHomeGridState(
+                        slice = activeBookSlice,
+                        itemCount = activeBookLibraryItems.size,
+                        resetKey = activeBookResetKey,
+                        getScrollPosition = getHomeScrollPosition,
+                        getScrollGeneration = getHomeScrollGeneration,
+                        onSaveScrollPosition = onSaveHomeScrollPosition,
+                    )
+                }
+            } else {
+                null
+            }
+            val activeScrollState: Any? = activeListState ?: activeGridState
+            val activeCanScroll = remember(activeScrollState) {
+                derivedStateOf {
+                    when (activeScrollState) {
+                        is LazyListState -> activeScrollState.canScrollForward || activeScrollState.canScrollBackward
+                        is LazyGridState -> activeScrollState.canScrollForward || activeScrollState.canScrollBackward
+                        else -> false
+                    }
+                }
+            }.value
+            val barCollapseState = rememberEInkScrollBarCollapseState(
+                enabled = style.isTonal && nonEInkMode,
+                lockExpanded = pickerState.activePicker != null ||
+                    showTopSyncBanner ||
+                    selectedBookForDetails != null ||
+                    showBooksSortSheet,
+                canScroll = activeCanScroll,
+                resetKey = listOf(selectedTab, feedFilter, articleFilter, openedSeriesKey, activeSliceItemCount == 0),
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(barCollapseState.nestedScrollConnection),
+            ) {
+                EInkCollapsibleBar(
+                    collapseFraction = barCollapseState.collapseFraction,
+                    collapseTowardTop = true,
+                ) {
+                    EInkTopBar(
                     horizontalPadding = topBarHorizPadDp,
                     leftContent = {
                         when (selectedTab) {
@@ -495,16 +611,8 @@ fun HomeScreen(
                         )
                     }
                 },
-            )
-
-            val currentListIsEmpty = when (selectedTab) {
-                HomeTab.FEED -> activeFeedItems.isEmpty()
-                HomeTab.LATER -> activeArticles.isEmpty()
-                HomeTab.BOOKS -> activeBookLibraryItems.isEmpty()
-            }
-            val showTopSyncBanner = !currentListIsEmpty &&
-                displayedSyncProgress.active &&
-                (displayedSyncProgress.isInitialSync || displayedSyncProgress.total > 0)
+                    )
+                }
 
             val latestOnFeedItemsPerPageChange by rememberUpdatedState(onFeedItemsPerPageChange)
 
@@ -584,91 +692,78 @@ fun HomeScreen(
                                         } else {
                                             null
                                         }
-                                        val activeFeedSlice = when (feedFilter) {
-                                            FeedFilter.UNSEEN -> HomeSlice.FEED_UNSEEN
-                                            FeedFilter.SEEN -> HomeSlice.FEED_SEEN
-                                        }
-                                        val scrollResetKey = if (feedFilter == FeedFilter.UNSEEN) {
-                                            feedUnseenScrollResetGeneration
-                                        } else {
-                                            0
-                                        }
-                                        key(selectedTab, feedFilter, scrollResetKey) {
-                                            val listState = rememberPersistedHomeListState(
-                                                slice = activeFeedSlice,
-                                                itemCount = activeFeedItems.size,
-                                                resetKey = scrollResetKey,
-                                                getScrollPosition = getHomeScrollPosition,
-                                                getScrollGeneration = getHomeScrollGeneration,
-                                                onSaveScrollPosition = onSaveHomeScrollPosition,
-                                            )
-                                            if (feedFilter == FeedFilter.UNSEEN) {
-                                                val latestItems by rememberUpdatedState(activeFeedItems)
-                                                val latestSessionSeenIds by rememberUpdatedState(sessionSeenIds)
-                                                val latestOnMarkScrolledPast by rememberUpdatedState(onMarkFeedArticlesSeenOnScroll)
-                                                LaunchedEffect(listState) {
-                                                    snapshotFlow { listState.firstVisibleItemIndex }
-                                                        .distinctUntilChanged()
-                                                        .collect { firstVisible ->
-                                                            val toMark = HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
-                                                                items = latestItems,
-                                                                firstVisibleItemIndex = firstVisible,
-                                                                sessionSeenIds = latestSessionSeenIds,
-                                                            )
-                                                            if (toMark.isNotEmpty()) {
-                                                                latestOnMarkScrolledPast(toMark)
+                                        val listState = activeListState
+                                        if (listState != null) {
+                                            key(selectedTab, feedFilter, feedScrollResetKey) {
+                                                if (feedFilter == FeedFilter.UNSEEN) {
+                                                    val latestItems by rememberUpdatedState(activeFeedItems)
+                                                    val latestSessionSeenIds by rememberUpdatedState(sessionSeenIds)
+                                                    val latestOnMarkScrolledPast by rememberUpdatedState(onMarkFeedArticlesSeenOnScroll)
+                                                    LaunchedEffect(listState) {
+                                                        snapshotFlow { listState.firstVisibleItemIndex }
+                                                            .distinctUntilChanged()
+                                                            .collect { firstVisible ->
+                                                                val toMark = HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                                                                    items = latestItems,
+                                                                    firstVisibleItemIndex = firstVisible,
+                                                                    sessionSeenIds = latestSessionSeenIds,
+                                                                )
+                                                                if (toMark.isNotEmpty()) {
+                                                                    latestOnMarkScrolledPast(toMark)
+                                                                }
                                                             }
-                                                        }
-                                                }
-                                            }
-                                            val footerContent: (@Composable () -> Unit)? = if (feedFilter == FeedFilter.UNSEEN) {
-                                                {
-                                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                                        EInkDivider(thickness = 1.dp)
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .padding(horizontal = rowHorizPadDp, vertical = 14.dp),
-                                                            contentAlignment = Alignment.Center,
-                                                        ) {
-                                                            EInkButton(
-                                                                text = "Mark All Seen",
-                                                                onClick = onMarkAllFeedUnseenSeen,
-                                                                minHeight = 36.dp,
-                                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                                            )
-                                                        }
                                                     }
                                                 }
-                                            } else {
-                                                null
-                                            }
-                                            EInkScrollableList(
-                                                items = activeFeedItems,
-                                                state = listState,
-                                                key = { _, doc -> doc.id },
-                                                onPullToRefresh = {
-                                                    refreshToastTrigger++
-                                                    onSyncNow()
-                                                },
-                                                onNearEnd = scrollableNearEnd,
-                                                isLoadingMore = feedFilter == FeedFilter.SEEN && isLoadingMoreFeed,
-                                                footerContent = footerContent,
-                                                modifier = Modifier.fillMaxSize(),
-                                            ) { _, doc ->
-                                                FeedArticleRow(
-                                                    doc = doc,
-                                                    isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
-                                                    isDownloading = doc.id in activeDownloads,
-                                                    readingCharsPerMinute = articleCharsPerMinute,
-                                                    titleMaxLines = 2,
-                                                    snippetMaxLines = 2,
-                                                    verticalPadding = 10.dp,
-                                                    rowGap = 3.dp,
-                                                    horizontalPadding = rowHorizPadDp,
-                                                    onOpenDocument = { onOpenDocument(doc) },
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
+                                                val footerContent: (@Composable () -> Unit)? = if (feedFilter == FeedFilter.UNSEEN) {
+                                                    {
+                                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                                            EInkDivider(thickness = 1.dp)
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .padding(horizontal = rowHorizPadDp, vertical = 14.dp),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                EInkButton(
+                                                                    text = "Mark All Seen",
+                                                                    onClick = onMarkAllFeedUnseenSeen,
+                                                                    minHeight = 36.dp,
+                                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    null
+                                                }
+                                                EInkScrollableList(
+                                                    items = activeFeedItems,
+                                                    state = listState,
+                                                    key = { _, doc -> doc.id },
+                                                    onPullToRefresh = {
+                                                        refreshToastTrigger++
+                                                        onSyncNow()
+                                                    },
+                                                    isRefreshing = isRefreshingIndicator,
+                                                    onNearEnd = scrollableNearEnd,
+                                                    isLoadingMore = feedFilter == FeedFilter.SEEN && isLoadingMoreFeed,
+                                                    footerContent = footerContent,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                ) { _, doc ->
+                                                    FeedArticleRow(
+                                                        doc = doc,
+                                                        isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
+                                                        isDownloading = doc.id in activeDownloads,
+                                                        readingCharsPerMinute = articleCharsPerMinute,
+                                                        titleMaxLines = 2,
+                                                        snippetMaxLines = 2,
+                                                        verticalPadding = 10.dp,
+                                                        rowGap = 3.dp,
+                                                        horizontalPadding = rowHorizPadDp,
+                                                        onOpenDocument = { onOpenDocument(doc) },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -724,42 +819,34 @@ fun HomeScreen(
                                             emptyMessage = emptyMessage,
                                         )
                                     } else {
-                                        val activeArticleSlice = when (articleFilter) {
-                                            ArticleFilter.LATER -> HomeSlice.LATER
-                                            ArticleFilter.ARCHIVE -> HomeSlice.ARCHIVE
-                                        }
-                                        key(selectedTab, articleFilter) {
-                                            val listState = rememberPersistedHomeListState(
-                                                slice = activeArticleSlice,
-                                                itemCount = activeArticles.size,
-                                                resetKey = 0,
-                                                getScrollPosition = getHomeScrollPosition,
-                                                getScrollGeneration = getHomeScrollGeneration,
-                                                onSaveScrollPosition = onSaveHomeScrollPosition,
-                                            )
-                                            EInkScrollableList(
-                                                items = activeArticles,
-                                                state = listState,
-                                                key = { _, doc -> doc.id },
-                                                onPullToRefresh = {
-                                                    refreshToastTrigger++
-                                                    onSyncNow()
-                                                },
-                                                onNearEnd = if (syncError == null) swipePastEndHandler else null,
-                                                isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
-                                                modifier = Modifier.fillMaxSize(),
-                                            ) { _, doc ->
-                                                SavedArticleRow(
-                                                    doc = doc,
-                                                    isDownloading = doc.id in activeDownloads,
-                                                    readingCharsPerMinute = articleCharsPerMinute,
-                                                    titleMaxLines = 2,
-                                                    verticalPadding = 10.dp,
-                                                    rowGap = 3.dp,
-                                                    horizontalPadding = rowHorizPadDp,
-                                                    onOpenDocument = { onOpenDocument(doc) },
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
+                                        val listState = activeListState
+                                        if (listState != null) {
+                                            key(selectedTab, articleFilter) {
+                                                EInkScrollableList(
+                                                    items = activeArticles,
+                                                    state = listState,
+                                                    key = { _, doc -> doc.id },
+                                                    onPullToRefresh = {
+                                                        refreshToastTrigger++
+                                                        onSyncNow()
+                                                    },
+                                                    isRefreshing = isRefreshingIndicator,
+                                                    onNearEnd = if (syncError == null) swipePastEndHandler else null,
+                                                    isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                ) { _, doc ->
+                                                    SavedArticleRow(
+                                                        doc = doc,
+                                                        isDownloading = doc.id in activeDownloads,
+                                                        readingCharsPerMinute = articleCharsPerMinute,
+                                                        titleMaxLines = 2,
+                                                        verticalPadding = 10.dp,
+                                                        rowGap = 3.dp,
+                                                        horizontalPadding = rowHorizPadDp,
+                                                        onOpenDocument = { onOpenDocument(doc) },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -798,12 +885,6 @@ fun HomeScreen(
                                 } else {
                                     onBooksPageChange
                                 }
-                                val activeBookSlice = if (isInsideSeriesStack) HomeSlice.BOOKS_SERIES else HomeSlice.BOOKS
-                                val activeBookResetKey = if (isInsideSeriesStack) {
-                                    seriesBooksScrollResetGeneration
-                                } else {
-                                    booksScrollResetGeneration
-                                }
                                 if (nonEInkMode) {
                                     if (activeBookLibraryItems.isEmpty()) {
                                         HomeTabEmptyBody(
@@ -813,76 +894,68 @@ fun HomeScreen(
                                             emptyMessage = emptyMessage,
                                         )
                                     } else if (bookViewMode == BookViewMode.LIST) {
-                                        key(selectedTab, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
-                                            val listState = rememberPersistedHomeListState(
-                                                slice = activeBookSlice,
-                                                itemCount = activeBookLibraryItems.size,
-                                                resetKey = activeBookResetKey,
-                                                getScrollPosition = getHomeScrollPosition,
-                                                getScrollGeneration = getHomeScrollGeneration,
-                                                onSaveScrollPosition = onSaveHomeScrollPosition,
-                                            )
-                                            EInkScrollableList(
-                                                items = activeBookLibraryItems,
-                                                state = listState,
-                                                key = { _, item -> item.stableKey },
-                                                onPullToRefresh = {
-                                                    refreshToastTrigger++
-                                                    onSyncNow()
-                                                },
-                                                modifier = Modifier.fillMaxSize(),
-                                            ) { _, item ->
-                                                BookListRow(
-                                                    item = item,
-                                                    activeDownloads = activeDownloads,
-                                                    isInsideSeriesStack = isInsideSeriesStack,
-                                                    titleMaxLines = 2,
-                                                    verticalPadding = 10.dp,
-                                                    rowGap = 3.dp,
-                                                    horizontalPadding = rowHorizPadDp,
-                                                    onOpenDocument = onOpenDocument,
-                                                    onOpenSeriesStack = onOpenSeriesStack,
-                                                    onOpenBookDetails = onOpenBookDetails,
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        key(selectedTab, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
-                                            val gridState = rememberPersistedHomeGridState(
-                                                slice = activeBookSlice,
-                                                itemCount = activeBookLibraryItems.size,
-                                                resetKey = activeBookResetKey,
-                                                getScrollPosition = getHomeScrollPosition,
-                                                getScrollGeneration = getHomeScrollGeneration,
-                                                onSaveScrollPosition = onSaveHomeScrollPosition,
-                                            )
-                                            EInkScrollableGrid(
-                                                items = activeBookLibraryItems,
-                                                columns = bookScrollColumns,
-                                                state = gridState,
-                                                contentPadding = PaddingValues(horizontal = topBarHorizPadDp, vertical = 8.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                                key = { _, item -> item.stableKey },
-                                                onPullToRefresh = {
-                                                    refreshToastTrigger++
-                                                    onSyncNow()
-                                                },
-                                                modifier = Modifier.fillMaxSize(),
-                                            ) { _, item ->
-                                                key(item.stableKey, nonEInkMode) {
-                                                    BookGridItemCell(
+                                        val listState = activeListState
+                                        if (listState != null) {
+                                            key(selectedTab, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
+                                                EInkScrollableList(
+                                                    items = activeBookLibraryItems,
+                                                    state = listState,
+                                                    key = { _, item -> item.stableKey },
+                                                    onPullToRefresh = {
+                                                        refreshToastTrigger++
+                                                        onSyncNow()
+                                                    },
+                                                    isRefreshing = isRefreshingIndicator,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                ) { _, item ->
+                                                    BookListRow(
                                                         item = item,
-                                                        nonEInkMode = nonEInkMode,
                                                         activeDownloads = activeDownloads,
+                                                        isInsideSeriesStack = isInsideSeriesStack,
+                                                        titleMaxLines = 2,
+                                                        verticalPadding = 10.dp,
+                                                        rowGap = 3.dp,
+                                                        horizontalPadding = rowHorizPadDp,
                                                         onOpenDocument = onOpenDocument,
                                                         onOpenSeriesStack = onOpenSeriesStack,
                                                         onOpenBookDetails = onOpenBookDetails,
-                                                        peekCachedCover = peekCachedCover,
-                                                        loadCoverBitmap = loadCoverBitmap,
-                                                        scrollable = true,
+                                                        modifier = Modifier.fillMaxWidth(),
                                                     )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val gridState = activeGridState
+                                        if (gridState != null) {
+                                            key(selectedTab, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
+                                                EInkScrollableGrid(
+                                                    items = activeBookLibraryItems,
+                                                    columns = bookScrollColumns,
+                                                    state = gridState,
+                                                    contentPadding = PaddingValues(horizontal = topBarHorizPadDp, vertical = 8.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                    key = { _, item -> item.stableKey },
+                                                    onPullToRefresh = {
+                                                        refreshToastTrigger++
+                                                        onSyncNow()
+                                                    },
+                                                    isRefreshing = isRefreshingIndicator,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                ) { _, item ->
+                                                    key(item.stableKey, nonEInkMode) {
+                                                        BookGridItemCell(
+                                                            item = item,
+                                                            nonEInkMode = nonEInkMode,
+                                                            activeDownloads = activeDownloads,
+                                                            onOpenDocument = onOpenDocument,
+                                                            onOpenSeriesStack = onOpenSeriesStack,
+                                                            onOpenBookDetails = onOpenBookDetails,
+                                                            peekCachedCover = peekCachedCover,
+                                                            loadCoverBitmap = loadCoverBitmap,
+                                                            scrollable = true,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -977,22 +1050,29 @@ fun HomeScreen(
                 }
             }
 
-            if (selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
-                EInkDivider(thickness = if (style.isTonal) style.barDividerWidth else 1.5.dp)
-                HomeContinueReadingBar(
-                    book = continueReadingBook,
-                    isDownloading = continueReadingBook.id in activeDownloads,
-                    horizontalPadding = rowHorizPadDp,
-                    onOpenBook = { onOpenDocument(continueReadingBook) },
-                    onOpenBookDetails = { onOpenBookDetails(continueReadingBook.id) },
-                )
-            }
+            EInkCollapsibleBar(
+                collapseFraction = barCollapseState.collapseFraction,
+                collapseTowardTop = false,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
+                        EInkDivider(thickness = if (style.isTonal) style.barDividerWidth else 1.5.dp)
+                        HomeContinueReadingBar(
+                            book = continueReadingBook,
+                            isDownloading = continueReadingBook.id in activeDownloads,
+                            horizontalPadding = rowHorizPadDp,
+                            onOpenBook = { onOpenDocument(continueReadingBook) },
+                            onOpenBookDetails = { onOpenBookDetails(continueReadingBook.id) },
+                        )
+                    }
 
-            EInkDivider(thickness = style.barDividerWidth)
-            HomeBottomTabBar(
-                selectedTab = selectedTab,
-                onSelectTab = onSelectTab,
-            )
+                    EInkDivider(thickness = style.barDividerWidth)
+                    HomeBottomTabBar(
+                        selectedTab = selectedTab,
+                        onSelectTab = onSelectTab,
+                    )
+                }
+            }
         }
 
         if (selectedTab == HomeTab.BOOKS && showBooksSortSheet && !isInsideSeriesStack) {

@@ -28,5 +28,5 @@
 - **Downloads & Chapters (`EpisodeDownloadManager`, `ChapterExtractor`)**: Sequential download to `filesDir/episodes/{uuid}.audio` via `.part` + HTTP `Range` (`416` resets `.part`, `1.5 GB` max, `25%` DB updates), then scans embedded chapters + `onEpisodeDownloaded`. 3-tier chapters: Podcasting 2.0 JSON → `BinaryMediaChapterParser` → `ShowNotesParser` (`ChapterTextDecoding` UTF-8/Win-1252; clean audio repairs `U+FFFD` Tier 1).
 
 ## 2-Axis Navigation & Artwork
-- **Vertical / Horizontal**: `QueueScreen` ↕ `NowPlayingScreen`, and `ChaptersScreen` (left) ↔ `NowPlayingScreen` (center) ↔ `DescriptionScreen` (right).
-- **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses `EInkSettingsScaffold` (wiring `AppRoute.UiFontPicker` + `rememberCustomFontFolderLauncher` `FONT FOLDER` actions) and `MonochromeArtworkCache` (`.v2.png` / `.color.png`, `artworkGeneration` invalidation, offline sibling fallback).
+- **Nav**: `QueueScreen` (PTR `isSyncing`, scroll-hide top bar, `shouldUseExpandedMiniPlayerBar`) ↕ `NowPlayingScreen`, `ChaptersScreen` ↔ `NowPlayingScreen` ↔ `DescriptionScreen`.
+- **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses `EInkSettingsScaffold` (`AppRoute.UiFontPicker`, `rememberCustomFontFolderLauncher` `FONT FOLDER`) and `MonochromeArtworkCache` (`.v2.png`/`.color.png`, `artworkGeneration`, offline fallback).

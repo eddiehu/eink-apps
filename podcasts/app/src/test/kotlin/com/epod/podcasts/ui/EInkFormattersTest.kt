@@ -2,7 +2,9 @@ package com.epod.podcasts.ui.components
 
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.ui.screens.shouldUseExpandedMiniPlayerBar
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -189,5 +191,30 @@ class EInkFormattersTest {
         assertEquals(2, EInkFormatters.computeUniformPageCount(itemCount = 12, rowsPerPage = 6))
         assertEquals(3, EInkFormatters.computeUniformPageCount(itemCount = 13, rowsPerPage = 6))
         assertEquals(2, EInkFormatters.computeUniformPageCount(itemCount = 7, rowsPerPage = 5))
+    }
+
+    @Test
+    fun `shouldUseExpandedMiniPlayerBar adapts across Kompakt, preview override, phones, tablets, and non-finite inputs`() {
+        // Mudita Kompakt 320x533 uses compact 46dp bar
+        assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = 320f, maxHeightDp = 533f, isKompaktPreview = false))
+
+        // Kompakt preview suppresses expanded bar even on phone/tablet host dimensions
+        assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = 412f, maxHeightDp = 915f, isKompaktPreview = true))
+        assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = 720f, maxHeightDp = 900f, isKompaktPreview = true))
+
+        // Phone (412x915) and tablet/foldable (720x900) enable expanded 72dp bar
+        assertTrue(shouldUseExpandedMiniPlayerBar(maxWidthDp = 412f, maxHeightDp = 915f, isKompaktPreview = false))
+        assertTrue(shouldUseExpandedMiniPlayerBar(maxWidthDp = 720f, maxHeightDp = 900f, isKompaktPreview = false))
+
+        // Threshold boundaries
+        assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = 419.9f, maxHeightDp = 699.9f, isKompaktPreview = false))
+        assertTrue(shouldUseExpandedMiniPlayerBar(maxWidthDp = 420f, maxHeightDp = 500f, isKompaktPreview = false))
+        assertTrue(shouldUseExpandedMiniPlayerBar(maxWidthDp = 360f, maxHeightDp = 700f, isKompaktPreview = false))
+
+        // Non-finite and non-positive values fall back safely to false
+        assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = Float.NaN, maxHeightDp = Float.NaN, isKompaktPreview = false))
+        assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = Float.POSITIVE_INFINITY, maxHeightDp = 500f, isKompaktPreview = false))
+        assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = 320f, maxHeightDp = Float.NEGATIVE_INFINITY, isKompaktPreview = false))
+        assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = -450f, maxHeightDp = 0f, isKompaktPreview = false))
     }
 }

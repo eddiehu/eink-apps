@@ -563,6 +563,29 @@ class PodcastsViewModelTest {
         assertTrue(vm.navigateBack())
         advanceUntilIdle()
         assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+        vm.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.ORANGE)
+        advanceUntilIdle()
+        assertEquals(com.epod.eink.system.LauncherIconStyle.ORANGE, vm.uiState.value.launcherIconStyle)
+    }
+
+    @Test
+    fun `uiState isSyncing reflects SyncCoordinator syncStatusFlow during active sync`() = runTest(testDispatcher) {
+        val (vm, api, _) = createHarness(this, initialQueue = listOf(sampleEpisode("ep-1", 0)))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isSyncing)
+
+        val syncGate = CompletableDeferred<UpNextSyncResult>()
+        api.onSyncUpNext = { syncGate.await() }
+
+        vm.syncNow()
+        testScheduler.runCurrent()
+        assertTrue(vm.uiState.value.isSyncing)
+
+        syncGate.complete(UpNextSyncResult.NotModified)
+        advanceUntilIdle()
+        testScheduler.runCurrent()
+        assertFalse("Expected isSyncing=false, state=${vm.uiState.value}", vm.uiState.value.isSyncing)
     }
 
     @Test
