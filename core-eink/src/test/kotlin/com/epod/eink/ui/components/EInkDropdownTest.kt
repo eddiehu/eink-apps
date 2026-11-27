@@ -1,8 +1,10 @@
 package com.epod.eink.ui.components
 
+import androidx.compose.ui.graphics.Color
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.DayEInkColors
+import com.epod.eink.ui.theme.EInkColors
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightEInkColors
 import com.epod.eink.ui.theme.StrictEInkStyle
@@ -57,13 +59,25 @@ class EInkDropdownTest {
     }
 
     @Test
-    fun `resolveLauncherIconSwatchColors maps all six icon styles accurately`() {
+    fun `resolveLauncherIconSwatchColors maps all nine icon styles accurately`() {
         assertEquals(DayEInkColors, resolveLauncherIconSwatchColors(LauncherIconStyle.WHITE))
         assertEquals(LightColorTheme.LIGHT_GRAY.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.LIGHT))
         assertEquals(LightColorTheme.SEPIA.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.SEPIA))
         assertEquals(NightEInkColors, resolveLauncherIconSwatchColors(LauncherIconStyle.BLACK))
         assertEquals(DarkColorTheme.DARK_GRAY.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.DARK))
         assertEquals(DarkColorTheme.NAVY.colors, resolveLauncherIconSwatchColors(LauncherIconStyle.NAVY))
+        assertEquals(
+            EInkColors(background = Color(0xFFC86032), ink = Color(0xFFFFFFFF), isNightMode = true),
+            resolveLauncherIconSwatchColors(LauncherIconStyle.ORANGE),
+        )
+        assertEquals(
+            EInkColors(background = Color(0xFFB83227), ink = Color(0xFFFFFFFF), isNightMode = true),
+            resolveLauncherIconSwatchColors(LauncherIconStyle.RED),
+        )
+        assertEquals(
+            EInkColors(background = Color(0xFF6CB2F0), ink = Color(0xFF091524), isNightMode = false),
+            resolveLauncherIconSwatchColors(LauncherIconStyle.BLUE),
+        )
     }
 
     @Test

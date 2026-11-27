@@ -19,23 +19,30 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.theme.EInkTheme
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 const val NON_EINK_POLL_INTERVAL_MS = 1_000L
@@ -78,6 +85,249 @@ internal fun shouldTriggerPullToRefresh(
     overscrollPx: Float,
     thresholdPx: Float,
 ): Boolean = thresholdPx > 0f && overscrollPx >= thresholdPx
+
+internal data class PullPreScrollResult(
+    val nextOverscrollPx: Float,
+    val consumedY: Float,
+)
+
+internal fun unwindPullOverscrollOnPreScroll(
+    currentOverscrollPx: Float,
+    availableY: Float,
+    isUserInput: Boolean,
+): PullPreScrollResult {
+    val safeCurrent = if (currentOverscrollPx.isFinite()) currentOverscrollPx.coerceAtLeast(0f) else 0f
+    if (!isUserInput || safeCurrent <= 0f || !availableY.isFinite() || availableY >= 0f) {
+        return PullPreScrollResult(nextOverscrollPx = safeCurrent, consumedY = 0f)
+    }
+    val next = (safeCurrent + availableY).coerceAtLeast(0f)
+    return PullPreScrollResult(
+        nextOverscrollPx = next,
+        consumedY = next - safeCurrent,
+    )
+}
+
+internal fun computePullBarVisibleFraction(
+    pullProgress: Float,
+    isRefreshing: Boolean,
+    holdActive: Boolean,
+): Float = if (isRefreshing || holdActive) {
+    1f
+} else if (pullProgress.isFinite()) {
+    pullProgress.coerceIn(0f, 1f)
+} else {
+    0f
+}
+
+private const val COLLAPSE_FLING_VELOCITY_THRESHOLD_PX_PER_SEC = 150f
+
+/**
+ * Advances bar collapse offset in pixels for a user scroll delta, where negative [scrollDeltaY]
+ * (content scrolling down) collapses bars toward [maxCollapsePx] and positive expands toward `0f`.
+ */
+fun stepBarCollapsePx(
+    currentPx: Float,
+    scrollDeltaY: Float,
+    maxCollapsePx: Float,
+    enabled: Boolean = true,
+    lockExpanded: Boolean = false,
+): Float {
+    if (!enabled || lockExpanded || !maxCollapsePx.isFinite() || maxCollapsePx <= 0f) return 0f
+    val safeCurrent = if (currentPx.isFinite()) currentPx.coerceIn(0f, maxCollapsePx) else 0f
+    if (!scrollDeltaY.isFinite() || scrollDeltaY == 0f) return safeCurrent
+    return (safeCurrent - scrollDeltaY).coerceIn(0f, maxCollapsePx)
+}
+
+/**
+ * Snaps bar collapse offset cleanly to `0f` or [maxCollapsePx] on fling end based on [velocityY]
+ * and halfway threshold so collapsible chrome never lingers partway open.
+ */
+fun snapBarCollapsePx(
+    currentPx: Float,
+    maxCollapsePx: Float,
+    velocityY: Float,
+): Float {
+    if (!maxCollapsePx.isFinite() || maxCollapsePx <= 0f) return 0f
+    val safeCurrent = if (currentPx.isFinite()) currentPx.coerceIn(0f, maxCollapsePx) else 0f
+    val safeVelocity = if (velocityY.isFinite()) velocityY else 0f
+    return when {
+        safeVelocity <= -COLLAPSE_FLING_VELOCITY_THRESHOLD_PX_PER_SEC -> maxCollapsePx
+        safeVelocity >= COLLAPSE_FLING_VELOCITY_THRESHOLD_PX_PER_SEC -> 0f
+        safeCurrent >= maxCollapsePx * 0.5f -> maxCollapsePx
+        else -> 0f
+    }
+}
+
+internal data class CollapsibleBarMetrics(
+    val visibleHeightPx: Int,
+    val offsetYPx: Int,
+)
+
+internal fun computeCollapsibleBarMetrics(
+    fullHeightPx: Int,
+    collapseFraction: Float,
+    collapseTowardTop: Boolean,
+): CollapsibleBarMetrics {
+    val safeHeight = fullHeightPx.coerceAtLeast(0)
+    val clamped = if (collapseFraction.isFinite()) collapseFraction.coerceIn(0f, 1f) else 0f
+    if (clamped <= 0f || safeHeight == 0) {
+        return CollapsibleBarMetrics(visibleHeightPx = safeHeight, offsetYPx = 0)
+    }
+    val visibleHeight = ((1f - clamped) * safeHeight).roundToInt().coerceIn(0, safeHeight)
+    val offsetY = if (collapseTowardTop) -(safeHeight - visibleHeight) else 0
+    return CollapsibleBarMetrics(visibleHeightPx = visibleHeight, offsetYPx = offsetY)
+}
+
+@Stable
+class EInkScrollBarCollapseState internal constructor(
+    private val maxCollapsePx: Float,
+    enabled: Boolean,
+    lockExpanded: Boolean,
+    canScroll: Boolean,
+) {
+    private var enabledState by mutableStateOf(enabled)
+    private var lockExpandedState by mutableStateOf(lockExpanded)
+    private var canScrollState by mutableStateOf(canScroll)
+    private var collapsePx by mutableFloatStateOf(0f)
+
+    val collapseFraction: Float
+        get() = if (!enabledState || lockExpandedState || !canScrollState || maxCollapsePx <= 0f) {
+            0f
+        } else {
+            (collapsePx / maxCollapsePx).coerceIn(0f, 1f)
+        }
+
+    internal fun updateConditions(
+        enabled: Boolean,
+        lockExpanded: Boolean,
+        canScroll: Boolean,
+    ) {
+        if (enabledState != enabled) enabledState = enabled
+        if (lockExpandedState != lockExpanded) lockExpandedState = lockExpanded
+        if (canScrollState != canScroll) canScrollState = canScroll
+        if ((!enabled || lockExpanded || !canScroll) && collapsePx != 0f) {
+            collapsePx = 0f
+        }
+    }
+
+    fun expand() {
+        collapsePx = 0f
+    }
+
+    val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
+        override fun onPreScroll(
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset {
+            if (!enabledState || lockExpandedState || !canScrollState || source != NestedScrollSource.UserInput) {
+                return Offset.Zero
+            }
+            collapsePx = stepBarCollapsePx(
+                currentPx = collapsePx,
+                scrollDeltaY = available.y,
+                maxCollapsePx = maxCollapsePx,
+                enabled = enabledState,
+                lockExpanded = lockExpandedState,
+            )
+            return Offset.Zero
+        }
+
+        override suspend fun onPostFling(
+            consumed: Velocity,
+            available: Velocity,
+        ): Velocity {
+            if (!enabledState || lockExpandedState || !canScrollState) {
+                return Velocity.Zero
+            }
+            collapsePx = snapBarCollapsePx(
+                currentPx = collapsePx,
+                maxCollapsePx = maxCollapsePx,
+                velocityY = consumed.y + available.y,
+            )
+            return Velocity.Zero
+        }
+    }
+}
+
+/**
+ * Remembers coordinated scroll-collapse state for top and bottom chrome bars.
+ */
+@Composable
+fun rememberEInkScrollBarCollapseState(
+    enabled: Boolean,
+    lockExpanded: Boolean = false,
+    canScroll: Boolean = true,
+    resetKey: Any? = Unit,
+): EInkScrollBarCollapseState {
+    val density = LocalDensity.current
+    val maxCollapsePx = with(density) { 56.dp.toPx() }.coerceAtLeast(1f)
+    val state = remember(maxCollapsePx) {
+        EInkScrollBarCollapseState(
+            maxCollapsePx = maxCollapsePx,
+            enabled = enabled,
+            lockExpanded = lockExpanded,
+            canScroll = canScroll,
+        )
+    }
+    state.updateConditions(
+        enabled = enabled,
+        lockExpanded = lockExpanded,
+        canScroll = canScroll,
+    )
+    LaunchedEffect(enabled, lockExpanded, canScroll, resetKey) {
+        state.expand()
+    }
+    return state
+}
+
+/**
+ * Wraps a top or bottom bar so it clips and slides cleanly out of the viewport as [collapseFraction]
+ * moves from `0f` to `1f`.
+ */
+@Composable
+fun EInkCollapsibleBar(
+    collapseFraction: Float,
+    collapseTowardTop: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val clamped = if (collapseFraction.isFinite()) collapseFraction.coerceIn(0f, 1f) else 0f
+    Layout(
+        content = content,
+        modifier = modifier.clipToBounds(),
+    ) { measurables, constraints ->
+        if (measurables.isEmpty()) {
+            return@Layout layout(constraints.minWidth, constraints.minHeight) {}
+        }
+        val childConstraints = if (clamped <= 0f) constraints else constraints.copy(minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val fullWidth = placeables.maxOf { it.width }.coerceIn(
+            constraints.minWidth,
+            if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE,
+        )
+        val fullHeight = placeables.maxOf { it.height }
+        if (clamped <= 0f) {
+            val passHeight = fullHeight.coerceIn(
+                constraints.minHeight,
+                if (constraints.hasBoundedHeight) constraints.maxHeight else Int.MAX_VALUE,
+            )
+            layout(fullWidth, passHeight) {
+                placeables.forEach { it.placeRelative(0, 0) }
+            }
+        } else {
+            val metrics = computeCollapsibleBarMetrics(
+                fullHeightPx = fullHeight,
+                collapseFraction = clamped,
+                collapseTowardTop = collapseTowardTop,
+            )
+            layout(fullWidth, metrics.visibleHeightPx) {
+                if (metrics.visibleHeightPx > 0) {
+                    placeables.forEach { it.placeRelative(0, metrics.offsetYPx) }
+                }
+            }
+        }
+    }
+}
 
 internal fun shouldTriggerNearEnd(
     lastVisibleItemIndex: Int?,
@@ -126,6 +376,7 @@ internal fun evaluateNearEndTrigger(
 fun Modifier.eInkPullToRefresh(
     enabled: Boolean = true,
     threshold: Dp = 56.dp,
+    consumeTopOverscroll: Boolean = false,
     onPullProgress: ((Float) -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
 ): Modifier {
@@ -134,6 +385,7 @@ fun Modifier.eInkPullToRefresh(
     val thresholdPx = with(density) { threshold.toPx() }
     val currentOnRefresh by rememberUpdatedState(onRefresh)
     val currentOnPullProgress by rememberUpdatedState(onPullProgress)
+    val currentConsumeTopOverscroll by rememberUpdatedState(consumeTopOverscroll)
 
     val connection = remember(thresholdPx) {
         object : NestedScrollConnection {
@@ -149,30 +401,47 @@ fun Modifier.eInkPullToRefresh(
                 }
             }
 
+            override fun onPreScroll(
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                val result = unwindPullOverscrollOnPreScroll(
+                    currentOverscrollPx = accumulatedOverscrollPx,
+                    availableY = available.y,
+                    isUserInput = source == NestedScrollSource.UserInput,
+                )
+                if (result.nextOverscrollPx != accumulatedOverscrollPx) {
+                    updateOverscroll(result.nextOverscrollPx)
+                }
+                return Offset(0f, result.consumedY)
+            }
+
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                val next = if (consumed.y < 0f) {
-                    0f
-                } else {
-                    accumulatePullOverscroll(
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    val next = accumulatePullOverscroll(
                         currentOverscrollPx = accumulatedOverscrollPx,
                         availableY = available.y,
-                        isUserInput = source == NestedScrollSource.UserInput,
+                        isUserInput = true,
                     )
+                    updateOverscroll(next)
+                    return if (currentConsumeTopOverscroll) Offset(0f, available.y) else Offset.Zero
                 }
-                updateOverscroll(next)
+                if (consumed.y < 0f && accumulatedOverscrollPx > 0f) {
+                    updateOverscroll(0f)
+                }
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 val shouldTrigger = shouldTriggerPullToRefresh(accumulatedOverscrollPx, thresholdPx)
-                updateOverscroll(0f)
                 if (shouldTrigger) {
                     currentOnRefresh()
                 }
+                updateOverscroll(0f)
                 return Velocity.Zero
             }
 
@@ -190,27 +459,56 @@ fun Modifier.eInkPullToRefresh(
 private fun EInkPullToRefreshBox(
     modifier: Modifier,
     onPullToRefresh: (() -> Unit)?,
+    isRefreshing: Boolean,
     content: @Composable (scrollModifier: Modifier) -> Unit,
 ) {
     val style = EInkTheme.style
     val colors = EInkTheme.colors
-    if (style.isTonal && onPullToRefresh != null) {
-        var pullProgress by remember(onPullToRefresh) { mutableFloatStateOf(0f) }
+    if (style.isTonal && (onPullToRefresh != null || isRefreshing)) {
+        var pullProgress by remember { mutableFloatStateOf(0f) }
+        var holdTrigger by remember { mutableIntStateOf(0) }
+        var holdActive by remember { mutableStateOf(false) }
+        val currentOnPullToRefresh by rememberUpdatedState(onPullToRefresh)
+
+        LaunchedEffect(onPullToRefresh != null) {
+            if (onPullToRefresh == null) {
+                pullProgress = 0f
+            }
+        }
+
+        LaunchedEffect(holdTrigger) {
+            if (holdTrigger > 0) {
+                holdActive = true
+                delay(500L)
+                holdActive = false
+            }
+        }
+
         Box(modifier = modifier) {
             content(
                 Modifier
                     .fillMaxSize()
                     .eInkPullToRefresh(
-                        enabled = true,
+                        enabled = onPullToRefresh != null,
+                        consumeTopOverscroll = true,
                         onPullProgress = { pullProgress = it },
-                        onRefresh = onPullToRefresh,
+                        onRefresh = {
+                            holdActive = true
+                            holdTrigger++
+                            currentOnPullToRefresh?.invoke()
+                        },
                     ),
             )
-            if (pullProgress > 0f) {
+            val visibleFraction = computePullBarVisibleFraction(
+                pullProgress = pullProgress,
+                isRefreshing = isRefreshing,
+                holdActive = holdActive,
+            )
+            if (visibleFraction > 0f) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth(fraction = pullProgress.coerceIn(0f, 1f))
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth(fraction = visibleFraction)
                         .height(2.dp)
                         .background(colors.accent),
                 )
@@ -273,6 +571,7 @@ fun <T> EInkScrollableList(
     showDividers: Boolean = true,
     key: ((index: Int, item: T) -> Any)? = null,
     onPullToRefresh: (() -> Unit)? = null,
+    isRefreshing: Boolean = false,
     onNearEnd: (() -> Unit)? = null,
     nearEndThreshold: Int = 3,
     isLoadingMore: Boolean = false,
@@ -291,6 +590,7 @@ fun <T> EInkScrollableList(
     EInkPullToRefreshBox(
         modifier = modifier,
         onPullToRefresh = onPullToRefresh,
+        isRefreshing = isRefreshing,
     ) { scrollModifier ->
         LazyColumn(
             state = state,
@@ -331,6 +631,7 @@ fun <T> EInkScrollableGrid(
     verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(0.dp),
     key: ((index: Int, item: T) -> Any)? = null,
     onPullToRefresh: (() -> Unit)? = null,
+    isRefreshing: Boolean = false,
     onNearEnd: (() -> Unit)? = null,
     nearEndThreshold: Int = 4,
     isLoadingMore: Boolean = false,
@@ -348,6 +649,7 @@ fun <T> EInkScrollableGrid(
     EInkPullToRefreshBox(
         modifier = modifier,
         onPullToRefresh = onPullToRefresh,
+        isRefreshing = isRefreshing,
     ) { scrollModifier ->
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns.coerceAtLeast(1)),

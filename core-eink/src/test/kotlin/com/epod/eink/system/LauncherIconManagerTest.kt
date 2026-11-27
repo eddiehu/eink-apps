@@ -265,6 +265,13 @@ class LauncherIconManagerTest {
         assertEquals(LauncherIconStyle.DARK, LauncherIconStyle.fromStorageKey("dark"))
         assertEquals(LauncherIconStyle.DARK, LauncherIconStyle.fromStorageKey("dark_gray"))
         assertEquals(LauncherIconStyle.NAVY, LauncherIconStyle.fromStorageKey(" NAVY "))
+        assertEquals(LauncherIconStyle.ORANGE, LauncherIconStyle.fromStorageKey("orange"))
+        assertEquals(LauncherIconStyle.RED, LauncherIconStyle.fromStorageKey(" RED "))
+        assertEquals(LauncherIconStyle.BLUE, LauncherIconStyle.fromStorageKey("blue"))
+        assertEquals(9, LauncherIconStyle.entries.size)
+        assertEquals(".LauncherIconOrange", LauncherIconStyle.ORANGE.aliasClassSuffix)
+        assertEquals(".LauncherIconRed", LauncherIconStyle.RED.aliasClassSuffix)
+        assertEquals(".LauncherIconBlue", LauncherIconStyle.BLUE.aliasClassSuffix)
 
         val fresh = EphemeralMemorySharedPreferences()
         assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.readFromPrefs(fresh))
@@ -279,14 +286,14 @@ class LauncherIconManagerTest {
         }
         assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.readFromPrefs(legacyFalse))
 
-        LauncherIconStyle.writeToPrefs(legacyTrue, LauncherIconStyle.NAVY)
+        LauncherIconStyle.writeToPrefs(legacyTrue, LauncherIconStyle.ORANGE)
         assertFalse(legacyTrue.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
-        assertEquals("navy", legacyTrue.getString(LauncherIconStyle.DEFAULT_PREF_KEY, null))
-        assertEquals(LauncherIconStyle.NAVY, LauncherIconStyle.readFromPrefs(legacyTrue))
+        assertEquals("orange", legacyTrue.getString(LauncherIconStyle.DEFAULT_PREF_KEY, null))
+        assertEquals(LauncherIconStyle.ORANGE, LauncherIconStyle.readFromPrefs(legacyTrue))
     }
 
     @Test
-    fun `multi-style switching works across all 6 styles on API 31 and API 34`() {
+    fun `multi-style switching works across all 9 styles on API 31 and API 34`() {
         for (target in LauncherIconStyle.entries) {
             if (target == LauncherIconStyle.WHITE) continue
             val ops34 = FakeComponentStateOps()
@@ -581,9 +588,9 @@ class LauncherIconManagerTest {
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconNavy"])
 
         // When no activity is started, reconcileOnStartup applies storedStyle immediately
-        coordinator.reconcileOnStartup(LauncherIconStyle.SEPIA)
+        coordinator.reconcileOnStartup(LauncherIconStyle.ORANGE)
         assertEquals(2, ops.atomicBatchCalls.size)
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconSepia"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconOrange"])
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.epod.eink.ui.components
 
+import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.NightModeSetting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -109,5 +110,42 @@ class EInkSettingsScaffoldTest {
     fun `formatAutoDownloadOptionLabel formats compact Wi-Fi and Any labels`() {
         assertEquals("Wi-Fi", formatAutoDownloadOptionLabel(wifiOnly = true))
         assertEquals("Any", formatAutoDownloadOptionLabel(wifiOnly = false))
+    }
+
+    @Test
+    fun `formatLauncherIconOptionLabel relabels LIGHT and DARK in Non E-Ink mode and preserves E-Ink labels`() {
+        assertEquals("White", formatLauncherIconOptionLabel(LauncherIconStyle.LIGHT, nonEInkMode = true))
+        assertEquals("Black", formatLauncherIconOptionLabel(LauncherIconStyle.DARK, nonEInkMode = true))
+        assertEquals("White", formatLauncherIconOptionLabel(LauncherIconStyle.WHITE, nonEInkMode = true))
+        assertEquals("Black", formatLauncherIconOptionLabel(LauncherIconStyle.BLACK, nonEInkMode = true))
+        assertEquals("Sepia", formatLauncherIconOptionLabel(LauncherIconStyle.SEPIA, nonEInkMode = true))
+        assertEquals("Navy", formatLauncherIconOptionLabel(LauncherIconStyle.NAVY, nonEInkMode = true))
+        assertEquals("Orange", formatLauncherIconOptionLabel(LauncherIconStyle.ORANGE, nonEInkMode = true))
+        assertEquals("Red", formatLauncherIconOptionLabel(LauncherIconStyle.RED, nonEInkMode = true))
+        assertEquals("Blue", formatLauncherIconOptionLabel(LauncherIconStyle.BLUE, nonEInkMode = true))
+
+        assertEquals("Light", formatLauncherIconOptionLabel(LauncherIconStyle.LIGHT, nonEInkMode = false))
+        assertEquals("Dark", formatLauncherIconOptionLabel(LauncherIconStyle.DARK, nonEInkMode = false))
+        assertEquals("White", formatLauncherIconOptionLabel(LauncherIconStyle.WHITE, nonEInkMode = false))
+        assertEquals("Black", formatLauncherIconOptionLabel(LauncherIconStyle.BLACK, nonEInkMode = false))
+    }
+
+    @Test
+    fun `non E-Ink icon picker options exclude pure B&W and fit on one 8-slot page`() {
+        assertEquals(
+            listOf(
+                LauncherIconStyle.LIGHT,
+                LauncherIconStyle.DARK,
+                LauncherIconStyle.SEPIA,
+                LauncherIconStyle.NAVY,
+                LauncherIconStyle.ORANGE,
+                LauncherIconStyle.RED,
+                LauncherIconStyle.BLUE,
+            ),
+            NON_EINK_LAUNCHER_ICON_STYLES,
+        )
+        assertFalse(LauncherIconStyle.WHITE in NON_EINK_LAUNCHER_ICON_STYLES)
+        assertFalse(LauncherIconStyle.BLACK in NON_EINK_LAUNCHER_ICON_STYLES)
+        assertEquals(1, computePickerPageCount(NON_EINK_LAUNCHER_ICON_STYLES.size, pageSize = 8))
     }
 }

@@ -28,7 +28,10 @@ enum class LauncherIconStyle(
     SEPIA("sepia", "Sepia", ".LauncherIconSepia"),
     BLACK("black", "Black", ".LauncherIconDark"),
     DARK("dark", "Dark", ".LauncherIconDarkGray"),
-    NAVY("navy", "Navy", ".LauncherIconNavy");
+    NAVY("navy", "Navy", ".LauncherIconNavy"),
+    ORANGE("orange", "Orange", ".LauncherIconOrange"),
+    RED("red", "Red", ".LauncherIconRed"),
+    BLUE("blue", "Blue", ".LauncherIconBlue");
 
     companion object {
         const val DEFAULT_PREF_KEY = "app_icon_style"
@@ -42,6 +45,9 @@ enum class LauncherIconStyle(
                 "black" -> BLACK
                 "dark", "dark_gray" -> DARK
                 "navy" -> NAVY
+                "orange" -> ORANGE
+                "red" -> RED
+                "blue" -> BLUE
                 else -> WHITE
             }
 

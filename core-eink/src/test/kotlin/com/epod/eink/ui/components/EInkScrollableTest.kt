@@ -1,5 +1,9 @@
 package com.epod.eink.ui.components
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -136,5 +140,150 @@ class EInkScrollableTest {
         )
         assertTrue(afterLoadFinished.shouldFire)
         assertTrue(afterLoadFinished.nextFiredForCurrentSize)
+    }
+
+    @Test
+    fun `unwindPullOverscrollOnPreScroll unwinds overscroll without consuming list scroll once zeroed`() {
+        // No active overscroll -> passes through untouched
+        val idle = unwindPullOverscrollOnPreScroll(currentOverscrollPx = 0f, availableY = -20f, isUserInput = true)
+        assertEquals(0f, idle.nextOverscrollPx, 0.001f)
+        assertEquals(0f, idle.consumedY, 0.001f)
+
+        // Downward pull -> not unwound in pre-scroll
+        val downward = unwindPullOverscrollOnPreScroll(currentOverscrollPx = 30f, availableY = 12f, isUserInput = true)
+        assertEquals(30f, downward.nextOverscrollPx, 0.001f)
+        assertEquals(0f, downward.consumedY, 0.001f)
+
+        // Non-user input -> ignored
+        val fling = unwindPullOverscrollOnPreScroll(currentOverscrollPx = 30f, availableY = -12f, isUserInput = false)
+        assertEquals(30f, fling.nextOverscrollPx, 0.001f)
+        assertEquals(0f, fling.consumedY, 0.001f)
+
+        // Partial upward drag -> consumes full drag delta while unwinding overscroll
+        val partial = unwindPullOverscrollOnPreScroll(currentOverscrollPx = 40f, availableY = -15f, isUserInput = true)
+        assertEquals(25f, partial.nextOverscrollPx, 0.001f)
+        assertEquals(-15f, partial.consumedY, 0.001f)
+
+        // Excess upward drag -> consumes only remaining overscroll so remainder scrolls list
+        val remainder = unwindPullOverscrollOnPreScroll(currentOverscrollPx = 10f, availableY = -25f, isUserInput = true)
+        assertEquals(0f, remainder.nextOverscrollPx, 0.001f)
+        assertEquals(-10f, remainder.consumedY, 0.001f)
+
+        // Non-finite safety
+        val nanDelta = unwindPullOverscrollOnPreScroll(currentOverscrollPx = 10f, availableY = Float.NaN, isUserInput = true)
+        assertEquals(10f, nanDelta.nextOverscrollPx, 0.001f)
+        assertEquals(0f, nanDelta.consumedY, 0.001f)
+    }
+
+    @Test
+    fun `computePullBarVisibleFraction honors refreshing state, hold latch, and clamped progress`() {
+        assertEquals(0f, computePullBarVisibleFraction(pullProgress = 0f, isRefreshing = false, holdActive = false), 0.001f)
+        assertEquals(0.45f, computePullBarVisibleFraction(pullProgress = 0.45f, isRefreshing = false, holdActive = false), 0.001f)
+        assertEquals(1f, computePullBarVisibleFraction(pullProgress = 1.5f, isRefreshing = false, holdActive = false), 0.001f)
+        assertEquals(0f, computePullBarVisibleFraction(pullProgress = Float.NaN, isRefreshing = false, holdActive = false), 0.001f)
+        assertEquals(1f, computePullBarVisibleFraction(pullProgress = 0f, isRefreshing = true, holdActive = false), 0.001f)
+        assertEquals(1f, computePullBarVisibleFraction(pullProgress = 0f, isRefreshing = false, holdActive = true), 0.001f)
+    }
+
+    @Test
+    fun `stepBarCollapsePx advances on user scroll deltas, clamps bounds, and resets when disabled or locked`() {
+        var collapse = stepBarCollapsePx(0f, scrollDeltaY = -24f, maxCollapsePx = 100f, enabled = true, lockExpanded = false)
+        assertEquals(24f, collapse, 0.001f)
+
+        collapse = stepBarCollapsePx(collapse, scrollDeltaY = -120f, maxCollapsePx = 100f, enabled = true, lockExpanded = false)
+        assertEquals(100f, collapse, 0.001f)
+
+        collapse = stepBarCollapsePx(collapse, scrollDeltaY = 35f, maxCollapsePx = 100f, enabled = true, lockExpanded = false)
+        assertEquals(65f, collapse, 0.001f)
+
+        collapse = stepBarCollapsePx(collapse, scrollDeltaY = 90f, maxCollapsePx = 100f, enabled = true, lockExpanded = false)
+        assertEquals(0f, collapse, 0.001f)
+
+        assertEquals(0f, stepBarCollapsePx(50f, scrollDeltaY = -10f, maxCollapsePx = 100f, enabled = false, lockExpanded = false), 0.001f)
+        assertEquals(0f, stepBarCollapsePx(50f, scrollDeltaY = -10f, maxCollapsePx = 100f, enabled = true, lockExpanded = true), 0.001f)
+        assertEquals(0f, stepBarCollapsePx(50f, scrollDeltaY = -10f, maxCollapsePx = 0f, enabled = true, lockExpanded = false), 0.001f)
+        assertEquals(0f, stepBarCollapsePx(50f, scrollDeltaY = -10f, maxCollapsePx = Float.NaN, enabled = true, lockExpanded = false), 0.001f)
+        assertEquals(42f, stepBarCollapsePx(42f, scrollDeltaY = Float.NaN, maxCollapsePx = 100f, enabled = true, lockExpanded = false), 0.001f)
+    }
+
+    @Test
+    fun `snapBarCollapsePx snaps cleanly by velocity and halfway threshold`() {
+        // Strong velocity overrides halfway threshold
+        assertEquals(100f, snapBarCollapsePx(currentPx = 10f, maxCollapsePx = 100f, velocityY = -500f), 0.001f)
+        assertEquals(0f, snapBarCollapsePx(currentPx = 90f, maxCollapsePx = 100f, velocityY = 500f), 0.001f)
+
+        // Low/zero velocity uses 50% halfway threshold
+        assertEquals(0f, snapBarCollapsePx(currentPx = 49.9f, maxCollapsePx = 100f, velocityY = 0f), 0.001f)
+        assertEquals(100f, snapBarCollapsePx(currentPx = 50f, maxCollapsePx = 100f, velocityY = 0f), 0.001f)
+        assertEquals(0f, snapBarCollapsePx(currentPx = 30f, maxCollapsePx = 100f, velocityY = -40f), 0.001f)
+
+        // Invalid / non-finite handling
+        assertEquals(0f, snapBarCollapsePx(currentPx = 50f, maxCollapsePx = 0f, velocityY = -500f), 0.001f)
+        assertEquals(100f, snapBarCollapsePx(currentPx = 60f, maxCollapsePx = 100f, velocityY = Float.NaN), 0.001f)
+        assertEquals(0f, snapBarCollapsePx(currentPx = Float.NaN, maxCollapsePx = 100f, velocityY = 0f), 0.001f)
+    }
+
+    @Test
+    fun `computeCollapsibleBarMetrics slides top bar up and bottom bar down cleanly`() {
+        val expanded = computeCollapsibleBarMetrics(fullHeightPx = 100, collapseFraction = 0f, collapseTowardTop = true)
+        assertEquals(100, expanded.visibleHeightPx)
+        assertEquals(0, expanded.offsetYPx)
+
+        val topHalf = computeCollapsibleBarMetrics(fullHeightPx = 100, collapseFraction = 0.25f, collapseTowardTop = true)
+        assertEquals(75, topHalf.visibleHeightPx)
+        assertEquals(-25, topHalf.offsetYPx)
+
+        val bottomHalf = computeCollapsibleBarMetrics(fullHeightPx = 100, collapseFraction = 0.25f, collapseTowardTop = false)
+        assertEquals(75, bottomHalf.visibleHeightPx)
+        assertEquals(0, bottomHalf.offsetYPx)
+
+        val collapsed = computeCollapsibleBarMetrics(fullHeightPx = 100, collapseFraction = 1f, collapseTowardTop = true)
+        assertEquals(0, collapsed.visibleHeightPx)
+    }
+
+    @Test
+    fun `EInkScrollBarCollapseState updates fraction without consuming scroll, snaps on post-fling, and expands on guard`() = runBlocking {
+        val state = EInkScrollBarCollapseState(
+            maxCollapsePx = 100f,
+            enabled = true,
+            lockExpanded = false,
+            canScroll = true,
+        )
+        assertEquals(0f, state.collapseFraction, 0.001f)
+
+        // Non-user input does not collapse
+        val sideEffectConsumed = state.nestedScrollConnection.onPreScroll(
+            available = Offset(0f, -40f),
+            source = NestedScrollSource.SideEffect,
+        )
+        assertEquals(Offset.Zero, sideEffectConsumed)
+        assertEquals(0f, state.collapseFraction, 0.001f)
+
+        // User scroll updates collapseFraction and consumes zero offset
+        val userConsumed = state.nestedScrollConnection.onPreScroll(
+            available = Offset(0f, -60f),
+            source = NestedScrollSource.UserInput,
+        )
+        assertEquals(Offset.Zero, userConsumed)
+        assertEquals(0.6f, state.collapseFraction, 0.001f)
+
+        // Post-fling snaps to full collapse
+        state.nestedScrollConnection.onPostFling(
+            consumed = Velocity(0f, 0f),
+            available = Velocity(0f, 0f),
+        )
+        assertEquals(1f, state.collapseFraction, 0.001f)
+
+        // expand() resets immediately
+        state.expand()
+        assertEquals(0f, state.collapseFraction, 0.001f)
+
+        // Condition guard resets and blocks collapse when !canScroll or lockExpanded
+        state.nestedScrollConnection.onPreScroll(Offset(0f, -80f), NestedScrollSource.UserInput)
+        assertEquals(0.8f, state.collapseFraction, 0.001f)
+        state.updateConditions(enabled = true, lockExpanded = false, canScroll = false)
+        assertEquals(0f, state.collapseFraction, 0.001f)
+        state.nestedScrollConnection.onPreScroll(Offset(0f, -50f), NestedScrollSource.UserInput)
+        assertEquals(0f, state.collapseFraction, 0.001f)
     }
 }

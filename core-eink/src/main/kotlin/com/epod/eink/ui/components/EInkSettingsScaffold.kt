@@ -91,6 +91,29 @@ fun shouldShowExpandedAppIconPicker(
     hasStyleCallback: Boolean,
 ): Boolean = nonEInkMode == true && hasStyleCallback
 
+internal val NON_EINK_LAUNCHER_ICON_STYLES = listOf(
+    LauncherIconStyle.LIGHT,
+    LauncherIconStyle.DARK,
+    LauncherIconStyle.SEPIA,
+    LauncherIconStyle.NAVY,
+    LauncherIconStyle.ORANGE,
+    LauncherIconStyle.RED,
+    LauncherIconStyle.BLUE,
+)
+
+fun formatLauncherIconOptionLabel(
+    style: LauncherIconStyle,
+    nonEInkMode: Boolean,
+): String = if (nonEInkMode) {
+    when (style) {
+        LauncherIconStyle.LIGHT -> "White"
+        LauncherIconStyle.DARK -> "Black"
+        else -> style.label
+    }
+} else {
+    style.label
+}
+
 internal fun formatAutoDownloadOptionLabel(wifiOnly: Boolean): String =
     if (wifiOnly) "Wi-Fi" else "Any"
 
@@ -273,25 +296,19 @@ fun EInkSettingsScaffold(
                 }
 
                 if (showExpandedIconPicker) {
-                    val orderedIconStyles = listOf(
-                        LauncherIconStyle.WHITE,
-                        LauncherIconStyle.BLACK,
-                        LauncherIconStyle.LIGHT,
-                        LauncherIconStyle.DARK,
-                        LauncherIconStyle.SEPIA,
-                        LauncherIconStyle.NAVY,
-                    )
                     EInkDropdownSettingRow(
                         pickerId = "app_icon",
                         title = "APP ICON",
                         pickerTitle = "APP ICON",
-                        options = orderedIconStyles,
+                        options = NON_EINK_LAUNCHER_ICON_STYLES,
                         selectedOption = launcherIconStyle,
-                        optionLabel = { it.label },
+                        optionLabel = { formatLauncherIconOptionLabel(it, nonEInkMode = true) },
                         onSelectOption = onSetLauncherIconStyle!!,
                         minHeight = controlMinHeight,
                         columns = 2,
+                        pageSize = 8,
                         optionLeadingContent = { style, _ -> LauncherIconStyleSwatch(style) },
+                        fallbackLabel = formatLauncherIconOptionLabel(launcherIconStyle, nonEInkMode = true),
                     )
                 } else {
                     val compactSelectedStyle = if (onSetLauncherIconStyle != null) {
