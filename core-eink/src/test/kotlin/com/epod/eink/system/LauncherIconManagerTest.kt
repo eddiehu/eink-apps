@@ -132,7 +132,7 @@ class LauncherIconManagerTest {
     }
 
     @Test
-    fun `API 34 switching to dark uses single atomic batch enabling dark then disabling light`() {
+    fun `API 34 switching to dark uses single atomic batch disabling light then enabling dark`() {
         val ops = FakeComponentStateOps()
 
         LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops, sdkInt = 34)
@@ -142,13 +142,13 @@ class LauncherIconManagerTest {
             listOf(
                 listOf(
                     Triple(
-                        "com.epod.app.LauncherIconDark",
-                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        "com.epod.app.LauncherIconLight",
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
                     Triple(
-                        "com.epod.app.LauncherIconLight",
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        "com.epod.app.LauncherIconDark",
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
                 ),
@@ -160,7 +160,7 @@ class LauncherIconManagerTest {
     }
 
     @Test
-    fun `API 34 switching back to light uses single atomic batch enabling light then disabling dark`() {
+    fun `API 34 switching back to light uses single atomic batch disabling dark then enabling light`() {
         val ops = FakeComponentStateOps(
             initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             initialDarkState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
@@ -173,13 +173,13 @@ class LauncherIconManagerTest {
             listOf(
                 listOf(
                     Triple(
-                        "com.epod.app.LauncherIconLight",
-                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        "com.epod.app.LauncherIconDark",
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
                     Triple(
-                        "com.epod.app.LauncherIconDark",
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        "com.epod.app.LauncherIconLight",
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
                 ),
@@ -200,8 +200,12 @@ class LauncherIconManagerTest {
         LauncherIconManager.apply("com.epod.app", darkIcon = true, ops = ops, sdkInt = 34)
 
         assertEquals(1, ops.atomicBatchCalls.size)
-        assertEquals("com.epod.app.LauncherIconDark", ops.atomicBatchCalls.single().first().first)
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.atomicBatchCalls.single().first().second)
+        val batch = ops.atomicBatchCalls.single()
+        assertEquals(2, batch.size)
+        assertEquals("com.epod.app.LauncherIconLight", batch.first().first)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, batch.first().second)
+        assertEquals("com.epod.app.LauncherIconDark", batch.last().first)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, batch.last().second)
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconLight"])
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconDark"])
     }
@@ -306,13 +310,13 @@ class LauncherIconManagerTest {
             assertEquals(
                 listOf(
                     Triple(
-                        "com.epod.app${target.aliasClassSuffix}",
-                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        "com.epod.app.LauncherIconLight",
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
                     Triple(
-                        "com.epod.app.LauncherIconLight",
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        "com.epod.app${target.aliasClassSuffix}",
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
                 ),
@@ -364,7 +368,7 @@ class LauncherIconManagerTest {
     }
 
     @Test
-    fun `switching between non-default styles on API 34 puts target enabled first before all disabled aliases`() {
+    fun `switching between non-default styles on API 34 puts disabled aliases first and target enabled last`() {
         val ops = FakeComponentStateOps(
             initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             extraStates = mapOf(
@@ -380,11 +384,6 @@ class LauncherIconManagerTest {
             listOf(
                 listOf(
                     Triple(
-                        "com.epod.app.LauncherIconDarkGray",
-                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                        PackageManager.DONT_KILL_APP,
-                    ),
-                    Triple(
                         "com.epod.app.LauncherIconSepia",
                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                         PackageManager.DONT_KILL_APP,
@@ -392,6 +391,11 @@ class LauncherIconManagerTest {
                     Triple(
                         "com.epod.app.LauncherIconNavy",
                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP,
+                    ),
+                    Triple(
+                        "com.epod.app.LauncherIconDarkGray",
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
                 ),
@@ -446,13 +450,13 @@ class LauncherIconManagerTest {
         assertEquals(
             listOf(
                 Triple(
-                    "com.epod.app.LauncherIconNavy",
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    "com.epod.app.LauncherIconLight",
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP,
                 ),
                 Triple(
-                    "com.epod.app.LauncherIconLight",
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    "com.epod.app.LauncherIconNavy",
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP,
                 ),
             ),

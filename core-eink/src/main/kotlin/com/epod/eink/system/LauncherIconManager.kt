@@ -342,17 +342,13 @@ object LauncherIconManager {
             }
 
             if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-                // Enable target alias FIRST inside the atomic PackageManagerService batch so
-                // EXTRA_CHANGED_COMPONENT_NAME (components[0]) points to the newly enabled alias
-                // and 0-enabled is never transiently observable even mid-loop on OEM PMS hooks.
+                // WARNING: Keep this API 33+ atomic batch DISABLE-THEN-ENABLE (do NOT flip back to
+                // enable-first). PackageManagerService.setEnabledSettings holds the PM lock across
+                // the entire batch so transient 0-enabled is never observable, and PMS builds
+                // EXTRA_CHANGED_COMPONENT_NAME_LIST in list order. Putting targetComp LAST prevents
+                // Samsung One UI Home (HoneySpace) from evicting the app from the App Drawer after
+                // processing the newly enabled alias.
                 val atomicChanges = buildList {
-                    add(
-                        Triple(
-                            targetComp,
-                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                            PackageManager.DONT_KILL_APP,
-                        ),
-                    )
                     for (comp in enabledNonTargetComps) {
                         add(
                             Triple(
@@ -362,6 +358,13 @@ object LauncherIconManager {
                             ),
                         )
                     }
+                    add(
+                        Triple(
+                            targetComp,
+                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                            PackageManager.DONT_KILL_APP,
+                        ),
+                    )
                 }
                 try {
                     ops.setComponentEnabledSettingsAtomic(atomicChanges)
