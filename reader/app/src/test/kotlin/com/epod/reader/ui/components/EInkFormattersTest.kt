@@ -618,4 +618,87 @@ class EInkFormattersTest {
             EInkFormatters.formatContinueReadingContentDescription(wtrStartedBook, isDownloading = false),
         )
     }
+
+    @Test
+    fun formatReaderFooterRightLabel_appliesContinuousProgressOverrideForArticlesOnly() {
+        val doc = ParsedDocument.create(
+            docId = "fmt_cont",
+            title = "Article",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("a".repeat(800))),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("b".repeat(800))),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("c".repeat(800))),
+            ),
+        )
+        val paginated = engine.paginate(doc, 400, 800, ReaderFormatting(), finalPageFooterReservePx = 0)
+        val article = ReaderDocumentEntity(
+            id = "fmt_cont",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Article",
+        )
+        val book = article.copy(kind = DocumentKinds.BOOK)
+
+        assertEquals(
+            "page 1 / 3 · 42%",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                continuousProgressOverride = 0.416f,
+            ),
+        )
+        assertEquals(
+            "page 1 / 3 · 0%",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                continuousProgressOverride = -0.3f,
+            ),
+        )
+        assertEquals(
+            "page 1 / 3 · 100%",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                continuousProgressOverride = 1.5f,
+            ),
+        )
+        // NaN falls back cleanly to page progress
+        assertEquals(
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                continuousProgressOverride = null,
+            ),
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                continuousProgressOverride = Float.NaN,
+            ),
+        )
+        // Books omit percentage suffix regardless of continuousProgressOverride
+        assertEquals(
+            "1/3 in book",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = book,
+                paginated = paginated,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                continuousProgressOverride = 0.416f,
+            ),
+        )
+    }
 }

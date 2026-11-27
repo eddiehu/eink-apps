@@ -1,7 +1,7 @@
 # Podcasts (`com.epod.podcasts`) Agent Instructions
 
 ## Module Map (`podcasts/app/src/`)
-- Shared dependency: `include(":core-eink")` -> `implementation(project(":core-eink"))` (`EInkTheme`, `EInkFontCatalog`, `CustomFontStore`, `EInkFontPicker`, `EInkPrimitives`, `EInkTextField`, `EInkPagination`, `EInkScrollable`, `EInkIcons`, `KompaktPreview`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`, `PerformanceDiagnostics`, `ColdStartTracker`, `NetworkMonitor`, `LauncherIconManager`, `SafeKey`, `BoundedMemoryCache`, `MonochromeLuminanceConverter`, `MonochromeArtworkCache`, `ImageHeaderSniffer`, `EncryptedSharedPreferencesFactory`).
+- Shared `:core-eink` (`core-eink/AGENTS.md`): `EInkTheme`, `EInkPrimitives`, `EInkScrollable`, `EInkResponsivePadding`, `EInkCutoutOverlay`, `EInkSettingsScaffold`, `KompaktPreview`, `MonochromeArtworkCache`.
 - Root (`main/`): `baseline-prof.txt`; `main/kotlin/com/epod/podcasts/`: `PodcastsApplication.kt`, `AppContainer.kt`, `MainActivity.kt`.
 - `api/`: `AuthStore.kt`, `AuthInterceptorAndAuthenticator.kt`, `PocketCastsApiClient.kt`, `PocketCastsModels.kt`.
 - `data/`: `PodcastsDatabase.kt`, `PodcastsEntities.kt`, `PodcastLocalStore.kt`, `SyncCoordinator.kt`, `EpisodeDownloadManager.kt`, `ChapterExtractor.kt`, `BinaryMediaChapterParser.kt`, `ChapterTextDecoding.kt`, `ShowNotesParser.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`.
@@ -28,5 +28,5 @@
 - **Downloads & Chapters (`EpisodeDownloadManager`, `ChapterExtractor`)**: Sequential download to `filesDir/episodes/{uuid}.audio` via `.part` + HTTP `Range` (`416` resets `.part`, `1.5 GB` max, `25%` DB updates), then scans embedded chapters + `onEpisodeDownloaded`. 3-tier chapters: Podcasting 2.0 JSON → `BinaryMediaChapterParser` → `ShowNotesParser` (`ChapterTextDecoding` UTF-8/Win-1252; clean audio repairs `U+FFFD` Tier 1).
 
 ## 2-Axis Navigation & Artwork
-- **Nav**: `QueueScreen` (PTR `isSyncing`, scroll-hide top bar, `shouldUseExpandedMiniPlayerBar`) ↕ `NowPlayingScreen`, `ChaptersScreen` ↔ `NowPlayingScreen` ↔ `DescriptionScreen`.
+- **Nav**: `MainActivity` (`WindowCompat` edge-to-edge + `rememberDisplayCutoutState` union insets), `QueueScreen` (PTR `isSyncing`, scroll-hide top bar, `appliedHorizontalCutoutDp`, `widthIn(max = 680.dp)`, `shouldUseExpandedMiniPlayerBar`) ↕ `NowPlayingScreen`, `ChaptersScreen` ↔ `NowPlayingScreen` ↔ `DescriptionScreen`.
 - **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses `EInkSettingsScaffold` (`AppRoute.UiFontPicker`, `rememberCustomFontFolderLauncher` `FONT FOLDER`) and `MonochromeArtworkCache` (`.v2.png`/`.color.png`, `artworkGeneration`, offline fallback).

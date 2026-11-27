@@ -1,49 +1,50 @@
 package com.epod.reader.ui.screens
 
+import com.epod.eink.ui.components.EINK_EXPANDED_MIN_EDGE_GUTTER_DP
+import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
+import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
+import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.ui.ReaderViewModel
 
-internal const val EXPANDED_HOME_MIN_EDGE_GUTTER_DP = 36f
+internal const val EXPANDED_HOME_MIN_EDGE_GUTTER_DP = EINK_EXPANDED_MIN_EDGE_GUTTER_DP
 
 internal fun computeExpandedHomeOuterHorizontalPaddingDp(
     smallestScreenWidthDp: Float,
     appliedHorizontalCutoutDp: Float = 0f,
     isKompaktPreview: Boolean = false,
-): Float {
-    if (isKompaktPreview || !smallestScreenWidthDp.isFinite()) return 0f
-    if (smallestScreenWidthDp < DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP) return 0f
-    val safeCutout = (appliedHorizontalCutoutDp.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f)
-    return (EXPANDED_HOME_MIN_EDGE_GUTTER_DP - safeCutout).coerceAtLeast(0f)
-}
+): Float = computeExpandedOuterHorizontalPaddingDp(
+    smallestScreenWidthDp = smallestScreenWidthDp,
+    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+    isKompaktPreview = isKompaktPreview,
+    expandedMinSmallestWidthDp = DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP,
+)
 
 internal fun computeHomeRowHorizontalPaddingDp(
     smallestScreenWidthDp: Float,
     appliedHorizontalCutoutDp: Float = 0f,
     isKompaktPreview: Boolean = false,
     baseRowPaddingDp: Float = 12f,
-): Float {
-    val safeBase = (baseRowPaddingDp.takeIf { it.isFinite() } ?: 12f).coerceAtLeast(0f)
-    return safeBase + computeExpandedHomeOuterHorizontalPaddingDp(
-        smallestScreenWidthDp,
-        appliedHorizontalCutoutDp,
-        isKompaktPreview,
-    )
-}
+): Float = computeResponsiveRowHorizontalPaddingDp(
+    smallestScreenWidthDp = smallestScreenWidthDp,
+    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+    isKompaktPreview = isKompaktPreview,
+    baseRowPaddingDp = baseRowPaddingDp,
+    expandedMinSmallestWidthDp = DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP,
+)
 
 internal fun computeHomeTopBarHorizontalPaddingDp(
     viewportWidthDp: Float,
     smallestScreenWidthDp: Float,
     appliedHorizontalCutoutDp: Float = 0f,
     isKompaktPreview: Boolean = false,
-): Float {
-    val safeViewportW = viewportWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
-    val baseDp = if (isKompaktPreview || safeViewportW < 360f) 10f else 12f
-    return baseDp + computeExpandedHomeOuterHorizontalPaddingDp(
-        smallestScreenWidthDp,
-        appliedHorizontalCutoutDp,
-        isKompaktPreview,
-    )
-}
+): Float = computeResponsiveTopBarHorizontalPaddingDp(
+    viewportWidthDp = viewportWidthDp,
+    smallestScreenWidthDp = smallestScreenWidthDp,
+    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+    isKompaktPreview = isKompaktPreview,
+    expandedMinSmallestWidthDp = DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP,
+)
 
 internal fun computeScrollableBookColumns(availableWidthDp: Float): Int {
     val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f

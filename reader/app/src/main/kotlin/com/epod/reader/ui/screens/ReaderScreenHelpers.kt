@@ -291,3 +291,88 @@ internal fun computeVisibleReaderPageIndex(
         ?.index
         ?.coerceIn(0, maxPageIdx)
 }
+
+internal data class ContinuousScrollPageMetrics(
+    val trimTopPx: Int,
+    val topGapPx: Int,
+    val contentHeightPx: Int,
+) {
+    val totalItemHeightPx: Int
+        get() = topGapPx + contentHeightPx
+}
+
+internal fun computeContinuousScrollPageMetrics(
+    pages: List<RenderedPage>,
+    outerVerticalMarginPx: Int,
+    paragraphGapPx: Int,
+    effectiveScrollTopCutoutPx: Int,
+): List<ContinuousScrollPageMetrics> {
+    if (pages.isEmpty()) return emptyList()
+    val safeGap = paragraphGapPx.coerceAtLeast(0)
+    val safeTopCutout = effectiveScrollTopCutoutPx.coerceAtLeast(0)
+    return List(pages.size) { index ->
+        val page = pages[index]
+        if (page.items.isEmpty() && index > 0) {
+            ContinuousScrollPageMetrics(
+                trimTopPx = 0,
+                topGapPx = 0,
+                contentHeightPx = 0,
+            )
+        } else {
+            val trimTopPx = if (index == 0) {
+                safeTopCutout.coerceAtMost((page.contentBottomPx - 1).coerceAtLeast(0))
+            } else {
+                page.items.minOfOrNull { it.yPx } ?: outerVerticalMarginPx
+            }
+            val topGapPx = if (index > 0 && page.items.isNotEmpty()) {
+                val prevLastBlock = pages[index - 1].items.lastOrNull()?.blockIndex
+                val curFirstBlock = page.items.first().blockIndex
+                if (prevLastBlock != null && prevLastBlock == curFirstBlock) 0 else safeGap
+            } else {
+                0
+            }
+            val contentHeightPx = if (page.items.isEmpty()) {
+                page.contentBottomPx.coerceAtLeast(1)
+            } else {
+                (page.contentBottomPx - trimTopPx).coerceAtLeast(1)
+            }
+            ContinuousScrollPageMetrics(
+                trimTopPx = trimTopPx,
+                topGapPx = topGapPx,
+                contentHeightPx = contentHeightPx,
+            )
+        }
+    }
+}
+
+internal fun computeContinuousScrollProgressFraction(
+    pageItemHeightsPx: IntArray,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffsetPx: Int,
+    viewportHeightPx: Int,
+    canScrollForward: Boolean,
+    canScrollBackward: Boolean,
+): Float {
+    if (pageItemHeightsPx.isEmpty()) return 0f
+    var totalContentPx = 0L
+    for (heightPx in pageItemHeightsPx) {
+        totalContentPx += heightPx.coerceAtLeast(0).toLong()
+    }
+    if (totalContentPx <= 0L) return 0f
+    if (!canScrollForward) return 1f
+    val safeViewportPx = viewportHeightPx.coerceAtLeast(0).toLong()
+    if (totalContentPx <= safeViewportPx) return 1f
+    if (!canScrollBackward && firstVisibleItemIndex <= 0 && firstVisibleItemScrollOffsetPx <= 0) {
+        return 0f
+    }
+    val idx = firstVisibleItemIndex.coerceIn(0, pageItemHeightsPx.size)
+    var scrolledPx = 0L
+    for (i in 0 until idx) {
+        scrolledPx += pageItemHeightsPx[i].coerceAtLeast(0).toLong()
+    }
+    if (idx < pageItemHeightsPx.size) {
+        scrolledPx += firstVisibleItemScrollOffsetPx.coerceAtLeast(0).toLong()
+    }
+    val maxScrollablePx = (totalContentPx - safeViewportPx).coerceAtLeast(1L)
+    return (scrolledPx.toDouble() / maxScrollablePx.toDouble()).toFloat().coerceIn(0f, 1f)
+}

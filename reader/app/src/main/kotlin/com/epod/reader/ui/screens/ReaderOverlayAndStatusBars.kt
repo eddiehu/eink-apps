@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -537,16 +539,31 @@ internal fun ReaderBottomProgressBar(
     modifier: Modifier = Modifier,
     barHeight: Dp = 4.dp,
 ) {
+    ReaderBottomProgressBar(
+        progressProvider = { progress },
+        modifier = modifier,
+        barHeight = barHeight,
+    )
+}
+
+@Composable
+internal fun ReaderBottomProgressBar(
+    progressProvider: () -> Float,
+    modifier: Modifier = Modifier,
+    barHeight: Dp = 4.dp,
+) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val clamped = (progress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
-    val percent = EInkFormatters.formatProgressPercent(clamped)
+    val currentProgressProvider by rememberUpdatedState(progressProvider)
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
             .height(barHeight)
             .semantics {
+                val raw = currentProgressProvider()
+                val clamped = (raw.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
+                val percent = EInkFormatters.formatProgressPercent(clamped)
                 contentDescription = "Reading progress: $percent%"
                 progressBarRangeInfo = ProgressBarRangeInfo(
                     current = clamped,
@@ -557,6 +574,9 @@ internal fun ReaderBottomProgressBar(
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
+
+        val raw = currentProgressProvider()
+        val clamped = (raw.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
 
         drawRect(color = colors.trackUnfilled, size = size)
 
@@ -599,6 +619,8 @@ internal fun ReaderBottomStatusStrip(
     readingCharsPerMinute: Float,
     statusClockBatteryLabel: String,
     horizontalCutoutInset: Dp = 0.dp,
+    continuousProgressOverride: Float? = null,
+    continuousProgressProvider: (() -> Float)? = null,
     onCycleMode: () -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -607,6 +629,25 @@ internal fun ReaderBottomStatusStrip(
     val pageData = paginatedDocument?.pages?.getOrNull(safeIndex)
     val isBook = doc?.isBook == true
     val chapterTitle = if (isBook) pageData?.activeChapterTitle.orEmpty() else ""
+    val quantizedContinuousPercent by remember(
+        continuousProgressOverride,
+        continuousProgressProvider,
+        isBook,
+    ) {
+        derivedStateOf {
+            if (isBook) {
+                null
+            } else {
+                val raw = continuousProgressOverride ?: continuousProgressProvider?.invoke()
+                if (raw != null && raw.isFinite()) {
+                    EInkFormatters.formatProgressPercent(raw)
+                } else {
+                    null
+                }
+            }
+        }
+    }
+    val resolvedContinuousOverride = quantizedContinuousPercent?.let { it / 100f }
     val rightLabel = if (paginatedDocument != null) {
         EInkFormatters.formatReaderFooterRightLabel(
             doc = doc,
@@ -614,6 +655,7 @@ internal fun ReaderBottomStatusStrip(
             pageIndex = safeIndex,
             mode = footerMetricMode,
             charsPerMinute = readingCharsPerMinute,
+            continuousProgressOverride = resolvedContinuousOverride,
         )
     } else {
         "—"

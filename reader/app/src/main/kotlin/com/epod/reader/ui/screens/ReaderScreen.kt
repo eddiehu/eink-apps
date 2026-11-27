@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -186,6 +188,94 @@ fun ReaderScreen(
     }
     LaunchedEffect(selectedLinkUrl) {
         pickerState.dismiss()
+    }
+
+    val activeContinuousPaginated = if (
+        !isDownloading &&
+        loadError == null &&
+        !isLoading &&
+        paginatedDocument != null &&
+        currentPageData != null &&
+        !isPaginated
+    ) {
+        paginatedDocument
+    } else {
+        null
+    }
+    val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
+        .coerceAtLeast(10f)
+    val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
+    val topCutoutBufferPx = if (effectiveCutoutInsets.topPx > 0) {
+        with(density) { 4.dp.roundToPx() }
+    } else {
+        0
+    }
+    val effectiveScrollTopCutoutPx =
+        effectiveCutoutInsets.topPx.coerceAtLeast(0) + topCutoutBufferPx
+    val continuousPageMetrics = remember(
+        activeContinuousPaginated,
+        paragraphGapPx,
+        effectiveScrollTopCutoutPx,
+    ) {
+        if (activeContinuousPaginated == null) {
+            emptyList()
+        } else {
+            computeContinuousScrollPageMetrics(
+                pages = activeContinuousPaginated.pages,
+                outerVerticalMarginPx = activeContinuousPaginated.layoutMetrics.outerVerticalMarginPx,
+                paragraphGapPx = paragraphGapPx,
+                effectiveScrollTopCutoutPx = effectiveScrollTopCutoutPx,
+            )
+        }
+    }
+    val continuousPageItemHeightsPx = remember(continuousPageMetrics) {
+        IntArray(continuousPageMetrics.size) { index ->
+            continuousPageMetrics[index].totalItemHeightPx
+        }
+    }
+    val continuousListState: LazyListState? = if (activeContinuousPaginated != null) {
+        val initialContinuousPageIndex = currentPage.coerceIn(
+            0,
+            (activeContinuousPaginated.pageCount - 1).coerceAtLeast(0),
+        )
+        key(activeContinuousPaginated.docId, isPaginated) {
+            rememberLazyListState(initialFirstVisibleItemIndex = initialContinuousPageIndex)
+        }
+    } else {
+        null
+    }
+    val fallbackProgressFraction = resolveReaderBottomProgressFraction(
+        doc = doc,
+        paginatedDocument = paginatedDocument,
+        statusStripPage = statusStripPage,
+    )
+    val latestFallbackProgressFraction by rememberUpdatedState(fallbackProgressFraction)
+    val continuousProgressProvider: (() -> Float)? = remember(
+        activeContinuousPaginated,
+        continuousListState,
+        continuousPageItemHeightsPx,
+    ) {
+        if (activeContinuousPaginated == null || continuousListState == null) {
+            null
+        } else {
+            {
+                val layoutInfo = continuousListState.layoutInfo
+                val viewportHeightPx = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset)
+                    .coerceAtLeast(0)
+                if (layoutInfo.totalItemsCount <= 0 || viewportHeightPx <= 0) {
+                    latestFallbackProgressFraction
+                } else {
+                    computeContinuousScrollProgressFraction(
+                        pageItemHeightsPx = continuousPageItemHeightsPx,
+                        firstVisibleItemIndex = continuousListState.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffsetPx = continuousListState.firstVisibleItemScrollOffset,
+                        viewportHeightPx = viewportHeightPx,
+                        canScrollForward = continuousListState.canScrollForward,
+                        canScrollBackward = continuousListState.canScrollBackward,
+                    )
+                }
+            }
+        }
     }
 
     EInkPickerHost(
@@ -471,8 +561,8 @@ fun ReaderScreen(
                     }
 
                     else -> {
-                        val activePaginated = paginatedDocument
-                        val listState = rememberLazyListState()
+                        val activePaginated = checkNotNull(activeContinuousPaginated)
+                        val listState = checkNotNull(continuousListState)
                         var lastReportedScrollPage by remember(activePaginated, isPaginated) {
                             mutableIntStateOf(-1)
                         }
@@ -486,9 +576,6 @@ fun ReaderScreen(
                             accentArgb = colors.accent.toArgb(),
                             formatting = formatting,
                         )
-                        val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
-                            .coerceAtLeast(10f)
-                        val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
                         val scrollBottomPadDp = maxOf(
                             16.dp,
                             with(density) { activePaginated.layoutMetrics.outerBottomMarginPx.toDp() },
@@ -503,7 +590,9 @@ fun ReaderScreen(
                             val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
                             val target = latestCurrentPage.coerceIn(0, maxIdx)
                             lastReportedScrollPage = target
-                            if (listState.firstVisibleItemIndex != target) {
+                            if (listState.firstVisibleItemIndex != target ||
+                                listState.firstVisibleItemScrollOffset != 0
+                            ) {
                                 listState.scrollToItem(target)
                             }
                             snapshotFlow {
@@ -535,13 +624,6 @@ fun ReaderScreen(
                             }
                         }
 
-                        val topCutoutBufferPx = if (effectiveCutoutInsets.topPx > 0) {
-                            with(density) { 4.dp.roundToPx() }
-                        } else {
-                            0
-                        }
-                        val effectiveScrollTopCutoutPx =
-                            effectiveCutoutInsets.topPx.coerceAtLeast(0) + topCutoutBufferPx
                         val topCutoutDp = with(density) {
                             effectiveScrollTopCutoutPx.toDp()
                         }
@@ -567,30 +649,10 @@ fun ReaderScreen(
                                     if (page.items.isEmpty() && index > 0) {
                                         Spacer(modifier = Modifier.height(0.dp))
                                     } else {
-                                        val trimTopPx = if (index == 0) {
-                                            effectiveScrollTopCutoutPx
-                                                .coerceAtMost((page.contentBottomPx - 1).coerceAtLeast(0))
-                                        } else {
-                                            page.items.minOfOrNull { it.yPx }
-                                                ?: activePaginated.layoutMetrics.outerVerticalMarginPx
-                                        }
-                                        val topGapPx = if (index > 0 && page.items.isNotEmpty()) {
-                                            val prevLastBlock = activePaginated.pages[index - 1]
-                                                .items.lastOrNull()?.blockIndex
-                                            val curFirstBlock = page.items.first().blockIndex
-                                            if (prevLastBlock != null && prevLastBlock == curFirstBlock) {
-                                                0
-                                            } else {
-                                                paragraphGapPx
-                                            }
-                                        } else {
-                                            0
-                                        }
-                                        val pageContentHeightPx = if (page.items.isEmpty()) {
-                                            page.contentBottomPx.coerceAtLeast(1)
-                                        } else {
-                                            (page.contentBottomPx - trimTopPx).coerceAtLeast(1)
-                                        }
+                                        val pageMetrics = continuousPageMetrics[index]
+                                        val trimTopPx = pageMetrics.trimTopPx
+                                        val topGapPx = pageMetrics.topGapPx
+                                        val pageContentHeightPx = pageMetrics.contentHeightPx
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             if (topGapPx > 0) {
                                                 Spacer(
@@ -672,13 +734,11 @@ fun ReaderScreen(
                 }
             }
 
-            ReaderBottomProgressBar(
-                progress = resolveReaderBottomProgressFraction(
-                    doc = doc,
-                    paginatedDocument = paginatedDocument,
-                    statusStripPage = statusStripPage,
-                ),
-            )
+            if (continuousProgressProvider != null) {
+                ReaderBottomProgressBar(progressProvider = continuousProgressProvider)
+            } else {
+                ReaderBottomProgressBar(progress = fallbackProgressFraction)
+            }
             ReaderBottomStatusStrip(
                 doc = doc,
                 paginatedDocument = paginatedDocument,
@@ -687,6 +747,7 @@ fun ReaderScreen(
                 readingCharsPerMinute = readingCharsPerMinute,
                 statusClockBatteryLabel = statusClockBatteryLabel,
                 horizontalCutoutInset = symHorizontalCutoutDp,
+                continuousProgressProvider = if (doc?.isBook != true) continuousProgressProvider else null,
                 onCycleMode = onCycleFooterMetricMode,
             )
         }

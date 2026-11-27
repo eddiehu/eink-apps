@@ -49,6 +49,7 @@ import com.epod.eink.ui.components.EInkCameraCutoutOverlay
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
+import com.epod.eink.ui.components.computeNonImmersiveCutoutInsetsPx
 import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
 import com.epod.eink.ui.components.rememberCustomFontFolderLauncher
 import com.epod.eink.ui.components.rememberDisplayCutoutState
@@ -252,18 +253,13 @@ private fun ReaderAppShell(
         }
 
         val nonImmersiveCutoutBufferPx = with(hostDensity) { 6.dp.roundToPx() }
-        val symNonImmersiveHorizCutoutPx = maxOf(effCutout.left, effCutout.right)
-            .let { if (it > 0) it + nonImmersiveCutoutBufferPx else 0 }
-        val nonImmersiveTopCutoutPx = if (effCutout.top > 0) {
-            effCutout.top + nonImmersiveCutoutBufferPx
-        } else {
-            0
-        }
-        val nonImmersiveBottomCutoutPx = if (effCutout.bottom > 0) {
-            effCutout.bottom + nonImmersiveCutoutBufferPx
-        } else {
-            0
-        }
+        val nonImmersiveCutout = computeNonImmersiveCutoutInsetsPx(
+            effectiveEdgeInsets = effCutout,
+            bufferPx = nonImmersiveCutoutBufferPx,
+        )
+        val symNonImmersiveHorizCutoutPx = nonImmersiveCutout.horizontalPx
+        val nonImmersiveTopCutoutPx = nonImmersiveCutout.topPx
+        val nonImmersiveBottomCutoutPx = nonImmersiveCutout.bottomPx
         val appliedHorizontalCutoutDp = with(hostDensity) { symNonImmersiveHorizCutoutPx.toDp() }
 
         val insetsModifier = if (immersive) {

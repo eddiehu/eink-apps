@@ -27,6 +27,8 @@ import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
 import com.epod.reader.ui.screens.computeBookListRowLayout
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
+import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
+import com.epod.reader.ui.screens.computeContinuousScrollProgressFraction
 import com.epod.reader.ui.screens.computeExpandedHomeOuterHorizontalPaddingDp
 import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
 import com.epod.reader.ui.screens.computeHomeRowHorizontalPaddingDp
@@ -795,5 +797,146 @@ class ResponsiveLayoutHelperTest {
         assertEquals(12f, computeHomeTopBarHorizontalPaddingDp(412f, Float.NaN, Float.NaN, false), 0.01f)
         assertEquals(12f, computeHomeRowHorizontalPaddingDp(Float.NaN, Float.NaN, false, Float.NaN), 0.01f)
         assertEquals(0f, computeHomeRowHorizontalPaddingDp(320f, 0f, false, -5f), 0.01f)
+    }
+
+    @Test
+    fun `computeContinuousScrollProgressFraction handles empty, single screen, monotonic scroll, variable pages, and footer clamp`() {
+        // Empty or zero-height pages return 0f
+        assertEquals(
+            0f,
+            computeContinuousScrollProgressFraction(
+                pageItemHeightsPx = IntArray(0),
+                firstVisibleItemIndex = 0,
+                firstVisibleItemScrollOffsetPx = 0,
+                viewportHeightPx = 600,
+                canScrollForward = true,
+                canScrollBackward = false,
+            ),
+            1e-6f,
+        )
+        assertEquals(
+            0f,
+            computeContinuousScrollProgressFraction(
+                pageItemHeightsPx = intArrayOf(0, -10),
+                firstVisibleItemIndex = 0,
+                firstVisibleItemScrollOffsetPx = 0,
+                viewportHeightPx = 600,
+                canScrollForward = false,
+                canScrollBackward = false,
+            ),
+            1e-6f,
+        )
+
+        // Single-screen content (totalContentPx <= viewportHeightPx) resolves immediately to 1f
+        assertEquals(
+            1f,
+            computeContinuousScrollProgressFraction(
+                pageItemHeightsPx = intArrayOf(400),
+                firstVisibleItemIndex = 0,
+                firstVisibleItemScrollOffsetPx = 0,
+                viewportHeightPx = 600,
+                canScrollForward = true,
+                canScrollBackward = false,
+            ),
+            1e-6f,
+        )
+
+        // Multi-page equal heights: [500, 500, 500, 500] = 2000px total, viewport = 500px -> maxScroll = 1500px
+        val equalPages = intArrayOf(500, 500, 500, 500)
+        assertEquals(
+            0f,
+            computeContinuousScrollProgressFraction(equalPages, 0, 0, 500, canScrollForward = true, canScrollBackward = false),
+            1e-6f,
+        )
+        var prev = 0f
+        for (px in 1..1500 step 50) {
+            val idx = px / 500
+            val off = px % 500
+            val cur = computeContinuousScrollProgressFraction(
+                pageItemHeightsPx = equalPages,
+                firstVisibleItemIndex = idx,
+                firstVisibleItemScrollOffsetPx = off,
+                viewportHeightPx = 500,
+                canScrollForward = px < 1500,
+                canScrollBackward = true,
+            )
+            assertTrue("Expected monotonic progress at px=$px ($cur > $prev)", cur > prev)
+            assertEquals(px / 1500f, cur, 1e-5f)
+            prev = cur
+        }
+
+        // Reaching bottom (!canScrollForward) always returns 1f even if slightly short of maxScroll
+        assertEquals(
+            1f,
+            computeContinuousScrollProgressFraction(equalPages, 2, 480, 500, canScrollForward = false, canScrollBackward = true),
+            1e-6f,
+        )
+
+        // Scrolling past prose pages into trailing FinalPageInlineActionBar clamps cleanly at 1f
+        assertEquals(
+            1f,
+            computeContinuousScrollProgressFraction(equalPages, 3, 180, 500, canScrollForward = true, canScrollBackward = true),
+            1e-6f,
+        )
+        assertEquals(
+            1f,
+            computeContinuousScrollProgressFraction(equalPages, 4, 0, 500, canScrollForward = true, canScrollBackward = true),
+            1e-6f,
+        )
+
+        // Variable page heights: [300, 700, 450] = 1450px total, viewport = 450px -> maxScroll = 1000px
+        val variablePages = intArrayOf(300, 700, 450)
+        assertEquals(
+            0.30f,
+            computeContinuousScrollProgressFraction(variablePages, 1, 0, 450, canScrollForward = true, canScrollBackward = true),
+            1e-5f,
+        )
+        assertEquals(
+            0.65f,
+            computeContinuousScrollProgressFraction(variablePages, 1, 350, 450, canScrollForward = true, canScrollBackward = true),
+            1e-5f,
+        )
+    }
+
+    @Test
+    fun `computeContinuousScrollPageMetrics matches trim, paragraph gaps across block splits, and empty trailing pages`() {
+        val sliceBlock0 = PageSlice.RuleSlice(
+            blockIndex = 0,
+            xPx = 0,
+            yPx = 20,
+            widthPx = 100,
+            heightPx = 30,
+        )
+        val sliceBlock0Cont = sliceBlock0.copy(yPx = 40)
+        val sliceBlock1 = sliceBlock0.copy(blockIndex = 1, yPx = 30)
+        val pages = listOf(
+            RenderedPage(0, listOf(sliceBlock0), 0, 10, null, isFinalPage = false, contentBottomPx = 300),
+            RenderedPage(1, listOf(sliceBlock0Cont), 10, 20, null, isFinalPage = false, contentBottomPx = 240),
+            RenderedPage(2, listOf(sliceBlock1), 20, 30, null, isFinalPage = false, contentBottomPx = 230),
+            RenderedPage(3, emptyList(), 30, 30, null, isFinalPage = true, contentBottomPx = 100),
+        )
+        val metrics = computeContinuousScrollPageMetrics(
+            pages = pages,
+            outerVerticalMarginPx = 24,
+            paragraphGapPx = 18,
+            effectiveScrollTopCutoutPx = 50,
+        )
+        assertEquals(4, metrics.size)
+        // Page 0 trims top cutout and has no top gap
+        assertEquals(50, metrics[0].trimTopPx)
+        assertEquals(0, metrics[0].topGapPx)
+        assertEquals(250, metrics[0].contentHeightPx)
+        assertEquals(250, metrics[0].totalItemHeightPx)
+        // Page 1 continues block 0 -> 0 topGap, trims yPx = 40
+        assertEquals(40, metrics[1].trimTopPx)
+        assertEquals(0, metrics[1].topGapPx)
+        assertEquals(200, metrics[1].contentHeightPx)
+        // Page 2 starts block 1 -> paragraphGapPx = 18, trims yPx = 30
+        assertEquals(30, metrics[2].trimTopPx)
+        assertEquals(18, metrics[2].topGapPx)
+        assertEquals(200, metrics[2].contentHeightPx)
+        assertEquals(218, metrics[2].totalItemHeightPx)
+        // Page 3 empty non-zero index -> 0 height
+        assertEquals(0, metrics[3].totalItemHeightPx)
     }
 }

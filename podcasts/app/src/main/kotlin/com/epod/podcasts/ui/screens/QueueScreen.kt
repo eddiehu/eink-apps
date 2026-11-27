@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -35,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +59,8 @@ import com.epod.eink.ui.components.PendingCircleGlyph
 import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.VerticalChevronGlyph
+import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
+import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
@@ -95,6 +99,7 @@ fun QueueScreen(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -139,7 +144,20 @@ fun QueueScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
+        val configuration = LocalConfiguration.current
         val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+        val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
+        val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
+            viewportWidthDp = maxWidth.value,
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
+            isKompaktPreview = isKompaktPreview,
+        ).dp
+        val rowHorizPadDp = computeResponsiveRowHorizontalPaddingDp(
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
+            isKompaktPreview = isKompaktPreview,
+        ).dp
         val expandedMiniPlayerBar = shouldUseExpandedMiniPlayerBar(
             maxWidthDp = maxWidth.value,
             maxHeightDp = maxHeight.value,
@@ -156,6 +174,7 @@ fun QueueScreen(
                 collapseTowardTop = true,
             ) {
                 EInkTopBar(
+                    horizontalPadding = topBarHorizPadDp,
                     leftContent = {
                         BasicText(
                             text = "Up Next (${upNextEpisodes.size})",
@@ -269,6 +288,7 @@ fun QueueScreen(
                             titleMaxLines = 2,
                             verticalPadding = 10.dp,
                             rowGap = 3.dp,
+                            horizontalPadding = rowHorizPadDp,
                             onClick = { onEpisodeClicked(episode) },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -339,6 +359,7 @@ fun QueueScreen(
                                             titleMaxLines = titleMaxLines,
                                             verticalPadding = verticalPadding,
                                             rowGap = rowGap,
+                                            horizontalPadding = rowHorizPadDp,
                                             onClick = { onEpisodeClicked(episode) },
                                             modifier = Modifier
                                                 .weight(1f)
@@ -394,6 +415,7 @@ fun QueueScreen(
                     playbackDurationMs = playbackDurationMs,
                     isPlaying = isPlaying,
                     expanded = expandedMiniPlayerBar,
+                    horizontalPadding = rowHorizPadDp,
                     onOpenNowPlaying = onOpenNowPlaying,
                     onTogglePlayPause = onTogglePlayPause,
                 )
@@ -411,6 +433,7 @@ private fun QueueEpisodeRow(
     rowGap: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 12.dp,
 ) {
     val colors = EInkTheme.colors
     val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
@@ -419,11 +442,13 @@ private fun QueueEpisodeRow(
     Box(
         modifier = modifier
             .eInkClickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = verticalPadding),
-        contentAlignment = Alignment.CenterStart,
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        contentAlignment = Alignment.Center,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
         ) {
             BasicText(
@@ -489,6 +514,7 @@ private fun PinnedNowPlayingBar(
     playbackDurationMs: Long,
     isPlaying: Boolean,
     expanded: Boolean,
+    horizontalPadding: Dp = 12.dp,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
 ) {
@@ -577,85 +603,92 @@ private fun PinnedNowPlayingBar(
             val artworkImageBitmap = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
             val artworkShape = RoundedCornerShape(6.dp)
 
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 72.dp)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = maxOf(14.dp, horizontalPadding), vertical = 10.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .eInkClickable(
-                            contentDescription = "Expand Now Playing",
-                            onClick = onOpenNowPlaying,
-                        ),
+                        .widthIn(max = 680.dp)
+                        .fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (artworkImageBitmap != null) {
-                        Image(
-                            bitmap = artworkImageBitmap,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(artworkShape)
-                                .border(1.dp, colors.border, artworkShape),
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(artworkShape)
-                                .background(colors.surfaceSubtle, artworkShape)
-                                .border(1.dp, colors.border, artworkShape),
-                            contentAlignment = Alignment.Center,
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .eInkClickable(
+                                contentDescription = "Expand Now Playing",
+                                onClick = onOpenNowPlaying,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (artworkImageBitmap != null) {
+                            Image(
+                                bitmap = artworkImageBitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(artworkShape)
+                                    .border(1.dp, colors.border, artworkShape),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(artworkShape)
+                                    .background(colors.surfaceSubtle, artworkShape)
+                                    .border(1.dp, colors.border, artworkShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                BasicText(
+                                    text = EInkFormatters.podcastMonogram(podcastTitle),
+                                    style = EInkTypography.caption.copy(
+                                        color = colors.ink,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             BasicText(
-                                text = EInkFormatters.podcastMonogram(podcastTitle),
-                                style = EInkTypography.caption.copy(
-                                    color = colors.ink,
-                                    fontWeight = FontWeight.Bold,
-                                ),
+                                text = episodeTitle.ifBlank { "Now Playing" },
+                                style = EInkTypography.rowTitle.copy(color = colors.ink),
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BasicText(
+                                text = podcastTitle.ifBlank { "Now Playing" },
+                                style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        BasicText(
-                            text = episodeTitle.ifBlank { "Now Playing" },
-                            style = EInkTypography.rowTitle.copy(color = colors.ink),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        BasicText(
-                            text = podcastTitle.ifBlank { "Now Playing" },
-                            style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    EInkIconButton(
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        onClick = onTogglePlayPause,
+                        filled = true,
+                        buttonSize = 44.dp,
+                        modifier = Modifier.size(44.dp),
+                    ) { fgColor ->
+                        PlayPauseGlyph(
+                            isPlaying = isPlaying,
+                            color = fgColor,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                }
-
-                EInkIconButton(
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    onClick = onTogglePlayPause,
-                    filled = true,
-                    buttonSize = 44.dp,
-                    modifier = Modifier.size(44.dp),
-                ) { fgColor ->
-                    PlayPauseGlyph(
-                        isPlaying = isPlaying,
-                        color = fgColor,
-                        modifier = Modifier.size(18.dp),
-                    )
                 }
             }
         }
