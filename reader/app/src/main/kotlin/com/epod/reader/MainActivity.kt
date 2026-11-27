@@ -515,6 +515,7 @@ private fun ReaderAppShell(
                             onSetDarkAppIcon = viewModel::setDarkAppIcon,
                             launcherIconStyle = state.launcherIconStyle,
                             onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 

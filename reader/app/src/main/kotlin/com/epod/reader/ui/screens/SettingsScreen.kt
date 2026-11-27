@@ -2,6 +2,7 @@ package com.epod.reader.ui.screens
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.components.EInkSettingsScaffold
@@ -42,6 +43,7 @@ fun SettingsScreen(
     onSetDarkAppIcon: (Boolean) -> Unit = {},
     launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
     onSetLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
+    appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     EInkSettingsScaffold(
         nightModeSetting = nightModeSetting,
@@ -74,6 +76,7 @@ fun SettingsScreen(
         useAdaptiveVerticalRhythm = true,
         estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
         adaptiveGapCount = READER_SETTINGS_GAP_COUNT,
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
         appSpecificSections = {
             EInkSwitchSettingRow(
                 title = "POST TO FEED",

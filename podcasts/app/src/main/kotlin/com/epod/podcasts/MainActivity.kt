@@ -293,6 +293,7 @@ private fun PodcastsAppShell(
                             onCollapseToQueue = viewModel::openQueue,
                             onSwipeToNowPlaying = viewModel::openNowPlaying,
                             onChapterClick = viewModel::seekToTimestampAndReturnToPlayer,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
@@ -318,6 +319,7 @@ private fun PodcastsAppShell(
                             onMarkPlayedClicked = viewModel::onMarkPlayedClicked,
                             onConfirmMarkPlayed = viewModel::onConfirmMarkPlayed,
                             onCancelMarkPlayed = viewModel::onCancelMarkPlayed,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
@@ -339,6 +341,7 @@ private fun PodcastsAppShell(
                             onCollapseToQueue = viewModel::openQueue,
                             onSwipeToNowPlaying = viewModel::openNowPlaying,
                             onTimestampClick = viewModel::seekToTimestampAndReturnToPlayer,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
@@ -400,6 +403,7 @@ private fun PodcastsAppShell(
                             onSetDarkAppIcon = viewModel::setDarkAppIcon,
                             launcherIconStyle = state.launcherIconStyle,
                             onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 

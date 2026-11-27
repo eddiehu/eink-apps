@@ -725,9 +725,11 @@ fun EInkCollapseTopBar(
     modifier: Modifier = Modifier,
     onSwipeLeft: (() -> Unit)? = null,
     onSwipeRight: (() -> Unit)? = null,
+    horizontalPadding: Dp = 10.dp,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val safeHorizPad = (horizontalPadding.value.takeIf { it.isFinite() } ?: 10f).coerceAtLeast(0f).dp
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -739,7 +741,7 @@ fun EInkCollapseTopBar(
                 onSwipeLeft = onSwipeLeft,
                 onSwipeRight = onSwipeRight,
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = safeHorizPad, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         EInkCollapseTitle(

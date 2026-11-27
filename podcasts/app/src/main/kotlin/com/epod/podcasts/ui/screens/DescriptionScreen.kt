@@ -4,12 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -36,10 +39,14 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkCollapseTopBar
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
+import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
+import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
@@ -61,6 +68,7 @@ fun DescriptionScreen(
     onSwipeToNowPlaying: () -> Unit,
     onTimestampClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
     var notesPage by remember(notesState.episodeUuid) { mutableIntStateOf(0) }
@@ -71,34 +79,58 @@ fun DescriptionScreen(
         .ifBlank { fallbackEpisodeTitle }
         .trim()
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        EInkCollapseTopBar(
-            title = "Description",
-            collapseContentDescription = "Collapse Description to Up Next",
-            onCollapse = onCollapseToQueue,
-            onSwipeRight = onSwipeToNowPlaying,
+        val configuration = LocalConfiguration.current
+        val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+        val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
+        val safeCutoutDp = appliedHorizontalCutoutDp.value.takeIf { it.isFinite() } ?: 0f
+        val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
+            viewportWidthDp = maxWidth.value,
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            appliedHorizontalCutoutDp = safeCutoutDp,
+            isKompaktPreview = isKompaktPreview,
+        ).dp
+        val rowHorizPadDp = maxOf(
+            14.dp,
+            computeResponsiveRowHorizontalPaddingDp(
+                smallestScreenWidthDp = smallestScreenWidthDp,
+                appliedHorizontalCutoutDp = safeCutoutDp,
+                isKompaktPreview = isKompaktPreview,
+                baseRowPaddingDp = 14f,
+            ).dp,
         )
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .eInkVerticalSwipe(onSwipeDown = onCollapseToQueue),
-        ) {
-            DescriptionContent(
-                notesState = notesState,
-                podcastTitle = resolvedPodcastTitle,
-                episodeTitle = resolvedEpisodeTitle,
-                currentPage = notesPage,
-                onPageChange = { notesPage = it },
-                onSwipeToNowPlaying = onSwipeToNowPlaying,
-                onTimestampClick = onTimestampClick,
-                modifier = Modifier.fillMaxSize(),
+        Column(modifier = Modifier.fillMaxSize()) {
+            EInkCollapseTopBar(
+                title = "Description",
+                collapseContentDescription = "Collapse Description to Up Next",
+                onCollapse = onCollapseToQueue,
+                onSwipeRight = onSwipeToNowPlaying,
+                horizontalPadding = topBarHorizPadDp,
             )
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .eInkVerticalSwipe(onSwipeDown = onCollapseToQueue),
+            ) {
+                DescriptionContent(
+                    notesState = notesState,
+                    podcastTitle = resolvedPodcastTitle,
+                    episodeTitle = resolvedEpisodeTitle,
+                    currentPage = notesPage,
+                    horizontalPadding = rowHorizPadDp,
+                    onPageChange = { notesPage = it },
+                    onSwipeToNowPlaying = onSwipeToNowPlaying,
+                    onTimestampClick = onTimestampClick,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
@@ -109,6 +141,7 @@ private fun DescriptionContent(
     podcastTitle: String,
     episodeTitle: String,
     currentPage: Int,
+    horizontalPadding: Dp,
     onPageChange: (Int) -> Unit,
     onSwipeToNowPlaying: () -> Unit,
     onTimestampClick: (Long) -> Unit,
@@ -124,28 +157,35 @@ private fun DescriptionContent(
         } else {
             "No description available for this episode."
         }
-        Column(
-            modifier = modifier
-                .eInkHorizontalSwipe(onSwipeRight = onSwipeToNowPlaying)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+        Box(
+            modifier = modifier.eInkHorizontalSwipe(onSwipeRight = onSwipeToNowPlaying),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            if (hasEpisodeHeader) {
-                DescriptionEpisodeHeader(
-                    podcastTitle = podcastTitle,
-                    episodeTitle = episodeTitle,
-                )
-            }
-            Box(
+            Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
+                    .padding(horizontal = horizontalPadding)
+                    .widthIn(max = 680.dp)
+                    .fillMaxSize()
+                    .padding(vertical = 10.dp),
             ) {
-                BasicText(
-                    text = placeholderText,
-                    style = EInkTypography.body.copy(color = colors.inkSecondary),
-                )
+                if (hasEpisodeHeader) {
+                    DescriptionEpisodeHeader(
+                        podcastTitle = podcastTitle,
+                        episodeTitle = episodeTitle,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = placeholderText,
+                        style = EInkTypography.body.copy(color = colors.inkSecondary),
+                    )
+                }
             }
         }
         return
@@ -162,10 +202,13 @@ private fun DescriptionContent(
         currentPage = currentPage,
         onPageChange = onPageChange,
         swipeFlipsPages = false,
-        contentKey = listOf(blocks, podcastTitle, episodeTitle, sectionLabelStyle, episodeTitleStyle, headingStyle, bodyStyle),
+        contentKey = listOf(blocks, podcastTitle, episodeTitle, sectionLabelStyle, episodeTitleStyle, headingStyle, bodyStyle, horizontalPadding),
         onSwipePastStart = onSwipeToNowPlaying,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
-            val widthPx = with(density) { (availableWidth - 28.dp).coerceAtLeast(1.dp).roundToPx() }
+            val innerWidthDp = (availableWidth - horizontalPadding * 2)
+                .coerceAtMost(680.dp)
+                .coerceAtLeast(1.dp)
+            val widthPx = with(density) { innerWidthDp.roundToPx() }
             val heightPx = with(density) { (availableHeight - 20.dp).coerceAtLeast(1.dp).roundToPx() }
             val blockSpacingPx = with(density) { 10.dp.roundToPx() }
 
@@ -220,24 +263,31 @@ private fun DescriptionContent(
         },
         modifier = modifier,
     ) { pageBlocks, pageIndex, _ ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            if (hasEpisodeHeader && pageIndex == 0) {
-                DescriptionEpisodeHeader(
-                    podcastTitle = podcastTitle,
-                    episodeTitle = episodeTitle,
-                )
-            }
-            pageBlocks.forEach { block ->
-                ShowNotesBlockText(
-                    block = block,
-                    style = if (block.isHeading) headingStyle else bodyStyle,
-                    onTimestampClick = onTimestampClick,
-                )
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = horizontalPadding)
+                    .widthIn(max = 680.dp)
+                    .fillMaxSize()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (hasEpisodeHeader && pageIndex == 0) {
+                    DescriptionEpisodeHeader(
+                        podcastTitle = podcastTitle,
+                        episodeTitle = episodeTitle,
+                    )
+                }
+                pageBlocks.forEach { block ->
+                    ShowNotesBlockText(
+                        block = block,
+                        style = if (block.isHeading) headingStyle else bodyStyle,
+                        onTimestampClick = onTimestampClick,
+                    )
+                }
             }
         }
     }

@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -172,6 +173,7 @@ fun EInkSettingsScaffold(
     estimatedContentHeightDp: Float = SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
     adaptiveGapCount: Int = 4,
     accountSubtitle: String? = null,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
     appSpecificSections: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
@@ -217,20 +219,44 @@ fun EInkSettingsScaffold(
         pickerState = pickerState,
         modifier = modifier,
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.background),
         ) {
-            EInkTopBar(
-                leftContent = {
-                    EInkBackButton(
-                        label = "Settings",
-                        onClick = onBack,
-                        textStyle = EInkTypography.headerTitle,
-                    )
-                },
+            val configuration = LocalConfiguration.current
+            val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+            val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
+            val safeCutoutDp = appliedHorizontalCutoutDp.value.takeIf { it.isFinite() } ?: 0f
+            val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
+                viewportWidthDp = maxWidth.value,
+                smallestScreenWidthDp = smallestScreenWidthDp,
+                appliedHorizontalCutoutDp = safeCutoutDp,
+                isKompaktPreview = isKompaktPreview,
+            ).dp
+            val contentHorizPadDp = maxOf(
+                14.dp,
+                computeResponsiveRowHorizontalPaddingDp(
+                    smallestScreenWidthDp = smallestScreenWidthDp,
+                    appliedHorizontalCutoutDp = safeCutoutDp,
+                    isKompaktPreview = isKompaktPreview,
+                    baseRowPaddingDp = 14f,
+                ).dp,
             )
+
+            Column(
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                EInkTopBar(
+                    horizontalPadding = topBarHorizPadDp,
+                    leftContent = {
+                        EInkBackButton(
+                            label = "Settings",
+                            onClick = onBack,
+                            textStyle = EInkTypography.headerTitle,
+                        )
+                    },
+                )
 
             val renderSections: @Composable ColumnScope.() -> Unit = {
                 if (nonEInkMode != null && onSetNonEInkMode != null) {
@@ -506,44 +532,45 @@ fun EInkSettingsScaffold(
                 )
             }
 
-            val renderScrollColumn: @Composable (Dp, Dp) -> Unit = { vPad, sGap ->
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = vPad),
-                    verticalArrangement = Arrangement.spacedBy(sGap),
-                    content = renderSections,
-                )
-            }
-
-            if (useAdaptiveVerticalRhythm) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) 1 else 0) +
-                        (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) 1 else 0)
-                    val rhythm = computeSettingsVerticalRhythm(
-                        availableHeightDp = maxHeight.value,
-                        fontScale = LocalDensity.current.fontScale,
-                        estimatedContentHeightDp = estimatedContentHeightDp +
-                            visibleThemeRows * SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP,
-                        gapCount = adaptiveGapCount + visibleThemeRows,
+                val renderScrollColumn: @Composable (Dp, Dp) -> Unit = { vPad, sGap ->
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = contentHorizPadDp, vertical = vPad),
+                        verticalArrangement = Arrangement.spacedBy(sGap),
+                        content = renderSections,
                     )
-                    renderScrollColumn(rhythm.verticalPaddingDp.dp, rhythm.sectionSpacingDp.dp)
                 }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    renderScrollColumn(12.dp, 14.dp)
+
+                if (useAdaptiveVerticalRhythm) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) 1 else 0) +
+                            (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) 1 else 0)
+                        val rhythm = computeSettingsVerticalRhythm(
+                            availableHeightDp = maxHeight.value,
+                            fontScale = LocalDensity.current.fontScale,
+                            estimatedContentHeightDp = estimatedContentHeightDp +
+                                visibleThemeRows * SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP,
+                            gapCount = adaptiveGapCount + visibleThemeRows,
+                        )
+                        renderScrollColumn(rhythm.verticalPaddingDp.dp, rhythm.sectionSpacingDp.dp)
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        renderScrollColumn(12.dp, 14.dp)
+                    }
                 }
             }
         }

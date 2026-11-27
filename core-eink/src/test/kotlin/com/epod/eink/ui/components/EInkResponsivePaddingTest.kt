@@ -62,4 +62,21 @@ class EInkResponsivePaddingTest {
         assertEquals(10f, computeResponsiveTopBarHorizontalPaddingDp(Float.NaN, 320f, Float.NaN, false), 0.01f)
         assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(Float.NaN, Float.NaN, false, Float.NaN), 0.01f)
     }
+
+    @Test
+    fun `custom base row paddings for Settings, Description (14dp) and Chapters (16dp) adapt consistently`() {
+        // Kompakt (320dp) and preview preserve exact base padding
+        assertEquals(14f, computeResponsiveRowHorizontalPaddingDp(320f, 0f, false, baseRowPaddingDp = 14f), 0.01f)
+        assertEquals(16f, computeResponsiveRowHorizontalPaddingDp(320f, 0f, false, baseRowPaddingDp = 16f), 0.01f)
+        assertEquals(14f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, true, baseRowPaddingDp = 14f), 0.01f)
+        assertEquals(16f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, true, baseRowPaddingDp = 16f), 0.01f)
+
+        // Expanded tablet (704dp) adds 36dp outer gutter minus any cutout already absorbed
+        assertEquals(50f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, false, baseRowPaddingDp = 14f), 0.01f)
+        assertEquals(52f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, false, baseRowPaddingDp = 16f), 0.01f)
+        assertEquals(30f, computeResponsiveRowHorizontalPaddingDp(704f, 20f, false, baseRowPaddingDp = 14f), 0.01f)
+        assertEquals(32f, computeResponsiveRowHorizontalPaddingDp(704f, 20f, false, baseRowPaddingDp = 16f), 0.01f)
+        assertEquals(14f, computeResponsiveRowHorizontalPaddingDp(704f, 48f, false, baseRowPaddingDp = 14f), 0.01f)
+        assertEquals(16f, computeResponsiveRowHorizontalPaddingDp(704f, 48f, false, baseRowPaddingDp = 16f), 0.01f)
+    }
 }

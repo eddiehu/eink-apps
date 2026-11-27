@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -46,7 +48,10 @@ import com.epod.eink.ui.components.EInkCollapseTitle
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkSeekBar
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.PlayPauseGlyph
+import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
+import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkDirectionalSwipe
 import com.epod.eink.ui.theme.EInkTheme
@@ -83,6 +88,7 @@ fun NowPlayingScreen(
     onConfirmMarkPlayed: () -> Unit,
     onCancelMarkPlayed: () -> Unit,
     modifier: Modifier = Modifier,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
 
@@ -112,137 +118,162 @@ fun NowPlayingScreen(
     val canPrevChapter = hasChapters && ChapterExtractor.previousChapterTargetMs(chapters, positionMs) != null
     val canNextChapter = hasChapters && ChapterExtractor.nextChapterStartMs(chapters, positionMs) != null
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        NowPlayingTopBar(
-            mode = topBarMode,
-            playbackSpeed = playbackSpeed,
-            hasEpisode = hasEpisode,
-            onOpenQueue = onOpenQueue,
-            onOpenChapters = onOpenChapters,
-            onOpenDescription = onOpenDescription,
-            onSpeedButtonClicked = onSpeedButtonClicked,
-            onSpeedSelected = onSpeedSelected,
-            onMarkPlayedClicked = onMarkPlayedClicked,
-            onConfirmMarkPlayed = onConfirmMarkPlayed,
-            onCancelMarkPlayed = onCancelMarkPlayed,
-        )
+        val configuration = LocalConfiguration.current
+        val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+        val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
+        val safeCutoutDp = appliedHorizontalCutoutDp.value.takeIf { it.isFinite() } ?: 0f
+        val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
+            viewportWidthDp = maxWidth.value,
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            appliedHorizontalCutoutDp = safeCutoutDp,
+            isKompaktPreview = isKompaktPreview,
+        ).dp
+        val expandedOuterPadDp = computeExpandedOuterHorizontalPaddingDp(
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            appliedHorizontalCutoutDp = safeCutoutDp,
+            isKompaktPreview = isKompaktPreview,
+        ).dp
 
-        val statusOverride = when {
-            !playbackState.errorMessage.isNullOrBlank() -> playbackState.errorMessage
-            playbackState.isBuffering -> "BUFFERING…"
-            else -> null
-        }
-
-        val density = LocalDensity.current
-        val textMeasurer = rememberTextMeasurer(cacheSize = 8)
-        val tier = EInkFormatters.timestampDurationTier(durationMs = durationMs, positionMs = positionMs)
-        val (leftTemplates, rightTemplates) = remember(tier) {
-            EInkFormatters.timestampTemplatesForTier(tier)
-        }
-        val captionMeasureBaseStyle = EInkTypography.caption
-        val referenceMeasureStyle = remember(captionMeasureBaseStyle) {
-            captionMeasureBaseStyle.copy(
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                fontFeatureSettings = "tnum",
-            )
-        }
-        val (leftSlotWidthDp, rightSlotWidthDp) = remember(
-            textMeasurer,
-            leftTemplates,
-            rightTemplates,
-            referenceMeasureStyle,
-            density.density,
-            density.fontScale,
-        ) {
-            val leftMaxPx = leftTemplates.maxOf { template ->
-                textMeasurer.measure(template, style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width
-            }
-            val rightMaxPx = rightTemplates.maxOf { template ->
-                textMeasurer.measure(template, style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width
-            }
-            with(density) { (leftMaxPx.toDp() + 1.dp) to (rightMaxPx.toDp() + 1.dp) }
-        }
-
-        // Main non-scrolling artwork + metadata + playback controls
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            ArtworkAndMetadataSection(
-                podcastTitle = podcastTitle,
-                displayTitle = displayTitle,
-                statusOverride = statusOverride,
-                isErrorStatus = !playbackState.errorMessage.isNullOrBlank(),
-                hasChapters = hasChapters,
-                canPrevChapter = canPrevChapter,
-                canNextChapter = canNextChapter,
-                imageBitmap = imageBitmap,
+        Column(modifier = Modifier.fillMaxSize()) {
+            NowPlayingTopBar(
+                mode = topBarMode,
+                playbackSpeed = playbackSpeed,
                 hasEpisode = hasEpisode,
+                horizontalPadding = topBarHorizPadDp,
                 onOpenQueue = onOpenQueue,
                 onOpenChapters = onOpenChapters,
                 onOpenDescription = onOpenDescription,
-                onPreviousChapter = onPreviousChapter,
-                onNextChapter = onNextChapter,
+                onSpeedButtonClicked = onSpeedButtonClicked,
+                onSpeedSelected = onSpeedSelected,
+                onMarkPlayedClicked = onMarkPlayedClicked,
+                onConfirmMarkPlayed = onConfirmMarkPlayed,
+                onCancelMarkPlayed = onCancelMarkPlayed,
+            )
+
+            val statusOverride = when {
+                !playbackState.errorMessage.isNullOrBlank() -> playbackState.errorMessage
+                playbackState.isBuffering -> "BUFFERING…"
+                else -> null
+            }
+
+            val density = LocalDensity.current
+            val textMeasurer = rememberTextMeasurer(cacheSize = 8)
+            val tier = EInkFormatters.timestampDurationTier(durationMs = durationMs, positionMs = positionMs)
+            val (leftTemplates, rightTemplates) = remember(tier) {
+                EInkFormatters.timestampTemplatesForTier(tier)
+            }
+            val captionMeasureBaseStyle = EInkTypography.caption
+            val referenceMeasureStyle = remember(captionMeasureBaseStyle) {
+                captionMeasureBaseStyle.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontFeatureSettings = "tnum",
+                )
+            }
+            val (leftSlotWidthDp, rightSlotWidthDp) = remember(
+                textMeasurer,
+                leftTemplates,
+                rightTemplates,
+                referenceMeasureStyle,
+                density.density,
+                density.fontScale,
+            ) {
+                val leftMaxPx = leftTemplates.maxOf { template ->
+                    textMeasurer.measure(template, style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width
+                }
+                val rightMaxPx = rightTemplates.maxOf { template ->
+                    textMeasurer.measure(template, style = referenceMeasureStyle, maxLines = 1, softWrap = false).size.width
+                }
+                with(density) { (leftMaxPx.toDp() + 1.dp) to (rightMaxPx.toDp() + 1.dp) }
+            }
+
+            // Main non-scrolling artwork + metadata + playback controls
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-            )
-
-            // 1. Inline Playback Bar: isolated composable so 5s ticks skip artwork, metadata, and transport rows
-            NowPlayingSeekRow(
-                positionMs = positionMs,
-                durationMs = durationMs,
-                leftSlotWidthDp = leftSlotWidthDp,
-                rightSlotWidthDp = rightSlotWidthDp,
-                enabled = hasEpisode && durationMs > 0L,
-                onSeekTo = onSeekTo,
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // 2. Primary Transport Row (-15s, Play/Pause, +30s) with bottom breathing room
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                EInkButton(
-                    text = "-15s",
-                    onClick = onSkipBack15s,
-                    enabled = hasEpisode,
-                    minHeight = 44.dp,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f),
+                ArtworkAndMetadataSection(
+                    podcastTitle = podcastTitle,
+                    displayTitle = displayTitle,
+                    statusOverride = statusOverride,
+                    isErrorStatus = !playbackState.errorMessage.isNullOrBlank(),
+                    hasChapters = hasChapters,
+                    canPrevChapter = canPrevChapter,
+                    canNextChapter = canNextChapter,
+                    imageBitmap = imageBitmap,
+                    hasEpisode = hasEpisode,
+                    expandedOuterPadDp = expandedOuterPadDp,
+                    onOpenQueue = onOpenQueue,
+                    onOpenChapters = onOpenChapters,
+                    onOpenDescription = onOpenDescription,
+                    onPreviousChapter = onPreviousChapter,
+                    onNextChapter = onNextChapter,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                 )
 
-                PlayPauseTransportButton(
-                    isPlaying = playbackState.isPlaying || playbackState.isBuffering,
-                    enabled = hasEpisode,
-                    onClick = onTogglePlayPause,
-                    minHeight = 44.dp,
-                    modifier = Modifier.weight(1f),
+                // 1. Inline Playback Bar: isolated composable so 5s ticks skip artwork, metadata, and transport rows
+                NowPlayingSeekRow(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    leftSlotWidthDp = leftSlotWidthDp,
+                    rightSlotWidthDp = rightSlotWidthDp,
+                    enabled = hasEpisode && durationMs > 0L,
+                    onSeekTo = onSeekTo,
+                    modifier = Modifier
+                        .padding(horizontal = expandedOuterPadDp)
+                        .widthIn(max = 520.dp),
                 )
 
-                EInkButton(
-                    text = "+30s",
-                    onClick = onSkipForward30s,
-                    enabled = hasEpisode,
-                    minHeight = 44.dp,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f),
-                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // 2. Primary Transport Row (-15s, Play/Pause, +30s) with bottom breathing room
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = expandedOuterPadDp)
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EInkButton(
+                        text = "-15s",
+                        onClick = onSkipBack15s,
+                        enabled = hasEpisode,
+                        minHeight = 44.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    PlayPauseTransportButton(
+                        isPlaying = playbackState.isPlaying || playbackState.isBuffering,
+                        enabled = hasEpisode,
+                        onClick = onTogglePlayPause,
+                        minHeight = 44.dp,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    EInkButton(
+                        text = "+30s",
+                        onClick = onSkipForward30s,
+                        enabled = hasEpisode,
+                        minHeight = 44.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }
@@ -305,6 +336,7 @@ private fun NowPlayingTopBar(
     mode: NowPlayingTopBarMode,
     playbackSpeed: Float,
     hasEpisode: Boolean,
+    horizontalPadding: Dp = 10.dp,
     onOpenQueue: () -> Unit,
     onOpenChapters: () -> Unit,
     onOpenDescription: () -> Unit,
@@ -321,6 +353,7 @@ private fun NowPlayingTopBar(
     )
     val isDefaultMode = mode == NowPlayingTopBarMode.Default
     val fontScale = LocalDensity.current.fontScale
+    val safeHorizPad = (horizontalPadding.value.takeIf { it.isFinite() } ?: 10f).coerceAtLeast(0f).dp
 
     BoxWithConstraints(
         modifier = Modifier
@@ -344,7 +377,7 @@ private fun NowPlayingTopBar(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = safeHorizPad, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
@@ -389,7 +422,7 @@ private fun NowPlayingTopBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 46.dp)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = safeHorizPad, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = when (mode) {
                     NowPlayingTopBarMode.Default -> Arrangement.SpaceBetween
@@ -505,6 +538,7 @@ private fun ArtworkAndMetadataSection(
     canNextChapter: Boolean,
     imageBitmap: ImageBitmap?,
     hasEpisode: Boolean,
+    expandedOuterPadDp: Dp = 0.dp,
     onOpenQueue: () -> Unit,
     onOpenChapters: () -> Unit,
     onOpenDescription: () -> Unit,
@@ -514,6 +548,7 @@ private fun ArtworkAndMetadataSection(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val safeExpandedOuterPadDp = (expandedOuterPadDp.value.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f).dp
 
     // Instant E-Ink gesture zone: down -> Queue, right -> Chapters (left pane), left -> Description (right pane)
     Layout(
@@ -524,55 +559,99 @@ private fun ArtworkAndMetadataSection(
         ),
         content = {
             // Child 0: Metadata block (eyebrow + 1-2 line episode title or active chapter title with chevrons)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
             ) {
-                BasicText(
-                    text = statusOverride ?: podcastTitle.uppercase(),
-                    style = EInkTypography.sectionLabel.copy(
-                        color = if (isErrorStatus) colors.danger else colors.inkSecondary,
-                        lineHeight = 15.sp,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
                     modifier = Modifier
+                        .padding(horizontal = safeExpandedOuterPadDp)
+                        .widthIn(max = 520.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                if (hasChapters) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .then(
-                                    if (canPrevChapter) {
-                                        Modifier.eInkClickable(
-                                            contentDescription = "Previous chapter",
-                                            onClick = onPreviousChapter,
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    BasicText(
+                        text = statusOverride ?: podcastTitle.uppercase(),
+                        style = EInkTypography.sectionLabel.copy(
+                            color = if (isErrorStatus) colors.danger else colors.inkSecondary,
+                            lineHeight = 15.sp,
+                            textAlign = TextAlign.Center,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    if (hasChapters) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (canPrevChapter) {
-                                ChevronGlyph(
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .then(
+                                        if (canPrevChapter) {
+                                            Modifier.eInkClickable(
+                                                contentDescription = "Previous chapter",
+                                                onClick = onPreviousChapter,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (canPrevChapter) {
+                                    ChevronGlyph(
+                                        color = colors.ink,
+                                        directionLeft = true,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+
+                            BasicText(
+                                text = displayTitle,
+                                style = EInkTypography.rowTitle.copy(
                                     color = colors.ink,
-                                    directionLeft = true,
-                                    modifier = Modifier.size(14.dp),
-                                )
+                                    textAlign = TextAlign.Center,
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 4.dp),
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .then(
+                                        if (canNextChapter) {
+                                            Modifier.eInkClickable(
+                                                contentDescription = "Next chapter",
+                                                onClick = onNextChapter,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (canNextChapter) {
+                                    ChevronGlyph(
+                                        color = colors.ink,
+                                        directionLeft = false,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                             }
                         }
-
+                    } else {
                         BasicText(
                             text = displayTitle,
                             style = EInkTypography.rowTitle.copy(
@@ -582,47 +661,10 @@ private fun ArtworkAndMetadataSection(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .padding(horizontal = 4.dp),
                         )
-
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .then(
-                                    if (canNextChapter) {
-                                        Modifier.eInkClickable(
-                                            contentDescription = "Next chapter",
-                                            onClick = onNextChapter,
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (canNextChapter) {
-                                ChevronGlyph(
-                                    color = colors.ink,
-                                    directionLeft = false,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
                     }
-                } else {
-                    BasicText(
-                        text = displayTitle,
-                        style = EInkTypography.rowTitle.copy(
-                            color = colors.ink,
-                            textAlign = TextAlign.Center,
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                    )
                 }
             }
 

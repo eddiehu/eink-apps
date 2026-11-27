@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -64,6 +65,7 @@ fun SettingsScreen(
     onSetDarkAppIcon: (Boolean) -> Unit = {},
     launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
     onSetLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
+    appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -119,6 +121,7 @@ fun SettingsScreen(
         },
         adaptiveGapCount = PODCASTS_SETTINGS_GAP_COUNT,
         accountSubtitle = accountEmail.ifBlank { "Signed in" },
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
         appSpecificSections = {
             EInkSettingSection(title = "BACKGROUND ACTIVITY", labelGap = 4.dp) {
                 if (isUnrestrictedBattery) {
