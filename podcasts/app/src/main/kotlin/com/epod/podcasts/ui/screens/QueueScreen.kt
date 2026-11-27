@@ -36,7 +36,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -47,11 +46,11 @@ import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.DownloadArrowGlyph
 import com.epod.eink.ui.components.EInkButton
-import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkCollapsibleBar
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkScrollableList
+import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
@@ -59,11 +58,10 @@ import com.epod.eink.ui.components.PendingCircleGlyph
 import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.VerticalChevronGlyph
-import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
-import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
+import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.DownloadStatus
@@ -102,7 +100,6 @@ fun QueueScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
-    val style = EInkTheme.style
     val density = LocalDensity.current
     var currentPage by remember { mutableIntStateOf(0) }
     var totalPages by remember { mutableIntStateOf(1) }
@@ -134,7 +131,7 @@ fun QueueScreen(
         }
     }.value
     val barCollapseState = rememberEInkScrollBarCollapseState(
-        enabled = style.isTonal && useScrollableList,
+        enabled = useScrollableList,
         canScroll = canScroll,
         resetKey = upNextEpisodes.isEmpty(),
     )
@@ -144,20 +141,13 @@ fun QueueScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        val configuration = LocalConfiguration.current
         val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
-        val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
-        val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
-            viewportWidthDp = maxWidth.value,
-            smallestScreenWidthDp = smallestScreenWidthDp,
-            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
-            isKompaktPreview = isKompaktPreview,
-        ).dp
-        val rowHorizPadDp = computeResponsiveRowHorizontalPaddingDp(
-            smallestScreenWidthDp = smallestScreenWidthDp,
-            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
-            isKompaktPreview = isKompaktPreview,
-        ).dp
+        val screenPadding = rememberResponsiveScreenPadding(
+            viewportWidthDp = maxWidth,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+        )
+        val topBarHorizPadDp = screenPadding.topBarHorizontalDp
+        val rowHorizPadDp = screenPadding.rowHorizontalDp
         val expandedMiniPlayerBar = shouldUseExpandedMiniPlayerBar(
             maxWidthDp = maxWidth.value,
             maxHeightDp = maxHeight.value,
@@ -379,30 +369,12 @@ fun QueueScreen(
                 }
 
                 if (showRefreshingToast) {
-                    val toastBg = if (style.isTonal) colors.surface else colors.ink
-                    val toastFg = if (style.isTonal) colors.ink else colors.background
-                    val toastModifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp)
-                        .clip(EInkButtonShape)
-                        .background(toastBg, EInkButtonShape)
-                        .let { base ->
-                            if (style.isTonal) base.border(1.dp, colors.border, EInkButtonShape) else base
-                        }
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                    Box(
-                        modifier = toastModifier,
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        BasicText(
-                            text = "Refreshing…",
-                            style = EInkTypography.caption.copy(
-                                color = toastFg,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            maxLines = 1,
-                        )
-                    }
+                    EInkToastBanner(
+                        text = "Refreshing…",
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 12.dp),
+                    )
                 }
             }
 
@@ -583,6 +555,14 @@ private fun PinnedNowPlayingBar(
                 (playbackPositionMs.toFloat() / playbackDurationMs.toFloat()).coerceIn(0f, 1f)
             } else {
                 0f
+            }
+            if (!style.isTonal) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(colors.background),
+                )
             }
             Box(
                 modifier = Modifier

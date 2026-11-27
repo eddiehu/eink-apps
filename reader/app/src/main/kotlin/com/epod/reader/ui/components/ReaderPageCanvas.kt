@@ -552,7 +552,7 @@ internal fun ReaderPageView(
                                 inkColor = colors.ink,
                                 inkArgb = paints.inkArgb,
                                 accentArgb = paints.accentArgb,
-                                borderWidth = if (style.isTonal) style.controlBorderWidth else 1.5.dp,
+                                borderWidth = style.subtleBorderWidth,
                                 providerPaint = paints.embedProviderPaint,
                                 titlePaint = paints.embedTitlePaint,
                                 urlPaint = paints.embedUrlPaint,

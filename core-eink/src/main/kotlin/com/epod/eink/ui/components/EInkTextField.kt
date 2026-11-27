@@ -220,7 +220,6 @@ fun EInkTextField(
         onKeyboardAction = onKeyboardAction,
         onTextLayout = { getResult -> textLayoutProvider = getResult },
         decorator = { innerTextField ->
-            val boxBackground = if (style.isTonal) colors.surface else colors.background
             val borderWidth = if (isFocused && style.isTonal) 2.dp else style.controlBorderWidth
             val borderColor = if (isFocused && style.isTonal) colors.accent else colors.border
             val cursorModifier = if (!style.useNativeCursorBlink) {
@@ -259,7 +258,7 @@ fun EInkTextField(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(EInkButtonShape)
-                    .background(boxBackground, EInkButtonShape)
+                    .background(colors.surface, EInkButtonShape)
                     .border(width = borderWidth, color = borderColor, shape = EInkButtonShape)
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 contentAlignment = Alignment.CenterStart,

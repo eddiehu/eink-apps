@@ -2,6 +2,7 @@ package com.epod.reader.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,7 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -34,9 +34,10 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.components.EInkTopBar
-import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.paginateItemsByHeight
+import com.epod.eink.ui.components.rememberEInkSelectionRowColors
+import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 
@@ -55,23 +56,7 @@ fun TocScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
-    val style = EInkTheme.style
     val density = LocalDensity.current
-    val configuration = LocalConfiguration.current
-    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
-    val smallestWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
-    val expandedOuterHorizPadDp = computeExpandedHomeOuterHorizontalPaddingDp(
-        smallestScreenWidthDp = smallestWidthDp,
-        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
-        isKompaktPreview = isKompaktPreview,
-    ).dp
-    val topBarHorizPadDp = computeHomeTopBarHorizontalPaddingDp(
-        viewportWidthDp = configuration.screenWidthDp.toFloat(),
-        smallestScreenWidthDp = smallestWidthDp,
-        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
-        isKompaktPreview = isKompaktPreview,
-    ).dp
-    val tocRowHorizPadDp = 14.dp + expandedOuterHorizPadDp
     val fontScale = density.fontScale
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
 
@@ -79,11 +64,20 @@ fun TocScreen(
         resolveActiveTocIndex(toc, parsedDocument, currentCharOffset)
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
+        val screenPadding = rememberResponsiveScreenPadding(
+            viewportWidthDp = maxWidth,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+            baseRowPaddingDp = 14.dp,
+        )
+        val topBarHorizPadDp = screenPadding.topBarHorizontalDp
+        val tocRowHorizPadDp = screenPadding.rowHorizontalDp
+
+        Column(modifier = Modifier.fillMaxSize()) {
         EInkTopBar(
             horizontalPadding = topBarHorizPadDp,
             leftContent = {
@@ -187,21 +181,12 @@ fun TocScreen(
                             val entry = indexed.value
                             val isActive = indexed.index == activeTocIndex
                             val indentDp = (entry.depth.coerceIn(0, 3) * 12).dp
-                            val rowBg = when {
-                                !isActive -> colors.background
-                                style.isTonal -> colors.surfaceSubtle
-                                else -> colors.ink
-                            }
-                            val rowFg = when {
-                                !isActive -> colors.ink
-                                style.isTonal -> colors.accent
-                                else -> colors.background
-                            }
+                            val rowColors = rememberEInkSelectionRowColors(selected = isActive)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 46.dp)
-                                    .background(rowBg)
+                                    .background(rowColors.background)
                                     .semantics { selected = isActive }
                                     .eInkClickable(onClick = { onSelectEntry(entry) })
                                     .padding(horizontal = tocRowHorizPadDp, vertical = 10.dp),
@@ -217,7 +202,7 @@ fun TocScreen(
                                     BasicText(
                                         text = entry.title.ifBlank { "Chapter ${indexed.index + 1}" },
                                         style = EInkTypography.rowTitle.copy(
-                                            color = rowFg,
+                                            color = rowColors.foreground,
                                             fontWeight = FontWeight.Bold,
                                         ),
                                         maxLines = 2,
@@ -231,6 +216,7 @@ fun TocScreen(
                     }
                 }
             }
+        }
         }
     }
 }

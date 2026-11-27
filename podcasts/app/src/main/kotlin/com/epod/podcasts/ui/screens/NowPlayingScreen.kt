@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -48,12 +47,10 @@ import com.epod.eink.ui.components.EInkCollapseTitle
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkSeekBar
-import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.PlayPauseGlyph
-import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
-import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkDirectionalSwipe
+import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.AppPreferences
@@ -123,21 +120,12 @@ fun NowPlayingScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        val configuration = LocalConfiguration.current
-        val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
-        val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
-        val safeCutoutDp = appliedHorizontalCutoutDp.value.takeIf { it.isFinite() } ?: 0f
-        val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
-            viewportWidthDp = maxWidth.value,
-            smallestScreenWidthDp = smallestScreenWidthDp,
-            appliedHorizontalCutoutDp = safeCutoutDp,
-            isKompaktPreview = isKompaktPreview,
-        ).dp
-        val expandedOuterPadDp = computeExpandedOuterHorizontalPaddingDp(
-            smallestScreenWidthDp = smallestScreenWidthDp,
-            appliedHorizontalCutoutDp = safeCutoutDp,
-            isKompaktPreview = isKompaktPreview,
-        ).dp
+        val screenPadding = rememberResponsiveScreenPadding(
+            viewportWidthDp = maxWidth,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+        )
+        val topBarHorizPadDp = screenPadding.topBarHorizontalDp
+        val expandedOuterPadDp = screenPadding.expandedOuterHorizontalDp
 
         Column(modifier = Modifier.fillMaxSize()) {
             NowPlayingTopBar(

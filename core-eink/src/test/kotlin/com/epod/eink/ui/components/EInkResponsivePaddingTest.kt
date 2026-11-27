@@ -1,5 +1,6 @@
 package com.epod.eink.ui.components
 
+import androidx.compose.ui.unit.dp
 import com.epod.eink.system.CutoutEdgeInsetsPx
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -78,5 +79,37 @@ class EInkResponsivePaddingTest {
         assertEquals(32f, computeResponsiveRowHorizontalPaddingDp(704f, 20f, false, baseRowPaddingDp = 16f), 0.01f)
         assertEquals(14f, computeResponsiveRowHorizontalPaddingDp(704f, 48f, false, baseRowPaddingDp = 14f), 0.01f)
         assertEquals(16f, computeResponsiveRowHorizontalPaddingDp(704f, 48f, false, baseRowPaddingDp = 16f), 0.01f)
+    }
+
+    @Test
+    fun `computeResponsiveScreenPadding bundles topBar, row, and expanded outer paddings`() {
+        assertEquals(
+            ResponsiveScreenPadding(
+                topBarHorizontalDp = 10.dp,
+                rowHorizontalDp = 14.dp,
+                expandedOuterHorizontalDp = 0.dp,
+            ),
+            computeResponsiveScreenPadding(
+                viewportWidthDp = 320f,
+                smallestScreenWidthDp = 320f,
+                appliedHorizontalCutoutDp = 0f,
+                isKompaktPreview = false,
+                baseRowPaddingDp = 14f,
+            ),
+        )
+        assertEquals(
+            ResponsiveScreenPadding(
+                topBarHorizontalDp = 28.dp,
+                rowHorizontalDp = 32.dp,
+                expandedOuterHorizontalDp = 16.dp,
+            ),
+            computeResponsiveScreenPadding(
+                viewportWidthDp = 616f,
+                smallestScreenWidthDp = 656f,
+                appliedHorizontalCutoutDp = 20f,
+                isKompaktPreview = false,
+                baseRowPaddingDp = 16f,
+            ),
+        )
     }
 }

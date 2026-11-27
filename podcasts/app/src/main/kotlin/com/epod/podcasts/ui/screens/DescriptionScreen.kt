@@ -23,7 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -44,11 +43,9 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkCollapseTopBar
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
-import com.epod.eink.ui.components.LocalKompaktViewportSpec
-import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
-import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.ShowNotesBlock
@@ -84,25 +81,13 @@ fun DescriptionScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        val configuration = LocalConfiguration.current
-        val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
-        val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
-        val safeCutoutDp = appliedHorizontalCutoutDp.value.takeIf { it.isFinite() } ?: 0f
-        val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
-            viewportWidthDp = maxWidth.value,
-            smallestScreenWidthDp = smallestScreenWidthDp,
-            appliedHorizontalCutoutDp = safeCutoutDp,
-            isKompaktPreview = isKompaktPreview,
-        ).dp
-        val rowHorizPadDp = maxOf(
-            14.dp,
-            computeResponsiveRowHorizontalPaddingDp(
-                smallestScreenWidthDp = smallestScreenWidthDp,
-                appliedHorizontalCutoutDp = safeCutoutDp,
-                isKompaktPreview = isKompaktPreview,
-                baseRowPaddingDp = 14f,
-            ).dp,
+        val screenPadding = rememberResponsiveScreenPadding(
+            viewportWidthDp = maxWidth,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+            baseRowPaddingDp = 14.dp,
         )
+        val topBarHorizPadDp = screenPadding.topBarHorizontalDp
+        val rowHorizPadDp = screenPadding.rowHorizontalDp
 
         Column(modifier = Modifier.fillMaxSize()) {
             EInkCollapseTopBar(

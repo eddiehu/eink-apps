@@ -339,6 +339,7 @@ val LocalEInkColors = staticCompositionLocalOf { DayEInkColors }
 data class EInkStyle(
     val isTonal: Boolean,
     val controlBorderWidth: Dp,
+    val subtleBorderWidth: Dp,
     val barDividerWidth: Dp,
     val trackBorderWidth: Dp,
     val dropdownHaloWidth: Dp,
@@ -351,6 +352,7 @@ data class EInkStyle(
 val StrictEInkStyle = EInkStyle(
     isTonal = false,
     controlBorderWidth = 2.dp,
+    subtleBorderWidth = 1.5.dp,
     barDividerWidth = 2.dp,
     trackBorderWidth = 1.5.dp,
     dropdownHaloWidth = 2.dp,
@@ -363,6 +365,7 @@ val StrictEInkStyle = EInkStyle(
 val TonalNonEInkStyle = EInkStyle(
     isTonal = true,
     controlBorderWidth = 1.dp,
+    subtleBorderWidth = 1.dp,
     barDividerWidth = 1.dp,
     trackBorderWidth = 0.dp,
     dropdownHaloWidth = 0.dp,

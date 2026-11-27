@@ -74,6 +74,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -83,6 +84,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.eink.ui.theme.EInkColors
+import com.epod.eink.ui.theme.EInkStyle
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import kotlin.math.abs
@@ -209,6 +211,30 @@ private class TonalPressIndicationNode(
     }
 }
 
+@Composable
+private fun rememberTonalIndication(): TonalPressIndication? {
+    val style = EInkTheme.style
+    val colors = EInkTheme.colors
+    return remember(style.usePressIndication, colors.pressOverlay) {
+        if (style.usePressIndication) TonalPressIndication(colors.pressOverlay) else null
+    }
+}
+
+@Composable
+private fun Modifier.eInkSemanticsAndIndication(
+    contentDescription: String?,
+    applyClickable: Modifier.(MutableInteractionSource, TonalPressIndication?) -> Modifier,
+): Modifier {
+    val interactionSource = remember { MutableInteractionSource() }
+    val indication = rememberTonalIndication()
+    val semanticModifier = if (contentDescription != null) {
+        this.semantics { this.contentDescription = contentDescription }
+    } else {
+        this
+    }
+    return semanticModifier.applyClickable(interactionSource, indication)
+}
+
 /**
  * Clickable modifier with zero indication on E-Ink and subtle tonal press feedback in Non E-Ink mode.
  */
@@ -218,19 +244,8 @@ fun Modifier.eInkClickable(
     role: Role? = Role.Button,
     contentDescription: String? = null,
     onClick: () -> Unit,
-): Modifier {
-    val style = EInkTheme.style
-    val colors = EInkTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val indication = remember(style.usePressIndication, colors.pressOverlay) {
-        if (style.usePressIndication) TonalPressIndication(colors.pressOverlay) else null
-    }
-    val semanticModifier = if (contentDescription != null) {
-        this.semantics { this.contentDescription = contentDescription }
-    } else {
-        this
-    }
-    return semanticModifier.clickable(
+): Modifier = eInkSemanticsAndIndication(contentDescription) { interactionSource, indication ->
+    clickable(
         interactionSource = interactionSource,
         indication = indication,
         enabled = enabled,
@@ -250,19 +265,8 @@ fun Modifier.eInkCombinedClickable(
     contentDescription: String? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
-): Modifier {
-    val style = EInkTheme.style
-    val colors = EInkTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val indication = remember(style.usePressIndication, colors.pressOverlay) {
-        if (style.usePressIndication) TonalPressIndication(colors.pressOverlay) else null
-    }
-    val semanticModifier = if (contentDescription != null) {
-        this.semantics { this.contentDescription = contentDescription }
-    } else {
-        this
-    }
-    return semanticModifier.combinedClickable(
+): Modifier = eInkSemanticsAndIndication(contentDescription) { interactionSource, indication ->
+    combinedClickable(
         interactionSource = interactionSource,
         indication = indication,
         enabled = enabled,
@@ -498,6 +502,76 @@ fun EInkDivider(
             .height(thickness)
             .background(colors.divider),
     )
+}
+
+data class EInkSelectionRowColors(
+    val background: Color,
+    val foreground: Color,
+    val secondaryForeground: Color,
+)
+
+fun resolveEInkSelectionRowColors(
+    selected: Boolean,
+    colors: EInkColors,
+    style: EInkStyle,
+): EInkSelectionRowColors = when {
+    !selected -> EInkSelectionRowColors(
+        background = Color.Transparent,
+        foreground = colors.ink,
+        secondaryForeground = colors.inkSecondary,
+    )
+    style.isTonal -> EInkSelectionRowColors(
+        background = colors.surfaceSubtle,
+        foreground = colors.accent,
+        secondaryForeground = colors.inkSecondary,
+    )
+    else -> EInkSelectionRowColors(
+        background = colors.ink,
+        foreground = colors.background,
+        secondaryForeground = colors.background,
+    )
+}
+
+@Composable
+fun rememberEInkSelectionRowColors(selected: Boolean): EInkSelectionRowColors =
+    resolveEInkSelectionRowColors(
+        selected = selected,
+        colors = EInkTheme.colors,
+        style = EInkTheme.style,
+    )
+
+@Composable
+fun EInkToastBanner(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val toastBg = if (style.isTonal) colors.surface else colors.ink
+    val toastFg = if (style.isTonal) colors.ink else colors.background
+    Box(
+        modifier = modifier
+            .clip(EInkButtonShape)
+            .background(toastBg, EInkButtonShape)
+            .then(
+                if (style.isTonal) {
+                    Modifier.border(1.dp, colors.border, EInkButtonShape)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = text,
+            style = EInkTypography.caption.copy(
+                color = toastFg,
+                fontWeight = FontWeight.Bold,
+            ),
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable
@@ -835,7 +909,7 @@ private fun <T> EInkSegmentedToggleFrame(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val innerRuleWidth = if (style.isTonal) 1.dp else 1.5.dp
+    val innerRuleWidth = style.subtleBorderWidth
     Row(
         modifier = modifier
             .height(IntrinsicSize.Min)

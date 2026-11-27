@@ -6,7 +6,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.ui.components.EInkButtonTone
+import com.epod.eink.ui.components.EInkSelectionRowColors
 import com.epod.eink.ui.components.resolveEInkButtonVisuals
+import com.epod.eink.ui.components.resolveEInkSelectionRowColors
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.peekCachedComposeFontFamily
 import kotlin.math.pow
@@ -241,6 +243,7 @@ class NightModeSettingTest {
         assertEquals(StrictEInkStyle, strict)
         assertFalse(strict.isTonal)
         assertEquals(2.dp, strict.controlBorderWidth)
+        assertEquals(1.5.dp, strict.subtleBorderWidth)
         assertEquals(2.dp, strict.barDividerWidth)
         assertEquals(1.5.dp, strict.trackBorderWidth)
         assertEquals(2.dp, strict.dropdownHaloWidth)
@@ -253,6 +256,7 @@ class NightModeSettingTest {
         assertEquals(TonalNonEInkStyle, tonal)
         assertTrue(tonal.isTonal)
         assertEquals(1.dp, tonal.controlBorderWidth)
+        assertEquals(1.dp, tonal.subtleBorderWidth)
         assertEquals(1.dp, tonal.barDividerWidth)
         assertEquals(0.dp, tonal.trackBorderWidth)
         assertEquals(0.dp, tonal.dropdownHaloWidth)
@@ -369,6 +373,44 @@ class NightModeSettingTest {
         assertEquals(Color.Transparent, tonalDisabled.background)
         assertEquals(whiteColors.inkDisabled, tonalDisabled.foreground)
         assertEquals(whiteColors.borderDisabled, tonalDisabled.border)
+    }
+
+    @Test
+    fun `resolveEInkSelectionRowColors distinguishes selected and unselected across E-Ink and Tonal modes`() {
+        assertEquals(
+            EInkSelectionRowColors(
+                background = Color.Transparent,
+                foreground = DayEInkColors.ink,
+                secondaryForeground = DayEInkColors.inkSecondary,
+            ),
+            resolveEInkSelectionRowColors(selected = false, colors = DayEInkColors, style = StrictEInkStyle),
+        )
+        assertEquals(
+            EInkSelectionRowColors(
+                background = DayEInkColors.ink,
+                foreground = DayEInkColors.background,
+                secondaryForeground = DayEInkColors.background,
+            ),
+            resolveEInkSelectionRowColors(selected = true, colors = DayEInkColors, style = StrictEInkStyle),
+        )
+
+        val sepiaColors = LightColorTheme.SEPIA.colors
+        assertEquals(
+            EInkSelectionRowColors(
+                background = Color.Transparent,
+                foreground = sepiaColors.ink,
+                secondaryForeground = sepiaColors.inkSecondary,
+            ),
+            resolveEInkSelectionRowColors(selected = false, colors = sepiaColors, style = TonalNonEInkStyle),
+        )
+        assertEquals(
+            EInkSelectionRowColors(
+                background = sepiaColors.surfaceSubtle,
+                foreground = sepiaColors.accent,
+                secondaryForeground = sepiaColors.inkSecondary,
+            ),
+            resolveEInkSelectionRowColors(selected = true, colors = sepiaColors, style = TonalNonEInkStyle),
+        )
     }
 
     @Test

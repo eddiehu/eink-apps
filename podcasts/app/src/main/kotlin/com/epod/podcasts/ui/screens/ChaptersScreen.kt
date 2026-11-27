@@ -20,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -33,14 +32,13 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkCollapseTopBar
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
-import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.PlayPauseGlyph
-import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
-import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.paginateItemsByHeight
+import com.epod.eink.ui.components.rememberEInkSelectionRowColors
+import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.ChapterEntity
@@ -70,25 +68,13 @@ fun ChaptersScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        val configuration = LocalConfiguration.current
-        val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
-        val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
-        val safeCutoutDp = appliedHorizontalCutoutDp.value.takeIf { it.isFinite() } ?: 0f
-        val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
-            viewportWidthDp = maxWidth.value,
-            smallestScreenWidthDp = smallestScreenWidthDp,
-            appliedHorizontalCutoutDp = safeCutoutDp,
-            isKompaktPreview = isKompaktPreview,
-        ).dp
-        val rowHorizPadDp = maxOf(
-            16.dp,
-            computeResponsiveRowHorizontalPaddingDp(
-                smallestScreenWidthDp = smallestScreenWidthDp,
-                appliedHorizontalCutoutDp = safeCutoutDp,
-                isKompaktPreview = isKompaktPreview,
-                baseRowPaddingDp = 16f,
-            ).dp,
+        val screenPadding = rememberResponsiveScreenPadding(
+            viewportWidthDp = maxWidth,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+            baseRowPaddingDp = 16.dp,
         )
+        val topBarHorizPadDp = screenPadding.topBarHorizontalDp
+        val rowHorizPadDp = screenPadding.rowHorizontalDp
 
         Column(modifier = Modifier.fillMaxSize()) {
             EInkCollapseTopBar(
@@ -248,25 +234,13 @@ private fun ChapterRow(
     horizontalPadding: Dp = 16.dp,
     onClick: () -> Unit,
 ) {
-    val colors = EInkTheme.colors
-    val style = EInkTheme.style
-    val rowBg = if (isActive) {
-        if (style.isTonal) colors.surfaceSubtle else colors.ink
-    } else {
-        colors.background
-    }
-    val rowTitleFg = if (isActive) {
-        if (style.isTonal) colors.accent else colors.background
-    } else {
-        colors.ink
-    }
-    val rowTimeFg = if (isActive) rowTitleFg else colors.inkSecondary
+    val rowColors = rememberEInkSelectionRowColors(selected = isActive)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .background(rowBg)
+            .background(rowColors.background)
             .semantics { selected = isActive }
             .eInkClickable(onClick = onClick)
             .padding(horizontal = horizontalPadding, vertical = 10.dp),
@@ -286,14 +260,14 @@ private fun ChapterRow(
                 if (isActive) {
                     PlayPauseGlyph(
                         isPlaying = false,
-                        color = rowTitleFg,
+                        color = rowColors.foreground,
                         modifier = Modifier.size(10.dp),
                     )
                 }
                 BasicText(
                     text = EInkFormatters.formatClockTime(chapter.startTimeMs),
                     style = EInkTypography.caption.copy(
-                        color = rowTimeFg,
+                        color = rowColors.secondaryForeground,
                         fontFeatureSettings = "tnum",
                     ),
                     maxLines = 1,
@@ -301,7 +275,7 @@ private fun ChapterRow(
             }
             BasicText(
                 text = chapter.title,
-                style = EInkTypography.rowTitle.copy(color = rowTitleFg),
+                style = EInkTypography.rowTitle.copy(color = rowColors.foreground),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),

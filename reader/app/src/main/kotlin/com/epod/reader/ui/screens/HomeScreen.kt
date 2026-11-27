@@ -39,9 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -69,8 +67,8 @@ import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSelectButton
+import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.EInkTopBar
-import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkCombinedClickable
@@ -78,6 +76,7 @@ import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
+import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -300,25 +299,13 @@ fun HomeScreen(
                 maxWidthDp = outerWidthDp,
                 fontScale = LocalDensity.current.fontScale,
             )
-            val configuration = LocalConfiguration.current
-            val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
-            val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
-            val expandedOuterHorizPadDp = computeExpandedHomeOuterHorizontalPaddingDp(
-                smallestScreenWidthDp = smallestScreenWidthDp,
-                appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
-                isKompaktPreview = isKompaktPreview,
-            ).dp
-            val topBarHorizPadDp = computeHomeTopBarHorizontalPaddingDp(
-                viewportWidthDp = outerWidthDp,
-                smallestScreenWidthDp = smallestScreenWidthDp,
-                appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
-                isKompaktPreview = isKompaktPreview,
-            ).dp
-            val rowHorizPadDp = computeHomeRowHorizontalPaddingDp(
-                smallestScreenWidthDp = smallestScreenWidthDp,
-                appliedHorizontalCutoutDp = appliedHorizontalCutoutDp.value,
-                isKompaktPreview = isKompaktPreview,
-            ).dp
+            val screenPadding = rememberResponsiveScreenPadding(
+                viewportWidthDp = maxWidth,
+                appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+            )
+            val expandedOuterHorizPadDp = screenPadding.expandedOuterHorizontalDp
+            val topBarHorizPadDp = screenPadding.topBarHorizontalDp
+            val rowHorizPadDp = screenPadding.rowHorizontalDp
 
             val activeSliceItemCount = when (selectedTab) {
                 HomeTab.FEED -> activeFeedItems.size
@@ -415,7 +402,7 @@ fun HomeScreen(
                 }
             }.value
             val barCollapseState = rememberEInkScrollBarCollapseState(
-                enabled = style.isTonal && nonEInkMode,
+                enabled = nonEInkMode,
                 lockExpanded = pickerState.activePicker != null ||
                     showTopSyncBanner ||
                     selectedBookForDetails != null ||
@@ -1018,33 +1005,12 @@ fun HomeScreen(
                         }
 
                         if (showRefreshingToast) {
-                            val toastBg = if (style.isTonal) colors.surface else colors.ink
-                            val toastFg = if (style.isTonal) colors.ink else colors.background
-                            Box(
+                            EInkToastBanner(
+                                text = "Refreshing…",
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 12.dp)
-                                    .clip(EInkButtonShape)
-                                    .background(toastBg, EInkButtonShape)
-                                    .then(
-                                        if (style.isTonal) {
-                                            Modifier.border(1.dp, colors.border, EInkButtonShape)
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                BasicText(
-                                    text = "Refreshing…",
-                                    style = EInkTypography.caption.copy(
-                                        color = toastFg,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    maxLines = 1,
-                                )
-                            }
+                                    .padding(bottom = 12.dp),
+                            )
                         }
                     }
                 }
@@ -1056,7 +1022,7 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
-                        EInkDivider(thickness = if (style.isTonal) style.barDividerWidth else 1.5.dp)
+                        EInkDivider(thickness = style.subtleBorderWidth)
                         HomeContinueReadingBar(
                             book = continueReadingBook,
                             isDownloading = continueReadingBook.id in activeDownloads,
@@ -1230,7 +1196,7 @@ private fun HomeBottomTabBar(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val innerRuleWidth = if (style.isTonal) 1.dp else 1.5.dp
+    val innerRuleWidth = style.subtleBorderWidth
     Row(
         modifier = Modifier
             .fillMaxWidth()

@@ -193,7 +193,7 @@ fun EInkUiFontPickerScreen(
     modifier: Modifier = Modifier,
     fallbackId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID,
     title: String = "UI Font",
-    nonEInkMode: Boolean = false,
+    nonEInkMode: Boolean = EInkTheme.style.isTonal,
 ) {
     val colors = EInkTheme.colors
     BackHandler(onBack = onBack)
@@ -320,7 +320,7 @@ fun EInkCompactFontPickerSheet(
     modifier: Modifier = Modifier,
     fallbackId: String = EInkFontCatalog.DEFAULT_READING_FONT_ID,
     horizontalCutoutInset: Dp = 0.dp,
-    nonEInkMode: Boolean = false,
+    nonEInkMode: Boolean = EInkTheme.style.isTonal,
     sheetHeight: Dp? = null,
 ) {
     val colors = EInkTheme.colors

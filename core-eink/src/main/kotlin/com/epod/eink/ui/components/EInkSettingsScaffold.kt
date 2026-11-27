@@ -28,7 +28,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -84,8 +83,10 @@ fun shouldShowDarkThemeSetting(
 fun computeVisibleNonEInkThemeRows(
     nonEInkMode: Boolean?,
     nightModeSetting: NightModeSetting,
-): Int = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0) +
-    (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting)) 1 else 0)
+    hasLightThemeCallback: Boolean = true,
+    hasDarkThemeCallback: Boolean = true,
+): Int = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && hasLightThemeCallback) 1 else 0) +
+    (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && hasDarkThemeCallback) 1 else 0)
 
 fun shouldShowExpandedAppIconPicker(
     nonEInkMode: Boolean?,
@@ -181,9 +182,10 @@ fun EInkSettingsScaffold(
     val colors = EInkTheme.colors
     var confirmSignOut by remember { mutableStateOf(false) }
     val pickerState = rememberEInkPickerState()
+    val iconStyleCallback = onSetLauncherIconStyle
     val showExpandedIconPicker = shouldShowExpandedAppIconPicker(
         nonEInkMode = nonEInkMode,
-        hasStyleCallback = onSetLauncherIconStyle != null,
+        hasStyleCallback = iconStyleCallback != null,
     )
 
     LaunchedEffect(nonEInkMode, nightModeSetting) {
@@ -226,25 +228,13 @@ fun EInkSettingsScaffold(
                 .fillMaxSize()
                 .background(colors.background),
         ) {
-            val configuration = LocalConfiguration.current
-            val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
-            val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
-            val safeCutoutDp = appliedHorizontalCutoutDp.value.takeIf { it.isFinite() } ?: 0f
-            val topBarHorizPadDp = computeResponsiveTopBarHorizontalPaddingDp(
-                viewportWidthDp = maxWidth.value,
-                smallestScreenWidthDp = smallestScreenWidthDp,
-                appliedHorizontalCutoutDp = safeCutoutDp,
-                isKompaktPreview = isKompaktPreview,
-            ).dp
-            val contentHorizPadDp = maxOf(
-                14.dp,
-                computeResponsiveRowHorizontalPaddingDp(
-                    smallestScreenWidthDp = smallestScreenWidthDp,
-                    appliedHorizontalCutoutDp = safeCutoutDp,
-                    isKompaktPreview = isKompaktPreview,
-                    baseRowPaddingDp = 14f,
-                ).dp,
+            val screenPadding = rememberResponsiveScreenPadding(
+                viewportWidthDp = maxWidth,
+                appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                baseRowPaddingDp = 14.dp,
             )
+            val topBarHorizPadDp = screenPadding.topBarHorizontalDp
+            val contentHorizPadDp = screenPadding.rowHorizontalDp
 
             Column(
                 modifier = Modifier.fillMaxSize(),
@@ -316,14 +306,14 @@ fun EInkSettingsScaffold(
                 }
 
                 val effectiveSelectCompactIcon: (Boolean) -> Unit = { isBlack ->
-                    if (onSetLauncherIconStyle != null) {
-                        onSetLauncherIconStyle(if (isBlack) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
+                    if (iconStyleCallback != null) {
+                        iconStyleCallback(if (isBlack) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
                     } else {
                         onSetDarkAppIcon(isBlack)
                     }
                 }
 
-                if (showExpandedIconPicker) {
+                if (nonEInkMode == true && iconStyleCallback != null) {
                     EInkDropdownSettingRow(
                         pickerId = "app_icon",
                         title = "APP ICON",
@@ -331,7 +321,7 @@ fun EInkSettingsScaffold(
                         options = NON_EINK_LAUNCHER_ICON_STYLES,
                         selectedOption = launcherIconStyle,
                         optionLabel = { formatLauncherIconOptionLabel(it, nonEInkMode = true) },
-                        onSelectOption = onSetLauncherIconStyle!!,
+                        onSelectOption = iconStyleCallback,
                         minHeight = controlMinHeight,
                         columns = 2,
                         pageSize = 10,
@@ -339,7 +329,7 @@ fun EInkSettingsScaffold(
                         fallbackLabel = formatLauncherIconOptionLabel(launcherIconStyle, nonEInkMode = true),
                     )
                 } else {
-                    val compactSelectedStyle = if (onSetLauncherIconStyle != null) {
+                    val compactSelectedStyle = if (iconStyleCallback != null) {
                         launcherIconStyle
                     } else if (darkAppIcon) {
                         LauncherIconStyle.BLACK
@@ -553,8 +543,12 @@ fun EInkSettingsScaffold(
                             .fillMaxWidth(),
                         contentAlignment = Alignment.TopCenter,
                     ) {
-                        val visibleThemeRows = (if (shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) && onSetLightColorTheme != null) 1 else 0) +
-                            (if (shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) && onSetDarkColorTheme != null) 1 else 0)
+                        val visibleThemeRows = computeVisibleNonEInkThemeRows(
+                            nonEInkMode = nonEInkMode,
+                            nightModeSetting = nightModeSetting,
+                            hasLightThemeCallback = onSetLightColorTheme != null,
+                            hasDarkThemeCallback = onSetDarkColorTheme != null,
+                        )
                         val rhythm = computeSettingsVerticalRhythm(
                             availableHeightDp = maxHeight.value,
                             fontScale = LocalDensity.current.fontScale,

@@ -72,6 +72,34 @@ class EInkSettingsScaffoldTest {
         assertEquals(2, computeVisibleNonEInkThemeRows(nonEInkMode = true, nightModeSetting = NightModeSetting.AUTO))
         assertEquals(1, computeVisibleNonEInkThemeRows(nonEInkMode = true, nightModeSetting = NightModeSetting.OFF))
         assertEquals(1, computeVisibleNonEInkThemeRows(nonEInkMode = true, nightModeSetting = NightModeSetting.ON))
+
+        assertEquals(
+            1,
+            computeVisibleNonEInkThemeRows(
+                nonEInkMode = true,
+                nightModeSetting = NightModeSetting.AUTO,
+                hasLightThemeCallback = false,
+                hasDarkThemeCallback = true,
+            ),
+        )
+        assertEquals(
+            1,
+            computeVisibleNonEInkThemeRows(
+                nonEInkMode = true,
+                nightModeSetting = NightModeSetting.AUTO,
+                hasLightThemeCallback = true,
+                hasDarkThemeCallback = false,
+            ),
+        )
+        assertEquals(
+            0,
+            computeVisibleNonEInkThemeRows(
+                nonEInkMode = true,
+                nightModeSetting = NightModeSetting.AUTO,
+                hasLightThemeCallback = false,
+                hasDarkThemeCallback = false,
+            ),
+        )
     }
 
     @Test

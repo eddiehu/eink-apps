@@ -1,5 +1,11 @@
 package com.epod.eink.ui.components
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.epod.eink.system.CutoutEdgeInsetsPx
 
 const val EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP = 600f
@@ -79,4 +85,76 @@ fun computeResponsiveTopBarHorizontalPaddingDp(
         isKompaktPreview = isKompaktPreview,
         expandedMinSmallestWidthDp = expandedMinSmallestWidthDp,
     )
+}
+
+@Immutable
+data class ResponsiveScreenPadding(
+    val topBarHorizontalDp: Dp,
+    val rowHorizontalDp: Dp,
+    val expandedOuterHorizontalDp: Dp = 0.dp,
+)
+
+fun computeResponsiveScreenPadding(
+    viewportWidthDp: Float,
+    smallestScreenWidthDp: Float,
+    appliedHorizontalCutoutDp: Float = 0f,
+    isKompaktPreview: Boolean = false,
+    baseRowPaddingDp: Float = 12f,
+    expandedMinSmallestWidthDp: Float = EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP,
+): ResponsiveScreenPadding {
+    val expandedOuterDp = computeExpandedOuterHorizontalPaddingDp(
+        smallestScreenWidthDp = smallestScreenWidthDp,
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+        isKompaktPreview = isKompaktPreview,
+        expandedMinSmallestWidthDp = expandedMinSmallestWidthDp,
+    )
+    return ResponsiveScreenPadding(
+        topBarHorizontalDp = computeResponsiveTopBarHorizontalPaddingDp(
+            viewportWidthDp = viewportWidthDp,
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+            isKompaktPreview = isKompaktPreview,
+            expandedMinSmallestWidthDp = expandedMinSmallestWidthDp,
+        ).dp,
+        rowHorizontalDp = computeResponsiveRowHorizontalPaddingDp(
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+            isKompaktPreview = isKompaktPreview,
+            baseRowPaddingDp = baseRowPaddingDp,
+            expandedMinSmallestWidthDp = expandedMinSmallestWidthDp,
+        ).dp,
+        expandedOuterHorizontalDp = expandedOuterDp.dp,
+    )
+}
+
+@Composable
+fun rememberResponsiveScreenPadding(
+    viewportWidthDp: Dp,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
+    baseRowPaddingDp: Dp = 12.dp,
+    expandedMinSmallestWidthDp: Float = EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP,
+): ResponsiveScreenPadding {
+    val configuration = LocalConfiguration.current
+    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+    val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
+    val safeViewportWidthDp = viewportWidthDp.value.takeIf { it.isFinite() && it > 0f } ?: 320f
+    val safeCutoutDp = appliedHorizontalCutoutDp.value.takeIf { it.isFinite() } ?: 0f
+    val safeBaseRowDp = baseRowPaddingDp.value.takeIf { it.isFinite() } ?: 12f
+    return remember(
+        safeViewportWidthDp,
+        smallestScreenWidthDp,
+        safeCutoutDp,
+        isKompaktPreview,
+        safeBaseRowDp,
+        expandedMinSmallestWidthDp,
+    ) {
+        computeResponsiveScreenPadding(
+            viewportWidthDp = safeViewportWidthDp,
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            appliedHorizontalCutoutDp = safeCutoutDp,
+            isKompaktPreview = isKompaktPreview,
+            baseRowPaddingDp = safeBaseRowDp,
+            expandedMinSmallestWidthDp = expandedMinSmallestWidthDp,
+        )
+    }
 }

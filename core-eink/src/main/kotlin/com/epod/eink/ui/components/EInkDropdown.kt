@@ -370,7 +370,6 @@ fun EInkSelectButton(
     } else {
         Modifier
     }
-    val bgColor = if (style.isTonal) colors.surface else colors.background
     val borderColor = if (isOpen) colors.accent else colors.border
 
     Box(
@@ -378,7 +377,7 @@ fun EInkSelectButton(
             .then(anchorModifier)
             .defaultMinSize(minHeight = minHeight)
             .clip(EInkButtonShape)
-            .background(bgColor, EInkButtonShape)
+            .background(colors.surface, EInkButtonShape)
             .border(width = style.controlBorderWidth, color = borderColor, shape = EInkButtonShape)
             .eInkClickable(
                 role = Role.Button,

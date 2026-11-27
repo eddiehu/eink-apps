@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkCombinedClickable
-import com.epod.eink.ui.theme.DayEInkColors
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -190,7 +189,7 @@ internal fun BookGridCell(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val coverBorderWidth = if (style.isTonal) 1.dp else 1.5.dp
+    val coverBorderWidth = style.subtleBorderWidth
     val coverBitmap by produceState<Bitmap?>(
         initialValue = peekCachedCover(book.id),
         key1 = book.id,
@@ -211,7 +210,7 @@ internal fun BookGridCell(
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val loadedCoverBg = if (style.isTonal) colors.surfaceSubtle else DayEInkColors.background
+        val loadedCoverBg = resolveCoverSurfaceColor(colors, style)
         Box(
             modifier = Modifier
                 .then(
@@ -252,8 +251,9 @@ internal fun BookGridCell(
                     )
                 }
                 if (seriesIndexBadge.isNotEmpty()) {
-                    CoverCornerBadge(
+                    BookCountBadge(
                         text = seriesIndexBadge,
+                        eInkContrastBorder = true,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(4.dp),
@@ -283,28 +283,10 @@ internal fun BookGridCell(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(4.dp)
-                    .background(colors.trackUnfilled)
-                    .then(
-                        if (style.trackBorderWidth > 0.dp) {
-                            Modifier.border(width = 1.dp, color = colors.border)
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                if (progress > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(progress)
-                            .background(colors.accent),
-                    )
-                }
-            }
+            BookCoverProgressBar(
+                progress = progress,
+                modifier = Modifier.weight(1f),
+            )
             if (book.isFavorite) {
                 HeartGlyph(
                     filled = true,
@@ -344,7 +326,7 @@ internal fun SeriesStackGridCell(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val coverBorderWidth = if (style.isTonal) 1.dp else 1.5.dp
+    val coverBorderWidth = style.subtleBorderWidth
     val rep = stack.representativeBook
     val coverBitmap by produceState<Bitmap?>(
         initialValue = peekCachedCover(rep.id),
@@ -401,7 +383,7 @@ internal fun SeriesStackGridCell(
                         .border(width = coverBorderWidth, color = colors.border),
                 )
                 // Front representative book cover
-                val loadedCoverBg = if (style.isTonal) colors.surfaceSubtle else DayEInkColors.background
+                val loadedCoverBg = resolveCoverSurfaceColor(colors, style)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -426,8 +408,9 @@ internal fun SeriesStackGridCell(
                             author = stack.primaryAuthor,
                         )
                     }
-                    CoverCornerBadge(
+                    BookCountBadge(
                         text = "${stack.totalCount} BOOKS",
+                        eInkContrastBorder = true,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(4.dp),
@@ -468,28 +451,10 @@ internal fun SeriesStackGridCell(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(4.dp)
-                    .background(colors.trackUnfilled)
-                    .then(
-                        if (style.trackBorderWidth > 0.dp) {
-                            Modifier.border(width = 1.dp, color = colors.border)
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                if (stackProgress > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(stackProgress)
-                            .background(colors.accent),
-                    )
-                }
-            }
+            BookCoverProgressBar(
+                progress = stackProgress,
+                modifier = Modifier.weight(1f),
+            )
             BasicText(
                 text = metaLabel,
                 style = EInkTypography.caption.copy(
@@ -501,36 +466,6 @@ internal fun SeriesStackGridCell(
                 maxLines = 1,
             )
         }
-    }
-}
-
-@Composable
-private fun CoverCornerBadge(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = EInkTheme.colors
-    val style = EInkTheme.style
-    val badgeBg = if (style.isTonal) colors.surfaceSubtle else colors.ink
-    val badgeFg = if (style.isTonal) colors.ink else colors.background
-    val badgeBorder = if (style.isTonal) colors.border else colors.background
-    Box(
-        modifier = modifier
-            .background(badgeBg)
-            .border(width = 1.dp, color = badgeBorder)
-            .padding(horizontal = 4.dp, vertical = 1.dp),
-    ) {
-        BasicText(
-            text = text,
-            style = EInkTypography.caption.copy(
-                color = badgeFg,
-                fontWeight = FontWeight.Bold,
-                fontSize = 9.sp,
-                lineHeight = 11.sp,
-                fontFeatureSettings = "tnum",
-            ),
-            maxLines = 1,
-        )
     }
 }
 
