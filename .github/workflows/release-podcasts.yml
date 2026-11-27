@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
@@ -23,4 +24,5 @@ jobs:
       tag_prefix: 'podcasts-'
       asset_prefix: 'epod-podcasts'
       version_input: ${{ inputs.version || '' }}
+      ci_workflow: 'podcasts-ci.yml'
     secrets: inherit

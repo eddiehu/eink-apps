@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
@@ -23,4 +24,5 @@ jobs:
       tag_prefix: 'reader-'
       asset_prefix: 'epod-reader'
       version_input: ${{ inputs.version || '' }}
+      ci_workflow: 'reader-ci.yml'
     secrets: inherit

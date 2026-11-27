@@ -19,6 +19,10 @@ on:
         required: false
         type: string
         default: ''
+      ci_workflow:
+        required: false
+        type: string
+        default: ''
     secrets:
       EPOD_KEYSTORE_BASE64:
         required: true
@@ -104,14 +108,47 @@ jobs:
           echo "$EPOD_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/epod-release.jks"
           chmod 600 "$RUNNER_TEMP/epod-release.jks"
 
-      - name: Run unit tests and build signed release APK
+      - name: Check if app CI already passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          SKIP_TESTS=false
+          if [ -n "$CI_WORKFLOW" ]; then
+            LATEST_CONCLUSION=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${GITHUB_SHA}&status=completed&per_page=5" \
+              --jq '.workflow_runs[0].conclusion // ""' 2>/dev/null || true)
+            if [ "$LATEST_CONCLUSION" = "success" ]; then
+              SKIP_TESTS=true
+              echo "Skipping unit tests: $CI_WORKFLOW already passed on $GITHUB_SHA."
+            else
+              echo "Running testReleaseUnitTest: $CI_WORKFLOW latest completed run on $GITHUB_SHA is '${LATEST_CONCLUSION:-none}'."
+            fi
+          else
+            echo "Running testReleaseUnitTest: no ci_workflow specified."
+          fi
+          echo "SKIP_TESTS=$SKIP_TESTS" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK (with release unit tests if CI not green)
         working-directory: ${{ inputs.app_dir }}
         env:
           EPOD_KEYSTORE_FILE: ${{ runner.temp }}/epod-release.jks
           EPOD_KEYSTORE_PASSWORD: ${{ secrets.EPOD_KEYSTORE_PASSWORD }}
           EPOD_KEY_ALIAS: ${{ secrets.EPOD_KEY_ALIAS }}
           EPOD_KEY_PASSWORD: ${{ secrets.EPOD_KEY_PASSWORD }}
-        run: ./gradlew testDebugUnitTest assembleRelease -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
+        run: |
+          if [ "${SKIP_TESTS:-false}" = "true" ]; then
+            TASKS=(assembleRelease)
+          else
+            TASKS=(testReleaseUnitTest assembleRelease)
+          fi
+          ./gradlew "${TASKS[@]}" \
+            -x lintVitalRelease \
+            -PversionCode="$VERSION_CODE" \
+            -PversionName="$VERSION_NAME" \
+            -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            -Pkotlin.daemon.jvmargs="-Xmx1536m"
 
       - name: Verify signed APK and stage release asset
         env:

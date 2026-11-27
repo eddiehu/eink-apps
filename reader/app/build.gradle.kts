@@ -92,7 +92,7 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
+        buildConfig = false
     }
 
     testOptions {
@@ -137,14 +137,6 @@ dependencies {
 
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.profileinstaller)
-    implementation(libs.guava) {
-        exclude(group = "com.google.j2objc", module = "j2objc-annotations")
-        exclude(group = "org.checkerframework", module = "checker-compat-qual")
-        exclude(group = "com.google.code.findbugs", module = "jsr305")
-        exclude(group = "org.codehaus.mojo", module = "animal-sniffer-annotations")
-        exclude(group = "org.checkerframework", module = "checker-qual")
-        exclude(group = "com.google.errorprone", module = "error_prone_annotations")
-    }
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
