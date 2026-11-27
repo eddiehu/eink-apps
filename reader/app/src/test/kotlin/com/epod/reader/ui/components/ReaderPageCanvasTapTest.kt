@@ -10,6 +10,7 @@ import com.epod.reader.engine.MeasuredParagraph
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import org.junit.Assert.assertEquals
@@ -685,5 +686,18 @@ class ReaderPageCanvasTapTest {
 
         // 5. Tap outside EmbedSlice returns null
         assertNull(findPageLinkOrEmbedHit(page, tapX = 10f, tapY = 80f))
+    }
+
+    @Test
+    fun resolveTextSliceColorArgb_keepsBlockquoteInDefaultInkAndDimsMetaAndCaption() {
+        val inkArgb = 0xFF141413.toInt()
+        val secondaryInkArgb = 0xFF595754.toInt()
+
+        assertEquals(inkArgb, resolveTextSliceColorArgb(TextSliceRole.BODY, inkArgb, secondaryInkArgb))
+        assertEquals(inkArgb, resolveTextSliceColorArgb(TextSliceRole.HEADING, inkArgb, secondaryInkArgb))
+        assertEquals(inkArgb, resolveTextSliceColorArgb(TextSliceRole.BLOCKQUOTE, inkArgb, secondaryInkArgb))
+        assertEquals(inkArgb, resolveTextSliceColorArgb(TextSliceRole.CODE_BLOCK, inkArgb, secondaryInkArgb))
+        assertEquals(secondaryInkArgb, resolveTextSliceColorArgb(TextSliceRole.META, inkArgb, secondaryInkArgb))
+        assertEquals(secondaryInkArgb, resolveTextSliceColorArgb(TextSliceRole.CAPTION, inkArgb, secondaryInkArgb))
     }
 }

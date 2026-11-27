@@ -181,6 +181,21 @@ internal fun rememberReaderDrawPaints(
     }
 }
 
+internal fun resolveTextSliceColorArgb(
+    role: TextSliceRole,
+    inkArgb: Int,
+    secondaryInkArgb: Int,
+): Int = when (role) {
+    TextSliceRole.META,
+    TextSliceRole.CAPTION,
+    -> secondaryInkArgb
+    TextSliceRole.BODY,
+    TextSliceRole.HEADING,
+    TextSliceRole.BLOCKQUOTE,
+    TextSliceRole.CODE_BLOCK,
+    -> inkArgb
+}
+
 internal data class PageLinkHit(
     val url: String,
     val isArticleTitleLink: Boolean = false,
@@ -415,16 +430,11 @@ internal fun ReaderPageView(
                                     strokeColor = colors.divider,
                                 )
                             }
-                            val textColorArgb = when (slice.role) {
-                                TextSliceRole.META,
-                                TextSliceRole.CAPTION,
-                                TextSliceRole.BLOCKQUOTE,
-                                -> paints.secondaryInkArgb
-                                TextSliceRole.BODY,
-                                TextSliceRole.HEADING,
-                                TextSliceRole.CODE_BLOCK,
-                                -> paints.inkArgb
-                            }
+                            val textColorArgb = resolveTextSliceColorArgb(
+                                role = slice.role,
+                                inkArgb = paints.inkArgb,
+                                secondaryInkArgb = paints.secondaryInkArgb,
+                            )
                             AndroidStaticLayoutMeasurer.drawTextSlice(
                                 canvas = nativeCanvas,
                                 slice = slice,
