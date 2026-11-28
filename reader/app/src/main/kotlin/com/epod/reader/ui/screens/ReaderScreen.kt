@@ -503,7 +503,6 @@ fun ReaderScreen(
                                         loadInlineImageBitmap = loadInlineImageBitmap,
                                         loadAnimatedMediaFile = loadAnimatedMediaFile,
                                         onConfirmPendingAction = onConfirmPendingAction,
-                                        onSaveFeedToLater = onSaveFeedToLater,
                                         onMarkFeedUnseen = onMarkFeedUnseen,
                                         onToggleFavorite = onToggleFavorite,
                                         horizontalActionBarInset = 0.dp,
@@ -529,7 +528,6 @@ fun ReaderScreen(
                                                 loadInlineImageBitmap = loadInlineImageBitmap,
                                                 loadAnimatedMediaFile = loadAnimatedMediaFile,
                                                 onConfirmPendingAction = onConfirmPendingAction,
-                                                onSaveFeedToLater = onSaveFeedToLater,
                                                 onMarkFeedUnseen = onMarkFeedUnseen,
                                                 onToggleFavorite = onToggleFavorite,
                                                 horizontalActionBarInset = 0.dp,
@@ -550,7 +548,6 @@ fun ReaderScreen(
                                     loadInlineImageBitmap = loadInlineImageBitmap,
                                     loadAnimatedMediaFile = loadAnimatedMediaFile,
                                     onConfirmPendingAction = onConfirmPendingAction,
-                                    onSaveFeedToLater = onSaveFeedToLater,
                                     onMarkFeedUnseen = onMarkFeedUnseen,
                                     onToggleFavorite = onToggleFavorite,
                                     horizontalActionBarInset = symHorizontalCutoutDp,
@@ -706,7 +703,6 @@ fun ReaderScreen(
                                         FinalPageInlineActionBar(
                                             doc = doc,
                                             onCompleteAction = onConfirmPendingAction,
-                                            onSaveFeedToLater = onSaveFeedToLater,
                                             onMarkFeedUnseen = onMarkFeedUnseen,
                                             onToggleFavorite = onToggleFavorite,
                                             modifier = Modifier
@@ -925,7 +921,6 @@ private fun ReaderPaneSlot(
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?) -> File?,
     onConfirmPendingAction: () -> Unit,
-    onSaveFeedToLater: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     onToggleFavorite: () -> Unit,
     horizontalActionBarInset: Dp,
@@ -948,7 +943,6 @@ private fun ReaderPaneSlot(
             FinalPageInlineActionBar(
                 doc = doc,
                 onCompleteAction = onConfirmPendingAction,
-                onSaveFeedToLater = onSaveFeedToLater,
                 onMarkFeedUnseen = onMarkFeedUnseen,
                 onToggleFavorite = onToggleFavorite,
                 modifier = Modifier

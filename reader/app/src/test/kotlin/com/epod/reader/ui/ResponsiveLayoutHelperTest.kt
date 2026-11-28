@@ -41,6 +41,7 @@ import com.epod.reader.ui.screens.quantizeReaderProgressFraction
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveDualPaneTapTarget
+import com.epod.reader.ui.screens.resolveFeedFinalPageFavoriteButtonSpec
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
@@ -976,5 +977,20 @@ class ResponsiveLayoutHelperTest {
         assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine60, routineDelayElapsed = true, routineBannerLatched = true))
         assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine95, routineDelayElapsed = true, routineBannerLatched = true))
         assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine95.copy(active = false), routineDelayElapsed = true, routineBannerLatched = true))
+    }
+
+    @Test
+    fun `resolveFeedFinalPageFavoriteButtonSpec maps unfavorited and favorited feed states`() {
+        val unfavorited = resolveFeedFinalPageFavoriteButtonSpec(isFavorite = false)
+        assertEquals("Add to Favorites", unfavorited.label)
+        assertEquals("Add to favorites", unfavorited.contentDescription)
+        assertFalse(unfavorited.filled)
+        assertFalse(unfavorited.heartFilled)
+
+        val favorited = resolveFeedFinalPageFavoriteButtonSpec(isFavorite = true)
+        assertEquals("Favorited", favorited.label)
+        assertEquals("Remove from favorites", favorited.contentDescription)
+        assertTrue(favorited.filled)
+        assertTrue(favorited.heartFilled)
     }
 }
