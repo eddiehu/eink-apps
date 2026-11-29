@@ -27,41 +27,67 @@ import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.QueueDispatcher
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 
 class GReaderBackendTest {
-    private lateinit var server: MockWebServer
-    private lateinit var okHttp: OkHttpClient
     private val updatedCreds = mutableListOf<Pair<AccountId, AuthCredentials.GReaderAuth>>()
+    private var serverRequestOffset = 0
 
     @Before
     fun setUp() {
-        server = MockWebServer()
-        server.start()
+        server.dispatcher = QueueDispatcher()
+        while (server.takeRequest(0, TimeUnit.MILLISECONDS) != null) {}
+        serverRequestOffset = server.requestCount
         updatedCreds.clear()
-        okHttp = OkHttpClient.Builder()
-            .addNetworkInterceptor(
-                StrictTransportGuardInterceptor(
-                    isLocalCleartextOriginAllowed = { _, _, _ -> false },
-                    allowLoopbackHttpForTest = true,
-                ),
-            )
-            .build()
     }
 
     @After
     fun tearDown() {
-        server.shutdown()
-        okHttp.dispatcher.executorService.shutdown()
         okHttp.connectionPool.evictAll()
+    }
+
+    private fun serverRequestCount(): Int = server.requestCount - serverRequestOffset
+
+    companion object {
+        private lateinit var server: MockWebServer
+        private lateinit var okHttp: OkHttpClient
+
+        @JvmStatic
+        @BeforeClass
+        fun setUpClass() {
+            server = MockWebServer().apply { start() }
+            okHttp = OkHttpClient.Builder()
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        listOf(InetAddress.getLoopbackAddress())
+                })
+                .addNetworkInterceptor(
+                    StrictTransportGuardInterceptor(
+                        isLocalCleartextOriginAllowed = { _, _, _ -> false },
+                        allowLoopbackHttpForTest = true,
+                    ),
+                )
+                .build()
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun tearDownClass() {
+            server.shutdown()
+            okHttp.dispatcher.executorService.shutdown()
+            okHttp.connectionPool.evictAll()
+        }
     }
 
     private fun baseUrl(): String = server.url("").toString().trimEnd('/')
@@ -427,7 +453,7 @@ class GReaderBackendTest {
         assertTrue(doc.isFavorite)
 
         // Verify GET fallback request was executed after 405
-        assertEquals(6, server.requestCount)
+        assertEquals(6, serverRequestCount())
         val recordedMethods = List(6) {
             val req = server.takeRequest()
             req.method!! to req.path!!
@@ -501,7 +527,7 @@ class GReaderBackendTest {
         assertTrue(extrasJson.contains("000000000000000b"))
 
         // Incremental sync accepts BOTH new stripped extras and legacy full-URI extras without re-fetching 000000000000000a/b
-        val step1ReqCount = server.requestCount
+        val step1ReqCount = serverRequestCount()
         repeat(step1ReqCount) { server.takeRequest() }
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"000000000000000a","timestampUsec":"1000"}]}"""))
@@ -539,7 +565,7 @@ class GReaderBackendTest {
         assertTrue(deltaLegacy.items.isEmpty())
 
         // 3. loadMoreFeedHistory uses countPerPage = 100
-        val beforeLoadMoreCount = server.requestCount
+        val beforeLoadMoreCount = serverRequestCount()
         repeat(beforeLoadMoreCount - step1ReqCount) { server.takeRequest() }
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
@@ -548,7 +574,7 @@ class GReaderBackendTest {
             syncState = TabSyncState(accountId = account.id.value, historyCursor = "c1"),
             knownRemoteIds = emptySet(),
         )
-        val loadMoreReqCount = server.requestCount - beforeLoadMoreCount
+        val loadMoreReqCount = serverRequestCount() - beforeLoadMoreCount
         val reqs = (0 until loadMoreReqCount).map { server.takeRequest().path!! }
         assertTrue(reqs.any { it.contains("/stream/items/ids") && it.contains("n=100") })
 
@@ -632,7 +658,7 @@ class GReaderBackendTest {
             backend.setFavorite(account, itemId, isFavorite = true, knownOpaqueTagsJson = "[]")
         }.exceptionOrNull()
         assertTrue(transErr is BackendException.TransientServer && transErr.statusCode == 503)
-        assertEquals(7, server.requestCount)
+        assertEquals(7, serverRequestCount())
     }
 
     @Test
@@ -717,7 +743,7 @@ class GReaderBackendTest {
             res.authoritativeStarredRemoteIds,
         )
 
-        assertEquals(5, server.requestCount)
+        assertEquals(5, serverRequestCount())
         server.takeRequest() // subscriptions
         server.takeRequest() // unread
         server.takeRequest() // starred
@@ -767,7 +793,7 @@ class GReaderBackendTest {
         )
         assertEquals(listOf(newId), batch1.items.map { it.remoteId })
         assertEquals("cont_p3", batch1.nextCursor)
-        assertEquals(4, server.requestCount)
+        assertEquals(4, serverRequestCount())
         repeat(4) { server.takeRequest() }
 
         // 2. Duplicate continuation loop guard: server returns same continuation "cont_dup" -> stops cleanly with nextCursor = null
@@ -788,7 +814,7 @@ class GReaderBackendTest {
         )
         assertTrue(dupBatch.items.isEmpty())
         assertNull(dupBatch.nextCursor)
-        assertEquals(6, server.requestCount)
+        assertEquals(6, serverRequestCount())
         repeat(2) { server.takeRequest() }
 
         // 3. historyExhausted or null cursor after initialization short-circuits with 0 HTTP requests
@@ -804,7 +830,7 @@ class GReaderBackendTest {
         )
         assertTrue(exhaustedBatch.items.isEmpty())
         assertNull(exhaustedBatch.nextCursor)
-        assertEquals(6, server.requestCount)
+        assertEquals(6, serverRequestCount())
     }
 
     @Test
@@ -855,7 +881,7 @@ class GReaderBackendTest {
         assertEquals(1, loginCalls.get())
         assertEquals(1, updatedCreds.size)
         assertEquals("coalesced_fresh_tok", updatedCreds.single().second.authToken)
-        assertEquals(5, server.requestCount)
+        assertEquals(5, serverRequestCount())
         assertEquals(2, authHeaders.count { it == "GoogleLogin auth=coalesced_fresh_tok" })
     }
 
@@ -920,7 +946,7 @@ class GReaderBackendTest {
                 )
             }.exceptionOrNull()
             assertTrue(unregisteredErr is BackendException.Network && unregisteredErr.cause is IOException)
-            assertEquals(1, server.requestCount)
+            assertEquals(1, serverRequestCount())
 
             // 3. Register origin -> untagged syncFeed succeeds cleanly
             isOriginRegistered = true
@@ -935,7 +961,7 @@ class GReaderBackendTest {
                 feedWindowCutoffMs = 0L,
             )
             assertTrue(syncRes.items.isEmpty())
-            assertEquals(5, server.requestCount)
+            assertEquals(5, serverRequestCount())
         } finally {
             prodClient.dispatcher.executorService.shutdown()
             prodClient.connectionPool.evictAll()
@@ -997,6 +1023,6 @@ class GReaderBackendTest {
         // Notice no contents response queued; if decoded wrong as decimal it would issue a 10th request and fail!
         val delta = backend.syncFeed(account, syncState = incState, forceFullSync = false, feedWindowCutoffMs = 0L)
         assertTrue(delta.items.isEmpty())
-        assertEquals(9, server.requestCount)
+        assertEquals(9, serverRequestCount())
     }
 }

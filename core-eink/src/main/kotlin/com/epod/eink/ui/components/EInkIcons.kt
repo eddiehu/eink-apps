@@ -253,27 +253,3 @@ fun PendingCircleGlyph(
         )
     }
 }
-
-@Composable
-fun CloseGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = if (modifier === Modifier) Modifier.size(14.dp) else modifier) {
-        val stroke = 2.dp.toPx()
-        drawLine(
-            color = color,
-            start = Offset(size.width * 0.22f, size.height * 0.22f),
-            end = Offset(size.width * 0.78f, size.height * 0.78f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = color,
-            start = Offset(size.width * 0.78f, size.height * 0.22f),
-            end = Offset(size.width * 0.22f, size.height * 0.78f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
-}

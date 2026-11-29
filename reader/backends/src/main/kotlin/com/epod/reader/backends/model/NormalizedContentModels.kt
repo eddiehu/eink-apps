@@ -158,8 +158,3 @@ sealed class BackendException(
     class PermanentProtocol(statusCode: Int, message: String) : BackendException(statusCode, message)
     class TransientServer(statusCode: Int, message: String) : BackendException(statusCode, message)
 }
-
-data class BackendHandle<T>(
-    val account: AccountRecord,
-    val backend: T,
-)

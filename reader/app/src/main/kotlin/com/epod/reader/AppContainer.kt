@@ -122,9 +122,6 @@ class AppContainer(context: Context) {
     val assetDownloader: AssetDownloader by lazy {
         OkHttpAssetDownloader(
             callFactory = lazyCallFactory,
-            greaderCredentialsUpdater = AccountCredentialsUpdater { accountId, newCredentials ->
-                accountStore.updateCredentials(accountId, newCredentials)
-            },
         )
     }
 

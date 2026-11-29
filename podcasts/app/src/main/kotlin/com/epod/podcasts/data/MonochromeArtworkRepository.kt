@@ -165,8 +165,5 @@ class MonochromeArtworkRepository(
         const val MAX_IMAGE_DOWNLOAD_BYTES = MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
-
-        fun stripArtworkSuffix(name: String): String? =
-            MonochromeArtworkCache.stripTranscodedPngSuffix(name)
     }
 }

@@ -23,7 +23,7 @@ fun sha256Hex(bytes: ByteArray): String {
     }
 }
 
-fun sanitizeReadwiseToken(raw: String): String {
+fun sanitizeToken(raw: String): String {
     var trimmed = raw.trim()
     while (true) {
         trimmed = when {
@@ -39,18 +39,6 @@ fun sanitizeReadwiseToken(raw: String): String {
             }
         }
     }.trim()
-}
-
-fun formatReadwiseAuthHeader(token: String): String =
-    "Token ${sanitizeReadwiseToken(token)}"
-
-fun maskReadwiseToken(token: String): String {
-    val clean = sanitizeReadwiseToken(token)
-    return if (clean.length >= 4) {
-        "Token \u2022\u2022\u2022\u2022${clean.takeLast(4)}"
-    } else {
-        "Token \u2022\u2022\u2022\u2022"
-    }
 }
 
 fun isLocalOrPrivateHost(host: String?): Boolean {

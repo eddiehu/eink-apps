@@ -36,7 +36,7 @@ reader/
 │   │                          # StrictTransportGuardInterceptor
 │   ├── auth/                  # AccountStoreContracts, DefaultAccountStore
 │   ├── common/                # BoundedResponseReader, ExternalHttpUrl, HashUtils, HtmlEntities, IsoTimestamps,
-│   │                          # PlainTextSanitizer, RateLimitExecutor, SharedJson
+│   │                          # PlainTextSanitizer, RateLimitExecutor, SharedJson, SyncCycleCache
 │   ├── feedbin/               # FeedbinApiClient, FeedbinBackend, FeedbinLinkHeaderParser, FeedbinModels, FeedbinProvider
 │   ├── greader/               # GReaderApiClient, GReaderBackend, GReaderIdCodec, GReaderModels, GReaderProvider,
 │   │                          # GReaderUrlNormalizer
@@ -49,20 +49,26 @@ reader/
 │       ├── ReaderApplication.kt, AppContainer.kt, MainActivity.kt
 │       ├── data/              # AndroidCredentialKeyValueStore, AndroidLegacyReadwiseMigrationSource,
 │       │                      # ReaderDatabase (+ sync_outbox), BookLibraryModels, BookLibraryOrganizer,
-│       │                      # SyncCoordinator, CatalogReconciler, SyncOutboxProcessor, ContentDownloadManager,
-│       │                      # ReadingPaceTracker, ReadingSessionTracker, MonochromeArtworkRepository,
-│       │                      # AppPreferences, FeedSyncJobService
-│       ├── engine/            # MarkupTokenizer, HtmlBlockParser, EmbedClassifier, GifFirstFrameExtractor,
-│       │                      # EpubParser, EpubRemoteOpfSniffer, PageLayoutEngine,
-│       │                      # AndroidStaticLayoutMeasurer, ReaderFormatting, DocModels
-│       └── ui/                # ReaderViewModel, ReaderAppearanceCoordinator, FeedSeenController, FavoriteMutationQueue,
+│       │                      # SyncCoordinator, SyncCacheAndAutoDownloadHelper, SyncMutationDelegate,
+│       │                      # CatalogReconciler, SyncOutboxProcessor, ContentDownloadManager,
+│       │                      # BookEpubAndSeriesDownloader, ReadingPaceTracker, ReadingSessionTracker,
+│       │                      # MonochromeArtworkRepository, AppPreferences, FeedSyncJobService
+│       ├── engine/            # MarkupTokenizer, HtmlBlockParser, HtmlSocialAndMediaEmbedParser,
+│       │                      # EmbedClassifier, GifFirstFrameExtractor, EpubParser, EpubRemoteOpfSniffer,
+│       │                      # PageLayoutEngine, PageFooterAndSpreadBalancer, AndroidStaticLayoutMeasurer,
+│       │                      # ReaderFormatting, DocModels
+│       └── ui/                # ReaderViewModel, ReaderUiModels, HomeBooksStateHelper,
+│                              # ReaderDocumentOpenHelper, AccountConnectionController,
+│                              # ReaderAppearanceCoordinator, FeedSeenController, FavoriteMutationQueue,
 │                              # ReaderSessionController, HomePaginationHelper,
-│                              # components/ (ReaderIcons, EInkFormatters, ReaderPageCanvas),
-│                              # screens/ (AccountsScreen, ConnectSourceScreen, HomeScreen, HomeLayoutMetrics,
-│                              #           HomeArticleRows, HomeBooksGrid, HomeBooksList,
-│                              #           BooksSortAndViewSheet, BookDetailsSheet, ReaderScreen,
-│                              #           ReaderScreenHelpers, ReaderOverlayAndStatusBars, TocScreen,
-│                              #           FormattingSheet, SettingsScreen)
+│                              # components/ (ReaderIcons, EInkFormatters, ReaderPageCanvas,
+│                              #              ReaderEmbedCardCanvas),
+│                              # screens/ (AccountsScreen, ConnectSourceScreen, HomeScreen,
+│                              #           HomeBannersAndBars, HomeLayoutMetrics, HomeArticleRows,
+│                              #           HomeBooksGrid, HomeBooksList, BooksSortAndViewSheet,
+│                              #           BookDetailsSheet, ReaderScreen, ReaderScreenHelpers,
+│                              #           ReaderOverlayAndStatusBars, TocScreen, FormattingSheet,
+│                              #           SettingsScreen)
 └── scripts/                   # adb-common.sh, adb-deploy.sh, perf-check.sh, publish-release.sh
 ```
 Shared E-Ink UI (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `KompaktPreviewContainer`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`), security, storage, monochrome luminance, and system utilities are imported from `:core-eink` (`../core-eink`). Also see `:reader-backends` (`backends/`).

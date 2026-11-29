@@ -13,22 +13,28 @@ import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.QueueDispatcher
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 
 private class InMemoryAccountExtrasStore : AccountExtrasReader {
@@ -44,34 +50,62 @@ private class InMemoryAccountExtrasStore : AccountExtrasReader {
 }
 
 class FeedbinBackendTest {
-    private lateinit var server: MockWebServer
-    private lateinit var offOriginServer: MockWebServer
-    private lateinit var okHttp: OkHttpClient
     private lateinit var extrasStore: InMemoryAccountExtrasStore
+    private var serverRequestOffset = 0
+    private var offOriginRequestOffset = 0
 
     @Before
     fun setUp() {
-        server = MockWebServer()
-        offOriginServer = MockWebServer()
-        server.start()
-        offOriginServer.start()
+        server.dispatcher = QueueDispatcher()
+        offOriginServer.dispatcher = QueueDispatcher()
+        while (server.takeRequest(0, TimeUnit.MILLISECONDS) != null) {}
+        while (offOriginServer.takeRequest(0, TimeUnit.MILLISECONDS) != null) {}
+        serverRequestOffset = server.requestCount
+        offOriginRequestOffset = offOriginServer.requestCount
         extrasStore = InMemoryAccountExtrasStore()
-        okHttp = OkHttpClient.Builder()
-            .addNetworkInterceptor(
-                StrictTransportGuardInterceptor(
-                    isLocalCleartextOriginAllowed = { _, _, _ -> false },
-                    allowLoopbackHttpForTest = true,
-                ),
-            )
-            .build()
     }
 
     @After
     fun tearDown() {
-        server.shutdown()
-        offOriginServer.shutdown()
-        okHttp.dispatcher.executorService.shutdown()
         okHttp.connectionPool.evictAll()
+    }
+
+    private fun serverRequestCount(): Int = server.requestCount - serverRequestOffset
+
+    private fun offOriginRequestCount(): Int = offOriginServer.requestCount - offOriginRequestOffset
+
+    companion object {
+        private lateinit var server: MockWebServer
+        private lateinit var offOriginServer: MockWebServer
+        private lateinit var okHttp: OkHttpClient
+
+        @JvmStatic
+        @BeforeClass
+        fun setUpClass() {
+            server = MockWebServer().apply { start() }
+            offOriginServer = MockWebServer().apply { start() }
+            okHttp = OkHttpClient.Builder()
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        listOf(InetAddress.getLoopbackAddress())
+                })
+                .addNetworkInterceptor(
+                    StrictTransportGuardInterceptor(
+                        isLocalCleartextOriginAllowed = { _, _, _ -> false },
+                        allowLoopbackHttpForTest = true,
+                    ),
+                )
+                .build()
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun tearDownClass() {
+            server.shutdown()
+            offOriginServer.shutdown()
+            okHttp.dispatcher.executorService.shutdown()
+            okHttp.connectionPool.evictAll()
+        }
     }
 
     private fun testAccount(id: String = "fb_1") = AccountRecord(
@@ -142,7 +176,7 @@ class FeedbinBackendTest {
             forceFullSync = true,
             feedWindowCutoffMs = 1_700_000_000_000L,
         )
-        assertEquals(0, offOriginServer.requestCount)
+        assertEquals(0, offOriginRequestCount())
     }
 
     @Test
@@ -204,7 +238,7 @@ class FeedbinBackendTest {
         )
 
         // Check requests: missing chunks were capped at 500 descending & chunked <= 100
-        assertEquals(11, server.requestCount)
+        assertEquals(11, serverRequestCount())
         val chunkPaths = List(11) { server.takeRequest().path!! }.filter { it.contains("ids=") }
         assertEquals(5, chunkPaths.size)
         assertTrue(chunkPaths.first().contains("ids=1509"))
@@ -255,7 +289,7 @@ class FeedbinBackendTest {
             feedWindowCutoffMs = 0L,
         )
         // Drain exact 6 delta requests (11 initial + 6 delta = 17)
-        assertEquals(17, server.requestCount)
+        assertEquals(17, serverRequestCount())
         val deltaPaths = List(6) { server.takeRequest().path!! }
         assertTrue(deltaPaths.any { it.contains("since=2023-12-31T23%3A58%3A00Z") || it.contains("since=2023-12-31T23:58:00Z") })
         assertEquals(setOf("2001", "2002"), delta.items.map { it.remoteId }.toSet())
@@ -276,7 +310,7 @@ class FeedbinBackendTest {
         // 1. LaterBackend.bulkSetSeen is strict no-op (0 HTTP calls)
         val laterOutcome = laterBackend.bulkSetSeen(account, listOf("10", "20"), seen = true)
         assertEquals(setOf("10", "20"), laterOutcome.succeededRemoteIds)
-        assertEquals(0, server.requestCount)
+        assertEquals(0, serverRequestCount())
 
         // 2. FeedBackend.bulkSetSeen(seen=true) >1000 IDs chunks <=1000 and marks omitted IDs permanently failed
         val ids = (1..1005).map { it.toString() }
@@ -416,7 +450,7 @@ class FeedbinBackendTest {
         assertNotNull(pagesSync.nextHistoryCursor)
 
         // Drain 13 discovery + entries requests (6 earlier + 13 = 19), then test loadMoreArchive
-        assertEquals(19, server.requestCount)
+        assertEquals(19, serverRequestCount())
         repeat(13) { server.takeRequest() }
         server.enqueue(MockResponse().setResponseCode(200).setBody("[901]")) // unread
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // starred
@@ -633,7 +667,7 @@ class FeedbinBackendTest {
             providerExtrasJson = pagesRes.updatedExtrasJson!!,
         )
         // Drain recorded requests before incremental sync
-        val beforeCount = server.requestCount
+        val beforeCount = serverRequestCount()
         repeat(beforeCount) { server.takeRequest() }
         val deltaLater = backend.asLaterBackend().syncLaterAndArchive(
             account = account,
@@ -647,7 +681,7 @@ class FeedbinBackendTest {
         assertNotNull(deltaLater.authoritativeUnreadRemoteIds)
         assertNotNull(deltaLater.authoritativeStarredRemoteIds)
         assertEquals(listOf("950"), deltaLater.items.map { it.remoteId })
-        val afterCount = server.requestCount - beforeCount
+        val afterCount = serverRequestCount() - beforeCount
         val deltaSinceReq = (0 until afterCount).map { server.takeRequest().path!! }
         assertTrue(deltaSinceReq.any { it.contains("/v2/feeds/777/entries.json") && it.contains("since=") })
     }
@@ -722,7 +756,7 @@ class FeedbinBackendTest {
             feedWindowCutoffMs = 0L,
         )
         assertEquals(setOf("6000", "16000"), delta.items.map { it.remoteId }.toSet())
-        val deltaReqCount = server.requestCount - 5
+        val deltaReqCount = serverRequestCount() - 5
         val paths = (0 until deltaReqCount).map { server.takeRequest().path!! }
         val idsReq = paths.single { it.contains("ids=") }
         assertTrue(idsReq.contains("6000") && idsReq.contains("16000"))
@@ -775,7 +809,7 @@ class FeedbinBackendTest {
             laterBackend.moveToLater(account, "not-a-number", fromFeedInPlace = false)
         }.exceptionOrNull()
         assertTrue(badIdErr is BackendException.PermanentProtocol && badIdErr.statusCode == 400)
-        assertEquals(3, server.requestCount)
+        assertEquals(3, serverRequestCount())
     }
 
     @Test
@@ -801,8 +835,8 @@ class FeedbinBackendTest {
             )
         }.exceptionOrNull()
         assertTrue(offOriginErr is BackendException.PermanentProtocol && offOriginErr.statusCode == 400)
-        assertEquals(0, offOriginServer.requestCount)
-        assertEquals(3, server.requestCount)
+        assertEquals(0, offOriginRequestCount())
+        assertEquals(3, serverRequestCount())
         repeat(3) { server.takeRequest() }
 
         // 2. Multi-link Link header ignores off-origin rel="prev" and extracts same-origin rel="next prefetch"
@@ -862,8 +896,8 @@ class FeedbinBackendTest {
 
         val double403 = backend.asLaterBackend().fetchFullArticleHtml(account, "904", cachedExtractedUrl = staleUrl)
         assertNull(double403)
-        assertEquals(2, server.requestCount)
-        assertEquals(3, offOriginServer.requestCount)
+        assertEquals(2, serverRequestCount())
+        assertEquals(3, offOriginRequestCount())
     }
 
     @Test
@@ -896,7 +930,7 @@ class FeedbinBackendTest {
 
         val siblingIcons = api.listIcons(account)
         assertTrue(siblingIcons.isEmpty())
-        assertEquals(4, server.requestCount)
+        assertEquals(4, serverRequestCount())
     }
 
     @Test

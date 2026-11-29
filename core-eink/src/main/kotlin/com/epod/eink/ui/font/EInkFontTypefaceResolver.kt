@@ -92,9 +92,6 @@ internal fun clearComposeFontCacheForTest() {
 internal fun composeFontCacheSizeForTest(): Int =
     synchronized(composeFontCacheLock) { composeFontCache.size }
 
-internal fun composeFontCacheKeysForTest(): Set<ComposeFontCacheKey> =
-    synchronized(composeFontCacheLock) { composeFontCache.keys.toSet() }
-
 fun categoryFallbackComposeFontFamily(category: EInkFontCategory): FontFamily = when (category) {
     EInkFontCategory.SERIF -> FontFamily.Serif
     EInkFontCategory.SANS -> FontFamily.SansSerif

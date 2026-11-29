@@ -18,6 +18,7 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -35,18 +36,22 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.QueueDispatcher
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 
 private class NoopExtrasReader : AccountExtrasReader {
@@ -55,21 +60,45 @@ private class NoopExtrasReader : AccountExtrasReader {
 }
 
 class ReadwiseBackendTest {
-    private lateinit var server: MockWebServer
-    private lateinit var okHttp: OkHttpClient
+    private var serverRequestOffset = 0
 
     @Before
     fun setUp() {
-        server = MockWebServer()
-        server.start()
-        okHttp = OkHttpClient()
+        server.dispatcher = QueueDispatcher()
+        while (server.takeRequest(0, TimeUnit.MILLISECONDS) != null) {}
+        serverRequestOffset = server.requestCount
     }
 
     @After
     fun tearDown() {
-        server.shutdown()
-        okHttp.dispatcher.executorService.shutdown()
         okHttp.connectionPool.evictAll()
+    }
+
+    private fun serverRequestCount(): Int = server.requestCount - serverRequestOffset
+
+    companion object {
+        private lateinit var server: MockWebServer
+        private lateinit var okHttp: OkHttpClient
+
+        @JvmStatic
+        @BeforeClass
+        fun setUpClass() {
+            server = MockWebServer().apply { start() }
+            okHttp = OkHttpClient.Builder()
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        listOf(InetAddress.getLoopbackAddress())
+                })
+                .build()
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun tearDownClass() {
+            server.shutdown()
+            okHttp.dispatcher.executorService.shutdown()
+            okHttp.connectionPool.evictAll()
+        }
     }
 
     private fun testAccount(
@@ -255,7 +284,7 @@ class ReadwiseBackendTest {
         }
 
         // REST /api/v3/list/?updatedAfter=... was called ONLY ONCE across all 3 concurrent tab syncs!
-        assertEquals(1, server.requestCount)
+        assertEquals(1, serverRequestCount())
         assertEquals(1, deltaListRequests.size)
         assertTrue(deltaListRequests.single().path!!.contains("withRawSourceUrl=true"))
 
@@ -524,19 +553,19 @@ class ReadwiseBackendTest {
             backend.syncFeed(accountA, null, forceFullSync = true, feedWindowCutoffMs = 0L)
         }.exceptionOrNull()
         assertTrue(feedErr is BackendException.RateLimited)
-        assertEquals(1, server.requestCount)
+        assertEquals(1, serverRequestCount())
 
         // Different tab sharing accountA fails fast immediately with 0 HTTP requests
         val laterErr = runCatching {
             backend.syncLaterAndArchive(accountA, null, forceFullSync = true, includeHtmlContent = false)
         }.exceptionOrNull()
         assertTrue(laterErr is BackendException.RateLimited)
-        assertEquals(1, server.requestCount)
+        assertEquals(1, serverRequestCount())
 
         // Different accountB is unaffected and succeeds cleanly
         val accBResult = backend.syncFeed(accountB, null, forceFullSync = true, feedWindowCutoffMs = 0L)
         assertEquals(emptyList<Any>(), accBResult.items)
-        assertEquals(2, server.requestCount)
+        assertEquals(2, serverRequestCount())
     }
 
     @Test

@@ -4,11 +4,11 @@ import com.epod.reader.backends.common.BoundedResponseReader
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.ResponseTooLargeException
-import com.epod.reader.backends.common.formatReadwiseAuthHeader
 import com.epod.reader.backends.common.isSameOriginAs
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.readwise.formatReadwiseAuthHeader
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -27,7 +27,6 @@ import okhttp3.Response
 
 class OkHttpAssetDownloader internal constructor(
     private val callFactory: Call.Factory,
-    @Suppress("unused") private val greaderCredentialsUpdater: AccountCredentialsUpdater? = null,
     readwiseBaseUrl: String = DEFAULT_READWISE_BASE_URL,
     feedbinBaseUrl: String = DEFAULT_FEEDBIN_BASE_URL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -35,13 +34,11 @@ class OkHttpAssetDownloader internal constructor(
 ) : AssetDownloader {
     constructor(
         callFactory: Call.Factory,
-        greaderCredentialsUpdater: AccountCredentialsUpdater? = null,
         readwiseBaseUrl: String = DEFAULT_READWISE_BASE_URL,
         feedbinBaseUrl: String = DEFAULT_FEEDBIN_BASE_URL,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     ) : this(
         callFactory = callFactory,
-        greaderCredentialsUpdater = greaderCredentialsUpdater,
         readwiseBaseUrl = readwiseBaseUrl,
         feedbinBaseUrl = feedbinBaseUrl,
         ioDispatcher = ioDispatcher,

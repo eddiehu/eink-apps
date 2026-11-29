@@ -235,8 +235,6 @@ class MonochromeArtworkRepository(
         return sibling
     }
 
-    suspend fun removeCover(cacheKey: String) = cache.removeEntry(cacheKey)
-
     suspend fun pruneOrphanedCovers(activeCacheKeys: Set<String>) {
         val allowedStems = activeCacheKeys.mapTo(mutableSetOf()) { SafeKey.toSafeFileStem(it) }
         cache.pruneOrphanedFiles(
@@ -253,9 +251,6 @@ class MonochromeArtworkRepository(
     suspend fun clearCache() = clearAllCovers()
 
     fun totalCoverBytes(): Long = cache.totalDiskBytes()
-
-    fun cachedCoverFileFor(cacheKey: String, colorMode: Boolean = isColorMode): File =
-        cache.cachedFileFor(cacheKey, colorMode)
 
     companion object {
         const val MAX_COVER_WIDTH_PX = 480

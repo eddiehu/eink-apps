@@ -2,6 +2,7 @@ package com.epod.podcasts.api
 
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import java.io.IOException
+import java.net.InetAddress
 import java.nio.charset.Charset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -12,33 +13,67 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.QueueDispatcher
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 
 class PocketCastsApiClientTest {
 
-    private lateinit var server: MockWebServer
+    private var serverRequestOffset = 0
 
     @Before
     fun setUp() {
-        server = MockWebServer()
-        server.start()
+        server.dispatcher = QueueDispatcher()
+        while (server.takeRequest(0, TimeUnit.MILLISECONDS) != null) {}
+        serverRequestOffset = server.requestCount
     }
 
     @After
     fun tearDown() {
-        server.shutdown()
+        baseHttpClient.connectionPool.evictAll()
+    }
+
+    private fun serverRequestCount(): Int = server.requestCount - serverRequestOffset
+
+    companion object {
+        private lateinit var server: MockWebServer
+        private lateinit var baseHttpClient: OkHttpClient
+
+        @JvmStatic
+        @BeforeClass
+        fun setUpClass() {
+            server = MockWebServer().apply { start() }
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true)
+                .newBuilder()
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        listOf(InetAddress.getLoopbackAddress())
+                })
+                .build()
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun tearDownClass() {
+            server.shutdown()
+            baseHttpClient.dispatcher.executorService.shutdown()
+            baseHttpClient.connectionPool.evictAll()
+        }
     }
 
     @Test
@@ -65,7 +100,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -102,7 +137,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -198,7 +233,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -237,7 +272,7 @@ class PocketCastsApiClientTest {
             val baseUrl = server.url("/").toString().trimEnd('/')
             val client = PocketCastsApiClient(
                 authStore = authStore,
-                baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+                baseHttpClient = baseHttpClient,
                 apiBaseUrl = baseUrl,
                 cacheBaseUrl = baseUrl,
                 staticBaseUrl = baseUrl,
@@ -284,7 +319,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -339,7 +374,7 @@ class PocketCastsApiClientTest {
             val baseUrl = server.url("/").toString().trimEnd('/')
             val client = PocketCastsApiClient(
                 authStore = authStore,
-                baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+                baseHttpClient = baseHttpClient,
                 apiBaseUrl = baseUrl,
                 cacheBaseUrl = baseUrl,
                 staticBaseUrl = baseUrl,
@@ -405,7 +440,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -453,7 +488,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -478,7 +513,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -516,7 +551,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -554,7 +589,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = "https://static.pocketcasts.com",
@@ -564,7 +599,7 @@ class PocketCastsApiClientTest {
         // 1. Unsafe path segment ID is rejected without issuing HTTP requests
         assertNull(client.fetchPodcastMetadata("..", "ep-1"))
         assertNull(client.fetchPodcastShowNotes(".."))
-        assertEquals(0, server.requestCount)
+        assertEquals(0, serverRequestCount())
 
         // 2. fetchPodcastMetadata falls back from findbyepisode 404 to full
         server.enqueue(MockResponse().setResponseCode(404))
@@ -645,7 +680,7 @@ class PocketCastsApiClientTest {
             val baseUrl = server.url("/").toString().trimEnd('/')
             val client = PocketCastsApiClient(
                 authStore = authStore,
-                baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+                baseHttpClient = baseHttpClient,
                 apiBaseUrl = baseUrl,
                 cacheBaseUrl = baseUrl,
                 staticBaseUrl = baseUrl,
@@ -714,7 +749,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
-            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            baseHttpClient = baseHttpClient,
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,

@@ -5,9 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,18 +13,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.KeyboardActionHandler
-import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -35,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkAutofillType
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
+import com.epod.eink.ui.components.EInkPasswordFieldRow
 import com.epod.eink.ui.components.EInkTextField
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -52,7 +44,6 @@ fun LoginScreen(
     val focusManager = LocalFocusManager.current
     val emailState = rememberTextFieldState()
     val passwordState = rememberTextFieldState()
-    var passwordVisible by remember { mutableStateOf(false) }
 
     LaunchedEffect(emailState, passwordState) {
         snapshotFlow { emailState.text.toString() to passwordState.text.toString() }
@@ -108,41 +99,11 @@ fun LoginScreen(
             style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
         )
         Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            EInkTextField(
-                state = passwordState,
-                contentDescription = "Password",
-                outputTransformation = if (passwordVisible) {
-                    null
-                } else {
-                    OutputTransformation {
-                        for (i in 0 until length) {
-                            replace(i, i + 1, "\u2022")
-                        }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Done,
-                ),
-                onKeyboardAction = KeyboardActionHandler { submitSignIn() },
-                autofillTypes = listOf(EInkAutofillType.Password),
-                isPassword = !passwordVisible,
-                modifier = Modifier.weight(1f),
-            )
-            EInkButton(
-                text = if (passwordVisible) "Hide" else "Show",
-                onClick = { passwordVisible = !passwordVisible },
-                minHeight = 48.dp,
-                contentDescription = if (passwordVisible) "Hide password" else "Show password",
-                modifier = Modifier.defaultMinSize(minWidth = 64.dp),
-            )
-        }
+        EInkPasswordFieldRow(
+            state = passwordState,
+            contentDescription = "Password",
+            onSubmit = submitSignIn,
+        )
 
         if (!loginState.errorMessage.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(14.dp))

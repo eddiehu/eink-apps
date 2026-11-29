@@ -1,0 +1,2039 @@
+package com.epod.reader.ui
+
+import android.content.ContextWrapper
+import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
+import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
+import com.epod.eink.ui.components.computeSettingsVerticalRhythm
+import com.epod.eink.ui.font.CustomFontStore
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.OpenTypeTableSniffer
+import com.epod.eink.system.NetworkState
+import com.epod.reader.backends.api.AuthSubmission
+import com.epod.reader.backends.api.AuthVerificationResult
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.sanitizeToken
+import com.epod.reader.backends.common.sha256Hex
+import com.epod.reader.backends.readwise.maskReadwiseToken
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.GReaderPreset
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.NormalizedBookShelf
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
+import com.epod.reader.data.AppPreferences
+import com.epod.reader.data.BookLibraryItem
+import com.epod.reader.data.BookShelfFilter
+import com.epod.reader.data.BookSortOption
+import com.epod.reader.data.BookStatus
+import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.HomeTabKey
+import com.epod.reader.data.MutationTypes
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
+import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.SessionCheckpointStore
+import com.epod.reader.data.SharedPrefsAppPreferences
+import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.engine.DisplayConfigBucket
+import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFooterMetricMode
+import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
+import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
+import com.epod.reader.ui.screens.TabConnectOption
+import com.epod.reader.ui.screens.VisiblePageItemBounds
+import com.epod.reader.ui.screens.buildTabConnectOptions
+import com.epod.reader.ui.screens.computeArticleItemsPerPage
+import com.epod.reader.ui.screens.computeArticleRowLayout
+import com.epod.reader.ui.screens.computeReaderSettingsEstimatedContentHeightDp
+import com.epod.reader.ui.screens.computeReaderSettingsGapCount
+import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
+import com.epod.reader.ui.screens.countReaderBottomBarActions
+import com.epod.reader.ui.screens.extractBatteryPercent
+import com.epod.reader.ui.screens.resolveActiveTocIndex
+import com.epod.reader.ui.screens.resolveReaderBottomBarButtonSpacingDp
+import com.epod.reader.ui.screens.shouldShowFetchFullArticle
+import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
+import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.testutil.FakeAssetDownloader
+import com.epod.reader.testutil.FakeBackendProvider
+import com.epod.reader.testutil.FakeBackendRegistry
+import com.epod.reader.testutil.FakeBooksBackend
+import com.epod.reader.testutil.FakeFeedBackend
+import com.epod.reader.testutil.FakeLaterBackend
+import com.epod.reader.testutil.FakeNetworkMonitor
+import com.epod.reader.testutil.InMemoryAccountStore
+import com.epod.reader.testutil.InMemoryAppPreferences
+import com.epod.reader.testutil.InMemoryOutboxDao
+import com.epod.reader.testutil.InMemoryReaderDocumentDao
+import com.epod.reader.testutil.KOMPAKT_TEST_VIEWPORTS
+import com.epod.reader.testutil.ReaderTestFixtures
+import com.epod.reader.testutil.TEST_READWISE_BOOKS_CAPS
+import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
+import com.epod.reader.testutil.TEST_READWISE_LATER_CAPS
+import com.epod.reader.testutil.TestSyncHarness
+import com.epod.reader.testutil.testNormalizedBook
+import com.epod.reader.testutil.testNormalizedDocument
+import java.io.File
+import java.nio.file.Files
+import java.time.Instant
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
+
+    @Test
+    fun openDocument_downloadsUncachedArchiveArticleOnTapAndPaginates() = runTest(testDispatcher) {
+        val longParagraph = List(45) { "Sentence $it inside an archived Readwise article for reflow." }
+            .joinToString(" ")
+        val laterBackend = FakeLaterBackend(
+            docById = mutableMapOf(
+                "arch_1" to testNormalizedDocument(
+                    remoteId = "arch_1",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.ARCHIVE,
+                    title = "Deep Dive",
+                    author = "Grace",
+                    htmlContent = "<h1>Heading</h1><p>$longParagraph</p>",
+                ),
+            ),
+        )
+        val archEntity = ReaderDocumentEntity(
+            id = "arch_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Deep Dive",
+            author = "Grace",
+            isDownloaded = false,
+            readingProgress = 0.5f,
+        )
+        val harness = createHarness(
+            laterBackend = laterBackend,
+            initialDocs = listOf(archEntity),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(archEntity)
+        advanceUntilIdle()
+
+        val state = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Reader("arch_1"), state.route)
+        assertFalse(state.isDownloadingDocument)
+        assertFalse(state.isLoadingDocument)
+        assertNull(state.documentLoadError)
+        assertNotNull(state.parsedDocument)
+        assertTrue(state.activeDoc?.isDownloaded == true)
+
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 480,
+            viewportHeightPx = 700,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            footerReservePx = 84,
+        )
+        advanceUntilIdle()
+
+        val paginatedState = harness.viewModel.uiState.value
+        val paginated = paginatedState.paginatedDocument
+        assertNotNull(paginated)
+        assertTrue(paginated!!.pageCount > 1)
+        // Anchored near 50%
+        assertTrue(paginatedState.currentReaderPage > 0)
+
+        // Tap right / Volume down turns page and persists progress
+        val beforePage = paginatedState.currentReaderPage
+        if (beforePage < paginated.pageCount - 1) {
+            harness.viewModel.nextReaderPage()
+            advanceUntilIdle()
+            assertEquals(beforePage + 1, harness.viewModel.uiState.value.currentReaderPage)
+        }
+    }
+
+    @Test
+    fun openDocument_reportsErrorWhenOfflineAndSucceedsOnRetry() = runTest(testDispatcher) {
+        val booksBackend = FakeBooksBackend(
+            failFetchIds = mutableSetOf("offline_book"),
+            docById = mutableMapOf(
+                "offline_book" to testNormalizedDocument(
+                    remoteId = "offline_book",
+                    tabSlot = TabSlot.BOOKS,
+                    title = "Offline Book",
+                    sourceUrl = "https://example.com/book.epub",
+                ),
+            ),
+        )
+        val assetDownloader = FakeAssetDownloader(
+            binaryAssets = mutableMapOf("https://example.com/book.epub" to buildMinimalEpubBytes()),
+        )
+        val unstartedBook = ReaderDocumentEntity(
+            id = "offline_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Offline Book",
+            isDownloaded = false,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            booksBackend = booksBackend,
+            assetDownloader = assetDownloader,
+            initialDocs = listOf(unstartedBook),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(unstartedBook)
+        advanceUntilIdle()
+
+        assertNotNull(harness.viewModel.uiState.value.documentLoadError)
+        assertNull(harness.viewModel.uiState.value.parsedDocument)
+
+        // Allow fetch & retry
+        booksBackend.failFetchIds.remove("offline_book")
+        harness.viewModel.retryOpenActiveDocument()
+        advanceUntilIdle()
+
+        assertNull(harness.viewModel.uiState.value.documentLoadError)
+        assertNotNull(harness.viewModel.uiState.value.parsedDocument)
+        assertTrue(harness.viewModel.uiState.value.activeDoc?.isDownloaded == true)
+    }
+
+    @Test
+    fun tocJumpAndScreenLockLifecycle_jumpsToExactChapterHighlightsActiveTocAndPreservesLockedSession() = runTest(testDispatcher) {
+        val epubFile = File(tempDir, "multi_ch.epub")
+        val chBody = (1..80).joinToString(" ") { "ParagraphWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Systems Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$chBody</p></body></html>",
+                "Chapter 2" to "<html><body><h1>Chapter 2</h1><p>$chBody</p></body></html>",
+                "Chapter 3" to "<html><body><h1>Chapter 3</h1><p>$chBody</p></body></html>",
+            ),
+            includeNav = true,
+        )
+
+        var clockMs = 1_750_000_000_000L
+        val sessionTracker = ReadingSessionTracker(nowMs = { clockMs })
+        val book = ReaderDocumentEntity(
+            id = "book_multi",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            remoteBookId = "rw_multi",
+            title = "Systems Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(book),
+            sessionTracker = sessionTracker,
+            networkOnline = false,
+            nowMs = { clockMs },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+
+        // Immersive reader stays invariant across overlay toggles (#14), while status bar reveals with overlay
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        val parsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertEquals(3, parsed.toc.size)
+
+        // Jump to Chapter 2 and Chapter 3 (#1): must land on page > 0 and resolve exact active TOC index!
+        harness.viewModel.openToc()
+        assertEquals(AppRoute.Toc("book_multi"), harness.viewModel.uiState.value.route)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+        harness.viewModel.jumpToTocEntry(parsed.toc[1])
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+        val ch2PageIdx = harness.viewModel.uiState.value.currentReaderPage
+        assertTrue("Expected Chapter 2 to land past page 0, got $ch2PageIdx", ch2PageIdx > 0)
+        val ch2PageObj = harness.viewModel.uiState.value.paginatedDocument!!.pages[ch2PageIdx]
+        val ch2Probe = (ch2PageObj.endCharOffset - 1).coerceAtLeast(ch2PageObj.startCharOffset)
+        assertEquals(1, resolveActiveTocIndex(parsed.toc, parsed, ch2Probe))
+
+        harness.viewModel.openToc()
+        harness.viewModel.jumpToTocEntry(parsed.toc[2])
+        val ch3PageIdx = harness.viewModel.uiState.value.currentReaderPage
+        assertTrue("Expected Chapter 3 to land past Chapter 2, got $ch3PageIdx vs $ch2PageIdx", ch3PageIdx > ch2PageIdx)
+        val ch3PageObj = harness.viewModel.uiState.value.paginatedDocument!!.pages[ch3PageIdx]
+        val ch3Probe = (ch3PageObj.endCharOffset - 1).coerceAtLeast(ch3PageObj.startCharOffset)
+        assertEquals(2, resolveActiveTocIndex(parsed.toc, parsed, ch3Probe))
+
+        // Rapid page turns debounce DB writes by 400ms (#17)
+        val dbProgressBeforeTurn = harness.documentDao.getById("book_multi")!!.readingProgress
+        harness.viewModel.nextReaderPage()
+        advanceTimeBy(200L)
+        assertEquals(dbProgressBeforeTurn, harness.documentDao.getById("book_multi")!!.readingProgress, 0.0001f)
+        advanceTimeBy(250L)
+        advanceUntilIdle()
+        assertTrue(harness.documentDao.getById("book_multi")!!.readingProgress > dbProgressBeforeTurn)
+
+        // Screen-lock ON_STOP after 40s + 2m lock + unlock + 30s read -> single 70s session (#2)!
+        clockMs += 40_000L
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        assertTrue(
+            "40s paused read must not be prematurely discarded on screen lock",
+            harness.outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION },
+        )
+
+        // Locked for 2 minutes (<10m split threshold), then unlocked
+        clockMs += 120_000L
+        harness.viewModel.onScreenInteractiveChanged(true)
+        harness.viewModel.onForegroundStart()
+        advanceUntilIdle()
+
+        // Open TOC, lock/unlock briefly on Toc route, return to Reader, read 30s, close
+        harness.viewModel.openToc()
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        clockMs += 10_000L
+        harness.viewModel.onScreenInteractiveChanged(true)
+        harness.viewModel.onForegroundStart()
+        harness.viewModel.navigateBack()
+        assertEquals(AppRoute.Reader("book_multi"), harness.viewModel.uiState.value.route)
+
+        clockMs += 30_000L
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        val sessions = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
+        assertEquals("Expected single continuous 70s session across screen lock", 1, sessions.size)
+        assertTrue(sessions[0].payloadJson.contains("\"durationSeconds\":70"))
+    }
+
+    @Test
+    fun adaptiveReadingSpeed_updatesAcrossArticleAndBookPageTurnsIgnoresTocJumpsAndPersistsAcrossSignOut() = runTest(testDispatcher) {
+        var clockMs = 1_800_000_000_000L
+        val bodyChunkA = List(40) { "AlphaSentence$it with enough words for realistic pace measurement." }.joinToString(" ")
+        val bodyChunkB = List(40) { "BetaSentence$it continuing on page two for measurement." }.joinToString(" ")
+        val laterBackend = FakeLaterBackend(
+            docById = mutableMapOf(
+                "art_pace" to testNormalizedDocument(
+                    remoteId = "art_pace",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
+                    title = "Pace Article",
+                    author = "Ada",
+                    htmlContent = "<p>$bodyChunkA</p><p>$bodyChunkB</p>",
+                ),
+            ),
+        )
+        val article = ReaderDocumentEntity(
+            id = "art_pace",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Pace Article",
+            isDownloaded = false,
+        )
+
+        val epubFile = File(tempDir, "pace_book.epub")
+        val ch1Body = List(35) { "ChapterOneToken$it for book pace tracking." }.joinToString(" ")
+        val ch2Body = List(35) { "ChapterTwoToken$it for sequential page turn tracking." }.joinToString(" ")
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Pace Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$ch1Body</p></body></html>",
+                "Chapter 2" to "<html><body><h1>Chapter 2</h1><p>$ch2Body</p></body></html>",
+            ),
+            includeNav = true,
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_pace",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            remoteBookId = "rw_pace",
+            title = "Pace Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+        )
+
+        val harness = createHarness(
+            laterBackend = laterBackend,
+            initialDocs = listOf(article, book),
+            sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
+            nowMs = { clockMs },
+        )
+        advanceUntilIdle()
+
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // 1. Open and paginate article -> charCount populated in DB, page 0 displayed
+        harness.viewModel.openDocument(article)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+
+        val dbArticle = harness.documentDao.getById("art_pace")!!
+        val artPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        assertTrue(artPaginated.pageCount >= 2)
+        assertEquals(artPaginated.totalChars, dbArticle.charCount)
+
+        // Read page 0 slowly (45s) then turn to page 1 -> LATER (and FEED consumer) CPM decreases below 1280; BOOKS unchanged
+        clockMs += 45_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val cpmAfterArticle = harness.viewModel.uiState.value.readingCharsPerMinute
+        assertTrue("Expected slower CPM (< 1280) after 45s page read, got $cpmAfterArticle", cpmAfterArticle < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+        assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        // 2. Open and paginate book -> charCount populated in DB, active CPM comes from BOOKS bucket
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        val bookPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        val bookParsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertTrue(bookPaginated.pageCount >= 3)
+        assertEquals(bookPaginated.totalChars, harness.documentDao.getById("book_pace")!!.charCount)
+
+        // Open TOC after 20s and jump to Chapter 2 -> TOC jump must NOT update BOOKS CPM even if it lands on next page!
+        clockMs += 20_000L
+        harness.viewModel.openToc()
+        harness.viewModel.jumpToTocEntry(bookParsed.toc[1])
+        advanceUntilIdle()
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // Sequential forward turn from Chapter 2 start after fast 12s read -> BOOKS CPM increases, LATER unchanged
+        val ch2Start = harness.viewModel.uiState.value.currentReaderPage
+        if (ch2Start < bookPaginated.pageCount - 1) {
+            clockMs += 12_000L
+            harness.viewModel.nextReaderPage()
+            advanceUntilIdle()
+            val cpmAfterBookTurn = harness.viewModel.uiState.value.readingCharsPerMinute
+            assertTrue(
+                "Expected BOOKS CPM to increase after fast 12s book page turn ($cpmAfterBookTurn vs ${ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE})",
+                cpmAfterBookTurn > ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+            )
+            assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        }
+
+        // 3. signOutAccount preserves learned Later (shared with Feed) & Books readingCharsPerMinute values
+        val learnedBooksCpm = harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS)
+        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
+        advanceUntilIdle()
+        assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.LATER), 0.01f)
+        assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.FEED), 0.01f)
+        assertEquals(learnedBooksCpm, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.BOOKS), 0.01f)
+        assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(learnedBooksCpm, harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+    }
+
+    @Test
+    fun readingCharsPerMinute_feedUsesLaterPaceExcludesFeedReadsAndKeepsBooksSeparate() = runTest(testDispatcher) {
+        val bodyHtml = (1..36).joinToString("") { idx ->
+            "<p>Independent pace paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa.</p>"
+        }
+        val feedFile = File(tempDir, "feed_indep.html").apply { writeText("<html><body>$bodyHtml</body></html>") }
+        val laterFile = File(tempDir, "later_indep.html").apply { writeText("<html><body>$bodyHtml</body></html>") }
+        val archiveFile = File(tempDir, "archive_indep.html").apply { writeText("<html><body>$bodyHtml</body></html>") }
+        val epubFile = File(tempDir, "book_indep.epub")
+        val chBody = (1..36).joinToString(" ") { idx -> "BookPaceToken$idx alpha beta gamma delta epsilon." }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Independent Pace Book",
+            chapters = listOf("Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$chBody</p></body></html>"),
+            includeNav = false,
+        )
+
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_indep",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Pace Doc",
+            sourceName = "FeedBlog",
+            charCount = 6_400,
+            isDownloaded = true,
+            localContentPath = feedFile.absolutePath,
+        )
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_indep",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Pace Doc",
+            sourceName = "LaterBlog",
+            charCount = 6_400,
+            isDownloaded = true,
+            localContentPath = laterFile.absolutePath,
+        )
+        val archiveDoc = ReaderDocumentEntity(
+            id = "archive_indep",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Archive Pace Doc",
+            sourceName = "ArchiveBlog",
+            charCount = 6_400,
+            isDownloaded = true,
+            localContentPath = archiveFile.absolutePath,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_indep",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book Pace Doc",
+            remoteBookId = "rw_book_indep",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+
+        var clockMs = DEFAULT_TEST_NOW_MS
+        val prefs = InMemoryAppPreferences()
+        val harness = createHarness(
+            initialDocs = listOf(feedDoc, laterDoc, archiveDoc, bookDoc),
+            sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
+            nowMs = { clockMs },
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        // 1. Reading Feed article (paginated or continuous scroll) must NOT update FEED, LATER, or BOOKS CPM
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
+        clockMs += 10_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+
+        harness.viewModel.setNonEInkMode(true)
+        advanceUntilIdle()
+        clockMs += 15_000L
+        harness.viewModel.onScrollReaderPageVisible(2)
+        advanceUntilIdle()
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+        harness.viewModel.setNonEInkMode(false)
+        advanceUntilIdle()
+
+        // 2. Reading Later article updates LATER and propagates to FEED; BOOKS remains unchanged
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        clockMs += 50_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val laterCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
+        assertTrue("Expected LATER CPM < default after slow read", laterCpm < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+
+        // 3. Reading Feed article again after LATER has a learned pace leaves LATER, FEED, and BOOKS unchanged
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        assertEquals(laterCpm, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        clockMs += 10_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+
+        // 4. Reading Book updates ONLY BOOKS CPM
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        clockMs += 8_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val booksCpm = prefs.readingCharsPerMinute(HomeTabKey.BOOKS)
+        assertTrue("Expected BOOKS CPM > default after fast read", booksCpm > ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+
+        // 5. Verify Feed consumes Later's pace (ignores any FEED write), Books stays separate, and UI/headers match
+        prefs.setReadingCharsPerMinute(HomeTabKey.LATER, 640f)
+        prefs.setReadingCharsPerMinute(HomeTabKey.BOOKS, 1_600f)
+        prefs.setReadingCharsPerMinute(HomeTabKey.FEED, 3_200f)
+        advanceUntilIdle()
+        assertEquals(640f, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        val dbFeedDoc = harness.documentDao.getById(feedDoc.id)!!
+        val feedMeta = (harness.viewModel.uiState.value.parsedDocument!!.blocks[1] as com.epod.reader.engine.DocBlock.ArticleMeta).text.plainText
+        val expectedFeedMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
+            doc = dbFeedDoc,
+            charsPerMinute = 640f,
+            nowEpochMs = clockMs,
+        )
+        val ignoredFeedWriteMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
+            doc = dbFeedDoc,
+            charsPerMinute = 3_200f,
+            nowEpochMs = clockMs,
+        )
+        assertEquals(expectedFeedMeta, feedMeta)
+        assertTrue(
+            "Expected Feed header estimate ($feedMeta) to use LATER CPM (640f) rather than ignored FEED write ($ignoredFeedWriteMeta)",
+            feedMeta != ignoredFeedWriteMeta,
+        )
+
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        val laterMeta = (harness.viewModel.uiState.value.parsedDocument!!.blocks[1] as com.epod.reader.engine.DocBlock.ArticleMeta).text.plainText
+        val expectedLaterMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
+            doc = harness.documentDao.getById(laterDoc.id)!!,
+            charsPerMinute = 640f,
+            nowEpochMs = clockMs,
+        )
+        assertEquals(expectedLaterMeta, laterMeta)
+        assertEquals(feedMeta.substringAfterLast(" · "), laterMeta.substringAfterLast(" · "))
+
+        // Archive articles also use LATER pace
+        harness.viewModel.openDocument(archiveDoc)
+        advanceUntilIdle()
+        assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        val archiveMeta = (harness.viewModel.uiState.value.parsedDocument!!.blocks[1] as com.epod.reader.engine.DocBlock.ArticleMeta).text.plainText
+        val expectedArchiveMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
+            doc = harness.documentDao.getById(archiveDoc.id)!!,
+            charsPerMinute = 640f,
+            nowEpochMs = clockMs,
+        )
+        assertEquals(expectedArchiveMeta, archiveMeta)
+        assertTrue("Expected Archive header estimate to use LATER CPM (10 min), got: $archiveMeta", archiveMeta.endsWith("· 10 min"))
+
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        assertEquals(1_600f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // Returning home resolves uiState.readingCharsPerMinute for Feed & Later from LATER pace, Books from BOOKS
+        harness.viewModel.closeReaderToHome()
+        harness.viewModel.selectHomeTab(HomeTab.FEED)
+        advanceUntilIdle()
+        assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        harness.viewModel.selectHomeTab(HomeTab.LATER)
+        advanceUntilIdle()
+        assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        harness.viewModel.selectHomeTab(HomeTab.BOOKS)
+        advanceUntilIdle()
+        assertEquals(1_600f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // 6. Mid-read Save to Later must NOT credit Feed page dwell, then starts tracking from next Later page
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        clockMs += 45_000L
+        harness.viewModel.saveActiveFeedArticleToLater()
+        advanceUntilIdle()
+        assertEquals(DocumentLocations.LATER, harness.viewModel.uiState.value.activeDoc?.location)
+
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(640f, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+        assertEquals(640f, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+
+        clockMs += 20_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        val updatedLaterCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
+        assertTrue("Expected Later page turn after save-to-Later to update LATER CPM from 640f, got $updatedLaterCpm", updatedLaterCpm > 640f)
+        assertEquals(updatedLaterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
+        assertEquals(1_600f, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
+    }
+
+    @Test
+    fun nighttimeScreenLockStandby_autoFlushesSessionWithoutReopen() = runTest(testDispatcher) {
+        val epubFile = File(tempDir, "night_standby.epub")
+        val longBody = (1..240).joinToString(" ") { "NightParagraphWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Night Book",
+            chapters = listOf("Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$longBody</p></body></html>"),
+            includeNav = false,
+        )
+
+        val baseEpochMs = 1_763_530_000_000L
+        val clock: () -> Long = { baseEpochMs + testScheduler.currentTime }
+        val prefs = InMemoryAppPreferences(postSessionsToFeed = true)
+        val booksBackend = FakeBooksBackend()
+        val tracker = ReadingSessionTracker(
+            nowMs = clock,
+            checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_night",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            remoteBookId = "5518534",
+            title = "Night Book",
+            pageCount = 0, // Ebook without physical page count: E-Ink paginated pageCount must NOT leak into session
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            booksBackend = booksBackend,
+            initialDocs = listOf(book),
+            sessionTracker = tracker,
+            preferences = prefs,
+            nowMs = clock,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
+
+        repeat(2) {
+            advanceTimeBy(120_000L) // +2m
+            harness.viewModel.nextReaderPage()
+        }
+        advanceTimeBy(120_000L) // +2m (total 6m = 360s active)
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+
+        // Before 10m split threshold (at 5 minutes locked), session is still paused, not prematurely flushed
+        advanceTimeBy(5 * 60_000L)
+        assertTrue("Session must remain paused at 5m lock", booksBackend.recordedSessions.isEmpty())
+        assertTrue(tracker.hasPausedSession)
+
+        // Advance past 10m + 2s while still locked -> standby timer automatically finalizes & flushes!
+        advanceTimeBy(5 * 60_000L + 2_000L)
+        advanceUntilIdle()
+        assertEquals(1, booksBackend.recordedSessions.size)
+        assertEquals("5518534", booksBackend.recordedSessions[0].remoteBookId)
+        assertEquals(360, booksBackend.recordedSessions[0].durationSeconds)
+        assertTrue(booksBackend.recordedSessions[0].postToFeed)
+        assertFalse(tracker.hasPausedSession)
+    }
+
+    @Test
+    fun nighttimeProcessKillRecovery_recoversAndFlushesPersistedSessionOnColdBoot() = runTest(testDispatcher) {
+        val baseEpochMs = 1_763_540_000_000L
+        var clockMs = baseEpochMs
+        val prefs = InMemoryAppPreferences(postSessionsToFeed = true)
+        val booksBackend = FakeBooksBackend()
+        val book = ReaderDocumentEntity(
+            id = "book_kill_recover",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            remoteBookId = "5518534",
+            title = "Update Recovery Book",
+            readingProgress = 0.25f,
+        )
+
+        // Process 1: user reads 10 minutes (600s), locks screen, then OS / Obtainium kills process before 10m timer
+        val trackerProcess1 = ReadingSessionTracker(
+            nowMs = { clockMs },
+            checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
+        )
+        trackerProcess1.onBookOpened(
+            docId = book.id,
+            remoteBookId = book.remoteBookId,
+            initialProgress = 0.25f,
+            pageCount = null,
+            isScreenInteractive = true,
+        )
+        clockMs += 300_000L
+        clockMs = baseEpochMs
+        trackerProcess1.clearAndDiscard()
+        trackerProcess1.onBookOpened(
+            docId = book.id,
+            remoteBookId = book.remoteBookId,
+            initialProgress = 0.25f,
+            pageCount = null,
+            isScreenInteractive = true,
+        )
+        repeat(5) { step ->
+            clockMs += 120_000L
+            trackerProcess1.onPageTurn(0.25f + (step + 1) * 0.02f)
+        }
+        trackerProcess1.onScreenInteractive(false)
+        assertNotNull(prefs.persistedBookSessionJson)
+
+        // Process dies while locked (say 2 minutes after screen lock during Obtainium update)
+        clockMs += 120_000L
+
+        // Process 2 cold boots onto HomeScreen
+        val trackerProcess2 = ReadingSessionTracker(
+            nowMs = { clockMs },
+            checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
+        )
+        val harness2 = createHarness(
+            booksBackend = booksBackend,
+            initialDocs = listOf(book),
+            sessionTracker = trackerProcess2,
+            preferences = prefs,
+            nowMs = { clockMs },
+        )
+        assertEquals(AppRoute.Home, harness2.viewModel.uiState.value.route)
+        // Simulate MainActivity ON_START calling onScreenInteractiveChanged(true) + onForegroundStart()
+        harness2.viewModel.onScreenInteractiveChanged(true)
+        harness2.viewModel.onForegroundStart()
+        advanceUntilIdle()
+
+        assertEquals("Recovered session must flush once on cold boot", 1, booksBackend.recordedSessions.size)
+        assertEquals("5518534", booksBackend.recordedSessions[0].remoteBookId)
+        assertEquals(600, booksBackend.recordedSessions[0].durationSeconds)
+        assertEquals(0.25f, booksBackend.recordedSessions[0].startProgress, 0.0001f)
+        assertEquals(0.35f, booksBackend.recordedSessions[0].endProgress, 0.0001f)
+        assertTrue(booksBackend.recordedSessions[0].postToFeed)
+        assertNull(prefs.persistedBookSessionJson)
+    }
+
+    @Test
+    fun openDocument_displaysUnbackfilledArticleImmediatelyAndRepaginatesWhenBackfillCompletes() = runTest(testDispatcher) {
+        val imgUrl = "https://cdn.example.com/deferred_diagram.png"
+        val htmlFile = File(tempDir, "lazy_article.html").apply {
+            writeText("""<p>Immediate article body before remote inline diagram.</p><img src="$imgUrl" alt="Diagram"/>""")
+        }
+        val article = ReaderDocumentEntity(
+            id = "art_lazy_inline",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Lazy Inline Article",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+
+        val backfillGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val baseDownloader = FakeAssetDownloader(
+            binaryAssets = mutableMapOf(
+                imgUrl to ReaderTestFixtures.makeValidPngHeader(width = 600, height = 200),
+            ),
+        )
+        val gatedDownloader = object : com.epod.reader.backends.api.AssetDownloader by baseDownloader {
+            override suspend fun <T> streamRemoteAsset(
+                url: String,
+                account: AccountRecord?,
+                includeAccountAuthIfSameOrigin: Boolean,
+                acceptHeader: String?,
+                block: (java.io.InputStream) -> T,
+            ): T {
+                if (url == imgUrl) {
+                    backfillGate.await()
+                }
+                return baseDownloader.streamRemoteAsset(url, account, includeAccountAuthIfSameOrigin, acceptHeader, block)
+            }
+        }
+
+        val harness = createHarness(
+            assetDownloader = baseDownloader,
+            initialDocs = listOf(article),
+        ).let { base ->
+            val syncHarness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = testDispatcher,
+                accountStore = base.accountStore,
+                documentDao = InMemoryReaderDocumentDao(listOf(article)),
+                outboxDao = InMemoryOutboxDao(),
+                preferences = base.preferences,
+                assetDownloader = baseDownloader,
+            )
+            val dm = com.epod.reader.data.ContentDownloadManager(
+                filesRootDir = syncHarness.filesDir,
+                cacheRootDir = syncHarness.cacheDir,
+                assetDownloader = gatedDownloader,
+                resolveBackend = { _, accountId ->
+                    val acc = base.accountStore.accountFor(accountId) ?: return@ContentDownloadManager null
+                    val prov = base.feedBackend
+                    com.epod.reader.data.ResolvedTabBackend(acc, prov, syncHarness.laterBackend, syncHarness.booksBackend)
+                },
+                documentDao = syncHarness.documentDao,
+                artworkRepository = syncHarness.artworkRepository,
+                ioDispatcher = testDispatcher,
+            )
+            val vm = ReaderViewModel(
+                accountStore = base.accountStore,
+                backendRegistry = syncHarness.backendRegistry,
+                outboxDao = syncHarness.outboxDao,
+                preferences = base.preferences,
+                documentDao = syncHarness.documentDao,
+                syncCoordinator = syncHarness.syncCoordinator,
+                downloadManager = dm,
+                artworkRepository = syncHarness.artworkRepository,
+                sessionTracker = syncHarness.sessionTracker,
+                pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+            )
+            base.copy(viewModel = vm, documentDao = syncHarness.documentDao, outboxDao = syncHarness.outboxDao)
+        }
+        testScheduler.runCurrent()
+
+        harness.viewModel.openDocument(article)
+        testScheduler.runCurrent()
+
+        // 1. While backfillGate is still suspended, parsedDocument is already displayed and ready to paginate!
+        val initialState = harness.viewModel.uiState.value
+        assertFalse(initialState.isLoadingDocument)
+        assertFalse(initialState.isDownloadingDocument)
+        assertNull(initialState.documentLoadError)
+        assertNotNull(initialState.parsedDocument)
+        val initialImgBlock = initialState.parsedDocument!!.blocks
+            .filterIsInstance<com.epod.reader.engine.DocBlock.ImageBlock>().single()
+        assertNull(initialImgBlock.localPath)
+
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 480,
+            viewportHeightPx = 700,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            footerReservePx = 84,
+        )
+        testScheduler.runCurrent()
+
+        val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
+        assertNotNull(initialPaginated)
+        val initialSlice = initialPaginated!!.pages.flatMap { it.items }
+            .filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
+        assertNull(initialSlice.localPath)
+
+        // 2. Release backfillGate: ViewModel automatically refreshes parsedDocument AND re-paginates using saved viewport!
+        backfillGate.complete(Unit)
+        advanceUntilIdle()
+
+        val refreshedState = harness.viewModel.uiState.value
+        val refreshedImgBlock = refreshedState.parsedDocument!!.blocks
+            .filterIsInstance<com.epod.reader.engine.DocBlock.ImageBlock>().single()
+        assertNotNull(refreshedImgBlock.localPath)
+        assertEquals(600, refreshedImgBlock.intrinsicWidth)
+        assertEquals(200, refreshedImgBlock.intrinsicHeight)
+
+        val refreshedSlice = refreshedState.paginatedDocument!!.pages.flatMap { it.items }
+            .filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
+        assertEquals(refreshedImgBlock.localPath, refreshedSlice.localPath)
+        assertFalse("3:1 backfilled aspect ratio must update paginated slice height from 4:3 placeholder", initialSlice.heightPx == refreshedSlice.heightPx)
+    }
+
+    @Test
+    fun openDocument_prependsArticleHeaderOnPageZeroForArticlesAndLeavesBooksUntouched() = runTest(testDispatcher) {
+        val nov18_2026Ms = Instant.parse("2026-11-18T12:00:00Z").toEpochMilli()
+        val articleHtml = File(tempDir, "article_with_dup_h1.html").apply {
+            writeText(
+                """
+                <h1>Reader Header Feature</h1>
+                <p>First real body paragraph after header.</p>
+                <h2>Details</h2>
+                <p>Second body paragraph.</p>
+                """.trimIndent(),
+            )
+        }
+        val epubFile = File(tempDir, "plain_book.epub").apply {
+            writeBytes(buildMinimalEpubBytes())
+        }
+
+        val article = ReaderDocumentEntity(
+            id = "art_header_vm",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Reader Header Feature",
+            sourceName = "Tech Blog",
+            author = "Jane Doe",
+            charCount = 6_400,
+            feedPublishedAtMs = nov18_2026Ms,
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_no_header_vm",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Offline Book",
+            sourceName = "Library",
+            author = "Author",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+
+        val harness = createHarness(
+            initialDocs = listOf(article, book),
+            nowMs = { nov18_2026Ms + 86_400_000L },
+        )
+        testScheduler.runCurrent()
+
+        harness.viewModel.openDocument(article)
+        advanceUntilIdle()
+
+        val articleParsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertEquals(
+            com.epod.reader.engine.DocBlock.Heading(1, com.epod.reader.engine.RichText.plain("Reader Header Feature")),
+            articleParsed.blocks[0],
+        )
+        assertTrue(articleParsed.blocks[1] is com.epod.reader.engine.DocBlock.ArticleMeta)
+        val expectedMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
+            doc = article,
+            charsPerMinute = harness.viewModel.uiState.value.readingCharsPerMinute,
+            nowEpochMs = nov18_2026Ms + 86_400_000L,
+        )
+        assertEquals(
+            expectedMeta,
+            (articleParsed.blocks[1] as com.epod.reader.engine.DocBlock.ArticleMeta).text.plainText,
+        )
+        assertEquals(com.epod.reader.engine.DocBlock.ArticleHeaderRule, articleParsed.blocks[2])
+        assertEquals(
+            "First real body paragraph after header.",
+            (articleParsed.blocks[3] as com.epod.reader.engine.DocBlock.Paragraph).text.plainText,
+        )
+
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 480,
+            viewportHeightPx = 700,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            footerReservePx = 0,
+        )
+        testScheduler.runCurrent()
+
+        val page0Items = harness.viewModel.uiState.value.paginatedDocument!!.pages[0].items
+        val page0Text = page0Items.filterIsInstance<com.epod.reader.engine.PageSlice.TextSlice>()
+        val page0Rules = page0Items.filterIsInstance<com.epod.reader.engine.PageSlice.RuleSlice>()
+        assertEquals("Reader Header Feature", page0Text[0].plainTextSlice)
+        assertTrue(page0Text[0].isHeading)
+        assertEquals(expectedMeta, page0Text[1].plainTextSlice)
+        assertEquals(1, page0Rules.size)
+        assertEquals(2, page0Rules[0].heightPx)
+        assertEquals("First real body paragraph after header.", page0Text[2].plainTextSlice)
+
+        // Books must NOT receive article header blocks
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        val bookParsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.DocBlock.ArticleMeta })
+        assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.DocBlock.ArticleHeaderRule })
+    }
+
+    @Test
+    fun readerPagination_persistsPerTabIndependentlyAndControlsPaginatedScreen() = runTest(testDispatcher) {
+        val backingPrefs = EphemeralMemorySharedPreferences()
+        val sharedPrefs = SharedPrefsAppPreferences(backingPrefs)
+        assertFalse(sharedPrefs.isReaderPaginationEnabled(HomeTabKey.FEED))
+        assertFalse(sharedPrefs.isReaderPaginationEnabled(HomeTabKey.LATER))
+        assertFalse(sharedPrefs.isReaderPaginationEnabled(HomeTabKey.BOOKS))
+
+        sharedPrefs.setReaderPaginationEnabled(HomeTabKey.FEED, true)
+        sharedPrefs.setReaderPaginationEnabled(HomeTabKey.BOOKS, true)
+
+        val reloadedPrefs = SharedPrefsAppPreferences(backingPrefs)
+        assertTrue(reloadedPrefs.isReaderPaginationEnabled(HomeTabKey.FEED))
+        assertFalse(reloadedPrefs.isReaderPaginationEnabled(HomeTabKey.LATER))
+        assertTrue(reloadedPrefs.isReaderPaginationEnabled(HomeTabKey.BOOKS))
+
+        val feedHtml = File(tempDir, "feed_pag.html").apply {
+            writeText("<html><body><p>Feed item body.</p></body></html>")
+        }
+        val laterHtml = File(tempDir, "later_pag.html").apply {
+            writeText("<html><body><p>Later item body.</p></body></html>")
+        }
+        val epubFile = File(tempDir, "book_pag.epub").apply {
+            writeBytes(buildMinimalEpubBytes())
+        }
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_pag_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Pag",
+            localContentPath = feedHtml.absolutePath,
+            isDownloaded = true,
+        )
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_pag_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Pag",
+            localContentPath = laterHtml.absolutePath,
+            isDownloaded = true,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_pag_1",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book Pag",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+        )
+
+        val harness = createHarness(
+            initialDocs = listOf(feedDoc, laterDoc, bookDoc),
+        )
+        advanceUntilIdle()
+
+        // E-Ink mode: Home and Reader are always paginated
+        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+        harness.viewModel.setNonEInkMode(true)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
+
+        // Open Feed doc -> pagination defaults to false in Non-E-Ink mode
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.readerPaginationEnabled)
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
+
+        // Enable pagination for Feed -> only Feed changes
+        harness.viewModel.setReaderPaginationEnabled(true)
+        assertTrue(harness.viewModel.uiState.value.readerPaginationEnabled)
+        assertTrue(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+        assertTrue(harness.preferences.isReaderPaginationEnabled(HomeTabKey.FEED))
+        assertFalse(harness.preferences.isReaderPaginationEnabled(HomeTabKey.LATER))
+        assertFalse(harness.preferences.isReaderPaginationEnabled(HomeTabKey.BOOKS))
+
+        // Open Later doc -> still false
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.readerPaginationEnabled)
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
+
+        // Open Book -> false, Toc stays paginated, Book toggle persists independently
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.readerPaginationEnabled)
+        harness.viewModel.openToc()
+        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+        harness.viewModel.navigateBack()
+        harness.viewModel.setReaderPaginationEnabled(true)
+        assertTrue(harness.preferences.isReaderPaginationEnabled(HomeTabKey.BOOKS))
+        assertFalse(harness.preferences.isReaderPaginationEnabled(HomeTabKey.LATER))
+
+        // Turning off Non-E-Ink mode makes Later effective pagination true again
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        harness.viewModel.setNonEInkMode(false)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+    }
+
+    @Test
+    fun onScrollReaderPageVisible_updatesCurrentPageAndProgressWithoutRedundantWork() = runTest(testDispatcher) {
+        val longParagraph = List(60) { "Sentence $it inside a multi-page scrollable article." }
+            .joinToString(" ")
+        val htmlFile = File(tempDir, "scroll_article.html").apply {
+            writeText("<html><body><p>$longParagraph</p></body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "art_scroll",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Scrollable Article",
+            localContentPath = htmlFile.absolutePath,
+            isDownloaded = true,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+            preferences = InMemoryAppPreferences(nonEInkMode = true),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 420,
+            viewportHeightPx = 560,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            footerReservePx = 84,
+        )
+        advanceUntilIdle()
+
+        val pageCount = harness.viewModel.uiState.value.paginatedDocument!!.pageCount
+        assertTrue(pageCount >= 3)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        harness.viewModel.onScrollReaderPageVisible(1)
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertTrue(harness.viewModel.uiState.value.anchoredProgress > 0f)
+
+        // Clamping beyond last page sets final page and progress = 1f
+        harness.viewModel.onScrollReaderPageVisible(pageCount + 5)
+        assertEquals(pageCount - 1, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.001f)
+
+        // Pure visible page index helper checks
+        assertNull(
+            computeVisibleReaderPageIndex(
+                visibleItems = emptyList(),
+                viewportStartOffset = 0,
+                viewportEndOffset = 800,
+                canScrollForward = false,
+                pageCount = 3,
+            ),
+        )
+        assertEquals(
+            1,
+            computeVisibleReaderPageIndex(
+                visibleItems = listOf(
+                    VisiblePageItemBounds(index = 0, offset = -600, size = 700),
+                    VisiblePageItemBounds(index = 1, offset = 100, size = 700),
+                ),
+                viewportStartOffset = 0,
+                viewportEndOffset = 800,
+                canScrollForward = true,
+                pageCount = 3,
+            ),
+        )
+        assertEquals(
+            2,
+            computeVisibleReaderPageIndex(
+                visibleItems = listOf(
+                    VisiblePageItemBounds(index = 1, offset = -200, size = 700),
+                    VisiblePageItemBounds(index = 2, offset = 500, size = 200),
+                    VisiblePageItemBounds(index = 3, offset = 700, size = 100),
+                ),
+                viewportStartOffset = 0,
+                viewportEndOffset = 800,
+                canScrollForward = false,
+                pageCount = 3,
+            ),
+        )
+    }
+
+    @Test
+    fun configBucketSwitch_preservesPerBucketFormattingAndExactCharOffsetReanchor() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "foldable_article.html").apply {
+            val body = (1..80).joinToString("") { idx ->
+                "<p>Paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron.</p>"
+            }
+            writeText("<html><body><h1>Foldable Test</h1>$body</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "fold_doc_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Foldable Test",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val prefs = InMemoryAppPreferences()
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+
+        // 1. Start in COMPACT_PORTRAIT (Kompakt 480x720 @ 1.5x = 320x480dp)
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, harness.viewModel.uiState.value.activeConfigBucket)
+        assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
+
+        // Customize COMPACT_PORTRAIT font size and global font family
+        harness.viewModel.setFontSizeSp(20)
+        harness.viewModel.setFontFamily(ReaderFontFamily.SANS)
+        advanceUntilIdle()
+        assertEquals(20, prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).fontSizeSp)
+        assertEquals(17, prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).fontSizeSp)
+        assertEquals(ReaderFontFamily.SANS, prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).fontFamily)
+
+        // Advance to page 3 and record its exact startCharOffset
+        harness.viewModel.goToReaderPage(3)
+        advanceUntilIdle()
+        val compactPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        val anchoredChar = compactPaginated.pages[3].startCharOffset
+        assertTrue(anchoredChar > 0)
+
+        // 2. Unfold into EXPANDED_LANDSCAPE (1680x1340 @ 2.0x = 840x670dp) -> dual pane active
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 1680,
+            viewportHeightPx = 1340,
+            density = 2f,
+            scaledDensity = 2f,
+            footerReservePx = 84,
+            cutoutInsets = DisplayCutoutInsets(topPx = 40),
+        )
+        advanceUntilIdle()
+        val expandedState = harness.viewModel.uiState.value
+        assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, expandedState.activeConfigBucket)
+        assertTrue(expandedState.isEffectiveDualPane)
+        assertEquals(17, expandedState.formatting.fontSizeSp)
+        assertEquals(ReaderFontFamily.SANS, expandedState.formatting.fontFamily)
+
+        val expandedPaginated = expandedState.paginatedDocument!!
+        assertTrue(expandedPaginated.layoutMetrics.dualPane)
+        // Current reader page must be even-aligned and the spread must contain anchoredChar
+        assertEquals(0, expandedState.currentReaderPage % 2)
+        val spreadStart = expandedPaginated.pages[expandedState.currentReaderPage].startCharOffset
+        val spreadEnd = expandedPaginated.pages[
+            minOf(expandedState.currentReaderPage + 1, expandedPaginated.pages.lastIndex)
+        ].endCharOffset
+        assertTrue(
+            "Expected anchoredChar ($anchoredChar) in [$spreadStart, $spreadEnd]",
+            anchoredChar in spreadStart..spreadEnd,
+        )
+
+        // 3. Dual-pane stepping moves by 2 pages and snaps to even spread starts
+        val beforeNext = expandedState.currentReaderPage
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val afterNext = harness.viewModel.uiState.value.currentReaderPage
+        if (expandedPaginated.pageCount > beforeNext + 2) {
+            assertEquals(beforeNext + 2, afterNext)
+        }
+        harness.viewModel.prevReaderPage()
+        advanceUntilIdle()
+        assertEquals(beforeNext, harness.viewModel.uiState.value.currentReaderPage)
+
+        // 4. Jump to final spread: even if final page is on the right pane, progress reaches 1.0f
+        val lastSpreadStart = ((expandedPaginated.pageCount - 1) / 2) * 2
+        harness.viewModel.goToReaderPage(expandedPaginated.pageCount - 1)
+        advanceUntilIdle()
+        assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+
+        // Stepping past last spread is a no-op
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
+
+        // 5. Turning off dualPane in EXPANDED_LANDSCAPE disables isEffectiveDualPane
+        harness.viewModel.setDualPane(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertFalse(prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).dualPane)
+    }
+
+    @Test
+    fun nonEInkPaginationAndNonEInkModeToggle_updatesDualPaneLayoutMetricsAndStepping() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "toggle_pagination.html").apply {
+            val body = (1..90).joinToString("") { idx ->
+                "<p>Paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda.</p>"
+            }
+            writeText("<html><body><h1>Toggle Test</h1>$body</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "toggle_doc_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Toggle Test",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val prefs = InMemoryAppPreferences().apply {
+            setNonEInkMode(true)
+        }
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+
+        // EXPANDED_LANDSCAPE with nonEInkMode=true & paginationEnabled=false -> single-pane scroll metrics
+        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        advanceUntilIdle()
+        assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, harness.viewModel.uiState.value.activeConfigBucket)
+        assertTrue(harness.viewModel.uiState.value.formatting.dualPane)
+        assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertFalse(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
+
+        // Stepping in single-pane mode moves by 1
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Enabling pagination in EXPANDED_LANDSCAPE immediately repaginates into dual-pane
+        harness.viewModel.setReaderPaginationEnabled(true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage % 2)
+        val dualStart = harness.viewModel.uiState.value.currentReaderPage
+        if (harness.viewModel.uiState.value.paginatedDocument!!.pageCount > dualStart + 2) {
+            harness.viewModel.nextReaderPage()
+            advanceUntilIdle()
+            assertEquals(dualStart + 2, harness.viewModel.uiState.value.currentReaderPage)
+        }
+
+        // Disabling pagination flips layoutMetrics.dualPane back to false and steps by 1
+        harness.viewModel.setReaderPaginationEnabled(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertFalse(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
+        val beforeSingleStep = harness.viewModel.uiState.value.currentReaderPage
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(beforeSingleStep + 1, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Disabling nonEInkMode while paginationEnabled=false immediately activates dual-pane layoutMetrics
+        harness.viewModel.setNonEInkMode(false)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
+    }
+
+    @Test
+    fun openWithSavedProgressIntoDualPane_andFoldBackFromOddFinalSpread_preservesAlignmentAndAnchor() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "saved_progress_dual.html").apply {
+            val body = (1..75).joinToString("") { idx ->
+                "<p>Paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu.</p>"
+            }
+            writeText("<html><body><h1>Saved Progress Dual</h1>$body</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "saved_prog_dual_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Saved Progress Dual",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+            readingProgress = 0.55f,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+        )
+        advanceUntilIdle()
+
+        // Open directly into EXPANDED_LANDSCAPE (anchoredCharOffset == null)
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        advanceUntilIdle()
+
+        val initialState = harness.viewModel.uiState.value
+        assertTrue(initialState.isEffectiveDualPane)
+        assertTrue(initialState.currentReaderPage > 0)
+        assertEquals(0, initialState.currentReaderPage % 2)
+
+        // Find a font size that yields an odd pageCount >= 3 so the final spread has no right page
+        var dualPaginated = initialState.paginatedDocument!!
+        for (candidateSize in listOf(14, 16, 18, 20, 22, 24, 26)) {
+            if (dualPaginated.pageCount >= 3 && dualPaginated.pageCount % 2 == 1) break
+            harness.viewModel.setFontSizeSp(candidateSize)
+            advanceUntilIdle()
+            harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+            advanceUntilIdle()
+            dualPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        }
+        assertTrue("Expected odd dual-pane pageCount >= 3, got ${dualPaginated.pageCount}", dualPaginated.pageCount >= 3 && dualPaginated.pageCount % 2 == 1)
+
+        val lastSpreadStart = dualPaginated.pageCount - 1
+        harness.viewModel.goToReaderPage(lastSpreadStart)
+        advanceUntilIdle()
+        assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+        val expectedAnchorChar = dualPaginated.pages[lastSpreadStart].startCharOffset
+
+        // Fold back into COMPACT_PORTRAIT from the odd final spread
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        val foldedState = harness.viewModel.uiState.value
+        assertFalse(foldedState.isEffectiveDualPane)
+        val foldedPaginated = foldedState.paginatedDocument!!
+        assertFalse(foldedPaginated.layoutMetrics.dualPane)
+        val landedPage = foldedPaginated.pages[foldedState.currentReaderPage]
+        assertTrue(
+            "Expected expectedAnchorChar ($expectedAnchorChar) in [${landedPage.startCharOffset}, ${landedPage.endCharOffset}]",
+            expectedAnchorChar in landedPage.startCharOffset..landedPage.endCharOffset,
+        )
+    }
+
+    @Test
+    fun dualPaneSpreadTurn_updatesReadingCharsPerMinute() = runTest {
+        val htmlFile = File(tempDir, "dual_pace.html").apply {
+            val paras = (1..40).joinToString("") { idx ->
+                "<p>Paragraph $idx with enough readable prose to span multiple dual pane spreads cleanly across pages.</p>"
+            }
+            writeText("<html><body>$paras</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "dual_pace_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Dual Pace",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        var now = DEFAULT_TEST_NOW_MS
+        val prefs = InMemoryAppPreferences()
+        val initialCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+            nowMs = { now },
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        advanceUntilIdle()
+
+        val stateBefore = harness.viewModel.uiState.value
+        assertTrue(stateBefore.isEffectiveDualPane)
+        assertTrue((stateBefore.paginatedDocument?.pageCount ?: 0) >= 4)
+
+        // Dwell 35 seconds on spread 0..1 then flip to spread 2..3
+        now += 35_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        assertTrue(
+            "Expected dual-pane spread turn to update readingCharsPerMinute (was $initialCpm)",
+            prefs.readingCharsPerMinute(HomeTabKey.LATER) != initialCpm,
+        )
+    }
+
+    @Test
+    fun screenWakeWhileInBackground_doesNotResumeBookSessionUntilForegroundReturn() = runTest {
+        val epubFile = File(tempDir, "bg_wake_book.epub").apply {
+            writeBytes(buildMinimalEpubBytes())
+        }
+        val book = ReaderDocumentEntity(
+            id = "bg_wake_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "BG Wake Book",
+            remoteBookId = "rw_book_bg_1",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+            readingProgress = 0.2f,
+        )
+        var now = DEFAULT_TEST_NOW_MS
+        val tracker = ReadingSessionTracker(nowMs = { now })
+        val harness = createHarness(
+            initialDocs = listOf(book),
+            nowMs = { now },
+            sessionTracker = tracker,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+
+        // Active reading for 2 minutes
+        now += 120_000L
+        // Screen off + activity stopped (background)
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+        assertTrue(tracker.hasPausedSession)
+
+        // Lock-screen notification wakes screen while app is STILL in background (3 minutes later)
+        now += 180_000L
+        harness.viewModel.onScreenInteractiveChanged(true)
+        assertTrue(
+            "Screen wake while backgrounded must NOT resume the paused book session",
+            tracker.hasPausedSession,
+        )
+
+        // User returns to foreground 1 minute later: session resumes without crediting the 4m screen-off/lock time
+        now += 60_000L
+        harness.viewModel.onForegroundStart()
+        assertFalse(tracker.hasPausedSession)
+
+        // Read another 60s and close session
+        now += 60_000L
+        val completed = tracker.closeSession(0.3f)
+        assertNotNull(completed)
+        assertEquals(180, completed!!.durationSeconds)
+    }
+
+    @Test
+    fun paginateReaderViewport_deduplicatesIdenticalRequests() = runTest {
+        val htmlFile = File(tempDir, "dedup_pag.html").apply {
+            writeText("<html><body><p>Hello deduplication world across a simple paragraph.</p></body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "dedup_pag_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Dedup Pag",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val recordingMeasurer = com.epod.reader.testutil.RecordingParagraphMeasurer()
+        val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
+        val prefs = InMemoryAppPreferences()
+        val feedBackend = FakeFeedBackend()
+        val backendRegistry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = feedBackend,
+            laterBackend = FakeLaterBackend(),
+            booksBackend = FakeBooksBackend(),
+        )
+        val syncHarness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = testDispatcher,
+            accountStore = accountStore,
+            documentDao = InMemoryReaderDocumentDao(listOf(doc.copy(tabSlot = TabSlot.LATER.name))),
+            outboxDao = InMemoryOutboxDao(),
+            preferences = prefs,
+            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+            backendRegistry = backendRegistry,
+            nowMs = { DEFAULT_TEST_NOW_MS },
+        )
+        val vm = ReaderViewModel(
+            accountStore = accountStore,
+            backendRegistry = backendRegistry,
+            outboxDao = syncHarness.outboxDao,
+            preferences = prefs,
+            documentDao = syncHarness.documentDao,
+            syncCoordinator = syncHarness.syncCoordinator,
+            downloadManager = syncHarness.downloadManager,
+            artworkRepository = syncHarness.artworkRepository,
+            sessionTracker = syncHarness.sessionTracker,
+            pageLayoutEngine = PageLayoutEngine(measurer = recordingMeasurer),
+            ioDispatcher = testDispatcher,
+            defaultDispatcher = testDispatcher,
+            nowMs = { DEFAULT_TEST_NOW_MS },
+        )
+        advanceUntilIdle()
+
+        vm.openDocument(doc)
+        advanceUntilIdle()
+
+        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        // Call again immediately with identical parameters while in-flight
+        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        val afterFirst = recordingMeasurer.callCount
+        assertTrue(afterFirst > 0)
+
+        // Calling again after completion with identical parameters must be a no-op
+        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertEquals(afterFirst, recordingMeasurer.callCount)
+    }
+
+    @Test
+    fun onScrollReaderPageVisible_isIdempotentAndSkipsPaceOnBackwardScroll() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "scroll_visible_test.html").apply {
+            val paras = (1..40).joinToString("") { idx ->
+                "<p>Scroll paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda.</p>"
+            }
+            writeText("<html><body>$paras</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "scroll_vis_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Scroll Visible",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        var now = DEFAULT_TEST_NOW_MS
+        val prefs = InMemoryAppPreferences(nonEInkMode = true)
+        val initialCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+            nowMs = { now },
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+
+        val pageCount = harness.viewModel.uiState.value.paginatedDocument!!.pageCount
+        assertTrue(pageCount >= 3)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Idempotent call for already-active page 0 must not record pace or alter state
+        now += 35_000L
+        harness.viewModel.onScrollReaderPageVisible(0)
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(initialCpm, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
+
+        // Forward scroll (0 -> 1) updates page and readingCharsPerMinute
+        now += 35_000L
+        harness.viewModel.onScrollReaderPageVisible(1)
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        val cpmAfterForward = prefs.readingCharsPerMinute(HomeTabKey.LATER)
+        assertTrue("Expected forward scroll to update CPM", cpmAfterForward != initialCpm)
+
+        // Backward scroll (1 -> 0) updates page & anchoredProgress without recording a pace sample
+        now += 35_000L
+        harness.viewModel.onScrollReaderPageVisible(0)
+        advanceUntilIdle()
+        val expectedPage0Progress = harness.viewModel.uiState.value.paginatedDocument!!.progressForPage(0)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(expectedPage0Progress, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+        assertEquals(cpmAfterForward, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
+    }
+
+    @Test
+    fun pageTurnProgress_throttlesDbCheckpointsTo15sAndDefersHomeShelfUpdatesUntilReaderCloses() = runTest(testDispatcher) {
+        val htmlContent = "<html><body>" + (1..40).joinToString("") { "<p>${"word ".repeat(80)}</p>" } + "</body></html>"
+        val laterBackend = FakeLaterBackend(
+            laterDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = "later_1",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
+                    title = "Reading Later",
+                    htmlContent = htmlContent,
+                ),
+            ),
+        )
+        val docs = listOf(
+            ReaderDocumentEntity(
+                id = "later_0",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Top Later",
+                addedAtMs = 2_000L,
+                sortTimestampMs = 2_000L,
+            ),
+            ReaderDocumentEntity(
+                id = "later_1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Reading Later",
+                addedAtMs = 1_000L,
+                sortTimestampMs = 1_000L,
+            ),
+        )
+        var now = 10_000L
+        val harness = createHarness(
+            laterBackend = laterBackend,
+            initialDocs = docs,
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        val initialLaterShelfRef = harness.viewModel.uiState.value.laterArticles
+        assertEquals(listOf("later_0", "later_1"), initialLaterShelfRef.map { it.id })
+
+        harness.viewModel.openDocument(docs[1])
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.pageCount >= 3)
+
+        val shelfWhileOpenBeforeTurn = harness.viewModel.uiState.value.laterArticles
+        now = 25_000L
+        harness.viewModel.nextReaderPage()
+        // In-memory anchoredProgress updates immediately on page turn
+        assertTrue(harness.viewModel.uiState.value.anchoredProgress > 0f)
+
+        // At 5,000 ms (< 15,000 ms), Room DB has NOT been written yet
+        advanceTimeBy(5_000L)
+        assertEquals(0f, harness.documentDao.getById("later_1")!!.readingProgress, 0.0001f)
+
+        // At 15,000 ms, Room DB checkpoint fires, yet Home shelf list inside Reader is deferred (zero copy)
+        advanceTimeBy(10_500L)
+        advanceUntilIdle()
+        assertTrue(harness.documentDao.getById("later_1")!!.readingProgress > 0f)
+        org.junit.Assert.assertSame(
+            "Home shelf list must not be re-copied while inside Reader on progress-only checkpoint",
+            shelfWhileOpenBeforeTurn,
+            harness.viewModel.uiState.value.laterArticles,
+        )
+
+        // Closing Reader applies the deferred shelf snapshot (promoting later_1 to index 0)
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(listOf("later_1", "later_0"), harness.viewModel.uiState.value.laterArticles.map { it.id })
+    }
+
+    @Test
+    fun openDocument_backfillsMissingSourceUrlForDownloadedLegacyArticle() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "legacy_no_src.html").apply {
+            writeText("""<p>Read <a href="/details">details</a>.</p>""")
+        }
+        val legacyDoc = ReaderDocumentEntity(
+            id = "art_legacy_src",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Legacy Article",
+            sourceName = "Example",
+            sourceUrl = null,
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val harness = createHarness(
+            laterBackend = FakeLaterBackend(
+                docById = mutableMapOf(
+                    "art_legacy_src" to testNormalizedDocument(
+                        remoteId = "art_legacy_src",
+                        tabSlot = TabSlot.LATER,
+                        location = NormalizedArticleLocation.LATER,
+                        sourceUrl = "https://example.com/articles/legacy",
+                        title = "Legacy Article",
+                    ),
+                ),
+            ),
+            initialDocs = listOf(legacyDoc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(legacyDoc)
+        advanceUntilIdle()
+
+        val state = harness.viewModel.uiState.value
+        assertEquals("https://example.com/articles/legacy", state.activeDoc?.sourceUrl)
+        assertEquals("https://example.com/articles/legacy", harness.documentDao.getById("art_legacy_src")?.sourceUrl)
+        val headerHeading = state.parsedDocument?.blocks?.firstOrNull() as? com.epod.reader.engine.DocBlock.Heading
+        assertEquals("https://example.com/articles/legacy", headerHeading?.linkUrl)
+        val bodyPara = state.parsedDocument?.blocks?.filterIsInstance<com.epod.reader.engine.DocBlock.Paragraph>()?.single()
+        assertEquals(
+            listOf(com.epod.reader.engine.InlineLinkSpan(5, 12, "https://example.com/details")),
+            bodyPara?.text?.links,
+        )
+    }
+
+    @Test
+    fun openLinkActionSheet_dismissesOnBackVolumeAndNonEInkAndSavesToLaterViaOutbox() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "link_sheet_article.html").apply {
+            writeText(
+                "<p>${"First page paragraph with enough text to paginate cleanly across pages. ".repeat(18)}</p>" +
+                    "<p>${"Second page paragraph with more reading content to verify page flips stay blocked. ".repeat(18)}</p>",
+            )
+        }
+        val doc = ReaderDocumentEntity(
+            id = "art_link_sheet",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Link Sheet Article",
+            sourceName = "Example",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val laterBackend = FakeLaterBackend()
+        val harness = createHarness(
+            laterBackend = laterBackend,
+            initialDocs = listOf(doc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
+
+        // openLinkActionSheet normalizes URL and clears overlay/formatting/confirm states
+        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.openLinkActionSheet("  https://example.com/sub post  ")
+        val openedState = harness.viewModel.uiState.value
+        assertEquals("https://example.com/sub%20post", openedState.selectedLinkUrl)
+        assertFalse(openedState.showOverlay)
+        assertFalse(openedState.showFormattingSheet)
+        assertEquals(ConfirmAction.NONE, openedState.confirmAction)
+
+        // Unsafe URLs are ignored
+        harness.viewModel.dismissLinkActionSheet()
+        harness.viewModel.openLinkActionSheet("javascript:alert(1)")
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+
+        // navigateBack dismisses selectedLinkUrl without closing the reader
+        harness.viewModel.openLinkActionSheet("https://example.com/back-dismiss")
+        assertEquals("https://example.com/back-dismiss", harness.viewModel.uiState.value.selectedLinkUrl)
+        harness.viewModel.navigateBack()
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        assertEquals(AppRoute.Reader("art_link_sheet"), harness.viewModel.uiState.value.route)
+
+        // Volume Down / Volume Up dismiss selectedLinkUrl instead of flipping pages
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        harness.viewModel.openLinkActionSheet("https://example.com/vol-down")
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Flip to page 1 normally, then verify Volume Up dismisses sheet without stepping back to page 0
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        harness.viewModel.openLinkActionSheet("https://example.com/vol-up")
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+
+        // setNonEInkMode(true) clears selectedLinkUrl
+        harness.viewModel.openLinkActionSheet("https://example.com/noneink-clear")
+        assertEquals("https://example.com/noneink-clear", harness.viewModel.uiState.value.selectedLinkUrl)
+        harness.viewModel.setNonEInkMode(true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.nonEInkMode)
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        harness.viewModel.setNonEInkMode(false)
+        advanceUntilIdle()
+
+        // saveLinkUrlToLater clears selectedLinkUrl and flushes saveDocumentUrl(..., "later") via sync_outbox
+        harness.viewModel.openLinkActionSheet("https://example.com/saved-target")
+        harness.viewModel.saveLinkUrlToLater("https://example.com/saved-target")
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        advanceUntilIdle()
+        assertTrue(laterBackend.savedUrls.contains("https://example.com/saved-target"))
+        assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+    }
+
+    @Test
+    fun openLinkActionSheet_pausesReadingPaceTrackerAndResumesCleanlyAfterDismissal() = runTest(testDispatcher) {
+        var clockMs = 1_800_000_000_000L
+        val pageChunk = { prefix: String ->
+            List(28) { "$prefix sentence $it with enough characters to fill a full reader page cleanly." }.joinToString(" ")
+        }
+        val htmlFile = File(tempDir, "link_sheet_pace.html").apply {
+            writeText(
+                "<p>${pageChunk("Alpha")}</p>" +
+                    "<p>${pageChunk("Beta")}</p>" +
+                    "<p>${pageChunk("Gamma")}</p>" +
+                    "<p>${pageChunk("Delta")}</p>",
+            )
+        }
+        val doc = ReaderDocumentEntity(
+            id = "art_link_pace",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Link Pace Article",
+            sourceName = "Example",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+            nowMs = { clockMs },
+            sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 4)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // 1. Short sheet pause via openLinkActionSheet -> saveLinkUrlToLater excludes sheet-open dwell from activeMs
+        clockMs += 1_000L
+        harness.viewModel.openLinkActionSheet("https://example.com/pause-short")
+        assertEquals("https://example.com/pause-short", harness.viewModel.uiState.value.selectedLinkUrl)
+        clockMs += 60_000L
+        harness.viewModel.saveLinkUrlToLater("https://example.com/pause-short")
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        clockMs += 1_000L // total activeMs = 2_000L (< MIN_DWELL_MS 2_500L), despite 62s wall clock
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+
+        // 2. Long sheet pause (> MAX_DWELL_MS) invalidates current page even when active dwell before/after is >= 2.5s
+        clockMs += 5_000L
+        harness.viewModel.openLinkActionSheet("https://example.com/pause-long")
+        clockMs += ReadingPaceTracker.MAX_DWELL_MS + 10_000L
+        harness.viewModel.dismissLinkActionSheet()
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        clockMs += 5_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+
+        // 3. Normal reading dwell on page 2 after dismissal resumes pace tracking cleanly
+        clockMs += 45_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(3, harness.viewModel.uiState.value.currentReaderPage)
+        val updatedCpm = harness.viewModel.uiState.value.readingCharsPerMinute
+        assertTrue(
+            "Expected LATER CPM < default after normal 45s read post-dismissal, got $updatedCpm",
+            updatedCpm < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+        )
+        assertEquals(updatedCpm, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
+    }
+
+    @Test
+    fun readerBottomOverlayBar_sixIconsFitInside320dpAndUnconfiguredTabVolumeKeysAreNoOps() = runTest(testDispatcher) {
+        val visibleCount = countReaderBottomBarActions(
+            hasToc = true,
+            isFeedDoc = true,
+            isBook = false,
+            showFetchFullArticle = true,
+        )
+        assertEquals(6, visibleCount)
+        val spacingDp = resolveReaderBottomBarButtonSpacingDp(visibleCount)
+        assertEquals(8, spacingDp)
+        val barWidthDp = visibleCount * 40 + (visibleCount - 1) * spacingDp + 20
+        assertTrue("Expected 6-icon overlay bar <= 320dp, was $barWidthDp", barWidthDp <= 320)
+
+        // Unconfigured Feed tab must ignore volume-key page turns cleanly
+        val unconfiguredHarness = createHarness(accountStore = InMemoryAccountStore.empty())
+        advanceUntilIdle()
+        assertFalse(unconfiguredHarness.viewModel.uiState.value.isTabConfigured(TabSlot.FEED))
+        assertFalse(unconfiguredHarness.viewModel.onVolumeDownPressed())
+        assertFalse(unconfiguredHarness.viewModel.onVolumeUpPressed())
+    }
+}

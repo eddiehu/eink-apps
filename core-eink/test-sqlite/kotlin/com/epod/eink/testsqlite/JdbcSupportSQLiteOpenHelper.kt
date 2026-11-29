@@ -1,4 +1,4 @@
-package com.epod.reader.testutil
+package com.epod.eink.testsqlite
 
 import android.content.ContentValues
 import android.content.Context
@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.SupportSQLiteProgram
 import androidx.sqlite.db.SupportSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteStatement
 import java.io.File
@@ -25,12 +26,12 @@ import java.util.Locale
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-internal class JdbcTestContext : ContextWrapper(null) {
+class JdbcTestContext(private val testPackageName: String) : ContextWrapper(null) {
     override fun getApplicationContext(): Context = this
-    override fun getPackageName(): String = "com.epod.reader.test"
+    override fun getPackageName(): String = testPackageName
 }
 
-internal class JdbcSupportSQLiteOpenHelperFactory(
+class JdbcSupportSQLiteOpenHelperFactory(
     private val dbFile: File,
 ) : SupportSQLiteOpenHelper.Factory {
     override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
@@ -273,7 +274,7 @@ private class JdbcSupportSQLiteDatabase(
     }
 }
 
-private class ArgCollector(count: Int) : androidx.sqlite.db.SupportSQLiteProgram {
+private class ArgCollector(count: Int) : SupportSQLiteProgram {
     val args = arrayOfNulls<Any?>(count)
 
     override fun bindNull(index: Int) {

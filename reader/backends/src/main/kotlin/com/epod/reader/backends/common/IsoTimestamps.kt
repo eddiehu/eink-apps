@@ -66,8 +66,6 @@ object IsoTimestamps {
         return 0L
     }
 
-    fun parseToEpochMs(raw: String?): Long? = parseEpochMs(raw).takeIf { it > 0L }
-
     fun parseJsonEpochMs(element: JsonElement?): Long {
         if (element == null || element is JsonNull) return 0L
         val prim = element as? JsonPrimitive ?: return 0L

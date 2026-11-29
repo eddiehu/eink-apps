@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
-import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +50,7 @@ import com.epod.eink.ui.components.EInkAutofillType
 import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
+import com.epod.eink.ui.components.EInkPasswordFieldRow
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkSelectButton
@@ -385,7 +385,7 @@ private fun BasicAuthFormSection(
 
     FieldLabel(authSpec.passwordLabel)
     Spacer(modifier = Modifier.height(6.dp))
-    MaskedPasswordFieldRow(
+    EInkPasswordFieldRow(
         initialPassword = initialPassword,
         contentDescription = authSpec.passwordLabel,
         onPasswordChanged = onPasswordChanged,
@@ -512,7 +512,7 @@ private fun GReaderAuthFormSection(
 
     FieldLabel("API PASSWORD")
     Spacer(modifier = Modifier.height(6.dp))
-    MaskedPasswordFieldRow(
+    EInkPasswordFieldRow(
         initialPassword = state.password,
         contentDescription = "API Password",
         onPasswordChanged = onPasswordChanged,
@@ -524,60 +524,6 @@ private fun GReaderAuthFormSection(
         text = resolveGReaderHelperText(state.gReaderPreset, authSpec.helperText),
         style = EInkTypography.caption.copy(color = colors.inkSecondary),
     )
-}
-
-@Composable
-private fun MaskedPasswordFieldRow(
-    initialPassword: String,
-    contentDescription: String,
-    onPasswordChanged: (String) -> Unit,
-    onSubmit: () -> Unit,
-) {
-    val passwordState = rememberTextFieldState(initialText = initialPassword)
-    var passwordVisible by remember { mutableStateOf(false) }
-    val latestOnPasswordChanged by rememberUpdatedState(onPasswordChanged)
-
-    LaunchedEffect(passwordState) {
-        snapshotFlow { passwordState.text.toString() }
-            .drop(1)
-            .collect { latestOnPasswordChanged(it) }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        EInkTextField(
-            state = passwordState,
-            contentDescription = contentDescription,
-            outputTransformation = if (passwordVisible) {
-                null
-            } else {
-                OutputTransformation {
-                    for (i in 0 until length) {
-                        replace(i, i + 1, "\u2022")
-                    }
-                }
-            },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Done,
-            ),
-            onKeyboardAction = KeyboardActionHandler { onSubmit() },
-            autofillTypes = listOf(EInkAutofillType.Password),
-            isPassword = !passwordVisible,
-            modifier = Modifier.weight(1f),
-        )
-        EInkButton(
-            text = if (passwordVisible) "Hide" else "Show",
-            onClick = { passwordVisible = !passwordVisible },
-            minHeight = 48.dp,
-            contentDescription = if (passwordVisible) "Hide password" else "Show password",
-            modifier = Modifier.defaultMinSize(minWidth = 64.dp),
-        )
-    }
 }
 
 @Composable

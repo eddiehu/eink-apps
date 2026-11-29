@@ -6,8 +6,7 @@ import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.ResponseTooLargeException
 import com.epod.reader.backends.common.SharedJson
-import com.epod.reader.backends.common.formatReadwiseAuthHeader
-import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
@@ -45,7 +44,7 @@ internal class ReadwiseReaderApiClient(
     private val baseHttpUrl = normalizedBaseUrl.toHttpUrl()
 
     suspend fun verifyToken(rawToken: String): Boolean = withContext(ioDispatcher) {
-        val cleanToken = sanitizeReadwiseToken(rawToken)
+        val cleanToken = sanitizeToken(rawToken)
         if (cleanToken.isBlank()) return@withContext false
 
         executeApiRequest(
@@ -509,7 +508,7 @@ internal class ReadwiseReaderApiClient(
 
     private fun requireToken(account: AccountRecord): String {
         val raw = (account.credentials as? AuthCredentials.ReadwiseToken)?.token
-            ?.let(::sanitizeReadwiseToken)
+            ?.let(::sanitizeToken)
             ?.takeIf { it.isNotBlank() }
         return raw ?: throw BackendException.Unauthorized(401, "Missing Readwise access token")
     }

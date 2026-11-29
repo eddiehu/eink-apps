@@ -157,12 +157,6 @@ data class EInkFontFamily(
         context = context,
     )
 
-    fun resolveAndroidTypeface(
-        context: Context?,
-        preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
-        styleFlags: Int = Typeface.NORMAL,
-    ): Typeface = resolveAndroidTypefaceOrNull(context, preferredWeight, styleFlags) ?: Typeface.DEFAULT
-
     fun resolveAndroidTypefaceOrNull(
         context: Context?,
         preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,

@@ -230,41 +230,6 @@ fun EyeOffGlyph(
     }
 }
 
-@Composable
-fun RestartGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
-        val stroke = (size.minDimension * 0.115f).coerceAtLeast(1.4.dp.toPx())
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.54f
-        val radius = size.minDimension * 0.33f
-        drawArc(
-            color = color,
-            startAngle = -90f,
-            sweepAngle = 275f,
-            useCenter = false,
-            topLeft = Offset(cx - radius, cy - radius),
-            size = Size(radius * 2f, radius * 2f),
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        val arrowLen = size.minDimension * 0.19f
-        val tipX = cx - stroke * 0.25f
-        val tipY = cy - radius
-        val arrowPath = Path().apply {
-            moveTo(tipX + arrowLen * 0.85f, tipY - arrowLen * 0.65f)
-            lineTo(tipX, tipY)
-            lineTo(tipX + arrowLen * 0.85f, tipY + arrowLen * 0.75f)
-        }
-        drawPath(
-            path = arrowPath,
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-    }
-}
-
 private fun DrawScope.drawEyeGlyph(
     color: Color,
     withSlash: Boolean,

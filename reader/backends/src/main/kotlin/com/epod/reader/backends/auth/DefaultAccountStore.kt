@@ -4,8 +4,7 @@ import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.isAllowedLocalCleartextHost
 import com.epod.reader.backends.common.isLocalOrPrivateHost
-import com.epod.reader.backends.common.maskReadwiseToken
-import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
@@ -13,6 +12,7 @@ import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import com.epod.reader.backends.readwise.maskReadwiseToken
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -98,7 +98,7 @@ class DefaultAccountStore(
 
             val legacyData = legacySource.readLegacyData()
             val sanitizedToken = legacyData.rawToken
-                ?.let(::sanitizeReadwiseToken)
+                ?.let(::sanitizeToken)
                 ?.takeIf { it.isNotEmpty() }
 
             if (sanitizedToken == null) {
@@ -379,7 +379,7 @@ class DefaultAccountStore(
     private fun ensureCredentialHashes(credentials: AuthCredentials): AuthCredentials =
         when (credentials) {
             is AuthCredentials.ReadwiseToken -> {
-                val clean = sanitizeReadwiseToken(credentials.token)
+                val clean = sanitizeToken(credentials.token)
                 val hash = credentials.tokenSha256.takeIf { it.isNotBlank() } ?: sha256Hex(clean)
                 credentials.copy(token = clean, tokenSha256 = hash)
             }
@@ -405,7 +405,7 @@ class DefaultAccountStore(
 
     companion object {
         const val SNAPSHOT_KEY = "accounts_snapshot_v1"
-        const val LEGACY_READWISE_ACCOUNT_ID = "readwise_legacy"
+        const val LEGACY_READWISE_ACCOUNT_ID = com.epod.reader.backends.model.LEGACY_READWISE_ACCOUNT_ID
         private const val READWISE_DEFAULT_HOST = "readwise.io"
         private const val SNAPSHOT_VERSION = 1
     }

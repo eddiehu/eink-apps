@@ -1,6 +1,6 @@
 package com.epod.reader.backends.api
 
-import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -226,10 +226,10 @@ sealed interface AuthSubmission {
     fun validationErrorOrNull(): String?
 
     data class Token(val rawToken: String) : AuthSubmission {
-        override fun normalized(): Token = Token(sanitizeReadwiseToken(rawToken))
+        override fun normalized(): Token = Token(sanitizeToken(rawToken))
 
         override fun validationErrorOrNull(): String? =
-            if (normalized().rawToken.isBlank()) "Enter a Readwise access token." else null
+            if (normalized().rawToken.isBlank()) "Enter an access token." else null
     }
 
     data class Basic(val email: String, val password: String) : AuthSubmission {
@@ -237,7 +237,7 @@ sealed interface AuthSubmission {
 
         override fun validationErrorOrNull(): String? =
             if (email.trim().isBlank() || password.isEmpty()) {
-                "Enter your Feedbin email and password."
+                "Enter your email and password."
             } else {
                 null
             }

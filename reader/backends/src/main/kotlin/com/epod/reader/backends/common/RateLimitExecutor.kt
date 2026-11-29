@@ -105,15 +105,6 @@ internal class RateLimitExecutor(
         }
     }
 
-    fun cooldownRemainingMs(key: RateLimitKey): Long {
-        val until = cooldownUntilByKey[key]?.get() ?: return 0L
-        return (until - clockMs()).coerceAtLeast(0L)
-    }
-
-    fun clearCooldown(key: RateLimitKey) {
-        cooldownUntilByKey.remove(key)
-    }
-
     private fun computeRetryAfterMs(retryAfterHeader: String?, attempt: Int): Long {
         val retrySeconds = retryAfterHeader?.toLongOrNull()
         return if (retrySeconds != null && retrySeconds >= 0L) {

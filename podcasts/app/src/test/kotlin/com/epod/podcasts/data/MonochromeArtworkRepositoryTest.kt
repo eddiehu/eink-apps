@@ -2,6 +2,7 @@ package com.epod.podcasts.data
 
 import android.graphics.Bitmap
 import com.epod.podcasts.testutil.FakePocketCastsApi
+import com.epod.podcasts.testutil.allocateTestBitmap
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -221,13 +222,5 @@ class MonochromeArtworkRepositoryTest {
             raf.setLength(MonochromeArtworkRepository.MAX_IMAGE_DOWNLOAD_BYTES.toLong() + 1L)
         }
         assertNull(gatedRepo.warmDiskCachedBitmapIfPresent("pod-huge"))
-    }
-
-    private fun allocateTestBitmap(): Bitmap {
-        val unsafeClass = Class.forName("sun.misc.Unsafe")
-        val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
-        val unsafe = unsafeField.get(null)
-        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
-        return allocateInstance.invoke(unsafe, Bitmap::class.java) as Bitmap
     }
 }

@@ -246,7 +246,7 @@ class ReadingSessionAndSyncTest {
                 capabilities = TEST_READWISE_BOOKS_CAPS.copy(supportsReadingSessions = false),
             )
             val noSessionsHarness = TestSyncHarness(
-                tempDir = Files.createTempDirectory("no_sessions_cap").toFile(),
+                tempDir = File(tempDir, "no_sessions_cap").apply { mkdirs() },
                 ioDispatcher = ioDispatcher,
                 outboxDao = InMemoryOutboxDao(),
                 booksBackend = noSessionsBooks,

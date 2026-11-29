@@ -7,7 +7,7 @@ import com.epod.reader.backends.api.FeedBackend
 import com.epod.reader.backends.api.LaterBackend
 import com.epod.reader.backends.api.ReaderBackendProvider
 import com.epod.reader.backends.common.RateLimitExecutor
-import com.epod.reader.backends.common.maskReadwiseToken
+import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
@@ -121,5 +121,17 @@ internal fun createReadwiseProviderInternal(
         override fun feedBackend(): FeedBackend = feedAdapter
         override fun laterBackend(): LaterBackend = laterAdapter
         override fun booksBackend(): BooksBackend = booksAdapter
+    }
+}
+
+internal fun formatReadwiseAuthHeader(token: String): String =
+    "Token ${sanitizeToken(token)}"
+
+fun maskReadwiseToken(token: String): String {
+    val clean = sanitizeToken(token)
+    return if (clean.length >= 4) {
+        "Token \u2022\u2022\u2022\u2022${clean.takeLast(4)}"
+    } else {
+        "Token \u2022\u2022\u2022\u2022"
     }
 }

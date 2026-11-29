@@ -527,37 +527,40 @@ private fun DestructiveConfirmRow(
     val colors = EInkTheme.colors
     val buttonPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
     val buttonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         BasicText(
             text = prompt,
             style = EInkTypography.caption.copy(color = colors.ink),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
         )
-        EInkButton(
-            text = "Yes",
-            onClick = onConfirm,
-            filled = true,
-            tone = EInkButtonTone.DESTRUCTIVE,
-            minHeight = 32.dp,
-            contentPadding = buttonPadding,
-            textStyle = buttonTextStyle,
-            modifier = Modifier.defaultMinSize(minWidth = 52.dp),
-        )
-        EInkButton(
-            text = "No",
-            onClick = onCancel,
-            filled = false,
-            minHeight = 32.dp,
-            contentPadding = buttonPadding,
-            textStyle = buttonTextStyle,
-            modifier = Modifier.defaultMinSize(minWidth = 52.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            EInkButton(
+                text = "Yes",
+                onClick = onConfirm,
+                filled = true,
+                tone = EInkButtonTone.DESTRUCTIVE,
+                minHeight = 32.dp,
+                contentPadding = buttonPadding,
+                textStyle = buttonTextStyle,
+                modifier = Modifier.defaultMinSize(minWidth = 52.dp),
+            )
+            EInkButton(
+                text = "No",
+                onClick = onCancel,
+                filled = false,
+                minHeight = 32.dp,
+                contentPadding = buttonPadding,
+                textStyle = buttonTextStyle,
+                modifier = Modifier.defaultMinSize(minWidth = 52.dp),
+            )
+        }
     }
 }
 

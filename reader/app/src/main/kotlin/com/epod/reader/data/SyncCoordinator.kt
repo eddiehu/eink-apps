@@ -1211,7 +1211,7 @@ class SyncCoordinator(
         mutationDelegate.signOutAccount(accountId)
 
     companion object {
-        const val LEGACY_READWISE_ACCOUNT_ID = "readwise_legacy"
+        const val LEGACY_READWISE_ACCOUNT_ID = com.epod.reader.backends.model.LEGACY_READWISE_ACCOUNT_ID
         const val FEED_SYNC_WINDOW_MS = SyncCacheAndAutoDownloadHelper.FEED_SYNC_WINDOW_MS
         const val UNPINNED_CACHE_TTL_MS = SyncCacheAndAutoDownloadHelper.UNPINNED_CACHE_TTL_MS
         const val MAX_UNPINNED_CACHED_DOCS = SyncCacheAndAutoDownloadHelper.MAX_UNPINNED_CACHED_DOCS

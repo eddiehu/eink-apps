@@ -1,50 +1,6 @@
 package com.epod.reader.ui.screens
 
-import com.epod.eink.ui.components.EINK_EXPANDED_MIN_EDGE_GUTTER_DP
-import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
-import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
-import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
-import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.ui.ReaderViewModel
-
-internal const val EXPANDED_HOME_MIN_EDGE_GUTTER_DP = EINK_EXPANDED_MIN_EDGE_GUTTER_DP
-
-internal fun computeExpandedHomeOuterHorizontalPaddingDp(
-    smallestScreenWidthDp: Float,
-    appliedHorizontalCutoutDp: Float = 0f,
-    isKompaktPreview: Boolean = false,
-): Float = computeExpandedOuterHorizontalPaddingDp(
-    smallestScreenWidthDp = smallestScreenWidthDp,
-    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-    isKompaktPreview = isKompaktPreview,
-    expandedMinSmallestWidthDp = DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP,
-)
-
-internal fun computeHomeRowHorizontalPaddingDp(
-    smallestScreenWidthDp: Float,
-    appliedHorizontalCutoutDp: Float = 0f,
-    isKompaktPreview: Boolean = false,
-    baseRowPaddingDp: Float = 12f,
-): Float = computeResponsiveRowHorizontalPaddingDp(
-    smallestScreenWidthDp = smallestScreenWidthDp,
-    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-    isKompaktPreview = isKompaktPreview,
-    baseRowPaddingDp = baseRowPaddingDp,
-    expandedMinSmallestWidthDp = DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP,
-)
-
-internal fun computeHomeTopBarHorizontalPaddingDp(
-    viewportWidthDp: Float,
-    smallestScreenWidthDp: Float,
-    appliedHorizontalCutoutDp: Float = 0f,
-    isKompaktPreview: Boolean = false,
-): Float = computeResponsiveTopBarHorizontalPaddingDp(
-    viewportWidthDp = viewportWidthDp,
-    smallestScreenWidthDp = smallestScreenWidthDp,
-    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-    isKompaktPreview = isKompaktPreview,
-    expandedMinSmallestWidthDp = DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP,
-)
 
 internal fun computeScrollableBookColumns(availableWidthDp: Float): Int {
     val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f

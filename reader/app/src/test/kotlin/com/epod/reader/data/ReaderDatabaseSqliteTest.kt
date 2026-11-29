@@ -1,9 +1,9 @@
 package com.epod.reader.data
 
 import androidx.room.Room
+import com.epod.eink.testsqlite.JdbcSupportSQLiteOpenHelperFactory
+import com.epod.eink.testsqlite.JdbcTestContext
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.testutil.JdbcSupportSQLiteOpenHelperFactory
-import com.epod.reader.testutil.JdbcTestContext
 import java.io.File
 import java.nio.file.Files
 import java.sql.DriverManager
@@ -35,7 +35,7 @@ class ReaderDatabaseSqliteTest {
     private fun openReaderDatabase(dbFile: File): Pair<ReaderDatabase, java.util.concurrent.ExecutorService> {
         val executor = Executors.newSingleThreadExecutor()
         val db = Room.databaseBuilder(
-            JdbcTestContext(),
+            JdbcTestContext("com.epod.reader.test"),
             ReaderDatabase::class.java,
             dbFile.absolutePath,
         )

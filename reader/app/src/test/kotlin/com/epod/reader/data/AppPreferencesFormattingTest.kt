@@ -13,6 +13,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
+import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
@@ -705,5 +706,43 @@ class AppPreferencesFormattingTest {
 
         prefs.warmForStartup()
         assertTrue(deferredReads > 0)
+    }
+
+    @Test
+    fun sharedPrefsAppPreferences_migratesLegacyFooterMetricModeAndPersistsPerTypeAcrossInstances() {
+        val backingPrefs = EphemeralMemorySharedPreferences()
+        backingPrefs.edit()
+            .putString("footer_metric_mode", ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER.name)
+            .apply()
+
+        val first = SharedPrefsAppPreferences(backingPrefs)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, first.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, first.footerMetricMode(HomeTabKey.LATER))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, first.footerMetricMode(HomeTabKey.BOOKS))
+
+        // Updating Feed and Books writes only their respective keys without overwriting Later
+        first.setFooterMetricMode(HomeTabKey.FEED, ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK)
+        first.setFooterMetricMode(HomeTabKey.BOOKS, ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER)
+
+        val second = SharedPrefsAppPreferences(backingPrefs)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.LATER))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, second.footerMetricMode(HomeTabKey.BOOKS))
+
+        // Setting a chapter mode for Later normalizes before persisting
+        second.setFooterMetricMode(HomeTabKey.LATER, ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.LATER))
+
+        // resetSyncState preserves user footer metric preferences
+        second.setFooterMetricMode(HomeTabKey.FEED, ReaderFooterMetricMode.TIME_LEFT_IN_BOOK)
+        second.resetSyncState()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, second.footerMetricMode(HomeTabKey.LATER))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, second.footerMetricMode(HomeTabKey.BOOKS))
+
+        val third = SharedPrefsAppPreferences(backingPrefs)
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, third.footerMetricMode(HomeTabKey.FEED))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, third.footerMetricMode(HomeTabKey.LATER))
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, third.footerMetricMode(HomeTabKey.BOOKS))
     }
 }

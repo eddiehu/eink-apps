@@ -669,3 +669,11 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         showNotesMap.clear()
     }
 }
+
+internal fun allocateTestBitmap(): android.graphics.Bitmap {
+    val unsafeClass = Class.forName("sun.misc.Unsafe")
+    val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+    val unsafe = unsafeField.get(null)
+    val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+    return allocateInstance.invoke(unsafe, android.graphics.Bitmap::class.java) as android.graphics.Bitmap
+}

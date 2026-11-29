@@ -1,5 +1,14 @@
 package com.epod.reader.ui
 
+import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
+import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
+import com.epod.eink.ui.components.computeSettingsVerticalRhythm
+import com.epod.reader.testutil.KOMPAKT_TEST_VIEWPORTS
+import com.epod.reader.ui.screens.computeArticleRowLayout
+import com.epod.reader.ui.screens.computeReaderSettingsEstimatedContentHeightDp
+import com.epod.reader.ui.screens.computeReaderSettingsGapCount
+import com.epod.reader.ui.screens.extractBatteryPercent
+import org.junit.Assert.assertNull
 import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -16,8 +25,11 @@ import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
+import com.epod.eink.ui.components.EINK_EXPANDED_MIN_EDGE_GUTTER_DP
+import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
+import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
+import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
-import com.epod.reader.ui.screens.EXPANDED_HOME_MIN_EDGE_GUTTER_DP
 import com.epod.reader.ui.screens.FORMATTING_CONTROL_MAX_WIDTH_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
@@ -30,10 +42,7 @@ import com.epod.reader.ui.screens.computeBookListRowLayout
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
 import com.epod.reader.ui.screens.computeContinuousScrollProgressFraction
-import com.epod.reader.ui.screens.computeExpandedHomeOuterHorizontalPaddingDp
 import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
-import com.epod.reader.ui.screens.computeHomeRowHorizontalPaddingDp
-import com.epod.reader.ui.screens.computeHomeTopBarHorizontalPaddingDp
 import com.epod.reader.ui.screens.computeMinExposedReadingTextHeightDp
 import com.epod.reader.ui.screens.computeScrollableBookColumns
 import com.epod.reader.ui.screens.computeStatusStripSideMaxWidthsPx
@@ -748,56 +757,58 @@ class ResponsiveLayoutHelperTest {
     }
 
     @Test
-    fun `computeExpandedHomeOuterHorizontalPaddingDp adds outer gutter on unfolded displays minus applied cutout`() {
-        assertEquals(36f, EXPANDED_HOME_MIN_EDGE_GUTTER_DP, 0.01f)
+    fun `computeExpandedOuterHorizontalPaddingDp adds outer gutter on unfolded displays minus applied cutout`() {
+        val threshold = DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP
+        assertEquals(36f, EINK_EXPANDED_MIN_EDGE_GUTTER_DP, 0.01f)
         // Compact phones and Kompakt get 0 outer gutter
-        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(320f, 0f, false), 0.01f)
-        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(412f, 20f, false), 0.01f)
-        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(599.9f, 0f, false), 0.01f)
+        assertEquals(0f, computeExpandedOuterHorizontalPaddingDp(320f, 0f, false, threshold), 0.01f)
+        assertEquals(0f, computeExpandedOuterHorizontalPaddingDp(412f, 20f, false, threshold), 0.01f)
+        assertEquals(0f, computeExpandedOuterHorizontalPaddingDp(599.9f, 0f, false, threshold), 0.01f)
         // Kompakt preview suppresses expanded gutter even on an unfolded host
-        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 0f, true), 0.01f)
+        assertEquals(0f, computeExpandedOuterHorizontalPaddingDp(656f, 0f, true, threshold), 0.01f)
         // Non-finite inputs return 0
-        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(Float.NaN, 0f, false), 0.01f)
+        assertEquals(0f, computeExpandedOuterHorizontalPaddingDp(Float.NaN, 0f, false, threshold), 0.01f)
         // Expanded screen (>= 600dp) gets 36dp minus already-applied horizontal cutout padding
-        assertEquals(36f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 0f, false), 0.01f)
-        assertEquals(12f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 24f, false), 0.01f)
-        assertEquals(0f, computeExpandedHomeOuterHorizontalPaddingDp(656f, 44f, false), 0.01f)
-        assertEquals(36f, computeExpandedHomeOuterHorizontalPaddingDp(656f, Float.NaN, false), 0.01f)
-        assertEquals(36f, computeExpandedHomeOuterHorizontalPaddingDp(656f, -10f, false), 0.01f)
+        assertEquals(36f, computeExpandedOuterHorizontalPaddingDp(656f, 0f, false, threshold), 0.01f)
+        assertEquals(12f, computeExpandedOuterHorizontalPaddingDp(656f, 24f, false, threshold), 0.01f)
+        assertEquals(0f, computeExpandedOuterHorizontalPaddingDp(656f, 44f, false, threshold), 0.01f)
+        assertEquals(36f, computeExpandedOuterHorizontalPaddingDp(656f, Float.NaN, false, threshold), 0.01f)
+        assertEquals(36f, computeExpandedOuterHorizontalPaddingDp(656f, -10f, false, threshold), 0.01f)
     }
 
     @Test
-    fun `computeHomeRowHorizontalPaddingDp and computeHomeTopBarHorizontalPaddingDp align keylines across form factors`() {
+    fun `computeResponsiveRowHorizontalPaddingDp and computeResponsiveTopBarHorizontalPaddingDp align keylines across form factors`() {
+        val threshold = DisplayConfigBucket.EXPANDED_MIN_SMALLEST_WIDTH_DP
         // Kompakt (320dp): TopBar = 10dp, rows = 12dp
-        assertEquals(10f, computeHomeTopBarHorizontalPaddingDp(320f, 320f, 0f, false), 0.01f)
-        assertEquals(12f, computeHomeRowHorizontalPaddingDp(320f, 0f, false), 0.01f)
+        assertEquals(10f, computeResponsiveTopBarHorizontalPaddingDp(320f, 320f, 0f, false, threshold), 0.01f)
+        assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(320f, 0f, false, 12f, threshold), 0.01f)
 
         // Standard compact phone (412dp): TopBar = 12dp, rows = 12dp (shared keyline)
-        assertEquals(12f, computeHomeTopBarHorizontalPaddingDp(412f, 412f, 0f, false), 0.01f)
-        assertEquals(12f, computeHomeRowHorizontalPaddingDp(412f, 0f, false), 0.01f)
+        assertEquals(12f, computeResponsiveTopBarHorizontalPaddingDp(412f, 412f, 0f, false, threshold), 0.01f)
+        assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(412f, 0f, false, 12f, threshold), 0.01f)
 
         // Unfolded portrait (704dp, sw704dp): outer gutter 36dp -> both TopBar and rows = 48dp
-        assertEquals(48f, computeHomeTopBarHorizontalPaddingDp(704f, 704f, 0f, false), 0.01f)
-        assertEquals(48f, computeHomeRowHorizontalPaddingDp(704f, 0f, false), 0.01f)
+        assertEquals(48f, computeResponsiveTopBarHorizontalPaddingDp(704f, 704f, 0f, false, threshold), 0.01f)
+        assertEquals(48f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, false, 12f, threshold), 0.01f)
 
         // Unfolded landscape (910x704dp, sw704dp): outer gutter 36dp -> both TopBar and rows = 48dp
-        assertEquals(48f, computeHomeTopBarHorizontalPaddingDp(910f, 704f, 0f, false), 0.01f)
-        assertEquals(48f, computeHomeRowHorizontalPaddingDp(704f, 0f, false), 0.01f)
+        assertEquals(48f, computeResponsiveTopBarHorizontalPaddingDp(910f, 704f, 0f, false, threshold), 0.01f)
+        assertEquals(48f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, false, 12f, threshold), 0.01f)
 
         // Kompakt preview suppresses expanded outer gutter and keeps 10dp TopBar / 12dp rows
-        assertEquals(10f, computeHomeTopBarHorizontalPaddingDp(704f, 704f, 0f, true), 0.01f)
-        assertEquals(12f, computeHomeRowHorizontalPaddingDp(704f, 0f, true), 0.01f)
+        assertEquals(10f, computeResponsiveTopBarHorizontalPaddingDp(704f, 704f, 0f, true, threshold), 0.01f)
+        assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, true, 12f, threshold), 0.01f)
 
         // OS cutout absorption (44dp already applied) reduces expanded gutter to 0 -> both = 12dp
-        assertEquals(12f, computeHomeTopBarHorizontalPaddingDp(704f, 704f, 44f, false), 0.01f)
-        assertEquals(12f, computeHomeRowHorizontalPaddingDp(704f, 44f, false), 0.01f)
+        assertEquals(12f, computeResponsiveTopBarHorizontalPaddingDp(704f, 704f, 44f, false, threshold), 0.01f)
+        assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(704f, 44f, false, 12f, threshold), 0.01f)
 
         // Non-finite and negative inputs fall back safely
-        assertEquals(10f, computeHomeTopBarHorizontalPaddingDp(Float.NaN, 320f, 0f, false), 0.01f)
-        assertEquals(10f, computeHomeTopBarHorizontalPaddingDp(-100f, 320f, 0f, false), 0.01f)
-        assertEquals(12f, computeHomeTopBarHorizontalPaddingDp(412f, Float.NaN, Float.NaN, false), 0.01f)
-        assertEquals(12f, computeHomeRowHorizontalPaddingDp(Float.NaN, Float.NaN, false, Float.NaN), 0.01f)
-        assertEquals(0f, computeHomeRowHorizontalPaddingDp(320f, 0f, false, -5f), 0.01f)
+        assertEquals(10f, computeResponsiveTopBarHorizontalPaddingDp(Float.NaN, 320f, 0f, false, threshold), 0.01f)
+        assertEquals(10f, computeResponsiveTopBarHorizontalPaddingDp(-100f, 320f, 0f, false, threshold), 0.01f)
+        assertEquals(12f, computeResponsiveTopBarHorizontalPaddingDp(412f, Float.NaN, Float.NaN, false, threshold), 0.01f)
+        assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(Float.NaN, Float.NaN, false, Float.NaN, threshold), 0.01f)
+        assertEquals(0f, computeResponsiveRowHorizontalPaddingDp(320f, 0f, false, -5f, threshold), 0.01f)
     }
 
     @Test
@@ -990,5 +1001,268 @@ class ResponsiveLayoutHelperTest {
         assertEquals("Remove from favorites", favorited.contentDescription)
         assertTrue(favorited.filled)
         assertTrue(favorited.heartFilled)
+    }
+
+    @Test
+    fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
+        for (showPostToFeed in listOf(true, false)) {
+            val expectedHeightDp = if (showPostToFeed) 310f else 274f
+            val expectedGapCount = if (showPostToFeed) 10 else 9
+            val actualHeightDp = computeReaderSettingsEstimatedContentHeightDp(showPostToFeed)
+            val actualGapCount = computeReaderSettingsGapCount(showPostToFeed)
+            assertEquals(expectedHeightDp, actualHeightDp, 0.001f)
+            assertEquals(expectedGapCount, actualGapCount)
+
+            val tallPhone = computeSettingsVerticalRhythm(
+                availableHeightDp = 820f,
+                estimatedContentHeightDp = actualHeightDp,
+                gapCount = actualGapCount,
+            )
+            assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
+            assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
+
+            val kompaktGestureNav = computeSettingsVerticalRhythm(
+                availableHeightDp = 461f,
+                estimatedContentHeightDp = actualHeightDp,
+                gapCount = actualGapCount,
+            )
+            assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
+            val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
+                kompaktGestureNav.sectionSpacingDp * actualGapCount.toFloat() +
+                actualHeightDp
+            assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f (showPostToFeed=$showPostToFeed)", gestureTotalDp <= 461.01f)
+
+            val nonEInkHeightDp = actualHeightDp + 32f
+            val nonEInkGapCount = actualGapCount + 1
+            val kompaktNonEInkGestureNav = computeSettingsVerticalRhythm(
+                availableHeightDp = 461f,
+                estimatedContentHeightDp = nonEInkHeightDp,
+                gapCount = nonEInkGapCount,
+            )
+            val nonEInkGestureTotalDp = kompaktNonEInkGestureNav.verticalPaddingDp * 2f +
+                kompaktNonEInkGestureNav.sectionSpacingDp * nonEInkGapCount.toFloat() +
+                nonEInkHeightDp
+            assertTrue(
+                "Expected Non E-Ink 1-theme gesture nav total ($nonEInkGestureTotalDp) <= 461f (showPostToFeed=$showPostToFeed)",
+                nonEInkGestureTotalDp <= 461.01f,
+            )
+
+            val kompakt3ButtonNav = computeSettingsVerticalRhythm(
+                availableHeightDp = 413f,
+                estimatedContentHeightDp = actualHeightDp,
+                gapCount = actualGapCount,
+            )
+            assertEquals(8f, kompakt3ButtonNav.verticalPaddingDp, 0.001f)
+            assertTrue(
+                "Expected spacing (${kompakt3ButtonNav.sectionSpacingDp}) in 8..16 for 413f (showPostToFeed=$showPostToFeed)",
+                kompakt3ButtonNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
+            )
+            val total413Dp = kompakt3ButtonNav.verticalPaddingDp * 2f +
+                kompakt3ButtonNav.sectionSpacingDp * actualGapCount.toFloat() +
+                actualHeightDp
+            assertTrue("Expected total ($total413Dp) <= 413f (showPostToFeed=$showPostToFeed)", total413Dp <= 413.01f)
+
+            val largeFont = computeSettingsVerticalRhythm(
+                availableHeightDp = 413f,
+                fontScale = 1.6f,
+                estimatedContentHeightDp = actualHeightDp,
+                gapCount = actualGapCount,
+            )
+            assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, largeFont.sectionSpacingDp, 0.001f)
+        }
+    }
+
+    @Test
+    fun articleRowLayout_fitsTwoLineTitlesAcrossKompaktViewportsWithoutOverflow() {
+        for (availableHeightDp in KOMPAKT_TEST_VIEWPORTS) {
+            val spec = computeArticleRowLayout(availableHeightDp = availableHeightDp)
+            assertEquals("Expected 2-line title for height $availableHeightDp", 2, spec.titleMaxLines)
+            val expectedSnippetMaxLines = if (availableHeightDp >= 413f) 2 else 1
+            assertEquals(
+                "Expected $expectedSnippetMaxLines-line snippet for height $availableHeightDp",
+                expectedSnippetMaxLines,
+                spec.snippetMaxLines,
+            )
+            val textHeightDp = if (spec.snippetMaxLines == 2) 91f else 74f
+            assertTrue(
+                "Expected no overflow for height $availableHeightDp (spec=$spec)",
+                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
+            )
+        }
+
+        val largeScaleSpec = computeArticleRowLayout(
+            availableHeightDp = 413.33f,
+            fontScale = 1.35f,
+        )
+        assertEquals(1, largeScaleSpec.titleMaxLines)
+        assertEquals(1, largeScaleSpec.snippetMaxLines)
+        assertTrue(
+            largeScaleSpec.verticalPaddingDp * 2f + largeScaleSpec.rowGapDp * 2f + 54f * 1.35f <=
+                largeScaleSpec.slotHeightDp + 0.01f,
+        )
+    }
+
+    @Test
+    fun computeArticleItemsPerPage_keepsFourOnKompaktAndScalesWithComfortablePadding() {
+        for (kompaktHeight in KOMPAKT_TEST_VIEWPORTS.filter { it <= 450f }) {
+            assertEquals(
+                "Expected 4 rows for Kompakt viewport $kompaktHeight",
+                4,
+                computeArticleItemsPerPage(availableHeightDp = kompaktHeight),
+            )
+        }
+
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 530f))
+        assertEquals(5, computeArticleItemsPerPage(availableHeightDp = 650f))
+        assertEquals(6, computeArticleItemsPerPage(availableHeightDp = 750f))
+
+        // Larger font scales fit fewer rows on the same viewport
+        assertEquals(5, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1f))
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1.3f))
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f))
+
+        for (heightDp in KOMPAKT_TEST_VIEWPORTS + listOf(530f, 750f)) {
+            val rows = computeArticleItemsPerPage(availableHeightDp = heightDp)
+            val spec = computeArticleRowLayout(availableHeightDp = heightDp, rowsPerPage = rows)
+            assertEquals(2, spec.titleMaxLines)
+            val textHeightDp = if (spec.snippetMaxLines == 2) 91f else 74f
+            assertTrue(
+                "Expected no overflow for height $heightDp, rows=$rows (spec=$spec)",
+                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
+            )
+            if (rows > ReaderViewModel.ARTICLES_PER_PAGE) {
+                assertEquals(2, spec.snippetMaxLines)
+                assertTrue(
+                    "Expected >= 9dp vertical padding for dynamic rows=$rows at height=$heightDp",
+                    spec.verticalPaddingDp >= 9f,
+                )
+            }
+        }
+
+        // Sync banner reducing inner height on a tall screen tightens padding without overflow
+        val outerRows = computeArticleItemsPerPage(availableHeightDp = 650f)
+        assertEquals(5, outerRows)
+        val bannerSpec = computeArticleRowLayout(availableHeightDp = 611f, rowsPerPage = outerRows)
+        assertEquals(2, bannerSpec.titleMaxLines)
+        assertEquals(2, bannerSpec.snippetMaxLines)
+        assertTrue(
+            bannerSpec.verticalPaddingDp * 2f + bannerSpec.rowGapDp * 2f + 91f <=
+                bannerSpec.slotHeightDp + 0.01f,
+        )
+
+        // Large fontScale (1.5f) with sync banner height reduction also fits without overflow
+        val largeScaleOuterRows = computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f)
+        assertEquals(4, largeScaleOuterRows)
+        val largeScaleBannerSpec = computeArticleRowLayout(
+            availableHeightDp = 611f,
+            fontScale = 1.5f,
+            rowsPerPage = largeScaleOuterRows,
+        )
+        assertEquals(2, largeScaleBannerSpec.titleMaxLines)
+        assertEquals(2, largeScaleBannerSpec.snippetMaxLines)
+        assertTrue(
+            largeScaleBannerSpec.verticalPaddingDp * 2f + largeScaleBannerSpec.rowGapDp * 2f + 91f * 1.5f <=
+                largeScaleBannerSpec.slotHeightDp + 0.01f,
+        )
+        val kompaktLargeScaleBannerRows = computeArticleItemsPerPage(availableHeightDp = 413.33f, fontScale = 1.5f)
+        assertEquals(4, kompaktLargeScaleBannerRows)
+        val kompaktLargeScaleBannerSpec = computeArticleRowLayout(
+            availableHeightDp = 374.33f,
+            fontScale = 1.5f,
+            rowsPerPage = kompaktLargeScaleBannerRows,
+        )
+        assertEquals(1, kompaktLargeScaleBannerSpec.titleMaxLines)
+        assertEquals(1, kompaktLargeScaleBannerSpec.snippetMaxLines)
+        assertTrue(
+            kompaktLargeScaleBannerSpec.verticalPaddingDp * 2f + kompaktLargeScaleBannerSpec.rowGapDp * 2f + 54f * 1.5f <=
+                kompaktLargeScaleBannerSpec.slotHeightDp + 0.01f,
+        )
+    }
+
+    @Test
+    fun extractBatteryPercent_computesClampedPercentAndRejectsInvalidOrNullInputs() {
+        assertNull(extractBatteryPercent(null))
+        assertNull(extractBatteryPercent(level = -1, scale = 100))
+        assertNull(extractBatteryPercent(level = 50, scale = 0))
+        assertNull(extractBatteryPercent(level = 50, scale = -10))
+        assertEquals(0, extractBatteryPercent(level = 0, scale = 100))
+        assertEquals(75, extractBatteryPercent(level = 75, scale = 100))
+        assertEquals(67, extractBatteryPercent(level = 2, scale = 3))
+        assertEquals(100, extractBatteryPercent(level = 120, scale = 100))
+    }
+
+    @Test
+    fun feedUnseenScrolledPastIdsToMark_handlesBoundsSeenAndSessionSeen() {
+        val docs = listOf(
+            ReaderDocumentEntity(
+                id = "u1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Unseen 1",
+                isSeen = false,
+            ),
+            ReaderDocumentEntity(
+                id = "s2",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Already Seen 2",
+                isSeen = true,
+            ),
+            ReaderDocumentEntity(
+                id = "ss3",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Session Seen 3",
+                isSeen = false,
+            ),
+            ReaderDocumentEntity(
+                id = "u4",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Unseen 4",
+                isSeen = false,
+            ),
+        )
+
+        assertEquals(
+            emptyList<String>(),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = emptyList(),
+                firstVisibleItemIndex = 2,
+                sessionSeenIds = emptySet(),
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = docs,
+                firstVisibleItemIndex = 0,
+                sessionSeenIds = emptySet(),
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = docs,
+                firstVisibleItemIndex = -1,
+                sessionSeenIds = emptySet(),
+            ),
+        )
+        assertEquals(
+            listOf("u1"),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = docs,
+                firstVisibleItemIndex = 3,
+                sessionSeenIds = setOf("ss3"),
+            ),
+        )
+        assertEquals(
+            listOf("u1", "u4"),
+            HomePaginationHelper.feedUnseenScrolledPastIdsToMark(
+                items = docs,
+                firstVisibleItemIndex = 99,
+                sessionSeenIds = setOf("ss3"),
+            ),
+        )
     }
 }

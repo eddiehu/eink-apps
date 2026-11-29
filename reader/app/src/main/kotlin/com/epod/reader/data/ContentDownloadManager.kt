@@ -153,9 +153,6 @@ class ContentDownloadManager(
     fun articleInlineFailMarkerFile(docId: String, imageUrl: String): File =
         SafeKey.resolveChildFile(articleImagesDir(docId), imageUrl, INLINE_FAIL_MARKER_SUFFIX)
 
-    fun animatedMediaFailMarkerFile(imageUrl: String): File =
-        SafeKey.resolveChildFile(animatedMediaCacheDir, imageUrl.trim(), ANIMATED_FAIL_MARKER_SUFFIX)
-
     fun bookEpubFile(docId: String): File =
         SafeKey.resolveChildFile(booksDir, docId, ".epub")
 
@@ -819,11 +816,6 @@ class ContentDownloadManager(
 
     fun invalidateTabDownloads(tab: TabSlot) {
         tabGenerations[tab]?.incrementAndGet()
-    }
-
-    fun invalidateActiveDownloads() {
-        downloadGeneration.incrementAndGet()
-        tabGenerations.values.forEach { it.incrementAndGet() }
     }
 
     private fun isGenerationValid(

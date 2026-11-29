@@ -6,8 +6,7 @@ import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.ResponseTooLargeException
 import com.epod.reader.backends.common.SharedJson
-import com.epod.reader.backends.common.formatReadwiseAuthHeader
-import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -654,7 +653,7 @@ internal class ReadwiseMcpClient(
 
     private fun requireToken(account: AccountRecord): String {
         val raw = (account.credentials as? AuthCredentials.ReadwiseToken)?.token
-            ?.let(::sanitizeReadwiseToken)
+            ?.let(::sanitizeToken)
             ?.takeIf { it.isNotBlank() }
         return raw ?: throw BackendException.Unauthorized(401, "Missing Readwise access token")
     }

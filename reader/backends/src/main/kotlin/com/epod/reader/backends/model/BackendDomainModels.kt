@@ -1,6 +1,6 @@
 package com.epod.reader.backends.model
 
-import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.common.sha256Hex
 import kotlinx.serialization.Serializable
 
@@ -66,7 +66,7 @@ sealed interface AuthCredentials {
     ) : AuthCredentials {
         fun resolvedTokenSha256(): String =
             tokenSha256.takeIf { it.isNotBlank() }
-                ?: sanitizeReadwiseToken(token).takeIf { it.isNotEmpty() }?.let(::sha256Hex).orEmpty()
+                ?: sanitizeToken(token).takeIf { it.isNotEmpty() }?.let(::sha256Hex).orEmpty()
 
         override fun matchesAccountIdentity(other: AuthCredentials): Boolean {
             if (other !is ReadwiseToken) return false
@@ -158,6 +158,8 @@ data class BackendDescriptor(
     val capabilitiesByTab: Map<TabSlot, BackendCapabilities>,
 )
 
+const val LEGACY_READWISE_ACCOUNT_ID = "readwise_legacy"
+
 fun buildLocalDocId(account: AccountRecord, remoteId: String): String {
     require(remoteId.isNotBlank()) { "remoteId must not be blank" }
     return if (account.useBareLocalIds) remoteId else "${account.id.value}:$remoteId"
@@ -165,7 +167,7 @@ fun buildLocalDocId(account: AccountRecord, remoteId: String): String {
 
 fun buildSaveUrlOutboxDocId(accountId: AccountId, normalizedUrl: String): String {
     val hash = sha256Hex(normalizedUrl)
-    return if (accountId.value == "readwise_legacy") {
+    return if (accountId.value == LEGACY_READWISE_ACCOUNT_ID) {
         "save_url:$hash"
     } else {
         "save_url:${accountId.value}:$hash"

@@ -4,7 +4,6 @@ import android.net.TestTreeUri
 import android.net.Uri
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
@@ -407,82 +406,5 @@ class CustomFontStoreTest {
         val garbageBytesRead = source.bytesReadByDocId["garbage"] ?: 0
         assertTrue("Expected <= 12 bytes read for invalid SFNT header, got $garbageBytesRead", garbageBytesRead <= 12)
         assertTrue(cacheDir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
-    }
-
-    private fun buildMinimalSfnt(
-        sfntVersion: Int = 0x00010000,
-        family1: String = "Test Font",
-        subfamily2: String = "Regular",
-        sFamilyClass: Int = 0,
-    ): ByteArray {
-        val nameTable = buildNameTable(family1, subfamily2)
-        val os2Table = ByteArray(78).apply {
-            putUInt16(this, 4, 400)
-            putUInt16(this, 30, sFamilyClass)
-            putUInt16(this, 62, 0x40)
-        }
-        val tables = linkedMapOf("name" to nameTable, "OS/2" to os2Table)
-        val out = ByteArrayOutputStream()
-        writeInt32(out, sfntVersion)
-        writeUInt16(out, tables.size)
-        writeUInt16(out, 16)
-        writeUInt16(out, 0)
-        writeUInt16(out, 0)
-        var offset = 12 + tables.size * 16
-        for ((tag, data) in tables) {
-            out.write(tag.toByteArray(StandardCharsets.ISO_8859_1))
-            writeInt32(out, 0)
-            writeInt32(out, offset)
-            writeInt32(out, data.size)
-            offset += data.size
-        }
-        for ((_, data) in tables) {
-            out.write(data)
-        }
-        return out.toByteArray()
-    }
-
-    private fun buildNameTable(family1: String, subfamily2: String): ByteArray {
-        val records = listOf(1 to family1, 2 to subfamily2)
-        val strBuf = ByteArrayOutputStream()
-        val offsets = records.map { (_, v) ->
-            val b = v.toByteArray(StandardCharsets.UTF_16BE)
-            val pair = strBuf.size() to b.size
-            strBuf.write(b)
-            pair
-        }
-        val headerSize = 6 + records.size * 12
-        val out = ByteArrayOutputStream()
-        writeUInt16(out, 0)
-        writeUInt16(out, records.size)
-        writeUInt16(out, headerSize)
-        records.forEachIndexed { idx, (id, _) ->
-            val (off, len) = offsets[idx]
-            writeUInt16(out, 3)
-            writeUInt16(out, 1)
-            writeUInt16(out, 0x0409)
-            writeUInt16(out, id)
-            writeUInt16(out, len)
-            writeUInt16(out, off)
-        }
-        out.write(strBuf.toByteArray())
-        return out.toByteArray()
-    }
-
-    private fun writeUInt16(out: ByteArrayOutputStream, value: Int) {
-        out.write((value ushr 8) and 0xFF)
-        out.write(value and 0xFF)
-    }
-
-    private fun writeInt32(out: ByteArrayOutputStream, value: Int) {
-        out.write((value ushr 24) and 0xFF)
-        out.write((value ushr 16) and 0xFF)
-        out.write((value ushr 8) and 0xFF)
-        out.write(value and 0xFF)
-    }
-
-    private fun putUInt16(buf: ByteArray, offset: Int, value: Int) {
-        buf[offset] = ((value ushr 8) and 0xFF).toByte()
-        buf[offset + 1] = (value and 0xFF).toByte()
     }
 }

@@ -74,7 +74,7 @@ internal fun createFeedbinProviderInternal(
                 else -> return AuthVerificationResult.Failure("Feedbin requires an email and password")
             }
             if (basic.email.isBlank() || basic.password.isEmpty()) {
-                return AuthVerificationResult.Failure("Enter your Feedbin email and password.")
+                return AuthVerificationResult.Failure("Enter your email and password.")
             }
             return try {
                 val valid = apiClient.verifyCredentials(basic.email, basic.password)

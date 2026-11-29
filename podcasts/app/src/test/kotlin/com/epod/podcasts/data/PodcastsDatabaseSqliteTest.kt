@@ -1,9 +1,10 @@
 package com.epod.podcasts.data
 
 import androidx.room.Room
+import androidx.room.withTransaction
+import com.epod.eink.testsqlite.JdbcSupportSQLiteOpenHelperFactory
+import com.epod.eink.testsqlite.JdbcTestContext
 import com.epod.podcasts.api.EpisodePlayingStatus
-import com.epod.podcasts.testutil.JdbcSupportSQLiteOpenHelperFactory
-import com.epod.podcasts.testutil.JdbcTestContext
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executors
@@ -35,7 +36,7 @@ class PodcastsDatabaseSqliteTest {
             val dbFile = File(tempDir, "podcasts.db")
             val executor = Executors.newSingleThreadExecutor()
             val db = Room.databaseBuilder(
-                JdbcTestContext(),
+                JdbcTestContext("com.epod.podcasts.test"),
                 PodcastsDatabase::class.java,
                 dbFile.absolutePath,
             )
@@ -119,15 +120,17 @@ class PodcastsDatabaseSqliteTest {
                 assertNull(store.getShowNotes("ep-orphan"))
 
                 // 4. Chunked deleteOutboxEntries (>900 IDs)
-                val insertedIds = (1..950).map { i ->
-                    store.addOutboxEntry(
-                        SyncOutboxEntity(
-                            type = OutboxActionType.UP_NEXT_PLAY_NOW,
-                            episodeUuid = "ep-$i",
-                            podcastUuid = "pod-1",
-                            clientModifiedMs = 10_000L + i,
-                        ),
-                    )
+                val insertedIds = db.withTransaction {
+                    (1..950).map { i ->
+                        store.addOutboxEntry(
+                            SyncOutboxEntity(
+                                type = OutboxActionType.UP_NEXT_PLAY_NOW,
+                                episodeUuid = "ep-$i",
+                                podcastUuid = "pod-1",
+                                clientModifiedMs = 10_000L + i,
+                            ),
+                        )
+                    }
                 }
                 assertEquals(951, store.getOutboxEntries().size)
                 store.deleteOutboxEntries(insertedIds)

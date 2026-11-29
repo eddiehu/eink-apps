@@ -4,7 +4,9 @@ import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,7 +17,10 @@ import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -312,5 +317,90 @@ fun EInkTextField(
                     }
                 }
             },
+    )
+}
+
+/**
+ * Masked password input row pairing [EInkTextField] (`\u2022` masking when hidden) with a
+ * Show/Hide [EInkButton] toggle.
+ */
+@Composable
+fun EInkPasswordFieldRow(
+    state: TextFieldState,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    onSubmit: (() -> Unit)? = null,
+    imeAction: ImeAction = ImeAction.Done,
+    autofillTypes: List<EInkAutofillType> = listOf(EInkAutofillType.Password),
+) {
+    var passwordVisible by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EInkTextField(
+            state = state,
+            contentDescription = contentDescription,
+            outputTransformation = if (passwordVisible) {
+                null
+            } else {
+                OutputTransformation {
+                    for (i in 0 until length) {
+                        replace(i, i + 1, "\u2022")
+                    }
+                }
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+                imeAction = imeAction,
+            ),
+            onKeyboardAction = onSubmit?.let { action -> KeyboardActionHandler { action() } },
+            autofillTypes = autofillTypes,
+            isPassword = !passwordVisible,
+            modifier = Modifier.weight(1f),
+        )
+        EInkButton(
+            text = if (passwordVisible) "Hide" else "Show",
+            onClick = { passwordVisible = !passwordVisible },
+            minHeight = 48.dp,
+            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+            modifier = Modifier.defaultMinSize(minWidth = 64.dp),
+        )
+    }
+}
+
+/**
+ * Convenience overload of [EInkPasswordFieldRow] managing an internal [TextFieldState] seeded from
+ * [initialPassword] and notifying [onPasswordChanged] on edits.
+ */
+@Composable
+fun EInkPasswordFieldRow(
+    initialPassword: String,
+    contentDescription: String,
+    onPasswordChanged: (String) -> Unit,
+    onSubmit: () -> Unit,
+    modifier: Modifier = Modifier,
+    imeAction: ImeAction = ImeAction.Done,
+    autofillTypes: List<EInkAutofillType> = listOf(EInkAutofillType.Password),
+) {
+    val passwordState = rememberTextFieldState(initialText = initialPassword)
+    val latestOnPasswordChanged by rememberUpdatedState(onPasswordChanged)
+
+    LaunchedEffect(passwordState) {
+        snapshotFlow { passwordState.text.toString() }
+            .drop(1)
+            .collect { latestOnPasswordChanged(it) }
+    }
+
+    EInkPasswordFieldRow(
+        state = passwordState,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        onSubmit = onSubmit,
+        imeAction = imeAction,
+        autofillTypes = autofillTypes,
     )
 }
