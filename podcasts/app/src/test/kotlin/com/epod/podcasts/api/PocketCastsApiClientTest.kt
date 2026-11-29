@@ -775,5 +775,15 @@ class PocketCastsApiClientTest {
         assertFalse(malformedMsg.contains("SECRET_QUERY"))
         assertFalse(malformedMsg.contains("p4ss"))
         assertFalse(malformedMsg.contains("#frag"))
+
+        val protocolRelErr = runCatching {
+            client.fetchRawBytes("//bob:p4ss@bad host/art.webp?tok=SECRET_QUERY")
+        }.exceptionOrNull()
+        assertTrue(protocolRelErr is IOException)
+        val protocolRelMsg = protocolRelErr?.message.orEmpty()
+        assertFalse(protocolRelMsg.contains("SECRET_QUERY"))
+        assertFalse(protocolRelMsg.contains("p4ss"))
+        assertFalse(protocolRelMsg.contains("bob:"))
+        assertTrue(protocolRelMsg.contains("//bad host/art.webp"))
     }
 }

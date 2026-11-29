@@ -338,6 +338,19 @@ class PodcastsTransportGuardAndStreamTest {
         ds404.close()
         assertTrue(err404 is HttpDataSource.InvalidResponseCodeException)
         assertEquals(404, (err404 as HttpDataSource.InvalidResponseCodeException).responseCode)
+
+        // 5. Non-2xx oversized error body is capped instead of buffering unbounded heap
+        val largeErrorPayload = okio.Buffer().write(ByteArray(128 * 1024) { 'e'.code.toByte() })
+        server.enqueue(MockResponse().setResponseCode(500).setBody(largeErrorPayload))
+        val ds500 = factory.createDataSource()
+        val spec500 = DataSpec.Builder()
+            .setUri(TestUri(server.url("/huge-err.mp3").toString()))
+            .build()
+        val err500 = runCatching { ds500.open(spec500) }.exceptionOrNull()
+        ds500.close()
+        assertTrue(err500 is HttpDataSource.InvalidResponseCodeException)
+        val bodyBytes = (err500 as HttpDataSource.InvalidResponseCodeException).responseBody
+        assertEquals(16 * 1024, bodyBytes.size)
     }
 
     private class FakeInterceptorChain(

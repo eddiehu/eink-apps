@@ -773,6 +773,19 @@ class ContentDownloadManager(
         }
     }
 
+    internal suspend fun deleteDocumentLocalFilesIfMissing(
+        docId: String,
+        isMissingInDb: suspend () -> Boolean,
+    ) {
+        withContext(ioDispatcher) {
+            mutexFor(docId).withLock {
+                if (isMissingInDb()) {
+                    deleteDocumentLocalFilesUnlocked(docId)
+                }
+            }
+        }
+    }
+
     private fun deleteDocumentLocalFilesUnlocked(docId: String) {
         runCatching { articleHtmlFile(docId).delete() }
         runCatching { File(articlesDir, "${articleHtmlFile(docId).name}.tmp").delete() }

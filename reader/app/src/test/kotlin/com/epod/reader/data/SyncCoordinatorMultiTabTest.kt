@@ -42,6 +42,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -2136,6 +2137,187 @@ class SyncCoordinatorMultiTabTest {
             coordinator.clearUnpinnedCache()
             assertTrue(downloadedOrLocalCalls > 0)
             assertEquals(0, getAllCalls)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ensureIntegrity_deferredOrphanCleanup_preservesFilesAndCoversCreatedByImmediateSync() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("integrity_race_test").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(acc),
+                    tabBindings = mapOf(
+                        TabSlot.LATER to acc.id,
+                        TabSlot.BOOKS to acc.id,
+                    ),
+                ),
+            )
+            val coverUrl1 = "https://cdn.example.com/race_cover1.png"
+            val laterDoc = testNormalizedDocument(
+                remoteId = "shared_art",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.LATER,
+                title = "Recreated Article",
+                htmlContent = "<p>Fresh content</p>",
+            )
+            val book1 = testNormalizedBook(
+                remoteDocId = "b1",
+                coverUrl = coverUrl1,
+                shelf = com.epod.reader.backends.model.NormalizedBookShelf.WANT_TO_READ,
+            )
+            val laterBackend = FakeLaterBackend(laterDocs = listOf(laterDoc))
+            val booksBackend = FakeBooksBackend(books = listOf(book1))
+            val rwProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.READWISE,
+                    displayName = "Readwise",
+                    supportedTabs = ProviderType.READWISE.supportedTabs,
+                    authSpec = AuthSpec.TokenAuth(
+                        tokenLabel = "ACCESS TOKEN",
+                        helperText = "Readwise",
+                        allowPasteButton = true,
+                    ),
+                    capabilitiesByTab = mapOf(
+                        TabSlot.LATER to laterBackend.capabilities,
+                        TabSlot.BOOKS to booksBackend.capabilities,
+                    ),
+                ),
+                later = laterBackend,
+                books = booksBackend,
+            )
+            val staleCoverUrl = "https://cdn.example.com/stale_book.png"
+            val assetDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    coverUrl1 to ReaderTestFixtures.makeValidPngHeader(100, 150),
+                    staleCoverUrl to ReaderTestFixtures.makeValidPngHeader(80, 120),
+                ),
+            )
+
+            val rawDocDao = InMemoryReaderDocumentDao()
+            val queuedCleanupTasks = ArrayDeque<Runnable>()
+            val cleanupDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    queuedCleanupTasks.addLast(block)
+                }
+            }
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = rawDocDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                assetDownloader = assetDownloader,
+                laterBackend = laterBackend,
+                booksBackend = booksBackend,
+                backendRegistry = FakeBackendRegistry(listOf(rwProvider)),
+                nowMs = { 1_700_000_200_000L },
+            )
+            val cleanupScope = kotlinx.coroutines.CoroutineScope(cleanupDispatcher + kotlinx.coroutines.SupervisorJob())
+            val coordinator = SyncCoordinator(
+                accountStore = accountStore,
+                backendRegistry = harness.backendRegistry,
+                tabSyncStateStore = harness.preferences,
+                documentDao = rawDocDao,
+                outboxDao = harness.outboxDao,
+                downloadManager = harness.downloadManager,
+                artworkRepository = harness.artworkRepository,
+                preferences = harness.preferences,
+                networkMonitor = harness.networkMonitor,
+                sessionTracker = harness.sessionTracker,
+                ioDispatcher = ioDispatcher,
+                nowMs = harness.nowMs,
+                orphanCleanupScope = cleanupScope,
+            )
+
+            // Seed orphaned rows & stale files ("gone_1" first so cleanup pauses before reaching "shared_art")
+            val goneFile = harness.downloadManager.articleHtmlFile("gone_1").apply {
+                parentFile?.mkdirs()
+                writeText("<p>Gone</p>")
+            }
+            val staleArtFile = harness.downloadManager.articleHtmlFile("shared_art").apply {
+                parentFile?.mkdirs()
+                writeText("<p>Stale</p>")
+            }
+            val staleCoverFile = harness.artworkRepository.getOrFetchCoverFile(
+                cacheKey = "stale_book",
+                remoteUrl = staleCoverUrl,
+            )
+            assertNotNull(staleCoverFile)
+            rawDocDao.upsertAll(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "gone_1",
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = ProviderType.READWISE.id,
+                        accountId = "stale_acc",
+                        remoteId = "gone_1",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Gone",
+                        isDownloaded = true,
+                        localContentPath = goneFile.absolutePath,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "shared_art",
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = ProviderType.READWISE.id,
+                        accountId = "stale_acc",
+                        remoteId = "shared_art",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Old Shared",
+                        isDownloaded = true,
+                        localContentPath = staleArtFile.absolutePath,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "stale_book",
+                        tabSlot = TabSlot.BOOKS.name,
+                        providerId = ProviderType.READWISE.id,
+                        accountId = "stale_acc",
+                        remoteId = "stale_book",
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        title = "Stale Book",
+                    ),
+                ),
+            )
+
+            assertTrue(coordinator.ensureIntegrity())
+            assertTrue("Cleanup work should be queued onto orphanCleanupScope", queuedCleanupTasks.isNotEmpty())
+            assertTrue("Orphan file should remain until deferred cleanup executes", goneFile.exists())
+
+            // Immediately run syncTab for LATER and BOOKS before deferred cleanup executes
+            assertTrue(coordinator.syncTab(TabSlot.LATER, forceFullSync = true))
+            assertTrue(coordinator.syncTab(TabSlot.BOOKS, forceFullSync = true))
+
+            val recreatedDoc = rawDocDao.getById("shared_art")
+            assertNotNull(recreatedDoc)
+            assertTrue(recreatedDoc!!.isDownloaded)
+            val syncedArtFile = File(recreatedDoc.localContentPath!!)
+            assertTrue(syncedArtFile.exists())
+
+            val syncedBook = rawDocDao.getById("b1")
+            assertNotNull(syncedBook)
+            val syncedCoverFile = File(syncedBook!!.localCoverPath!!)
+            assertTrue(syncedCoverFile.exists())
+
+            // Drain deferred cleanup and ensure it wipes genuinely orphaned files/covers without deleting synced ones
+            while (queuedCleanupTasks.isNotEmpty()) {
+                queuedCleanupTasks.removeFirst().run()
+                runCurrent()
+            }
+            advanceUntilIdle()
+
+            assertFalse("Stale orphan file should be deleted", goneFile.exists())
+            assertFalse("Stale orphan book cover should be deleted", staleCoverFile!!.exists())
+            assertTrue("Recreated Later HTML file must survive deferred cleanup", syncedArtFile.exists())
+            assertTrue("Freshly downloaded Book cover must survive deferred cleanup", syncedCoverFile.exists())
         } finally {
             tempDir.deleteRecursively()
         }

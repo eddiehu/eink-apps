@@ -527,10 +527,16 @@ class PocketCastsApiClient(
                 }
                 return withoutQueryOrFrag
             }
-            val slashIdx = withoutQueryOrFrag.indexOf('/')
-            val atIdx = withoutQueryOrFrag.indexOf('@')
+            val authorityPrefix = if (withoutQueryOrFrag.startsWith("//")) "//" else ""
+            val authorityCandidate = if (authorityPrefix.isNotEmpty()) {
+                withoutQueryOrFrag.substring(2)
+            } else {
+                withoutQueryOrFrag
+            }
+            val slashIdx = authorityCandidate.indexOf('/')
+            val atIdx = authorityCandidate.indexOf('@')
             if (atIdx >= 0 && (slashIdx < 0 || atIdx < slashIdx)) {
-                return withoutQueryOrFrag.substring(atIdx + 1)
+                return authorityPrefix + authorityCandidate.substring(atIdx + 1)
             }
             return withoutQueryOrFrag
         }

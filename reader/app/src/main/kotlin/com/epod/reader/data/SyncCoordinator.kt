@@ -20,6 +20,8 @@ import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -367,17 +369,27 @@ class SyncCoordinator(
         val idsSnapshot = idsToPrune.toList()
         val cleanup: suspend () -> Unit = {
             for (id in idsSnapshot) {
-                if (documentDao.getById(id) == null) {
-                    downloadManager.deleteDocumentLocalFiles(id)
+                downloadManager.deleteDocumentLocalFilesIfMissing(id) {
+                    outboxDbMutex.withLock { documentDao.getById(id) == null }
                 }
             }
             if (pruneBookCovers) {
-                artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                tabSyncMutexes.getValue(TabSlot.BOOKS).withLock {
+                    val activeBookIds = outboxDbMutex.withLock {
+                        documentDao.getAllBookIds().toHashSet()
+                    }
+                    artworkRepository.pruneOrphanedCovers(activeBookIds)
+                }
             }
         }
         val scope = orphanCleanupScope
         if (scope != null) {
-            scope.launch(ioDispatcher) { runCatching { cleanup() } }
+            val launchContext = if (scope.coroutineContext[ContinuationInterceptor] != null) {
+                EmptyCoroutineContext
+            } else {
+                ioDispatcher
+            }
+            scope.launch(launchContext) { runCatching { cleanup() } }
         } else {
             cleanup()
         }

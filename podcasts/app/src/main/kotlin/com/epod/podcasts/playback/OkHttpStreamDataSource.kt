@@ -11,6 +11,7 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpUtil
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
@@ -120,7 +121,9 @@ class OkHttpStreamDataSource private constructor(
                     return if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else 0L
                 }
             }
-            val errorBodyBytes = runCatching { responseByteStream?.readBytes() }.getOrNull() ?: ByteArray(0)
+            val errorBodyBytes = runCatching {
+                readBoundedBytes(responseByteStream, MAX_ERROR_BODY_BYTES)
+            }.getOrNull() ?: ByteArray(0)
             val headers = executedResponse.headers.toMultimap()
             val message = executedResponse.message
             closeConnectionQuietly()
@@ -297,5 +300,23 @@ class OkHttpStreamDataSource private constructor(
         runCatching { response?.close() }
         responseByteStream = null
         response = null
+    }
+
+    private companion object {
+        const val MAX_ERROR_BODY_BYTES = 16 * 1024
+
+        fun readBoundedBytes(stream: InputStream?, maxBytes: Int): ByteArray {
+            if (stream == null || maxBytes <= 0) return ByteArray(0)
+            val out = ByteArrayOutputStream(minOf(maxBytes, 4096))
+            val buffer = ByteArray(4096)
+            var remaining = maxBytes
+            while (remaining > 0) {
+                val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                remaining -= read
+            }
+            return out.toByteArray()
+        }
     }
 }

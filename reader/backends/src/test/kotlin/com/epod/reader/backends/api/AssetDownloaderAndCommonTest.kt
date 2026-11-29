@@ -238,6 +238,10 @@ class AssetDownloaderAndCommonTest {
             "https://bad host/path",
             OkHttpAssetDownloader.redactUrlForError("https://user:s3cr3t@bad host/path?token=xyz#sec"),
         )
+        assertEquals(
+            "//bad host/path",
+            OkHttpAssetDownloader.redactUrlForError("//user:s3cr3t@bad host/path?k=v"),
+        )
     }
 
     @Test
