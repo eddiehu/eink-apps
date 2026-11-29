@@ -437,7 +437,9 @@ internal class AccountConnectionController(
             }
             finishConnectSourceNavigation(connectState, sessionId)
             if (targetTab != null) {
-                syncCoordinator.syncTab(targetTab)
+                scope.launch {
+                    syncCoordinator.syncTab(targetTab)
+                }
             }
         }
         connectSourceJob = job

@@ -7663,6 +7663,62 @@ class ReaderViewModelTest {
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(1L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
         assertNotNull(harness.accountStore.bindingFor(TabSlot.BOOKS))
+
+        // 5. confirmReadwiseDifferentAccountReauth's post-commit syncTab runs independently of connectSourceJob
+        //    so opening ConnectSource on another tab right after commit does not cancel FEED initial sync
+        val syncEntered = CompletableDeferred<Unit>()
+        val syncGate = CompletableDeferred<Unit>()
+        feedBackend.feedDocs = listOf(
+            testNormalizedDocument(
+                remoteId = "post_diff_reauth_doc",
+                title = "Post Reauth Sync Doc",
+                location = NormalizedArticleLocation.FEED,
+                publishedAtMs = DEFAULT_TEST_NOW_MS - 60_000L,
+            ),
+        )
+        feedBackend.onSyncFeedHook = { _, _, _, _ ->
+            syncEntered.complete(Unit)
+            syncGate.await()
+        }
+        authResultGate = CompletableDeferred()
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.READWISE,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = accOld.id,
+            returnToAccounts = true,
+        )
+        harness.viewModel.updateConnectSourceToken("different_feed_tok_5")
+        harness.viewModel.submitConnectSource()
+        authResultGate.complete(
+            AuthVerificationResult.Success(
+                displayLabel = "Token ••••ok_5",
+                serverHost = "readwise.io",
+                credentials = AuthCredentials.ReadwiseToken("different_feed_tok_5", sha256Hex("different_feed_tok_5")),
+            ),
+        )
+        advanceUntilIdle()
+        assertNotNull(harness.viewModel.uiState.value.connectSourceState?.readwiseMismatchPrompt)
+
+        harness.viewModel.confirmReadwiseDifferentAccountReauth()
+        syncEntered.await()
+        assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
+        assertEquals(2L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
+
+        // Immediately navigate into another ConnectSource flow (calls cancelActiveConnectSourceSession)
+        harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.LATER)
+        syncGate.complete(Unit)
+        advanceUntilIdle()
+
+        val switchedFeedAccId = harness.accountStore.bindingFor(TabSlot.FEED)!!
+        assertTrue(switchedFeedAccId != accOld.id)
+        val expectedLocalId = com.epod.reader.backends.model.buildLocalDocId(
+            harness.accountStore.accountFor(switchedFeedAccId)!!,
+            "post_diff_reauth_doc",
+        )
+        assertNotNull(
+            "Initial syncTab for switched FEED account must not be cancelled by subsequent navigation",
+            harness.documentDao.getById(expectedLocalId),
+        )
     }
 
     @Test
