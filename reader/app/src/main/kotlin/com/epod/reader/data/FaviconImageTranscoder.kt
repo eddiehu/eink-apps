@@ -39,16 +39,7 @@ object FaviconImageTranscoder {
     fun isLikelySupportedPayload(bytes: ByteArray): Boolean {
         if (bytes.isEmpty() || bytes.size > MAX_FAVICON_DOWNLOAD_BYTES) return false
         if (IcoDecoder.isXmlOrTextMarkupPrefix(bytes)) return false
-
-        ImageHeaderSniffer.sniffBytes(bytes)?.let { (w, h) ->
-            return w in 1..MAX_FAVICON_SOURCE_PX && h in 1..MAX_FAVICON_SOURCE_PX
-        }
-
-        if (hasBmpMagic(bytes)) {
-            val dims = sniffBmpDimensions(bytes) ?: return false
-            return dims.first in 1..MAX_FAVICON_SOURCE_PX && dims.second in 1..MAX_FAVICON_SOURCE_PX
-        }
-
+        if (hasSupportedRasterHeader(bytes)) return true
         if (IcoDecoder.isIcoContainer(bytes)) {
             return IcoDecoder.decodeBestFrame(bytes, FAVICON_TARGET_SIZE_PX) != null
         }
@@ -62,26 +53,34 @@ object FaviconImageTranscoder {
         if (rawBytes.isEmpty() || rawBytes.size > MAX_FAVICON_DOWNLOAD_BYTES) return null
         if (IcoDecoder.isXmlOrTextMarkupPrefix(rawBytes)) return null
 
-        if (!isAndroidBitmapRuntimeAvailable) {
-            if (!isLikelySupportedPayload(rawBytes)) return null
-            if (IcoDecoder.isIcoContainer(rawBytes)) {
-                return when (val frame = IcoDecoder.decodeBestFrame(rawBytes, FAVICON_TARGET_SIZE_PX)) {
+        if (IcoDecoder.isIcoContainer(rawBytes)) {
+            val frame = IcoDecoder.decodeBestFrame(rawBytes, FAVICON_TARGET_SIZE_PX) ?: return null
+            if (!isAndroidBitmapRuntimeAvailable) {
+                return when (frame) {
                     is IcoDecodedFrame.EncodedPng -> frame.pngBytes
                     is IcoDecodedFrame.ArgbPixels -> rawBytes
-                    null -> null
                 }
             }
-            return rawBytes
-        }
-
-        if (IcoDecoder.isIcoContainer(rawBytes)) {
-            return when (val frame = IcoDecoder.decodeBestFrame(rawBytes, FAVICON_TARGET_SIZE_PX)) {
+            return when (frame) {
                 is IcoDecodedFrame.EncodedPng -> transcodeRasterBytesToFaviconPng(frame.pngBytes, colorMode)
                 is IcoDecodedFrame.ArgbPixels -> transcodeArgbPixelsToFaviconPng(frame, colorMode)
-                null -> null
             }
         }
+
+        if (!hasSupportedRasterHeader(rawBytes)) return null
+        if (!isAndroidBitmapRuntimeAvailable) return rawBytes
         return transcodeRasterBytesToFaviconPng(rawBytes, colorMode)
+    }
+
+    private fun hasSupportedRasterHeader(bytes: ByteArray): Boolean {
+        ImageHeaderSniffer.sniffBytes(bytes)?.let { (w, h) ->
+            return w in 1..MAX_FAVICON_SOURCE_PX && h in 1..MAX_FAVICON_SOURCE_PX
+        }
+        if (hasBmpMagic(bytes)) {
+            val dims = sniffBmpDimensions(bytes) ?: return false
+            return dims.first in 1..MAX_FAVICON_SOURCE_PX && dims.second in 1..MAX_FAVICON_SOURCE_PX
+        }
+        return false
     }
 
     fun decodeCachedFavicon(
@@ -123,9 +122,7 @@ object FaviconImageTranscoder {
         if (srcW <= maxDim && srcH <= maxDim) {
             return Triple(srcW, srcH, src)
         }
-        val scale = minOf(maxDim.toFloat() / srcW.toFloat(), maxDim.toFloat() / srcH.toFloat())
-        val dstW = (srcW * scale).roundToInt().coerceIn(1, maxDim)
-        val dstH = (srcH * scale).roundToInt().coerceIn(1, maxDim)
+        val (dstW, dstH) = computeScaledDimensions(srcW, srcH, maxDim)
         val dst = IntArray(dstW * dstH)
 
         for (dy in 0 until dstH) {
@@ -250,12 +247,11 @@ object FaviconImageTranscoder {
         }
 
         val scaled = if (decoded.width > FAVICON_TARGET_SIZE_PX || decoded.height > FAVICON_TARGET_SIZE_PX) {
-            val scale = minOf(
-                FAVICON_TARGET_SIZE_PX.toFloat() / decoded.width.toFloat(),
-                FAVICON_TARGET_SIZE_PX.toFloat() / decoded.height.toFloat(),
+            val (targetW, targetH) = computeScaledDimensions(
+                srcWidth = decoded.width,
+                srcHeight = decoded.height,
+                maxDim = FAVICON_TARGET_SIZE_PX,
             )
-            val targetW = (decoded.width * scale).roundToInt().coerceIn(1, FAVICON_TARGET_SIZE_PX)
-            val targetH = (decoded.height * scale).roundToInt().coerceIn(1, FAVICON_TARGET_SIZE_PX)
             val resized = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
             if (resized !== decoded) decoded.recycle()
             resized
@@ -321,16 +317,26 @@ object FaviconImageTranscoder {
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.isMutableRequired = true
             if (srcW > FAVICON_TARGET_SIZE_PX || srcH > FAVICON_TARGET_SIZE_PX) {
-                val scale = minOf(
-                    FAVICON_TARGET_SIZE_PX.toFloat() / srcW.toFloat(),
-                    FAVICON_TARGET_SIZE_PX.toFloat() / srcH.toFloat(),
+                val (targetW, targetH) = computeScaledDimensions(
+                    srcWidth = srcW,
+                    srcHeight = srcH,
+                    maxDim = FAVICON_TARGET_SIZE_PX,
                 )
-                val targetW = (srcW * scale).roundToInt().coerceIn(1, FAVICON_TARGET_SIZE_PX)
-                val targetH = (srcH * scale).roundToInt().coerceIn(1, FAVICON_TARGET_SIZE_PX)
                 decoder.setTargetSize(targetW, targetH)
             }
         }
     }.getOrNull()
+
+    private fun computeScaledDimensions(
+        srcWidth: Int,
+        srcHeight: Int,
+        maxDim: Int,
+    ): Pair<Int, Int> {
+        val scale = minOf(maxDim.toFloat() / srcWidth.toFloat(), maxDim.toFloat() / srcHeight.toFloat())
+        val dstW = (srcWidth * scale).roundToInt().coerceIn(1, maxDim)
+        val dstH = (srcHeight * scale).roundToInt().coerceIn(1, maxDim)
+        return dstW to dstH
+    }
 
     private fun hasBmpMagic(bytes: ByteArray): Boolean =
         bytes.size >= 26 &&

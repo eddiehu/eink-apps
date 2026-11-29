@@ -737,20 +737,12 @@ class ContentDownloadManager(
         }
     }
 
-    private fun hasFreshFailureMarker(markerFile: File, currentMs: Long = nowMs()): Boolean {
-        if (!markerFile.exists() || !markerFile.isFile) return false
-        val recordedMs = runCatching {
-            markerFile.readText(StandardCharsets.UTF_8).trim().toLongOrNull()
-        }.getOrNull() ?: return false
-        val ageMs = currentMs - recordedMs
-        return ageMs in 0L until FAILURE_MARKER_TTL_MS
-    }
+    private fun hasFreshFailureMarker(markerFile: File, currentMs: Long = nowMs()): Boolean =
+        CacheFailureMarkers.isFresh(markerFile, currentMs, FAILURE_MARKER_TTL_MS)
 
     private fun writeFailureMarker(markerFile: File, currentMs: Long = nowMs()) {
         runCatching {
-            markerFile.parentFile?.mkdirs()
-            SafeKey.writeTextAtomically(markerFile, currentMs.toString())
-            markerFile.setLastModified(currentMs)
+            CacheFailureMarkers.writeTimestampAtomically(markerFile, currentMs)
         }
     }
 
@@ -1154,7 +1146,7 @@ class ContentDownloadManager(
         const val MAX_INLINE_IMAGES_PER_ARTICLE = 60
         const val MAX_ANIMATED_MEDIA_BYTES = 48L * 1024L * 1024L
         const val MAX_ANIMATED_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
-        const val FAILURE_MARKER_TTL_MS = 24L * 60L * 60L * 1000L
+        const val FAILURE_MARKER_TTL_MS = CacheFailureMarkers.FAILURE_MARKER_TTL_MS
         const val STALE_ANIMATED_PART_TTL_MS = 60L * 60L * 1000L
         private const val LOCK_STRIPE_COUNT = 64
 

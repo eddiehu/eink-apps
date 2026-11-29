@@ -14,7 +14,6 @@ import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ProviderType
 import java.io.File
 import java.io.IOException
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -64,7 +63,18 @@ class FaviconCacheRepository(
     private val ddgBaseUrl: String = FaviconKeyResolver.DEFAULT_DDG_BASE_URL,
     private val faviconTranscoder: (ByteArray, Boolean) -> ByteArray? = FaviconImageTranscoder::transcodeToFaviconPng,
     private val bitmapDecoder: (ByteArray, Boolean) -> Bitmap? = FaviconImageTranscoder.DEFAULT_BITMAP_DECODER,
+    private val maxDiskFiles: Int = MAX_FAVICON_DISK_FILES,
 ) {
+    init {
+        require(maxDiskFiles > 0) { "maxDiskFiles must be positive: $maxDiskFiles" }
+    }
+
+    private data class DiskFileSortEntry(
+        val file: File,
+        val lastModified: Long,
+        val writeEpoch: Long,
+    )
+
     private data class InFlightKey(
         val cacheKey: String,
         val colorMode: Boolean,
@@ -204,9 +214,9 @@ class FaviconCacheRepository(
         docs: List<ReaderDocumentEntity>,
         maxCount: Int = MAX_SYNC_FAVICON_PREFETCH,
         shouldContinue: () -> Boolean = { true },
-    ) {
-        if (maxCount <= 0 || docs.isEmpty()) return
-        if (!refreshConnectivityEdge() || !shouldContinue()) return
+    ) = withContext(ioDispatcher) {
+        if (maxCount <= 0 || docs.isEmpty()) return@withContext
+        if (!refreshConnectivityEdge() || !shouldContinue()) return@withContext
 
         val colorMode = isColorMode
         val now = nowMs()
@@ -217,7 +227,7 @@ class FaviconCacheRepository(
             if (spec.orderedCacheKeys.isEmpty()) continue
             uniqueSpecs.putIfAbsent(spec.stableBatchKey, spec)
         }
-        if (uniqueSpecs.isEmpty()) return
+        if (uniqueSpecs.isEmpty()) return@withContext
 
         val pendingSpecs = ArrayList<FaviconSpec>(minOf(uniqueSpecs.size, maxCount))
         for (spec in uniqueSpecs.values) {
@@ -226,7 +236,7 @@ class FaviconCacheRepository(
                 pendingSpecs.add(spec)
             }
         }
-        if (pendingSpecs.isEmpty()) return
+        if (pendingSpecs.isEmpty()) return@withContext
 
         val newlyCachedCount = AtomicInteger(0)
         val nextIndex = AtomicInteger(0)
@@ -544,7 +554,7 @@ class FaviconCacheRepository(
         }
 
         val now = nowMs()
-        if (hasFreshFailureMarker(failFile, now)) {
+        if (CacheFailureMarkers.isFresh(failFile, now, FAILURE_MARKER_TTL_MS)) {
             return SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
         }
 
@@ -619,7 +629,9 @@ class FaviconCacheRepository(
                         return SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
                     }
                 }
-                if (!FaviconImageTranscoder.isLikelySupportedPayload(rawBytes)) {
+                if (rawBytes.size > MAX_FAVICON_DOWNLOAD_BYTES ||
+                    IcoDecoder.isXmlOrTextMarkupPrefix(rawBytes)
+                ) {
                     writeFailMarkerLocked(failFile, expectedGen)
                     return SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
                 }
@@ -755,7 +767,8 @@ class FaviconCacheRepository(
             }
 
             val validProbe = probeBytes.isNotEmpty() &&
-                FaviconImageTranscoder.isLikelySupportedPayload(probeBytes) &&
+                probeBytes.size <= MAX_FAVICON_DOWNLOAD_BYTES &&
+                !IcoDecoder.isXmlOrTextMarkupPrefix(probeBytes) &&
                 faviconTranscoder(probeBytes, colorMode) != null
             if (!validProbe) {
                 probeBackoffUntilMs = now + INVALID_PROBE_BACKOFF_MS
@@ -805,7 +818,7 @@ class FaviconCacheRepository(
         if (deletedFail) {
             estimatedDiskFileCount = (estimatedDiskFileCount - 1).coerceAtLeast(1)
         }
-        if (estimatedDiskFileCount > MAX_FAVICON_DISK_FILES) {
+        if (estimatedDiskFileCount > maxDiskFiles) {
             enforceDiskLimitLocked(now)
         }
         true
@@ -820,14 +833,13 @@ class FaviconCacheRepository(
             ensureDiskCountInitializedLocked()
             val existed = failFile.exists()
             val now = nowMs()
-            SafeKey.writeTextAtomically(failFile, now.toString())
-            runCatching { failFile.setLastModified(now) }
+            CacheFailureMarkers.writeTimestampAtomically(failFile, now)
             val epoch = writeEpoch.incrementAndGet()
             lastWriteEpochByFileName[failFile.name] = epoch
             if (!existed) {
                 estimatedDiskFileCount++
             }
-            if (estimatedDiskFileCount > MAX_FAVICON_DISK_FILES) {
+            if (estimatedDiskFileCount > maxDiskFiles) {
                 enforceDiskLimitLocked(now)
             }
         }
@@ -860,30 +872,38 @@ class FaviconCacheRepository(
 
     private fun enforceDiskLimitLocked(now: Long) {
         val currentFiles = listRegularFaviconFilesLocked()
-        val remaining = ArrayList<File>(currentFiles.size)
+        val remaining = ArrayList<DiskFileSortEntry>(currentFiles.size)
         for (file in currentFiles) {
+            val fileLastModified = file.lastModified()
             if (file.name.endsWith(FAIL_MARKER_SUFFIX) &&
-                now - file.lastModified() >= FAILURE_MARKER_TTL_MS
+                now - fileLastModified >= FAILURE_MARKER_TTL_MS
             ) {
                 if (file.delete()) {
                     lastWriteEpochByFileName.remove(file.name)
                     continue
                 }
             }
-            remaining.add(file)
+            remaining.add(
+                DiskFileSortEntry(
+                    file = file,
+                    lastModified = fileLastModified,
+                    writeEpoch = lastWriteEpochByFileName[file.name] ?: 0L,
+                ),
+            )
         }
 
-        if (remaining.size > MAX_FAVICON_DISK_FILES) {
+        if (remaining.size > maxDiskFiles) {
             remaining.sortWith(
-                compareBy<File> { it.lastModified() }
-                    .thenBy { lastWriteEpochByFileName[it.name] ?: 0L }
-                    .thenBy { it.name },
+                compareBy<DiskFileSortEntry> { it.lastModified }
+                    .thenBy { it.writeEpoch }
+                    .thenBy { it.file.name },
             )
             var remainingCount = remaining.size
             val evictedStems = HashSet<String>()
-            val keptFiles = ArrayList<File>(MAX_FAVICON_DISK_FILES)
-            for (victim in remaining) {
-                if (remainingCount <= MAX_FAVICON_DISK_FILES) {
+            val keptFiles = ArrayList<File>(maxDiskFiles)
+            for (entry in remaining) {
+                val victim = entry.file
+                if (remainingCount <= maxDiskFiles) {
                     keptFiles.add(victim)
                     continue
                 }
@@ -975,16 +995,7 @@ class FaviconCacheRepository(
 
     private fun hasFreshFailMarkerForKey(cacheKey: String, now: Long): Boolean {
         val file = runCatching { failMarkerFileFor(cacheKey) }.getOrNull() ?: return false
-        return hasFreshFailureMarker(file, now)
-    }
-
-    private fun hasFreshFailureMarker(markerFile: File, currentMs: Long): Boolean {
-        if (!markerFile.exists() || !markerFile.isFile) return false
-        val recordedMs = runCatching {
-            markerFile.readText(StandardCharsets.UTF_8).trim().toLongOrNull()
-        }.getOrNull() ?: return false
-        val ageMs = currentMs - recordedMs
-        return ageMs in 0L until FAILURE_MARKER_TTL_MS
+        return CacheFailureMarkers.isFresh(file, now, FAILURE_MARKER_TTL_MS)
     }
 
     private fun readBoundedFileBytes(file: File): ByteArray? {
@@ -1015,7 +1026,7 @@ class FaviconCacheRepository(
         const val MAX_FAVICON_DISK_FILES = 1_000
         const val MAX_CONCURRENT_FAVICON_FETCHES = 4
         const val MAX_SYNC_FAVICON_PREFETCH = 40
-        const val FAILURE_MARKER_TTL_MS = 24L * 3_600_000L
+        const val FAILURE_MARKER_TTL_MS = CacheFailureMarkers.FAILURE_MARKER_TTL_MS
         const val TRANSIENT_COOLDOWN_MS = 60_000L
         const val DDG_DEFAULT_GLOBE_TTL_MS = 30L * 24L * 3_600_000L
         const val INVALID_PROBE_BACKOFF_MS = 24L * 3_600_000L
