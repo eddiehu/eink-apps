@@ -37,7 +37,7 @@ Every change across `:reader-backends`, `:app`, and `:core-eink` must preserve t
      - Update `scripts/check-docs.sh`:
        - Add `"reader/backends/AGENTS.md"` to `AGENTS_FILES` and `TOKEN_CHECK_DOCS`.
        - Add `("reader/backends/AGENTS.md", [repo_root / "reader" / "backends" / "src" / "main" / "kotlin", repo_root / "reader" / "backends" / "src" / "test" / "kotlin"])` to `module_map_targets`.
-     - Update `reader/AGENTS.md`, `reader/README.md` (remove `LoginScreen` token references to pass `check-docs.sh` `[stale-doc-token]` and document `Accounts`), and `core-eink/AGENTS.md` in the same commit as `.kt` additions/removals/renames, keeping each `< 6,000` bytes, and run `./scripts/check-docs.sh`.
+     - **CRITICAL `MAX_AGENTS_BYTES = 6000` Headroom Warning**: Currently `core-eink/AGENTS.md` is **`5,996 / 6,000` bytes** (`4 B` headroom) and `reader/AGENTS.md` is **`5,973 / 6,000` bytes** (`27 B` headroom)! You **must** tighten existing bullets in place (moving Readwise API entries out of `reader/AGENTS.md` into `reader/backends/AGENTS.md` frees space in `reader/AGENTS.md`, while `core-eink/AGENTS.md` must compress existing prose in place) and remove `LoginScreen` token references from BOTH `reader/AGENTS.md` and `reader/README.md` (`check-docs.sh` `[stale-doc-token]`), then verify `./scripts/check-docs.sh`.
 
 ---
 
@@ -161,16 +161,16 @@ Every change across `:reader-backends`, `:app`, and `:core-eink` must preserve t
 
 | Layer / Package | Visibility | Contents |
 |---|---|---|
-| `com.epod.reader.backends.model` | **`public`** | `TabSlot`, `ProviderType`, `AccountId`, `AccountRecord`, `AuthSpec`, `AuthCredentials`, `BackendDescriptor`, `BackendCapabilities`, `NormalizedDocument`, `NormalizedFeed`, `NormalizedBook`, `NormalizedBookShelf`, `BookSessionRecord`, `BackendSyncResult`, `RemotePageBatch`, `SavedRemoteDoc`, `ExtractedArticleContent`, `BackendException`, `TabSyncState` |
-| `com.epod.reader.backends.api` | **`public`** | `FeedBackend`, `LaterBackend`, `BooksBackend`, `AssetDownloader` (domain-scoped raw/range/stream download abstraction for covers, inline images, and EPUBs), `BackendRegistry`, `ReaderBackendProvider` |
-| `com.epod.reader.backends.auth` | **`public`** | `AccountStore`, `DefaultAccountStore`, `CredentialKeyValueStore`, `LegacyReadwiseMigrationSource` |
-| `com.epod.reader.backends.common` | **`public`** | `HtmlEntities` (extracted from `HtmlBlockParser.kt`), `PlainTextSanitizer` (extracted from `ReadwiseModels.kt`), `resolveExternalHttpUrl` (extracted from `DocModels.kt` — shared by `:app`'s `HtmlBlockParser`, `MarkupTokenizer`, `EpubParser`, `CatalogReconciler`, `ContentDownloadManager`, `ReaderPageCanvas`) |
-| `com.epod.reader.backends.common` | **`internal`** | `RateLimitExecutor` (per-account cooldown + `429 Retry-After` / backoff), `BoundedResponseReader`, `JsonConfig` |
-| `com.epod.reader.backends.readwise` | **`internal`** (except `ReadwiseBackendProvider` / `createReadwiseProvider()`) | `ReadwiseReaderApiClient`, `ReadwiseMcpClient`, `ReadwiseModels`, `ReadwiseTags` (`"favorites"` tag mapping), `ReadwiseTimestamps`, `ReadwiseBackend` (implementing `FeedBackend`, `LaterBackend`, `BooksBackend`) |
-| `com.epod.reader.backends.feedbin` | **`internal`** (except `FeedbinBackendProvider` / `createFeedbinProvider()`) | `FeedbinApiClient`, `FeedbinModels`, `FeedbinLinkHeaderParser`, `FeedbinPagesResolver`, `FeedbinBackend` (implementing `FeedBackend`, `LaterBackend`) |
-| `com.epod.reader.backends.greader` | **`internal`** (except `GReaderBackendProvider` / `createGReaderProvider()`) | `GReaderApiClient`, `GReaderModels`, `GReaderPreset`, `GReaderUrlNormalizer`, `GReaderIdCodec`, `GReaderBackend` (implementing `FeedBackend`) |
+| `com.epod.reader.backends.model` | **`public`** | `TabSlot`, `ProviderType`, `AccountId`, `AccountRecord`, `AuthSpec`, `AuthCredentials`, `BackendDescriptor`, `BackendCapabilities`, `NormalizedDocument`, `NormalizedFeed`, `NormalizedBook`, `NormalizedBookShelf`, `BookSessionRecord`, `BackendSyncResult`, `RemotePageBatch`, `SavedRemoteDoc`, `ExtractedArticleContent`, `BackendException`, `TabSyncState`, `BackendHandle` |
+| `com.epod.reader.backends.api` | **`public`** | `FeedBackend`, `LaterBackend`, `BooksBackend`, `AssetDownloader`, `OkHttpAssetDownloader`, `AccountCredentialsUpdater`, `BackendRegistry`, `DefaultBackendRegistry`, `ReaderBackendProvider` |
+| `com.epod.reader.backends.auth` | **`public`** | `AccountStore`, `AccountStoreSnapshot`, `DefaultAccountStore`, `CredentialKeyValueStore`, `LegacyReadwiseMigrationData`, `LegacyReadwiseMigrationSource`, `TabSyncStateStore` |
+| `com.epod.reader.backends.common` | **`public`** | `SharedJson` (lenient JSON instance replacing `ReadwiseJson` in `:app`), `IsoTimestamps` (ISO-8601 & numeric timestamp helpers replacing `ReadwiseTimestamps` in `:app`), `HtmlEntities` (from `HtmlBlockParser.kt`), `PlainTextSanitizer` (from `ReadwiseModels.kt`), `resolveExternalHttpUrl` (from `DocModels.kt`) — shared by `HtmlBlockParser`, `MarkupTokenizer`, `EpubParser`, `CatalogReconciler`, `ContentDownloadManager`, `ReaderPageCanvas`, `EmbedClassifier`, `ReaderScreen`, `ReadingSessionTracker`, `SyncOutboxProcessor`, `ReaderViewModel` |
+| `com.epod.reader.backends.common` | **`internal`** | `RateLimitExecutor` (shared per-account `cooldownUntilMs` + `429 Retry-After` / backoff), `BoundedResponseReader` |
+| `com.epod.reader.backends.readwise` | **`internal`** (except `createReadwiseProvider(...)`) | `ReadwiseReaderApiClient`, `ReadwiseMcpClient`, `ReadwiseModels`, `ReadwiseTags` (`"favorites"` tag mapping), `ReadwiseBackend` (implementing `FeedBackend`, `LaterBackend`, `BooksBackend`) |
+| `com.epod.reader.backends.feedbin` | **`internal`** (except `createFeedbinProvider(...)`) | `FeedbinApiClient`, `FeedbinModels`, `FeedbinLinkHeaderParser`, `FeedbinBackend` (implementing `FeedBackend`, `LaterBackend`) |
+| `com.epod.reader.backends.greader` | **`internal`** (except `createGReaderProvider(...)`) | `GReaderApiClient`, `GReaderModels`, `GReaderPreset`, `GReaderUrlNormalizer`, `GReaderIdCodec`, `GReaderBackend` (implementing `FeedBackend`) |
 
-**Firewall Rule**: `:app` must NEVER reference Readwise DTOs (`ReaderApiDocument`, `ReadwiseBook`, `ReadwiseTags`), Feedbin DTOs, or GReader DTOs. All Readwise `"favorites"` tag mechanics and MCP JSON-RPC details remain `internal` inside `:reader-backends`.
+**Firewall Rule**: `:app` must NEVER reference Readwise DTOs (`ReaderApiDocument`, `ReadwiseBook`, `ReadwiseTags`, `ReadwiseApiException`), Feedbin DTOs, or GReader DTOs. All Readwise `"favorites"` tag mechanics and MCP JSON-RPC details remain `internal` inside `:reader-backends`. All `:app` callers in both `main/` and `test/` (`FavoriteMutationQueue`, `ReaderViewModel.toggleBookFavorite`, `ReadingSessionTracker`, `EpubRemoteOpfSniffer`, `ReaderTestFakes`, and the migrated unit test suites in `§9.1`) must migrate onto `:reader-backends` `public` contracts.
 
 ---
 
@@ -421,7 +421,6 @@ data class BackendSyncResult<T>(
     val historyExhausted: Boolean = false,
     val updatedExtrasJson: String? = null,
     val syncWatermarkIsoOrMs: String? = null,
-    val refreshedCredentials: AuthCredentials? = null, // e.g. GReader ClientLogin token refresh
 )
 
 data class RemotePageBatch<T>(
@@ -677,11 +676,18 @@ interface BooksBackend {
         remoteDocId: String,
     ): NormalizedBook?
 
+    /**
+     * Fetches a fresh download URL for [remoteDocId].
+     * Contract: MUST throw [BackendException.Deleted] when the book no longer exists remotely;
+     * returns `null` ONLY when the book exists remotely without a downloadable URL (mapped by
+     * `ContentDownloadManager` to [BackendException.PermanentProtocol] 404 without purging the book).
+     */
     suspend fun refreshBookDownloadUrl(
         account: AccountRecord,
         remoteDocId: String,
     ): String?
 
+    /** Returns `remoteDocId -> rawDownloadUrl` for batch unscanned EPUB sniffing. */
     suspend fun preloadRawBookUrls(
         account: AccountRecord,
     ): Map<String, String> = emptyMap()
@@ -751,14 +757,118 @@ sealed interface AuthVerificationResult {
     ) : AuthVerificationResult
 }
 
+data class BackendHandle<T>(
+    val account: AccountRecord,
+    val backend: T,
+)
+
 interface BackendRegistry {
     fun allDescriptors(): List<BackendDescriptor>
     fun descriptorsForTab(tab: TabSlot): List<BackendDescriptor>
     fun providerFor(type: ProviderType): ReaderBackendProvider
 }
-// AppContainer wires `AccountCredentialsUpdater { id, creds -> accountStore.updateCredentials(id, creds) }`
-// into `BackendRegistry` / `GReaderBackendProvider` so transparent ClientLogin 401 refreshes persist immediately.
+
+class DefaultBackendRegistry(
+    callFactory: okhttp3.Call.Factory,
+    credentialsUpdater: AccountCredentialsUpdater,
+    accountExtrasStore: com.epod.reader.backends.auth.AccountExtrasReader,
+    deviceModel: String? = null,
+    deviceVendor: String? = null,
+    readwiseBaseUrl: String = "https://readwise.io",
+    readwiseMcpUrl: String = "https://mcp2.readwise.io/mcp",
+    feedbinBaseUrl: String = "https://api.feedbin.com",
+) : BackendRegistry
+// AppContainer constructs `DefaultBackendRegistry(...)` passing `AccountStore` (for both
+// `AccountCredentialsUpdater` and `AccountExtrasReader`) and constructs `OkHttpAssetDownloader(callFactory, credentialsUpdater)`.
 ```
+
+#### Exact `AccountStore`, `CredentialKeyValueStore`, `LegacyReadwiseMigrationSource` & `TabSyncStateStore` Contracts
+
+```kotlin
+package com.epod.reader.backends.auth
+
+import com.epod.reader.backends.model.*
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.Serializable
+
+interface CredentialKeyValueStore {
+    fun getString(key: String): String?
+    fun putString(key: String, value: String?)
+}
+
+data class LegacyReadwiseMigrationData(
+    val rawToken: String?,
+    val sessionOwnerTokenHash: String?,
+    val lastReaderSyncIso: String?,
+    val lastFullSyncEpochMs: Long,
+    val hasCompletedFeedBackfill: Boolean,
+    val archiveNextPageCursor: String?,
+    val archivePaginationInitialized: Boolean,
+    val archiveHistoryExhausted: Boolean,
+    val feedNextPageCursor: String?,
+    val feedPaginationInitialized: Boolean,
+    val feedHistoryExhausted: Boolean,
+    val oldestLoadedFeedCutoffMs: Long,
+)
+
+interface LegacyReadwiseMigrationSource {
+    fun readLegacyData(): LegacyReadwiseMigrationData
+    fun writeMigratedTabSyncStates(statesByTab: Map<TabSlot, TabSyncState>)
+    fun clearLegacyAuthAndPreferences()
+}
+
+interface TabSyncStateStore {
+    fun get(tab: TabSlot): TabSyncState?
+    fun save(tab: TabSlot, state: TabSyncState)
+    fun clear(tab: TabSlot)
+    fun clearAll()
+}
+
+interface AccountExtrasReader {
+    fun getAccountExtrasJson(accountId: AccountId): String
+    suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String)
+}
+
+@Serializable
+data class AccountStoreSnapshot(
+    val version: Int = 1,
+    val legacyMigrationDone: Boolean = false,
+    val accounts: List<AccountRecord> = emptyList(),
+    val tabBindings: Map<TabSlot, AccountId?> = emptyMap(),
+    val accountExtras: Map<String, String> = emptyMap(), // accountId.value -> provider extras JSON (e.g. Feedbin pagesFeedId)
+)
+
+interface AccountStore : AccountExtrasReader {
+    val accountsFlow: StateFlow<List<AccountRecord>>
+    val tabBindingsFlow: StateFlow<Map<TabSlot, AccountId?>>
+
+    fun bindingFor(tab: TabSlot): AccountId?
+    fun accountFor(accountId: AccountId): AccountRecord?
+    fun accountsForProvider(provider: ProviderType): List<AccountRecord>
+    fun hasAnyConfiguredTab(): Boolean
+    fun isLocalCleartextOriginAllowed(scheme: String, host: String, port: Int): Boolean
+
+    suspend fun initializeAndMigrate(legacySource: LegacyReadwiseMigrationSource?)
+    suspend fun upsertAndBindAccount(
+        account: AccountRecord,
+        bindToTab: TabSlot?,
+    ): AccountRecord
+    suspend fun bindTab(tab: TabSlot, accountId: AccountId)
+    suspend fun unbindTab(tab: TabSlot)
+    suspend fun removeAccount(accountId: AccountId): Set<TabSlot> // returns previously bound tabs
+    suspend fun updateCredentials(accountId: AccountId, newCredentials: AuthCredentials)
+    suspend fun markNeedsReauth(accountId: AccountId, needsReauth: Boolean)
+}
+```
+
+#### Concrete `OkHttpAssetDownloader` Same-Origin Auth Contract
+
+- Lives in `com.epod.reader.backends.api` (`internal` HTTP execution helpers, `public` constructor taking `callFactory: Call.Factory` and optional `greaderCredentialsUpdater: AccountCredentialsUpdater?` for Stage 3 same-origin GReader icons).
+- When `includeAccountAuthIfSameOrigin == true` and `account != null`:
+  - Computes `baseOrigin` from `account.credentials`: `ReadwiseToken -> https://readwise.io:443`, `FeedbinBasic -> https://api.feedbin.com:443`, `GReaderAuth -> originOf(serverBaseUrl)`.
+  - Attaches `Authorization` header **ONLY** when `url` matches `baseOrigin` (`scheme == base.scheme && host.equals(base.host, ignoreCase = true) && port == base.port`) — never on redirects/CDNs/S3.
+  - Formats auth header per provider (`Token <t>`, `Basic <b64>`, `GoogleLogin auth=<t>`).
+- Translates all non-2xx HTTP responses into `BackendException` (`401` → `Unauthorized`, `429` → `RateLimited`, `404` → `Deleted`/`PermanentProtocol(404)`, `400`/`403`/other `4xx` → `PermanentProtocol(code)`, `5xx` → `TransientServer(code)`, `IOException` → `Network`). Note `EpubRemoteOpfSniffer` and `ContentDownloadManager` catch `BackendException` and check `statusCode == 400 || statusCode == 403` to refresh expired S3 `raw_source_url` 1x via `BooksBackend.refreshBookDownloadUrl`.
 
 ### 4.4 Rock-Solid `localId` Strategy & Collision Prevention
 
@@ -920,7 +1030,18 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
             UPDATE sync_outbox
             SET tabSlot = COALESCE(
                 (SELECT d.tabSlot FROM reader_documents d WHERE d.id = sync_outbox.docId LIMIT 1),
-                'LATER'
+                CASE mutationType
+                    WHEN 'MARK_SEEN' THEN 'FEED'
+                    WHEN 'MARK_UNSEEN' THEN 'FEED'
+                    WHEN 'FINISH_BOOK' THEN 'BOOKS'
+                    WHEN 'RESTART_BOOK' THEN 'BOOKS'
+                    WHEN 'SET_BOOK_STATUS' THEN 'BOOKS'
+                    WHEN 'CREATE_BOOK_SESSION' THEN 'BOOKS'
+                    WHEN 'MOVE_TO_LATER' THEN 'LATER'
+                    WHEN 'ARCHIVE_ARTICLE' THEN 'LATER'
+                    WHEN 'SAVE_URL_TO_LATER' THEN 'LATER'
+                    ELSE 'LATER'
+                END
             )
             """.trimIndent(),
         )
@@ -939,6 +1060,7 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
 - `observeBooks()` → `WHERE tabSlot = 'BOOKS' AND kind = 'BOOK' ORDER BY sortTimestampMs DESC, id ASC`
 - Add tab-scoped queries & delete helpers (never leave global `deleteByIds` / `getPendingAutoDownloadCandidates` unscoped for tab sync!):
   - `getByTab(tabSlot: String): List<ReaderDocumentEntity>`
+  - `getByIds(ids: List<String>): List<ReaderDocumentEntity>` *(used by `CatalogReconciler` when `FEED` sync runs so rows already moved locally to `tabSlot = 'LATER'` aren't overwritten back into `FEED`)*
   - `getIdsByTab(tabSlot: String): List<String>`
   - `getAllBookIds(): List<String>` (scoped to `WHERE tabSlot = 'BOOKS' AND kind = 'BOOK'`)
   - `getUnscannedBookCandidates(): List<ReaderDocumentEntity>` (scoped to `WHERE tabSlot = 'BOOKS' AND kind = 'BOOK' AND seriesMetadataScanned = 0`)
@@ -949,6 +1071,7 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
   - `updateFullTextState(id: String, isFullTextFetched: Boolean, isDownloaded: Boolean, localContentPath: String?, charCount: Int, wordCount: Int, readingMinutes: Int, title: String?, author: String?, sourceUrl: String?)`
 - `OutboxDao`:
   - `getOrderedForTab(tabSlot: String): List<OutboxMutationEntity>`
+  - `getByDocIds(docIds: List<String>): List<OutboxMutationEntity>` *(used by `CatalogReconciler` when `FEED` sync runs to preserve docs with un-flushed cross-tab `MOVE_TO_LATER` in `LATER`)*
   - `countByTab(): List<TabOutboxCount>` (`SELECT tabSlot, COUNT(*) AS count FROM sync_outbox GROUP BY tabSlot`)
   - `deleteByDocsAndTypesForTab(tabSlot: String, docIds: List<String>, types: List<String>)`
   - `deleteByTab(tabSlot: String)`
@@ -966,14 +1089,19 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
    - In `:reader-backends`: `DefaultAccountStore` persists a single serialized JSON envelope `AccountStoreSnapshot(version = 1, legacyMigrationDone: Boolean, accounts: List<AccountRecord>, tabBindings: Map<TabSlot, AccountId?>)` under key `"accounts_snapshot_v1"`.
 2. **One-Time Legacy v7 Readwise Migration**:
    - Executed atomically on `DefaultAccountStore` initialization (called inside `AppContainer.prewarmAsync()` on `Dispatchers.IO`, never on Main thread) when `snapshot.legacyMigrationDone == false`:
-     1. Read legacy prefs `"epod_reader_auth_encrypted"` key `"readwise_access_token"` (sanitizing `"Token "` / `"Bearer "` prefixes via `TokenStorage.sanitizeToken` logic).
-     2. Read legacy `AppPreferences` Readwise fields (`sessionOwnerTokenHash`, `lastReaderSyncIso`, `lastFullSyncEpochMs`, `hasCompletedFeedBackfill`, `hasCompletedTagsBackfill`, `archiveNextPageCursor`, `archivePaginationInitialized`, `archiveHistoryExhausted`, `feedNextPageCursor`, `feedPaginationInitialized`, `feedHistoryExhausted`, `oldestLoadedFeedCutoffMs`).
-     3. Verify legacy token hash vs `sessionOwnerTokenHash` (preserving existing v7 security check: if `sessionOwnerTokenHash != null && sha256(legacyToken) != sessionOwnerTokenHash`, treat cached DB/files as belonging to a different token and mark residual wipe needed!).
+     1. Read legacy prefs `"epod_reader_auth_encrypted"` key `"readwise_access_token"` via `LegacyReadwiseMigrationSource` (sanitizing `"Token "` / `"Bearer "` prefixes via `TokenStorage.sanitizeToken` logic).
+     2. Read all 12 legacy `AppPreferences` Readwise fields (`sessionOwnerTokenHash`, `lastReaderSyncIso`, `lastFullSyncEpochMs`, `hasCompletedFeedBackfill`, `hasCompletedTagsBackfill`, `archiveNextPageCursor`, `archivePaginationInitialized`, `archiveHistoryExhausted`, `feedNextPageCursor`, `feedPaginationInitialized`, `feedHistoryExhausted`, `oldestLoadedFeedCutoffMs`).
+     3. Verify `tokenHash = sha256Hex(token)` vs `sessionOwnerTokenHash` (preserving existing v7 security check: if `sessionOwnerTokenHash != null && tokenHash != sessionOwnerTokenHash`, treat cached DB/files as belonging to a different token and mark residual wipe needed!).
      4. If valid legacy token exists:
-        - Create `AccountRecord(id = AccountId("readwise_legacy"), provider = ProviderType.READWISE, displayLabel = maskToken(token), serverHost = "readwise.io", credentials = AuthCredentials.ReadwiseToken(token), needsReauth = false, useBareLocalIds = true)`.
+        - Create `AccountRecord(id = AccountId("readwise_legacy"), provider = ProviderType.READWISE, displayLabel = maskToken(token), serverHost = "readwise.io", credentials = AuthCredentials.ReadwiseToken(token = token, tokenSha256 = tokenHash), needsReauth = false, useBareLocalIds = true)`.
+          *(Also extend `AuthCredentials.ReadwiseToken` in `:backends` with `val tokenSha256: String` so both migrated and newly logged-in Readwise accounts preserve their token hash for re-auth verification.)*
         - Bind **all 3 tabs** (`FEED`, `LATER`, `BOOKS`) to `AccountId("readwise_legacy")`.
-        - Populate per-tab `TabSyncState` in `AppPreferences` (`FEED` gets feed cursor/cutoff/backfill; `LATER` gets archive cursor/pagination + `lastReaderSyncIso`; `BOOKS` gets `lastReaderSyncIso` + `lastFullSyncEpochMs`).
-        - Clear legacy key `"readwise_access_token"` from `"epod_reader_auth_encrypted"` and clear legacy flat keys from `epod_reader_preferences` **after** committing `legacyMigrationDone = true`.
+        - Populate per-tab `TabSyncState` via `TabSyncStateStore` (`get(tab: TabSlot)`, `save(tab: TabSlot, state: TabSyncState)`, `clear(tab: TabSlot)`, `clearAll()` — implemented directly by `AppPreferences` on top of `"epod_reader_preferences"` using `"tab_sync_state_${tab.name}"` keys, cleared cleanly per-tab on `disconnectTab(tab)` or tab account switch):
+          - `FEED` gets `feedNextPageCursor`, `feedPaginationInitialized`, `feedHistoryExhausted`, `oldestLoadedFeedCutoffMs`, `hasCompletedFeedBackfill`.
+          - `LATER` gets `archiveNextPageCursor`, `archivePaginationInitialized`, `archiveHistoryExhausted`, `lastReaderSyncIso`.
+          - `BOOKS` gets `lastReaderSyncIso`, `lastFullSyncEpochMs`.
+          - `hasCompletedTagsBackfill` is retired (multi-backend sync no longer runs a standalone Readwise tags backfill) and is **explicitly cleared** rather than copied into `TabSyncState`.
+        - Clear legacy key `"readwise_access_token"` from `"epod_reader_auth_encrypted"` and remove all 12 legacy flat keys (`sessionOwnerTokenHash` + the 11 sync/backfill/cursor keys including `hasCompletedTagsBackfill`) from `"epod_reader_preferences"` **after** committing `legacyMigrationDone = true`.
      5. If no legacy token exists:
         - Persist `legacyMigrationDone = true`, `accounts = emptyList()`, `tabBindings = emptyMap()` (`FEED/LATER/BOOKS -> null`).
         - `SyncCoordinator.ensureIntegrity()` runs **inside `prewarmAsync()` BEFORE setting `_isCoreReadyFlow.value = true`** and cleans up ONLY orphaned v7 rows/outbox/files whose `accountId` does not exist in `AccountStoreSnapshot` (`deleteOrphanedAccountRows`), never wiping unrelated or newly added accounts.
@@ -1012,9 +1140,10 @@ When `state.tabBindings[selectedTab.toTabSlot()] == null`:
 1. **Top Bar (`EInkTopBar`)**:
    - `leftContent`: Hide `Unseen/Seen` (`FEED`), `Later/Archive` (`LATER`), and `Shelf (N) ▾` / `Series` (`BOOKS`). Show static `BasicText` header title (`"Feed"`, `"Later"`, or `"Books"`) in `EInkTypography.headerTitle`.
    - `rightContent`: Hide `SortArrowsGlyph`, page-number pill (`"1 / N"`), and Non-E-Ink unread counter pill. Keep `SettingsGearGlyph` visible and clickable!
-2. **Pull-to-Refresh & Continue Reading**:
+2. **Pull-to-Refresh, Continue Reading & Hardware Volume Keys**:
    - Disable `eInkVerticalSwipe` / `onPullToRefresh` on unconfigured tabs.
    - Hide `HomeContinueReadingBar` on unconfigured `BOOKS` tab.
+   - **Hardware Volume-Key Paging (`onVolumeUpPressed` / `onVolumeDownPressed`)**: When the active `HomeTab` is unconfigured (`selectedAccountId(activeTab) == null`), `ReaderViewModel.onVolumeUpPressed` and `onVolumeDownPressed` must **no-op immediately** (do not page `UnconfiguredTabOnboarding`, trigger empty pagination, or show an error toast).
    - **Always preserve `HomeBottomTabBar`** (`Feed` | `Later` | `Books`) so the user can jump freely between tabs.
 3. **Unconfigured Tab Body (`UnconfiguredTabOnboarding`)**:
    - Centered inside `Box(Modifier.fillMaxSize())` (with `verticalScroll(rememberScrollState())`, `widthIn(max = 600.dp)`, `rememberResponsiveScreenPadding(...)` so `320 × 533 dp` fits even with large fontScale):
@@ -1026,8 +1155,8 @@ When `state.tabBindings[selectedTab.toTabSlot()] == null`:
          - Render `"Use ${provider.displayName}"` (`filled = true` if sole option or primary, or `"Use ${provider.displayName} (${account.displayLabel})"` if multiple accounts of same provider exist) → tapping immediately binds `accountStore.bindTab(tabSlot, account.id)` and runs `syncTab(tabSlot)` with zero extra login!
        - Existing expired account (`provider == type && needsReauth`):
          - Render `"Re-sign in to ${provider.displayName}"` → opens `AppRoute.ConnectSource(provider, tabSlot, reauthAccountId = account.id)`.
-       - If no healthy account exists for `provider` (plus optionally `"Other account…"` in `AccountsScreen`):
-         - Render `"Login to ${provider.displayName}"` (`filled = false`) → opens `AppRoute.ConnectSource(provider, tabSlot)`.
+       - If no healthy account exists for `provider`:
+         - Render `"Login to ${provider.displayName}"` (`filled = false`) → opens `AppRoute.ConnectSource(provider, tabSlot)`. *(Note: adding a second/separate account for an already signed-in provider is available from `AccountsScreen` `"Connect"` picker via `"Login to another ${provider.displayName} account"`.)*
 
 4. **Configured Tab Error / Re-Auth Surface & Provider-Neutral Sync Strings (`HomeScreen.kt` & `HomeArticleRows.kt`)**:
    - Today `HomeScreen.kt` (`lines 682–694, 818–830, 894–912`) ONLY displays `syncError` inside `emptyMessage` when the active tab list is empty. When cached DB items/files remain on `401` (`needsReauth`) or offline sync failures, `HomeScreen` MUST render an inline bordered error/re-auth banner above the list/grid (`colors.danger` border + 1-line message + `"Re-sign in"` `EInkButton` when `tabStatus.needsReauth`, opening `AppRoute.ConnectSource(account.provider, activeTab, reauthAccountId = account.id, returnToAccounts = false)`).
@@ -1052,7 +1181,11 @@ Replaces `LoginScreen.kt` as a generic, Kompakt-tuned credential entry screen (`
   - Helper text: dynamic per preset (e.g., FreshRSS: `"Enter base URL (auto-adds /api/greader.php) and API password"`).
 - **Re-auth mode (`reauthAccountId != null`)**:
   - Pre-fills **locked / read-only** identity fields (`preset`, `serverUrl`, `email`, `username`) from the existing `AccountRecord` (only password/token starts blank) so a user re-authenticating cannot silently fuse Account A's cached documents, reading progress, and pending `sync_outbox` mutations onto Account B!
-  - For Readwise token re-auth (which has no separate username), store `tokenSha256` on `AccountRecord` / `AuthCredentials.ReadwiseToken` and verify on re-auth that the newly verified token matches the prior token hash (or if mismatched, warn & block in-place overwrite, directing the user to sign out / connect as a new account so stale Account A docs/outbox never overwrite Account B).
+  - For Readwise token re-auth (which has no separate username), compare `sha256Hex(sanitizedNewToken)` against `existing.credentials.tokenSha256` (`tokenSha256` is always populated on login and legacy migration):
+    - If `tokenSha256.isEmpty() || newTokenSha256 == existing.credentials.tokenSha256`: complete re-auth in place immediately (`updateAccountCredentials(reauthAccountId, newCredentials, clearNeedsReauth = true)`).
+    - If `newTokenSha256 != existing.credentials.tokenSha256`: **pause before saving** and show an explicit 2-button inline confirmation prompt (`"Different Readwise token detected. Did you rotate the token for ${existing.displayLabel}, or sign in to a different Readwise account?"`):
+      1. **`"Same Account (Rotated Token)"`** → updates `reauthAccountId` credentials + `tokenSha256` + `displayLabel` in place, keeping existing offline documents, progress, and pending outbox items intact.
+      2. **`"Different Account (Start Fresh)"`** → creates a **new** `AccountRecord` (`createAccount` + `bindTab(targetTab, newAccount.id)`) leaving the old expired account's cached docs and outbox isolated under `reauthAccountId` (user can sign out / disconnect the old account later from `AccountsScreen` with no cross-account data poisoning!).
   - On verify success: updates `credentials` in place (`needsReauth = false`) on the existing `AccountId`, preserves all local DB rows/files/outbox, and retries flush + sync for all bound tabs!
 - **New account mode**:
   - On verify success: creates `AccountRecord` (or reuses matching account if same `(provider, host, username/tokenHash)` already signed in!), binds `targetTab` (if non-null), navigates back to `Accounts` if `returnToAccounts` else `Home`, and starts `syncTab(targetTab)`.
@@ -1061,19 +1194,29 @@ Replaces `LoginScreen.kt` as a generic, Kompakt-tuned credential entry screen (`
 ### 5.5 `:core-eink` `EInkSettingsScaffold.kt` Extension & Reader `SettingsScreen.kt`
 
 1. **`core-eink/.../EInkSettingsScaffold.kt` (100% Backwards-Compatible for `podcasts/`)**:
-   - Add optional parameters at the end (before/with defaults) without breaking `podcasts`:
+   - Currently `onSignOut: () -> Unit` sits at parameter index 21 (before `modifier`, `wifiOnlyDownloads`, ..., `appliedHorizontalCutoutDp`), and `appSpecificSections: (@Composable ColumnScope.() -> Unit)? = null` is the **final** trailing-lambda parameter (line 177).
+   - Give `onSignOut` a default in place (`onSignOut: () -> Unit = {}`), and insert the new optional parameters **immediately before `appSpecificSections`** (after `appliedHorizontalCutoutDp`) so every existing positional call in `podcasts/` and trailing-lambda `appSpecificSections` call stays 100% source-compatible:
      ```kotlin
+     appliedHorizontalCutoutDp: Dp = 0.dp,
      onOpenAccounts: (() -> Unit)? = null,
      accountsButtonLabel: String = "Accounts",
+     appSpecificSections: (@Composable ColumnScope.() -> Unit)? = null,
      ```
-     and give `onSignOut: () -> Unit = {}` a default so callers passing `onOpenAccounts` need not supply `onSignOut`.
    - When `onOpenAccounts != null`:
      - Replace the `"ACCOUNT"` / `"Sign Out"` inline confirmation block with an `"ACCOUNTS"` section (`EInkSettingSection(title = "ACCOUNTS", labelGap = labelGap)`) showing optional `accountSubtitle` (if non-blank) + full-width `EInkButton(text = accountsButtonLabel, trailingIcon = ChevronGlyph(...))` calling `onOpenAccounts`.
    - When `onOpenAccounts == null` (`podcasts/`):
      - Renders the exact existing `"ACCOUNT"` + `accountSubtitle` + `"Sign Out"` + inline `"Sign Out?" Yes/No` block with zero visual or behavioral change.
 2. **`reader/.../SettingsScreen.kt` & Session Gating**:
    - Pass `onOpenAccounts = viewModel::openAccounts`, `accountsButtonLabel = state.accountsButtonLabel` (e.g., `"Accounts"` or compact 1-line `"Accounts (N)"`), and **`accountSubtitle = null`**! Keeping `accountSubtitle = null` preserves the tight `406dp <= 413f` single-screen 3-button-nav Kompakt height budget verified in `ReaderViewModelTest.settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen` (adding a wrapped subtitle line would push height to `~430dp > 413f` and trigger scroll overflow on Kompakt).
-   - Gate `POST TO FEED` on `showPostToFeed = state.booksCapabilities.supportsReadingSessions` (pass `appSpecificSections = if (showPostToFeed) { { EInkSwitchSettingRow("POST TO FEED", ...) } } else null`), adjusting `estimatedContentHeightDp` / `adaptiveGapCount` cleanly (`310f / 10` when `showPostToFeed` else `274f / 9` — and update `ReaderViewModelTest` accordingly).
+   - Keep `READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 310f` and `READER_SETTINGS_GAP_COUNT = 10` exported alongside pure helpers:
+     ```kotlin
+     internal fun computeReaderSettingsEstimatedContentHeightDp(showPostToFeed: Boolean): Float =
+         if (showPostToFeed) READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP else 274f
+
+     internal fun computeReaderSettingsGapCount(showPostToFeed: Boolean): Int =
+         if (showPostToFeed) READER_SETTINGS_GAP_COUNT else 9
+     ```
+   - Gate `POST TO FEED` on `showPostToFeed = state.booksCapabilities.supportsReadingSessions` (pass `appSpecificSections = if (showPostToFeed) { { EInkSwitchSettingRow("POST TO FEED", ...) } } else null`), passing `computeReaderSettingsEstimatedContentHeightDp(showPostToFeed)` / `computeReaderSettingsGapCount(showPostToFeed)` into `EInkSettingsScaffold` (and test both branches in `ReaderViewModelTest`).
    - Also gate `ReaderSessionController.onBookOpened` / `closeDocumentSessionAndFlush` and `SyncCoordinator.recordCompletedSession` on `booksCapabilities.supportsReadingSessions` so reading-session telemetry never queues `CREATE_BOOK_SESSION` outbox items when a non-Readwise Books backend is active.
    - Keep zero `EInkDivider`s in `reader/.../SettingsScreen.kt`.
 
@@ -1088,7 +1231,10 @@ Replaces `LoginScreen.kt` as a generic, Kompakt-tuned credential entry screen (`
     - Tapping `"Disconnect"` reveals inline confirmation:
       - Label: `"Disconnect ${tab.label}?"` (if `pendingOutboxCount[tab] > 0`: `"Disconnect ${tab.label}? ${count} unsynced item(s) will be discarded."`)
       - `"Yes"` (`filled = true`, `tone = EInkButtonTone.DESTRUCTIVE`) + `"No"` (`filled = false`).
-    - Unbound tab shows `"Connect"` (`minHeight = 32.dp`) → opens `EInkActivePicker` listing `"Use <Provider>"` for signed-in eligible accounts + `"Login to <Provider>"` for each eligible `ProviderType` (passing `returnToAccounts = true`).
+    - Unbound tab shows `"Connect"` (`minHeight = 32.dp`) → opens `EInkActivePicker` listing:
+      - `"Use ${provider.displayName} (${account.displayLabel})"` for every healthy signed-in eligible account,
+      - `"Re-sign in to ${provider.displayName} (${account.displayLabel})"` for any expired eligible account,
+      - `"Login to ${provider.displayName}"` (when 0 accounts exist for `provider`) or `"Login to another ${provider.displayName} account"` (when >=1 account already exists for `provider`) so users can always connect a separate account for any eligible `ProviderType` (`returnToAccounts = true`).
 - **`EInkDivider(thickness = 1.dp)`**
 - **Section 2 — `SIGNED-IN ACCOUNTS`**:
   - Lists every `AccountRecord` in `AccountStore`:
@@ -1098,6 +1244,52 @@ Replaces `LoginScreen.kt` as a generic, Kompakt-tuned credential entry screen (`
       - If `needsReauth`: `"Re-sign in"` button → `AppRoute.ConnectSource(account.provider, firstBoundTab, reauthAccountId = account.id, returnToAccounts = true)`.
       - `"Sign Out"` (`tone = EInkButtonTone.DESTRUCTIVE`) → inline `"Sign out ${account.displayLabel}?"` (plus unsynced count warning across all bound tabs) + `"Yes"` / `"No"`.
   - Bottom `"Add Account"` `EInkButton` → `EInkActivePicker` (`Readwise`, `Feedbin`, `Google Reader`) → `AppRoute.ConnectSource(provider, targetTab = null, returnToAccounts = true)`.
+
+### 5.7 Concrete Integration Wiring (`MainActivity`, `ReaderUiState`, `ReaderViewModel`, `HomeScreen`, `ReaderScreen`)
+
+- **`MainActivity.kt` & `FeedSyncJobService.kt` / `AppContainer.kt`**:
+  - Replace `AppRoute.Login` dispatch with `AppRoute.Accounts` (`AccountsScreen(...)`) and `AppRoute.ConnectSource` (`ConnectSourceScreen(...)`).
+  - Commit Android Autofill cleanly when leaving `ConnectSourceScreen` (matching `podcasts/.../MainActivity.kt`):
+    ```kotlin
+    val view = LocalView.current
+    val route = uiState.route
+    var wasOnConnectSource by remember { mutableStateOf(false) }
+    LaunchedEffect(route) {
+        if (wasOnConnectSource && route !is AppRoute.ConnectSource) {
+            view.context.getSystemService(AutofillManager::class.java)?.commit()
+        }
+        wasOnConnectSource = route is AppRoute.ConnectSource
+    }
+    ```
+  - Update `AppContainer.kt` (`accountStore.stateFlow` instead of `authStore.tokenFlow`) and `FeedSyncJobService.kt` (`hasConfiguredTab = { container.accountStore.hasAnyConfiguredTab() }` instead of `hasToken = { container.authStore.hasToken }`).
+- **`ReaderUiState` & `ReaderViewModel.kt`**:
+  - Replace `authStore: AuthStore` constructor dependency with `accountStore: AccountStore`, `backendRegistry: BackendRegistry`, `outboxDao: OutboxDao`. Remove `isLoggedIn: Boolean` from `ReaderUiState` (or derive `val hasAnyConfiguredTab: Boolean get() = accountSnapshot.tabBindings.values.any { it != null }`) and add:
+    ```kotlin
+    val accountSnapshot: AccountStoreSnapshot = AccountStoreSnapshot(),
+    val tabStatusBySlot: Map<TabSlot, TabSyncStatus> = emptyMap(),
+    val feedCapabilities: BackendCapabilities = BackendCapabilities(),
+    val laterCapabilities: BackendCapabilities = BackendCapabilities(),
+    val booksCapabilities: BackendCapabilities = BackendCapabilities(),
+    val pendingOutboxCountByTab: Map<TabSlot, Int> = emptyMap(),
+    val accountsButtonLabel: String = "Accounts",
+    val readerToastMessage: String? = null,
+    val isFetchingFullArticle: Boolean = false,
+    ```
+  - **Replace `observeAuthState()` (`ReaderViewModel.kt` lines 379–393)**: collect `accountStore.stateFlow` + `outboxDao.countByTab()` to update `accountSnapshot`, per-tab `BackendCapabilities` (`backendRegistry.capabilitiesFor(...)`), `pendingOutboxCountByTab`, and `accountsButtonLabel` (`if (accounts.isEmpty()) "Accounts" else "Accounts (${accounts.size})"`). **Never** navigate away from `AppRoute.Home` when tabs are unbound; await `isCoreReadyFlow.first { it }` before invoking `sessionController.recoverStartupSessionIfLoggedIn(accountStore.bindingFor(TabSlot.BOOKS) != null)`.
+  - **Replace all 7 `authStore.isLoggedIn` checks in `ReaderViewModel.kt`**:
+    1. Startup check (`initialLoggedIn`, line 262) → replaced by awaiting `isCoreReadyFlow` + `accountStore.bindingFor(TabSlot.BOOKS) != null`.
+    2. Foreground sync/refresh triggers (lines 1282, 1291, 1399) → check `accountStore.bindingFor(targetTab) != null` (or active tab's `TabSlot` binding) instead of global `authStore.isLoggedIn`.
+    3. `loadMoreArchive` / `loadMoreFeed` / list-end load-more trigger (lines 1304, 1320, 1342) → check `accountStore.bindingFor(TabSlot.LATER)` / `TabSlot.FEED` + `tabStatusBySlot[tab]?.canLoadMoreHistory == true`.
+    4. Active resume / session sync guard (line 2340) → check `accountStore.hasAnyConfiguredTab()` (and `TabSlot.BOOKS` binding for reading-session flush).
+  - **Replace `signOut()` (line 2457)** with `disconnectTab(tab: TabSlot)` and `signOutAccount(accountId: AccountId)`: delegate per-tab cleanup to `syncCoordinator.disconnectTab(tab)` / `syncCoordinator.signOutAccount(accountId)`, call `accountStore.bindTab(tab, null)` / `accountStore.removeAccount(accountId)`, reset `feedSeenController` if `FEED` disconnected, and clear active reader book state if `BOOKS` disconnected.
+  - **Manual Fetch Full Article (`fetchFullArticleJob: Job?`)**: cancel in `cancelReaderJobsAndCaches()` (lines 2162–2172); `fetchFullArticleForActiveDoc()` sets `isFetchingFullArticle = true`, runs `syncCoordinator.fetchAndStoreFullArticle(doc.id)` on `Dispatchers.IO`, reloads the active document cleanly preserving page progress on success or shows `showReaderToast(...)` on failure, and clears `isFetchingFullArticle = false` in `finally`.
+  - **In-Reader Toast (`readerToastJob: Job?`)**: `showReaderToast(message: String)` updates `readerToastMessage` and auto-dismisses after `2_500L` ms; `dismissReaderToast()` clears immediately.
+- **`HomeScreen.kt` & `SyncCoordinator.kt` Provider-Neutral Sync Chrome**:
+  - Replace `syncProgressFlow: StateFlow<SyncProgress>` + single `isSyncing` parameter in `HomeScreen` with `tabStatusBySlot: Map<TabSlot, TabSyncStatus>` (default `emptyMap()` for previews/tests), feeding the active tab's `TabSyncStatus` into `HomeSyncProgressBanner` and list footers.
+  - Replace ALL hardcoded `"Syncing Readwise feed…"` (`HomeScreen.kt` lines 692, 783), `"Syncing Readwise books…"` (`HomeScreen.kt` lines 910, 982; `SyncCoordinator.kt` lines 350, 499), and `"Downloading Readwise books…"` (`SyncCoordinator.kt` line 1948) with provider-aware status text (e.g., `"Syncing ${tabStatus.providerDisplayName} ${tab.shortLabel.lowercase()}…"` / `"Downloading books…"`).
+- **`ReaderScreen.kt`, `ReaderOverlayAndStatusBars.kt` & `core-eink/.../EInkPrimitives.kt`**:
+  - `EInkToastBanner` (`EInkPrimitives.kt` line 544): add `maxLines: Int = 1` + `textAlign: TextAlign = TextAlign.Center` defaults so all existing 1-line call sites (`HomeScreen`, `podcasts/QueueScreen`) keep identical behavior while `ReaderScreen` passes `maxLines = 2`.
+  - `ReaderScreen` + `ReaderBottomOverlayBar`: add `showFetchFullArticle: Boolean = false`, `isFetchingFullArticle: Boolean = false`, `onFetchFullArticle: () -> Unit = {}`. Render `"Fetch full article"` (`40.dp` `EInkIconButton` with `FullTextDownloadGlyph` in `ReaderIcons.kt`, `enabled = !isFetchingFullArticle`). When `visibleActionCount >= 6` (e.g. `FEED` article with `hasToc == true` and `showFetchFullArticle == true`), switch `ReaderBottomOverlayBar` `horizontalArrangement` from `spacedBy(14.dp)` to **`spacedBy(8.dp, Alignment.CenterHorizontally)`** so `6 * 40.dp + 5 * 8.dp + 20.dp = 300.dp <= 320.dp` fits without horizontal clipping on Mudita Kompakt!
 
 ---
 
@@ -1148,11 +1340,32 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
   - Checks `hasConfiguredTab = { container.accountStore.hasAnyConfiguredTab() }`.
   - Runs `container.syncCoordinator.syncAll(forceFullSync = false)`, which iterates configured tabs independently (skipping any tab whose bound account has `needsReauth == true`).
 
-### 6.3 Pure Boolean `isFavorite` Across `:app`
+### 6.3 `CatalogReconciler`, Legacy Outbox Compatibility, `401` Guard & Pure Boolean `isFavorite`
 
-- `FavoriteMutationQueue.kt`, `ReaderViewModel.kt`, `CatalogReconciler.kt`, and `SyncOutboxProcessor.kt` operate strictly on `isFavorite: Boolean` (`documentDao.updateFavoriteState(id, isFavorite)` or keeping `tagsJson` opaque in `:app`).
-- `SetFavoriteMutationPayload` becomes `@Serializable data class SetFavoriteMutationPayload(val isFavorite: Boolean, val opaqueTagsFallback: String = "[]")` (preserving `SyncOutboxProcessor`'s offline tag fallback when `fetchDocumentById` returns null or omits tags, without `:app` ever parsing `"favorites"`).
-- `ReadwiseBackend.setFavorite(...)` handles Readwise's `"favorites"` tag merging internally via `internal object ReadwiseTags` and returns `updatedOpaqueTagsJson`; `FeedbinBackend` calls `/v2/starred_entries.json`; `GReaderBackend` calls `/reader/api/0/edit-tag`.
+- **`CatalogReconciler` Normalized Refactoring & Cross-Tab Guards**:
+  - Refactor `CatalogReconciler` completely off Readwise DTOs (`ReaderApiDocument`, `ReadwiseBook`, `ReadwiseTags`) onto `NormalizedDocument`, `NormalizedBook`, `NormalizedArticleLocation`, `(tabSlot: TabSlot, accountId: AccountId, useBareLocalIds: Boolean)`, `documentDao.getByTab(tabSlot.name)`, and `outboxDao.getOrderedForTab(tabSlot.name)`.
+  - **Cross-Tab `MOVE_TO_LATER` Preservation during `FEED` Reconcile**: Before upserting incoming `FEED` `NormalizedDocument`s, compute `candidateIds` and query `existingAnyTab = documentDao.getByIds(candidateIds).associateBy { it.id }` and `pendingAnyTab = outboxDao.getByDocIds(candidateIds).groupBy { it.docId }`. Skip any incoming `FEED` item where `existingAnyTab[id]?.tabSlot == "LATER"` OR `pendingAnyTab[id]?.any { it.mutationType == MutationTypes.MOVE_TO_LATER } == true` so background `FEED` sync never yanks an offline-moved article back out of `LATER`.
+  - **`isFullTextFetched` Preservation Guard**: When reconciling remote `NormalizedDocument` against `local = existingTabDocs[id]`, if `local?.isFullTextFetched == true && !remote.isFullTextContent`, retain `isFullTextFetched = true`, `isDownloaded = local.isDownloaded`, `localContentPath = local.localContentPath`, and locally computed `charCount`/`wordCount`/`readingMinutes` (never regressing fetched full text back to an RSS excerpt).
+- **Legacy v7 JSON `@JsonNames` Compatibility**:
+  - Annotate `@OptIn(ExperimentalSerializationApi::class) @JsonNames("readwiseBookId") val remoteBookId: String? = null` on `FinishBookMutationPayload`, `RestartBookMutationPayload`, `SetBookStatusMutationPayload`, `CompletedBookSession`, and `PersistedBookSession` so pre-migration v7 `sync_outbox` rows and `persistedBookSessionJson` deserialize without error.
+  - Keep `SetFavoriteMutationPayload` backward-compatible with v7 `fallbackTags: List<String>` JSON arrays alongside v8 opaque `tagsJson`:
+    ```kotlin
+    @Serializable
+    data class SetFavoriteMutationPayload(
+        val isFavorite: Boolean,
+        val opaqueTagsJson: String? = null,
+        val fallbackTags: List<String> = emptyList(),
+    )
+    ```
+    `SyncOutboxProcessor` passes `payload.opaqueTagsJson ?: existingDoc?.tagsJson ?: SharedJson.json.encodeToString(payload.fallbackTags)` as `knownOpaqueTagsJson` without parsing `"favorites"` in `:app`.
+- **`SyncOutboxProcessor.handleOutboxFailureLocked` `401`/`Unauthorized` Short-Circuit**:
+  - Inspect `err is BackendException.Unauthorized` **first** (immediately after `CancellationException` and **before** `idsToDrop` / `idsToIncrement` checks):
+    - Call `accountStore.markNeedsReauth(accountId, true)`.
+    - Increment `attemptCount` for **0** rows and drop **0** rows (preserving all offline mutations across any number of background wakeups while signed-out/expired).
+    - Abort remaining mutations in `flushPendingOutboxForTab(tab)` early with `OutboxFlushOutcome(allSucceeded = false, unauthorized = true, lastErrorMessage = errMsg)`.
+  - Treat `err is BackendException.PermanentProtocol` (and `IllegalArgumentException`) as `isPermanentError = true`; treat `IOException`, `BackendException.RateLimited`, and `BackendException.TransientServer` as `isTransientError = true`.
+- **Pure Boolean `isFavorite` Across `:app`**:
+  - `FavoriteMutationQueue.kt`, `ReaderViewModel.kt`, `CatalogReconciler.kt`, and `SyncOutboxProcessor.kt` operate strictly on `isFavorite: Boolean` (`documentDao.updateFavoriteState(id, isFavorite)` + opaque `tagsJson`), while `ReadwiseBackend.setFavorite(...)` handles Readwise `"favorites"` tag merging via `internal object ReadwiseTags`.
 
 ### 6.4 Cross-Tab `"Save to Later"` & Unconfigured Toast
 
@@ -1168,7 +1381,7 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
    - Emit non-animated `EInkToastBanner` pill at bottom-center of `ReaderScreen`:
      `"Connect a Later source in the Later tab to save articles."`
    - **Toast Placement Safety in `ReaderScreen.kt`**: Position `ReaderScreen`'s `EInkToastBanner` above the bottom overlay/chrome (`padding(bottom = if (showOverlay) 64.dp else 16.dp)` or anchored inside the top box above `ReaderBottomOverlayBar`) so bottom-bar triggered toasts (`"Fetching full article…"`, `"Full article loaded"`, `"Connect a Later source..."`) are never occluded by the `52.dp` `ReaderBottomOverlayBar`.
-   - **Required `:core-eink` `EInkToastBanner` Fix (`EInkPrimitives.kt` line 572)**: `EInkToastBanner` currently hardcodes `maxLines = 1` without `overflow` or wrap. Add optional `maxLines: Int = 2` + `textAlign = TextAlign.Center` in `EInkToastBanner` (`EInkPrimitives.kt`) so the 55-character message wraps cleanly within `320 dp` Mudita Kompakt without horizontal clipping while preserving single-line compactness for `"Refreshing…"`!
+   - **Required `:core-eink` `EInkToastBanner` Fix (`EInkPrimitives.kt` line 544)**: `EInkToastBanner` currently hardcodes `maxLines = 1` without `textAlign`. Add optional `maxLines: Int = 1` default + `textAlign: TextAlign = TextAlign.Center` in `EInkToastBanner` (`EInkPrimitives.kt`) and pass `maxLines = 2` from `ReaderScreen.kt` so the 55-character message wraps cleanly within `320 dp` Mudita Kompakt without breaking existing 1-line callers (`HomeScreen`, `podcasts/QueueScreen`).
    - Auto-hide after `2_500L` ms when `isLifecycleResumed && isScreenInteractive` (0 Hz when screen-off/paused).
 2. **Later Tab Configured (`laterAccount != null`)**:
    - Check `laterCapabilities.supportsSaveUrl` (if false, show toast `"${laterAccount.provider.displayName} does not support saving URLs."`).
@@ -1179,7 +1392,7 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
      - From `ReaderBottomOverlayBar` (`saveActiveFeedArticleToLater`): resolve `targetUrl = resolveExternalHttpUrl(doc.sourceUrl)`. If null, show toast `"No article URL available to save."` and return. Mark the open Feed article seen (`feedSeenController` + `FEED` outbox `MARK_SEEN`) while **preserving `activeDoc.tabSlot = FEED` and `activeDoc.location = FEED`** (so `activeDoc` stays a Feed doc in Reader). Show toast `"Saved to Later"`.
      - From `ReaderLinkActionSheet`: use `targetUrl`, do not mark the host document seen, show toast `"Saved to Later"`.
      - In `SyncCoordinator.saveExternalUrlToLater(targetUrl)`:
-       - Check existing `LATER` docs matching `targetUrl`:
+       - Check existing `LATER` docs matching `targetUrl` **scoped strictly to `laterAccount.id`** (add `ReaderDocumentDao.getByTabAndAccount(tabSlot: String, accountId: String): List<ReaderDocumentEntity>` `WHERE tabSlot = :tabSlot AND accountId = :accountId` so stale/orphan rows from another `accountId` never match!):
          - If already in `LATER` (`location == LATER`), done (no duplicate outbox row).
          - If in `LATER` (`location == ARCHIVE`) and `laterCapabilities.supportsArchive`, un-archive via `MOVE_TO_LATER` (`tabSlot = LATER`).
          - Otherwise enqueue `SAVE_URL_TO_LATER` (`docId = buildSaveUrlOutboxDocId(laterAccount.id, targetUrl)`, `tabSlot = LATER`, `accountId = laterAccount.id`), flush `LATER` outbox (`laterBackend.saveUrl(...)`), and reconcile the returned `SavedRemoteDoc` (using inline `SavedRemoteDoc.document` immediately if present, as in Feedbin Pages, or calling `laterBackend.fetchArticleHtml(...)` for Readwise) + download inline images if `canDownload`.
@@ -1191,7 +1404,8 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
    - Update `ReaderTestFakes` with fake `FeedBackend`/`LaterBackend`/`BooksBackend`/`AssetDownloader`/`AccountStore` implementations for Stage 1 tests.
 2. **Offline Inline RSS Caching During Sync (Separate Unpinned Budget!)**:
    - Whenever `FeedBackend` (`Feedbin`, `GReader`) or `LaterBackend` (`Feedbin Pages`) returns `NormalizedDocument` with non-blank `htmlContent`:
-     - Even for `FEED` items (and `LATER` items), `SyncCoordinator` immediately persists `htmlContent` to `articles/<SafeKey(doc.id)>.html` via `ContentDownloadManager.persistInlineArticleHtml(doc, htmlContent, isFullText = doc.isFullTextContent, downloadInlineImages = false)` (**do NOT eagerly download inline images across 500–2,000 RSS entries during `FEED` sync** — inline images for `FEED` items download lazily on open / Wi-Fi backfill while `LATER` items still download inline images normally).
+     - **Explicit Preserve-Full-Text Check**: Check `val existingLocal = existingTabDocs[doc.id]` **before** persisting HTML; if `existingLocal?.isFullTextFetched == true && !remoteDoc.isFullTextContent`, **skip `persistInlineArticleHtml(...)`** so routine RSS sync never overwrites a previously fetched full-text article on disk with RSS excerpt HTML!
+     - Otherwise, even for `FEED` items (and `LATER` items), `SyncCoordinator` immediately persists `htmlContent` to `articles/<SafeKey(doc.id)>.html` via `ContentDownloadManager.persistInlineArticleHtml(doc, htmlContent, isFullText = remoteDoc.isFullTextContent, downloadInlineImages = false)` (**do NOT eagerly download inline images across 500–2,000 RSS entries during `FEED` sync** — inline images for `FEED` items download lazily on open / Wi-Fi backfill while `LATER` items still download inline images normally).
      - Result: RSS feeds and Feedbin Pages excerpts open **instantaneously 100% offline** immediately after sync without a second per-item network fetch or excessive background image bandwidth.
    - **Partitioned Cache Eviction (`evictStaleOrExcessUnpinnedCache`)**:
      - Today `SyncCoordinator` applies one global `MAX_UNPINNED_CACHED_DOCS = 25` across `documentDao.getAll()`, which would immediately delete 95%+ of inline RSS HTML *and* evict `ARCHIVE` / non-reading `BOOKS` caches!
@@ -1224,20 +1438,35 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
 
 ### 7.1 Feedbin Custom API v2 (`FeedbinBackend` — `FEED` & `LATER` via Pages)
 
-- **Base URL**: `https://api.feedbin.com` (strictly HTTPS port 443; `mockBaseUrl` injectable for unit tests).
-- **Authentication**:
+- **Factory & Base URL**:
+  - `createFeedbinProvider(callFactory: Call.Factory, accountExtrasStore: AccountExtrasReader, baseUrl: String = "https://api.feedbin.com"): ReaderBackendProvider` (strictly HTTPS port 443 in production; `baseUrl` injectable for `MockWebServer` tests).
+- **`@Serializable` DTOs (`FeedbinModels.kt`)**:
+  ```kotlin
+  @Serializable data class FeedbinSubscriptionDto(val id: Long, @SerialName("feed_id") val feedId: Long, val title: String? = null, @SerialName("feed_url") val feedUrl: String? = null, @SerialName("site_url") val siteUrl: String? = null)
+  @Serializable data class FeedbinFeedDto(val id: Long, val title: String? = null, @SerialName("feed_url") val feedUrl: String? = null, @SerialName("site_url") val siteUrl: String? = null)
+  @Serializable data class FeedbinIconDto(val host: String, val url: String)
+  @Serializable data class FeedbinEntryDto(val id: Long, @SerialName("feed_id") val feedId: Long, val title: String? = null, val author: String? = null, val summary: String? = null, val content: String? = null, val url: String? = null, @SerialName("extracted_content_url") val extractedContentUrl: String? = null, @SerialName("published") val publishedIso: String? = null, @SerialName("created_at") val createdAtIso: String? = null)
+  @Serializable data class FeedbinExtractedContentDto(val title: String? = null, val content: String? = null, val author: String? = null, val url: String? = null, val domain: String? = null, @SerialName("word_count") val wordCount: Int? = null, @SerialName("date_published") val datePublishedIso: String? = null)
+  @Serializable data class FeedbinUnreadRequest(@SerialName("unread_entries") val unreadEntries: List<Long>)
+  @Serializable data class FeedbinStarredRequest(@SerialName("starred_entries") val starredEntries: List<Long>)
+  @Serializable data class FeedbinCreatePageRequest(val url: String)
+  @Serializable data class FeedbinAccountExtras(@SerialName("pages_feed_id") val pagesFeedId: Long? = null, @SerialName("is_authoritative") val isAuthoritative: Boolean = false)
+  ```
+- **Authentication & HTTP Request Rules**:
   - HTTP Basic Auth: `Authorization: Basic ${Base64(email + ":" + password)}` (UTF-8).
   - Verify via `GET /v2/authentication.json`: `200 OK` → valid; `401` → invalid credentials (`AuthVerificationResult.Failure`).
+  - **Mandatory `Content-Type: application/json; charset=utf-8`**: ALL `POST` and `DELETE` requests with JSON bodies (`/v2/unread_entries.json`, `/v2/starred_entries.json`, `/v2/pages.json`) MUST send `Content-Type: application/json; charset=utf-8` (`"application/json; charset=utf-8".toMediaType()`), otherwise Feedbin returns HTTP `415 Unsupported Media Type`.
   - **CRITICAL SAME-ORIGIN SECURITY GUARD**: `Authorization: Basic ...` must ONLY be attached when `url` matches the configured Feedbin API origin (`https://api.feedbin.com:443` or injected test origin), including parsed **`Link: <...>; rel="next"` pagination URLs**! **NEVER** follow or send Basic Auth to an off-origin `Link` URL, `extracted_content_url`, favicon `icons.json` CDN URLs, or inline article image URLs!
 - **Rate Limits & Response Caps**:
   - `16 MB` max JSON response size, `8 KB` max error body, `429` / `503` backoff via shared `RateLimitExecutor`.
 - **Feed Sync (`syncFeed`)**:
-  1. Fetch subscriptions (`GET /v2/subscriptions.json`): extract `feed_id`, custom `title` (`sourceName`), `site_url` (`feedHomeUrl`), `feed_url`. Build `subscribedByFeedId: Map<Long, FeedbinSubscription>`.
-  2. Fetch icons (`GET /v2/icons.json`): returns `[{"host": "...", "url": "..."}]`. Index by normalized lowercase host (and host without `www.`) so each entry resolves `sourceIconUrl` from `site_url` host (or `feed_url` host fallback).
-  3. Fetch authoritative state sets:
+  1. Read `knownPagesFeedId` from `accountExtrasStore.getAccountExtrasJson(account.id)` (`FeedbinAccountExtras`).
+  2. Fetch subscriptions (`GET /v2/subscriptions.json`): extract `feed_id`, custom `title` (`sourceName`), `site_url` (`feedHomeUrl`), `feed_url`. Build `subscribedByFeedId: Map<Long, FeedbinSubscriptionDto>`.
+  3. Fetch icons (`GET /v2/icons.json`): returns `List<FeedbinIconDto>`. Index by normalized lowercase host (and host without `www.`) so each entry resolves `sourceIconUrl` from `site_url` host (or `feed_url` host fallback).
+  4. Fetch authoritative state sets:
      - `GET /v2/unread_entries.json` → `unreadIds: Set<Long>`
      - `GET /v2/starred_entries.json` → `starredIds: Set<Long>`
-  4. Fetch entries:
+  5. Fetch entries:
      - **Bootstrap / Force-Full**:
        - Call `GET /v2/entries.json?since=<30d_ago_iso>&mode=extended&per_page=100` following validated same-origin `Link: <...>; rel="next"` headers (capped at e.g. `20` pages = `2,000` entries).
        - Also diff any `unreadIds` not yet retrieved from the 30-day window, take `.sortedDescending().take(500)` (never assume `unread_entries.json` is pre-sorted newest-first!), and batch-fetch via `GET /v2/entries.json?ids=<comma_joined>&mode=extended` in chunks of **`<= 100` IDs**.
@@ -1245,39 +1474,42 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
        - Call `GET /v2/entries.json?since=<lastWatermark - 2m overlap>&mode=extended&per_page=100` following validated same-origin `Link` `rel="next"`.
        - Also fetch any newly-starred or newly-unread IDs not already in Room via `ids=` chunks of `<= 100`.
        - Reconcile `isSeen = entry.id !in unreadIds` and `isFavorite = entry.id in starredIds` across ALL local Feedbin `FEED` rows (respecting pending `MARK_SEEN`/`MARK_UNSEEN`/`SET_FAVORITE` outbox rows!).
-  5. **Pages Exclusion Filter**:
+  6. **Pages Exclusion Filter**:
      - Keep ONLY entries where `entry.feedId in subscribedByFeedId && entry.feedId != knownPagesFeedId`! Pages entries NEVER appear in the `Feed` tab.
-  6. **Mapping**:
-     - `htmlContent = entry.content ?: entry.summary?.let { "<p>${escape(it)}</p>" }`
+  7. **Mapping & On-Demand `fetchArticleHtml`**:
+     - `htmlContent = entry.content ?: entry.summary?.let { "<p>${HtmlEntities.escape(it)}</p>" }`
      - `isFullTextContent = false`
      - `extractedContentUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.extractedContentUrl)`
      - `sourceUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.url)`
      - `feedId = entry.feedId.toString()`, `feedHomeUrl = sub.siteUrl`, `sourceIconUrl = resolvedIconUrl`
+     - `FeedBackend.fetchArticleHtml` & `LaterBackend.fetchArticleHtml`: call `GET /v2/entries/{remoteId}.json?mode=extended` and return `NormalizedArticleHtml(htmlContent = entry.content ?: entry.summary?.let { "<p>${HtmlEntities.escape(it)}</p>" } ?: return null, isFullText = false, sourceUrl = ...)`.
 - **Feed Writes**:
   - `bulkSetSeen`:
-    - `seen == true` → `DELETE /v2/unread_entries.json` body `{"unread_entries": [...]}` in chunks **`<= 1000` IDs**; parse returned JSON array of affected IDs (any sent ID omitted from the response for deleted/unsubscribed entries maps to `permanentFailedRemoteIds`).
-    - `seen == false` → `POST /v2/unread_entries.json` body `{"unread_entries": [...]}` in chunks **`<= 1000` IDs** (parse returned JSON array similarly).
+    - `seen == true` → `DELETE /v2/unread_entries.json` (`Content-Type: application/json; charset=utf-8`) body `FeedbinUnreadRequest(ids)` in chunks **`<= 1000` IDs**; parse returned JSON array of affected IDs (any sent ID omitted from the response for deleted/unsubscribed entries maps to `permanentFailedRemoteIds`).
+    - `seen == false` → `POST /v2/unread_entries.json` (`Content-Type: application/json; charset=utf-8`) body `FeedbinUnreadRequest(ids)` in chunks **`<= 1000` IDs** (parse returned JSON array similarly).
   - `setFavorite`:
-    - `isFavorite == true` → `POST /v2/starred_entries.json` body `{"starred_entries": [id]}`.
-    - `isFavorite == false` → `DELETE /v2/starred_entries.json` body `{"starred_entries": [id]}`.
+    - `isFavorite == true` → `POST /v2/starred_entries.json` (`Content-Type: application/json; charset=utf-8`) body `FeedbinStarredRequest(listOf(id))`.
+    - `isFavorite == false` → `DELETE /v2/starred_entries.json` (`Content-Type: application/json; charset=utf-8`) body `FeedbinStarredRequest(listOf(id))`.
 - **Later via Feedbin Pages (`LaterBackend`)**:
-  - **Save URL**: `POST /v2/pages.json` with body `{"url": "<cleanUrl>"}` → HTTP `201 Created` (or `200 OK`) returning full `FeedbinEntry` JSON (including `id`, `feed_id`, `content`, `extracted_content_url`).
-    - **Authoritative `pagesFeedId` Persistence**: Immediately store `createdEntry.feedId` in `TabSyncState.providerExtrasJson` (`FeedbinExtras(pagesFeedId = createdEntry.feedId, isAuthoritative = true)`). Return `SavedRemoteDoc(remoteId = createdEntry.id.toString(), canonicalUrl = createdEntry.url, document = mappedLaterDoc, updatedExtrasJson = ...)`.
+  - **Save URL**: `POST /v2/pages.json` (`Content-Type: application/json; charset=utf-8`) with body `FeedbinCreatePageRequest(cleanUrl)`:
+    - `201 Created` / `200 OK`: parse `FeedbinEntryDto` (including `id`, `feed_id`, `content`, `extracted_content_url`). Map HTTP **`422 Unprocessable Entity`** (invalid/blocked URL) to `BackendException.PermanentProtocol(422, ...)` so `SAVE_URL_TO_LATER` does not burn 10 retries!
+    - **Account-Level Authoritative `pagesFeedId` Persistence**: Immediately persist `FeedbinAccountExtras(pagesFeedId = createdEntry.feedId, isAuthoritative = true)` via `accountExtrasStore.setAccountExtrasJson(account.id, json)` (account-scoped so BOTH `FEED` exclusion and `LATER` Pages sync share `pagesFeedId` even when used standalone!). Return `SavedRemoteDoc(remoteId = createdEntry.id.toString(), canonicalUrl = createdEntry.url, document = mappedLaterDoc)`.
   - **Deterministic `pagesFeedId` Detection & First-Time Account Handling**:
-    - Persist `pagesFeedId` across syncs in `TabSyncState.providerExtrasJson` (`LATER` tab, and share/read in `FEED` tab exclusion if both bound).
+    - Read `pagesFeedId` from `accountExtrasStore.getAccountExtrasJson(account.id)`.
+    - Always fetch **`GET /v2/subscriptions.json`** (`subscribedFeedIds: Set<Long>`) inside `LaterBackend.syncLaterAndArchive` (even if Feedbin `FEED` is unbound, e.g., when Feed uses GReader/Readwise!) so regular RSS `unreadIds` never leak into Pages fallback scans.
     - If `pagesFeedId != null`:
       1. Fetch `GET /v2/unread_entries.json` (`unreadIds`), `GET /v2/starred_entries.json` (`starredIds`), and page `GET /v2/feeds/{pagesFeedId}/entries.json?mode=extended&per_page=100` up to 5 pages (recording `Link rel="next"` as `historyCursor` for `loadMoreArchive` and setting `authoritativeLocations = setOf(NormalizedArticleLocation.LATER)`).
-      2. If any `unreadIds` were NOT in `subscribedByFeedId` / known `FEED` rows and were missed by the first 5 Pages pages (e.g. >500 archived pages above an older unread page), fetch remaining candidate `unreadIds` via `entries.json?ids=...` and include those with `entry.feedId == pagesFeedId` so `LATER` (`unread`) stays complete!
+      2. If any `unreadIds` not in `subscribedFeedIds` were missed by the first 5 Pages pages (e.g. >500 archived pages above an older unread page), fetch those remaining non-subscribed `unreadIds` via `entries.json?ids=...` (`<= 100` chunks) and keep ONLY entries where `entry.feedId == pagesFeedId` so `LATER` (`unread`) stays complete!
       3. Map `entry.id in unreadIds` → `NormalizedArticleLocation.LATER`; `entry.id !in unreadIds` → `NormalizedArticleLocation.ARCHIVE`.
     - If `pagesFeedId == null` (pre-existing Feedbin account before first `POST /v2/pages.json` from this app, OR brand new Feedbin account that has never saved a page yet):
-      1. Fetch `GET /v2/subscriptions.json` (`subscribedFeedIds`), `GET /v2/unread_entries.json` (`unreadIds`), and recent `GET /v2/entries.json?since=<30d>&mode=extended&per_page=100` (+ `.sortedDescending().take(500)` `unreadIds` via `ids=` chunks).
+      1. Fetch `subscribedFeedIds`, `unreadIds`, `starredIds`, and recent `GET /v2/entries.json?since=<30d>&mode=extended&per_page=100` (+ `.sortedDescending().take(500)` `unreadIds` via `ids=` chunks).
       2. Inspect distinct candidate `feed_id` values where `feedId !in subscribedFeedIds`:
-         - Note `FeedbinEntry` JSON has no feed-level title/URL traits (and unsubscribed/deleted RSS feeds can remain in recent history!). Therefore, for each distinct candidate `feedId` (up to e.g. 5 candidates), call **`GET /v2/feeds/{candidateId}.json`** and accept ONLY the feed whose `title.equals("Pages", ignoreCase = true)` and/or `feed_url` matches Feedbin's Pages feed pattern (`feedbin.com/pages`).
+         - Note `FeedbinEntryDto` JSON has no feed-level title/URL traits (and unsubscribed/deleted RSS feeds can remain in recent history!). Therefore, for each distinct candidate `feedId` (up to e.g. 5 candidates), call **`GET /v2/feeds/{candidateId}.json`** (`404`/`403` on deleted/private feeds returns null and advances cleanly to the next candidate without aborting sync!) and accept ONLY the feed whose `title.equals("Pages", ignoreCase = true)` and/or `feed_url` matches Feedbin's Pages feed pattern (`feedbin.com/pages`). Persist discovered `pagesFeedId` via `accountExtrasStore.setAccountExtrasJson(...)`.
          - If 0 non-subscribed entries exist or none verifies as Feedbin Pages: sync succeeds cleanly returning **0 items** (`authoritativeLocations = emptySet()`, `historyExhausted = true`) without latching onto an unsubscribed RSS feed. As soon as the user saves a URL (`POST /v2/pages.json`), Feedbin returns `createdEntry.feedId`, which is persisted permanently!
   - **Later / Archive Mutations**:
-    - `archiveArticle`: `DELETE /v2/unread_entries.json` with `{"unread_entries": [entryId]}`.
-    - `moveToLater`: `POST /v2/unread_entries.json` with `{"unread_entries": [entryId]}`.
-    - `bulkSetSeen`: delegates to `POST`/`DELETE /v2/unread_entries.json` (or default no-op when treated purely as Later/Archive read state).
+    - `archiveArticle`: `DELETE /v2/unread_entries.json` (`Content-Type: application/json; charset=utf-8`) with `FeedbinUnreadRequest(listOf(entryId))`.
+    - `moveToLater`: `POST /v2/unread_entries.json` (`Content-Type: application/json; charset=utf-8`) with `FeedbinUnreadRequest(listOf(entryId))`.
+    - `bulkSetSeen`: **Strict no-op default** returning `BulkMutationOutcome()` on `FeedbinBackend`'s `Later` implementation (never call `DELETE /v2/unread_entries.json` from `LaterBackend.bulkSetSeen`, because "unread" means `LATER` and "read" means `ARCHIVE` in Feedbin Pages — cross-tab Feed saves use `FeedBackend.bulkSetSeen` for the Feed copy + `LaterBackend.saveUrl`!).
     - `loadMoreArchive`: pages `GET /v2/feeds/{pagesFeedId}/entries.json?mode=extended&per_page=100&page=N` (using validated same-origin `Link rel="next"` cursor) and maps read entries to `ARCHIVE`.
   - **Capabilities**: `supportsRemoteProgressSync = false`, `canMoveFromFeedInPlace = false`, `supportsArchive = true`, `supportsSaveUrl = true`, `supportsManualFullTextFetch = true`, `supportsFavorites = true`.
 - **Manual Full-Text Fetch (`fetchFullArticleHtml`)**:
@@ -1286,10 +1518,24 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
   3. If response is `403`, `404`, or `410` (expired signed URL) and we used `cachedExtractedUrl`:
      - Re-fetch `GET /v2/entries/{remoteId}.json?mode=extended` **1x** to get a fresh `extracted_content_url`.
      - Retry the unauthenticated `GET` on the fresh URL **1x**.
-  4. Parse JSON response `FeedbinExtractedContent(title, content, author, url, domain, word_count, date_published)` with bounded `16 MB` reader. Return `ExtractedArticleContent` only if `content` is non-blank.
+  4. Parse JSON response `FeedbinExtractedContentDto` with bounded `16 MB` reader. Return `ExtractedArticleContent` only if `content` is non-blank.
 
 ### 7.2 Generic Google Reader API (`GReaderBackend` — `FEED` Only)
 
+- **Factory Wiring & `@Serializable` DTOs (`GReaderModels.kt`)**:
+  - `createGReaderProvider(callFactory: Call.Factory, credentialsUpdater: AccountCredentialsUpdater): ReaderBackendProvider` (`DefaultBackendRegistry` passes `AccountStore` as `credentialsUpdater` so transparent `ClientLogin` refreshes persist updated `authToken` in `AuthCredentials.GReaderCredentials`!).
+  ```kotlin
+  @Serializable data class GReaderClientLoginJson(@SerialName("Auth") val auth: String? = null, @SerialName("Error") val error: String? = null)
+  @Serializable data class GReaderSubscriptionListDto(val subscriptions: List<GReaderSubscriptionDto> = emptyList())
+  @Serializable data class GReaderSubscriptionDto(val id: String, val title: String? = null, val url: String? = null, @SerialName("htmlUrl") val htmlUrl: String? = null, @SerialName("iconUrl") val iconUrl: String? = null)
+  @Serializable data class GReaderItemIdsResponseDto(val itemRefs: List<GReaderItemRefDto> = emptyList(), val continuation: String? = null)
+  @Serializable data class GReaderItemRefDto(val id: String, val timestampUsec: String? = null)
+  @Serializable data class GReaderStreamContentsDto(val items: List<GReaderItemDto> = emptyList(), val continuation: String? = null)
+  @Serializable data class GReaderItemDto(val id: String, val title: String? = null, val author: String? = null, val published: Long? = null, val crawlTimeMsec: String? = null, val timestampUsec: String? = null, val categories: List<String> = emptyList(), val summary: GReaderContentBodyDto? = null, val content: GReaderContentBodyDto? = null, val canonical: List<GReaderLinkDto> = emptyList(), val alternate: List<GReaderLinkDto> = emptyList(), val origin: GReaderOriginDto? = null)
+  @Serializable data class GReaderContentBodyDto(val content: String? = null)
+  @Serializable data class GReaderLinkDto(val href: String? = null)
+  @Serializable data class GReaderOriginDto(val streamId: String? = null, val title: String? = null, val htmlUrl: String? = null)
+  ```
 - **Presets & URL Normalization (`GReaderUrlNormalizer`)**:
   - Trim whitespace and trailing `/`.
   - Strip accidental `/reader/api/0...` or `/accounts/ClientLogin` suffixes if pasted.
@@ -1298,23 +1544,25 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
   - `MINIFLUX`: keep root URL (endpoints sit at `<base>/accounts/ClientLogin` and `<base>/reader/api/0/...`). *Note: Miniflux implements a partial subset of Google Reader routes; explicitly verify `stream/items/ids` (`s=user/-/state/com.google/read`, `ot=`, `c=`) and `stream/items/contents` compatibility during testing.*
   - `THE_OLD_READER`: fixed `https://theoldreader.com`.
   - `CUSTOM`: normalized root/API URL as entered.
-- **HTTPS vs Local Homelab HTTP Security Policy**:
+- **HTTPS vs Local Homelab HTTP Security Policy & `StrictTransportGuardInterceptor`**:
   - **Strict Validation (`GReaderUrlNormalizer.validateBaseUrl`)**:
     - `https://` is accepted for all valid hosts with port `1..65535`.
     - `http://` is **REJECTED** on public domains/IPs (`"Use HTTPS for remote servers. HTTP is permitted only for local LAN/homelab addresses."`) so `ClientLogin` passwords and `GoogleLogin` tokens never traverse public networks unencrypted.
     - `http://` is permitted **ONLY** for validated local/private/homelab hosts: `localhost`, `.local`, `.lan`, `.home.arpa`, IPv4 loopback (`127.0.0.0/8`), RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local (`169.254.0.0/16`), CGNAT/Tailscale (`100.64.0.0/10`), and IPv6 loopback/ULA (`::1`, `fc00::/7`, `fe80::/10`).
   - **Android Manifest / Network Security Config (`reader/app`)**:
     - Currently `AndroidManifest.xml` has `android:usesCleartextTraffic="false"`, which causes Android `NetworkSecurityPolicy` to block even `http://192.168.1.50`! Because Android `<domain-config>` `<domain>` elements do **NOT** support IP addresses or CIDR ranges (`192.168.*`, `10.*`), `<domain-config>`-only rules would still break IP-based homelabs!
-    - Therefore: update `AndroidManifest.xml` to `android:networkSecurityConfig="@xml/network_security_config"` (removing `usesCleartextTraffic="false"`), set `<base-config cleartextTrafficPermitted="true" />` in `res/xml/network_security_config.xml`, **AND** wire a mandatory **OkHttp network interceptor (`StrictTransportGuardInterceptor`, registered via `.addNetworkInterceptor(...)`)** in `AppContainer` so every post-redirect network hop is checked:
-      1. Blocks cleartext `http://` on ALL requests EXCEPT requests matching a validated local-LAN GReader `AccountRecord` origin (preserving Readwise/Feedbin/image/EPUB cleartext-off guarantees).
-      2. Blocks `https:// -> http://` downgrade redirects on any request (never sending `Authorization` or fetching over downgraded `http://`).
-      3. Blocks public `https://` origins from redirecting to RFC1918/loopback/link-local/CGNAT private IPs (SSRF protection).
-- **Authentication, 14-Day Re-Auth & Write Token**:
+    - Therefore: update `AndroidManifest.xml` to `android:networkSecurityConfig="@xml/network_security_config"` (removing `usesCleartextTraffic="false"`), set `<base-config cleartextTrafficPermitted="true" />` in `res/xml/network_security_config.xml`, **AND** wire a mandatory **OkHttp network interceptor (`StrictTransportGuardInterceptor`, registered via `.addNetworkInterceptor(...)`)** in `AppContainer` (`allowLoopbackHttpForTest: Boolean = false` — strictly `false` in production!):
+      1. Inspect **ALL THREE** of `initialUrl = chain.call().request().url`, `hopUrl = chain.request().url`, and `peerAddress = (chain.connection()?.route()?.socketAddress as? InetSocketAddress)?.address`.
+      2. Block cleartext `http://` on ALL hops EXCEPT when BOTH `initialUrl` and `hopUrl` match a registered local-LAN GReader `AccountRecord` origin (`isLocalOrPrivateHost`) **and** `peerAddress` is actually local/loopback/RFC1918/link-local/CGNAT/ULA (or `allowLoopbackHttpForTest && peerAddress?.isLoopbackAddress == true` in MockWebServer unit tests).
+      3. Block `https:// -> http://` protocol downgrade redirects unconditionally (`initialUrl.isHttps && !hopUrl.isHttps` throws `IOException`).
+      4. Block DNS rebinding / SSRF redirects: when `initialUrl` is a public origin (non-local host, unless `allowLoopbackHttpForTest && peerAddress?.isLoopbackAddress == true`), throw `IOException` if either `hopUrl.host` OR resolved `peerAddress` hits loopback, RFC1918 (`isSiteLocalAddress`), link-local (`isLinkLocalAddress`), any-local (`isAnyLocalAddress`), CGNAT (`100.64.0.0/10`), or IPv6 ULA (`fc00::/7`).
+- **Authentication, `403` Failures, 14-Day Re-Auth & Write Token**:
   - `POST <base>/accounts/ClientLogin` with `FormBody` (`Email`, `Passwd`, `service=reader`, `output=json`).
-  - Parse `Auth` token supporting **both** JSON (`{"Auth": "..."}`) and `key=value` newline text (`Auth=...`).
+  - Handle BOTH HTTP `401` and HTTP **`403`** (e.g., Google Reader / FreshRSS / BazQux `Error=BadAuthentication` on bad credentials): parse optional `Error=...` from JSON or `key=value` text, return `AuthVerificationResult.Failure(...)` on interactive verification, or throw `BackendException.Unauthorized` during background re-login.
+  - Parse `Auth` token supporting **both** JSON (`GReaderClientLoginJson`) and `key=value` newline text (`Auth=...`).
   - Attach `Authorization: GoogleLogin auth=<authToken>` strictly same-origin (`targetUrl.scheme == base.scheme && targetUrl.host.equals(base.host, ignoreCase = true) && targetUrl.port == base.port`).
   - **Transparent `401` Re-Login (`ClientLogin` Expiry — e.g. BazQux 14-day token TTL)**:
-    - Under a per-`AccountId` auth mutex, if **any** GReader call (`syncFeed`, `loadMoreFeedHistory`, `bulkSetSeen`, `setFavorite`, `fetchArticleHtml`, or `GET /token`) returns HTTP `401`, perform **1x transparent `POST /accounts/ClientLogin`** using stored `username` + `password`, persist the updated `authToken` via `AccountCredentialsUpdater` (`AccountStore`), and retry the failed call **1x**. Only if that fresh `ClientLogin` itself fails `401`/`403` do we throw `BackendException.Unauthorized` (`needsReauth = true`).
+    - Under a per-`AccountId` auth mutex, if **any** GReader call (`syncFeed`, `loadMoreFeedHistory`, `bulkSetSeen`, `setFavorite`, `fetchArticleHtml`, or `GET /token`) returns HTTP `401`, perform **1x transparent `POST /accounts/ClientLogin`** using stored `username` + `password`, persist the updated `authToken` via `credentialsUpdater.updateCredentials(account.id, ...)` (`AccountStore`), and retry the failed call **1x**. Only if that fresh `ClientLogin` itself fails `401`/`403` do we throw `BackendException.Unauthorized` (`needsReauth = true`).
   - Write action token:
     - `GET <base>/reader/api/0/token` → trimmed token string, cached in-memory per `AccountId` with `15 min` TTL (`900_000L` ms).
     - Every `POST /reader/api/0/edit-tag` sends `T=<writeToken>`.
@@ -1327,16 +1575,16 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
        - 16-char hex starting with `0` OR containing `[a-fA-F]` (`^0[0-9a-fA-F]{15}$|^(?=.*[a-fA-F])[0-9a-fA-F]{16}$`): keep 16-char lowercase verbatim → `"tag:google.com,2005:reader/item/${body.lowercase()}"`.
     3. Signed or unsigned 64-bit decimal (`^-?\d+$`): parse via `body.toLongOrNull() ?: body.toULongOrNull()?.toLong()`, convert to 16-char lowercase zero-padded unsigned hex (`java.lang.Long.toHexString(value).padStart(16, '0')`) → `"tag:google.com,2005:reader/item/$hex16"`.
     4. Short hex containing `a-f` (`^(?=.*[a-fA-F])[0-9a-fA-F]{1,15}$`): left-pad with `'0'` to 16 chars lowercase; fallback: `"tag:google.com,2005:reader/item/${body.lowercase()}"`.
-- **Feed Sync (`syncFeed`)**:
-  1. `GET <base>/reader/api/0/subscription/list?output=json`:
+- **Feed Sync (`syncFeed`), `loadMoreFeedHistory` & `fetchArticleHtml`**:
+  1. `GET <base>/reader/api/0/subscription/list?output=json` (`GReaderSubscriptionListDto`):
      - Map `streamId` (`sub.id`) → `NormalizedFeed(feedId = sub.id, title = sub.title, homeUrl = sanitizeHttpUrl(sub.htmlUrl), iconUrl = resolveRelativeOrHttpUrl(sub.iconUrl, baseHttpUrl))`.
-  2. `GET <base>/reader/api/0/stream/items/ids`:
+  2. `GET <base>/reader/api/0/stream/items/ids` (`GReaderItemIdsResponseDto`):
      - Unread IDs: `s=user/-/state/com.google/reading-list&xt=user/-/state/com.google/read&n=1000&output=json` (paginating `c=<continuation>`, max 10 pages = 10k IDs).
      - Starred IDs: `s=user/-/state/com.google/starred&n=1000&output=json` (max 5 pages).
-     - Recent Read IDs (bootstrap / full-sync 30d window, or incremental `ot=<lastWatermarkSec - 120>`): `s=user/-/state/com.google/read&n=1000&ot=<epochSeconds>&output=json` (max 3 pages on initial bootstrap; store continuation cursor for `loadMoreFeedHistory`).
-  3. `POST <base>/reader/api/0/stream/items/contents?output=json`:
+     - Recent Read IDs (bootstrap / full-sync 30d window, or incremental `ot=<lastWatermarkSec - 120>`): `s=user/-/state/com.google/read&n=1000&ot=<epochSeconds>&output=json` (max 3 pages on initial bootstrap; store continuation cursor as `historyCursor` for `loadMoreFeedHistory`).
+  3. `POST <base>/reader/api/0/stream/items/contents?output=json` (`GReaderStreamContentsDto`):
      - Fetch contents for missing/updated canonical IDs (chunked `<= 100` `i=<canonicalId>` form params; fallback to `GET` in chunks of `<= 50` if server responds `405`).
-     - Map each `GReaderItem`:
+     - Map each `GReaderItemDto`:
        - `isSeen = categories.any { it.endsWith("/state/com.google/read") }` (cross-checked with unread ID set)
        - `isFavorite = categories.any { it.endsWith("/state/com.google/starred") }` (cross-checked with starred ID set)
        - `publishedAtMs`: `published * 1000L` (or `crawlTimeMsec?.toLongOrNull()` / `timestampUsec?.toLongOrNull()?.div(1000L)`)
@@ -1345,13 +1593,17 @@ private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
        - `sourceUrl = sanitizeHttpUrl(canonical?.firstOrNull()?.href ?: alternate?.firstOrNull()?.href)`
        - `sourceName = sub?.title ?: item.origin?.title`
        - `feedId = item.origin?.streamId`, `feedHomeUrl = sub?.homeUrl ?: sanitizeHttpUrl(item.origin?.htmlUrl)`, `sourceIconUrl = sub?.iconUrl`
+  4. `loadMoreFeedHistory(account, cursor)`:
+     - Fetch `GET <base>/reader/api/0/stream/items/ids?s=user/-/state/com.google/read&n=1000&c=${URLEncoder}&output=json` -> resolve contents via `POST /stream/items/contents` (`405` `GET` fallback), cross-check `categories` for `starred`, return `HistoryPageResult(documents, nextCursor = idsResp.continuation, historyExhausted = idsResp.continuation.isNullOrBlank())`.
+  5. `fetchArticleHtml(account, remoteId)`:
+     - Canonicalize `remoteId` via `GReaderIdCodec`, call `POST <base>/reader/api/0/stream/items/contents?output=json` with single `i=<canonicalId>` (`405` `GET` fallback), and extract `NormalizedArticleHtml` from first item (`item.content?.content ?: item.summary?.content`; returns `null` if empty).
 - **Feed Writes (`bulkSetSeen`, `setFavorite`)**:
   - `POST <base>/reader/api/0/edit-tag` with `T=<writeToken>`, chunked `i=<canonicalId>` (`<= 100` per call):
     - Mark seen: `a=user/-/state/com.google/read`
     - Mark unseen: `r=user/-/state/com.google/read`
     - Favorite: `a=user/-/state/com.google/starred`
     - Unfavorite: `r=user/-/state/com.google/starred`
-  - **Note on `edit-tag` chunk failure**: If a batch fails `4xx` permanently, split/handle per `BulkMutationOutcome` (or treat non-401 permanent failure cleanly so one bad item ID doesn't stall the outbox forever).
+  - **Plain-Text Response Handling**: `edit-tag` returns HTTP `200` with plain-text body `"OK"` (NOT JSON!). Verify HTTP `2xx` + non-error plain body (accepting trimmed `"OK"` or empty `200`) and do **not** pass to `SharedJson`; on permanent `4xx` (non-401/400-bad-token), handle/split chunk cleanly so one bad item ID doesn't stall the outbox forever.
 
 ---
 
@@ -1380,25 +1632,39 @@ All required Room columns and backend fields (`feedId`, `feedHomeUrl`, `sourceIc
 
 ## 9. Verification & Test Plan
 
-### 9.1 Stage 1 Test Matrix
+### 9.1 Stage 1 Test Matrix & Existing `:app` Test Migration Checklist
+
+#### Existing `:app` Test Migration Checklist (Required in Stage 1)
+
+Because Stage 1 removes/refactors `ReadwiseApi`, `AuthStore`, `ReaderApiDocument`, `AppRoute.Login`, and unconditional `READER_SETTINGS_*` assumptions, update these existing `:app` test files alongside the new suites:
+
+1. `reader/app/src/test/kotlin/com/epod/reader/testutil/ReaderTestFakes.kt` — Replace `FakeReadwiseApi` / `FakeAuthStore` with `FakeAccountStore`, `FakeFeedBackend`, `FakeLaterBackend`, `FakeBooksBackend`, `FakeAssetDownloader`, `FakeBackendRegistry`, and `NormalizedDocument` / `NormalizedBook` builders.
+2. `reader/app/src/test/kotlin/com/epod/reader/api/ReadwiseApiAndMcpTest.kt` — Migrate OkHttp Readwise REST + MCP (`Mcp-Session-Id`) transport tests into `:reader-backends` (`ReadwiseBackendTest`), keeping any surviving `:app` adapter checks green.
+3. `reader/app/src/test/kotlin/com/epod/reader/engine/HtmlAndEpubParserTest.kt` — Migrate `EpubRemoteOpfSniffer` test wiring off `ReadwiseReaderApiClient` onto `AssetDownloader`.
+4. `reader/app/src/test/kotlin/com/epod/reader/data/CatalogReconcilerAndOutboxTest.kt` — Port fixtures from `ReaderApiDocument` / `ReadwiseBook` / `ReadwiseTags` to `NormalizedDocument` / `NormalizedBook` and add cross-tab `MOVE_TO_LATER` guard, `isFullTextFetched` preservation, legacy `@JsonNames("readwiseBookId")` + `SetFavoriteMutationPayload.fallbackTags` deserialization, and `SyncOutboxProcessor` `401` short-circuit assertions.
+5. `reader/app/src/test/kotlin/com/epod/reader/data/ReadingSessionAndSyncTest.kt` — Replace `authStore.clear()` / `authStore.saveToken(...)` calls with `AccountStore` / `BackendRegistry` harnesses; cover `CompletedBookSession` / `PersistedBookSession` `@JsonNames("readwiseBookId")`, `FeedSyncJobService` awaiting `isCoreReadyFlow.first { it }`, and `booksCapabilities.supportsReadingSessions == false` gating.
+6. `reader/app/src/test/kotlin/com/epod/reader/ui/ReaderViewModelTest.kt` — Replace `authStore.isLoggedIn` / `currentToken` / `AppRoute.Login` tests with per-tab `AccountStore` & `AppRoute.Accounts` / `AppRoute.ConnectSource` flows; add volume-key no-op on unconfigured tabs, Readwise rotated-token vs new-account prompt, `AccountsScreen` `"Login to another ... account"`, and `settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen` for both `showPostToFeed = true` (`310f / 10`) and `false` (`274f / 9`).
+7. `reader/app/src/test/kotlin/com/epod/reader/data/FeedSyncSchedulerTest.kt` & `ReaderDatabaseSqliteTest.kt` — Cover multi-tab `hasAnyConfiguredTab()` scheduling + `MIGRATION_7_8` `sync_outbox` orphaned-row `CASE WHEN mutationType` fallback (`MARK_SEEN`→`FEED`, `FINISH_BOOK`/`SET_BOOK_STATUS`→`BOOKS`, etc.) and `OutboxDao.getByDocIds`.
+
+#### Stage 1 Assertions
 
 | Area | Test Suite / Class | Assertions |
 |---|---|---|
-| **`:reader-backends` Auth & Store** | `AccountStoreTest` | Multi-account CRUD, per-tab bindings (`FEED`/`LATER`/`BOOKS`), `needsReauth` flag toggling, legacy Readwise token one-time migration (token present, token absent, mismatched `sessionOwnerTokenHash` wipe), zero plaintext fallback |
-| **`:reader-backends` Readwise** | `ReadwiseBackendTest` (`MockWebServer`) | Parity for Feed/Later/Archive/Books/MCP (`Mcp-Session-Id` 400/404 retry), `"favorites"` tag preservation without clobbering existing tags (including `opaqueTagsFallback`), 24h partial-snapshot `authoritativeLocations = {LATER}` (`ARCHIVE` preserved), shared `RateLimitExecutor` `429` cooldown, S3 pre-signed URL no-auth + 1x refresh, `Range` OPF sniff |
-| **Room v7 → v8 Migration** | `ReaderDatabaseSqliteTest` (`JdbcSupportSQLiteOpenHelper`) | Pre-populate v7 DB (`reader_documents`, `sync_outbox`, `FEED`/`LATER`/`BOOKS`, `save_url:...`), run `MIGRATION_7_8`, assert zero data loss, accurate `tabSlot` backfill, `remoteId = id`, `accountId = 'readwise_legacy'`, `isFullTextFetched = 1`, API 28 SQLite 3.22 compatibility (no `RENAME COLUMN`) |
-| **Tab Isolation & Concurrency** | `SyncCoordinatorMultiTabTest`, `FeedSyncSchedulerTest` | • `FEED` 401 sets `needsReauth` on `FEED` only; `LATER` and `BOOKS` still sync and keep offline files<br>• Mid-sync `disconnectTab(FEED)` increments `tabEpoch[FEED]`: in-flight `FEED` sync cannot resurrect rows/files; `LATER`/`BOOKS` rows/files/outbox untouched<br>• Readwise `useBareLocalIds` cross-tab move (`FEED`→`LATER`) never deletes `LATER` HTML/images during `FEED` reconcile prune<br>• `FeedSyncJobService` awaits `isCoreReadyFlow.first { it }` before checking `hasAnyConfiguredTab()`<br>• `disconnectTab(BOOKS)` clears `lastReadBookId` + `persistedBookSessionJson` without touching `FEED`/`LATER`<br>• Pure boolean `isFavorite` outbox & `FavoriteMutationQueue` |
-| **Cross-Tab Save to Later** | `SaveToLaterFlowTest` + `ReaderViewModelTest` | • Later unconfigured + `ClockGlyph` or `ReaderLinkActionSheet` → shows toast `"Connect a Later source in the Later tab to save articles."` above bottom overlay, keeps `activeDoc.location == FEED`, and enqueues 0 outbox rows<br>• Same-account Readwise → `MOVE_TO_LATER` + `MARK_SEEN` in `LATER` outbox (in-place)<br>• Cross-backend (`GReader` Feed → `Readwise` Later) → `SAVE_URL_TO_LATER` in `LATER` outbox + marks `FEED` doc seen while keeping `activeDoc.location == FEED` |
-| **Onboarding, Accounts & `:core-eink`** | `ReaderViewModelTest`, `EInkSettingsScaffoldTest` | • Launches directly on `AppRoute.Home` (no `AppRoute.Login`)<br>• Unconfigured tab hides filter toggles/page counter, keeps Settings gear + Bottom Tab Bar, shows `Use <Source>` when signed in vs `Login to <Source>`<br>• `ConnectSourceScreen` back navigation (`returnToAccounts`), locked identity fields on re-auth, `OutputTransformation` password masking + `Show`/`Hide`<br>• `HomeScreen` shows inline error/`Re-sign in` banner even when cached items exist; zero hardcoded `"Readwise"` strings<br>• `POST TO FEED` hidden & session tracking skipped when `booksCapabilities.supportsReadingSessions == false`; `SettingsScreen` rhythm fits `<= 413f` on Kompakt 3-button nav<br>• `podcasts/SettingsScreen` compiles & `EInkSettingsScaffoldTest` passes unchanged with `onOpenAccounts = null` |
-| **Kompakt Viewports** | `@Preview` / layout unit tests | `UnconfiguredTabOnboarding`, `AccountsScreen`, `ConnectSourceScreen`, and `EInkToastBanner` 2-line wrap fit `320 × 533 dp` cleanly |
+| **`:reader-backends` Auth & Store** | `AccountStoreTest` | Multi-account CRUD, per-tab bindings (`FEED`/`LATER`/`BOOKS`), `needsReauth` flag toggling, legacy Readwise token one-time migration (token present, token absent, mismatched `sessionOwnerTokenHash` wipe, clearing `hasCompletedTagsBackfill`, `tokenSha256` populated, zero plaintext fallback) |
+| **`:reader-backends` Readwise** | `ReadwiseBackendTest` (`MockWebServer`) | Parity for Feed/Later/Archive/Books/MCP (`Mcp-Session-Id` 400/404 retry), `"favorites"` tag preservation without clobbering existing tags (including `knownOpaqueTagsJson`), 24h partial-snapshot `authoritativeLocations = {LATER}` (`ARCHIVE` preserved), shared `RateLimitExecutor` `429` cooldown, S3 pre-signed URL no-auth + 1x refresh, `Range` OPF sniff |
+| **Room v7 → v8 Migration** | `ReaderDatabaseSqliteTest` (`JdbcSupportSQLiteOpenHelper`) | Pre-populate v7 DB (`reader_documents`, `sync_outbox` including orphaned rows whose `reader_documents` row was already purged, `FEED`/`LATER`/`BOOKS`, `save_url:...`), run `MIGRATION_7_8`, assert zero data loss, accurate `tabSlot` backfill (`CASE WHEN mutationType` fallback for orphans), `remoteId = id`, `accountId = 'readwise_legacy'`, `isFullTextFetched = 1`, API 28 SQLite 3.22 compatibility (no `RENAME COLUMN`) |
+| **Tab Isolation, Outbox & Concurrency** | `SyncCoordinatorMultiTabTest`, `FeedSyncSchedulerTest`, `CatalogReconcilerAndOutboxTest` | • `FEED` 401 sets `needsReauth` on `FEED` only; `LATER` and `BOOKS` still sync and keep offline files<br>• `SyncOutboxProcessor` `401`/`Unauthorized` sets `needsReauth`, increments **0** `attemptCount`s, drops **0** outbox rows<br>• Mid-sync `disconnectTab(FEED)` increments `tabEpoch[FEED]`: in-flight `FEED` sync cannot resurrect rows/files; `LATER`/`BOOKS` rows/files/outbox untouched<br>• Cross-tab `MOVE_TO_LATER`: pending `LATER` outbox / `tabSlot == LATER` row blocks incoming `FEED` reconcile from yanking doc back into `FEED`; `FEED` prune never deletes `LATER` HTML/images<br>• Legacy v7 outbox (`readwiseBookId`, `fallbackTags: [...]`) & `PersistedBookSession` deserialize cleanly<br>• `FeedSyncJobService` awaits `isCoreReadyFlow.first { it }` before checking `hasAnyConfiguredTab()`<br>• `disconnectTab(BOOKS)` clears `lastReadBookId` + `persistedBookSessionJson` without touching `FEED`/`LATER`<br>• Pure boolean `isFavorite` outbox & `FavoriteMutationQueue` |
+| **Cross-Tab Save to Later** | `SaveToLaterFlowTest` + `ReaderViewModelTest` | • Later unconfigured + `ClockGlyph` or `ReaderLinkActionSheet` → shows toast `"Connect a Later source in the Later tab to save articles."` above bottom overlay, keeps `activeDoc.location == FEED`, and enqueues 0 outbox rows<br>• Same-account Readwise → `MOVE_TO_LATER` + `MARK_SEEN` in `LATER` outbox (in-place)<br>• Cross-backend (`GReader` Feed → `Readwise` Later) → `SAVE_URL_TO_LATER` in `LATER` outbox + marks `FEED` doc seen while keeping `activeDoc.location == FEED`; `saveExternalUrlToLater` matches `LATER` URLs strictly within `accountId == laterAccount.id` |
+| **Onboarding, Accounts & `:core-eink`** | `ReaderViewModelTest`, `EInkSettingsScaffoldTest` | • Launches directly on `AppRoute.Home` (no `AppRoute.Login`)<br>• Unconfigured tab hides filter toggles/page counter, volume keys no-op, keeps Settings gear + Bottom Tab Bar, shows `Use <Source>` when signed in vs `Login to <Source>`<br>• `ConnectSourceScreen` back navigation (`returnToAccounts`), `AutofillManager.commit()` on exit, locked identity fields on re-auth, Readwise mismatched-token `"Same Account (Rotated Token)"` vs `"Different Account (Start Fresh)"` prompt, `OutputTransformation` password masking + `Show`/`Hide`<br>• `AccountsScreen` `"Connect"` picker includes `"Login to another <Provider> account"`<br>• `HomeScreen` shows inline error/`Re-sign in` banner even when cached items exist; zero hardcoded `"Readwise"` strings<br>• `POST TO FEED` hidden & session tracking skipped when `booksCapabilities.supportsReadingSessions == false`; `SettingsScreen` rhythm fits `<= 413f` on Kompakt 3-button nav for both `showPostToFeed = true/false`<br>• `podcasts/SettingsScreen` compiles & `EInkSettingsScaffoldTest` passes unchanged with `onOpenAccounts = null` |
+| **Kompakt Viewports** | `@Preview` / layout unit tests | `UnconfiguredTabOnboarding`, `AccountsScreen`, `ConnectSourceScreen`, `ReaderBottomOverlayBar` (6 icons with `8.dp` spacing `<= 320.dp`), and `EInkToastBanner` 2-line wrap fit `320 × 533 dp` cleanly |
 
 ### 9.2 Stage 2 Test Matrix
 
 | Area | Test Suite / Class | Assertions |
 |---|---|---|
-| **Feedbin v2 Protocol** | `FeedbinBackendTest` (`MockWebServer`) | • Basic Auth verify (`200` vs `401`), same-origin header guard (including parsed `Link rel="next"` pagination URLs)<br>• Subscriptions custom title + `icons.json` matching → `feedId`/`feedHomeUrl`/`sourceIconUrl`<br>• `entries.json` `since` + `Link rel="next"` + `unreadIds.sortedDescending()` + `ids` chunked `<=100`<br>• Writes chunked `<=1000` (`unread_entries`, `starred_entries`), `DELETE` array diff maps omitted IDs to `permanentFailedRemoteIds`<br>• Pages `POST /v2/pages.json` discovers & persists `pagesFeedId`, verifies unknown candidates via `GET /v2/feeds/{id}.json` (never latching onto unsubscribed RSS feeds), excludes `pagesFeedId` from `Feed`, handles first-time account with 0 pages cleanly, Later=`unread` / Archive=`read`<br>• Manual `fetchFullArticleHtml`: **zero `Authorization` header** sent to `extracted_content_url`, 1x refresh via `/v2/entries/{id}.json?mode=extended` on `403`/`404`/`410`, offline/failure fallback keeps RSS HTML intact |
-| **Google Reader Protocol** | `GReaderBackendTest` (`MockWebServer`), `StrictTransportGuardInterceptorTest` | • URL normalization for `FreshRSS` (`/api/greader.php`), `BazQux` (`https://bazqux.com`), `Miniflux`, `The Old Reader`, `Custom`; HTTPS required on public hosts; local LAN HTTP allowed<br>• Network-level `StrictTransportGuardInterceptor`: blocks non-local `http://`, blocks `https -> http` redirect downgrade, blocks public-to-private-IP SSRF redirects<br>• `ClientLogin` JSON + `Auth=` text fallback; `Authorization: GoogleLogin auth=...` same-origin guard; transparent 1x `ClientLogin` re-auth on `401` across sync/loadMore/writes/token before marking `needsReauth`<br>• `token` TTL + 1x refresh on `400`/`401`/`X-Reader-Google-Bad-Token: true`<br>• `GReaderIdCodec` preserves 24-hex and all-digit 16-hex (`0000000000012345`) without base-10 mangling, normalizes signed/unsigned 64-bit decimal (`> Long.MAX_VALUE`), and maps cleanly via `SafeKey`<br>• `subscription/list` relative `iconUrl` resolution, `stream/items/ids`, `POST stream/items/contents` (+ `405` `GET` fallback), `edit-tag` |
-| **Full-Text Upgrade & Partitioned RSS Eviction E2E** | `ContentDownloadManagerTest`, `SyncCoordinatorMultiTabTest`, `ReaderViewModelTest` | Sync caches RSS HTML offline (`isFullTextFetched = false`, zero eager image storm) under partitioned `MAX_CACHED_RSS_FEED_HTML_DOCS = 500` budget without evicting `ARCHIVE`/`BOOKS`; tapping `"Fetch Full Article"` overwrites `.html`, sets `isFullTextFetched = true`, reloads `PageLayoutEngine`, hides button; failure leaves cached RSS HTML untouched |
+| **Feedbin v2 Protocol** | `FeedbinBackendTest` (`MockWebServer`) | • Basic Auth verify (`200` vs `401`), same-origin header guard (including parsed `Link rel="next"` pagination URLs), `Content-Type: application/json; charset=utf-8` enforced on ALL `POST`/`DELETE` calls<br>• Subscriptions custom title + `icons.json` matching → `feedId`/`feedHomeUrl`/`sourceIconUrl`; `fetchArticleHtml` returns entry HTML<br>• `entries.json` `since` + `Link rel="next"` + `unreadIds.sortedDescending()` + `ids` chunked `<=100`<br>• Writes chunked `<=1000` (`unread_entries`, `starred_entries`), `DELETE` array diff maps omitted IDs to `permanentFailedRemoteIds`<br>• Pages `POST /v2/pages.json` persists account-level `pagesFeedId` via `AccountExtrasReader` (`FEED` excludes it even when `FEED` & `LATER` run independently), `422` → `PermanentProtocol`; `Later` fetches `/v2/subscriptions.json` to filter `unreadIds`, `GET /v2/feeds/{id}.json` `404`/`403` skips deleted RSS candidate cleanly, `LaterBackend.bulkSetSeen` is a strict no-op, handles 0 pages cleanly, Later=`unread` / Archive=`read`<br>• Manual `fetchFullArticleHtml`: **zero `Authorization` header** sent to `extracted_content_url`, 1x refresh via `/v2/entries/{id}.json?mode=extended` on `403`/`404`/`410`, offline/failure fallback keeps RSS HTML intact |
+| **Google Reader Protocol** | `GReaderBackendTest` (`MockWebServer`), `StrictTransportGuardInterceptorTest` | • URL normalization for `FreshRSS` (`/api/greader.php`), `BazQux` (`https://bazqux.com`), `Miniflux`, `The Old Reader`, `Custom`; HTTPS required on public hosts; local LAN HTTP allowed<br>• Network-level `StrictTransportGuardInterceptor` checking `call().request().url`, `request().url`, and `connection().route().socketAddress.address`: with `allowLoopbackHttpForTest = false`, blocks non-local `http://`, blocks `https -> http` redirect downgrade, and blocks DNS-rebinding/SSRF redirects to loopback or RFC1918; with `allowLoopbackHttpForTest = true`, `MockWebServer` integration tests run against `127.0.0.1`<br>• `ClientLogin` JSON + `Auth=` text fallback, HTTP `403` (`Error=BadAuthentication`) credential rejection; `Authorization: GoogleLogin auth=...` same-origin guard; `createGReaderProvider(..., credentialsUpdater)` persists updated `authToken` on transparent 1x `ClientLogin` re-auth across `401` on sync/`loadMoreFeedHistory`/`fetchArticleHtml`/writes/token before marking `needsReauth`<br>• `token` TTL + 1x refresh on `400`/`401`/`X-Reader-Google-Bad-Token: true`; `edit-tag` parses plain-text `"OK"` without JSON failure<br>• `GReaderIdCodec` preserves 24-hex and all-digit 16-hex (`0000000000012345`) without base-10 mangling, normalizes signed/unsigned 64-bit decimal (`> Long.MAX_VALUE`), and maps cleanly via `SafeKey`<br>• `subscription/list` relative `iconUrl` resolution, `stream/items/ids`, `loadMoreFeedHistory`, `fetchArticleHtml`, `POST stream/items/contents` (+ `405` `GET` fallback) |
+| **Full-Text Upgrade & Partitioned RSS Eviction E2E** | `ContentDownloadManagerTest`, `SyncCoordinatorMultiTabTest`, `ReaderViewModelTest` | Sync caches RSS HTML offline (`isFullTextFetched = false`, zero eager image storm) under partitioned `MAX_CACHED_RSS_FEED_HTML_DOCS = 500` budget without evicting `ARCHIVE`/`BOOKS`; tapping `"Fetch Full Article"` overwrites `.html`, sets `isFullTextFetched = true`, reloads `PageLayoutEngine`, hides button; **subsequent sync with `!remote.isFullTextContent` never clears `isFullTextFetched` or overwrites fetched full-text HTML with RSS excerpt**; failure leaves cached RSS HTML untouched |
 
 ### 9.3 Required Verification Commands
 
