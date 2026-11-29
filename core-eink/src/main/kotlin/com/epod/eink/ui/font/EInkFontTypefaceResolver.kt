@@ -45,10 +45,19 @@ internal data class ResolvedFontSlot(
     @FontRes val resId: Int = 0,
     val variationWeight: Int? = null,
     val opticalSize: Float? = null,
+    val slant: Float? = null,
 )
 
 internal data class ChosenStaticRes(
     @FontRes val resId: Int,
+    val missingStyleFlags: Int,
+)
+
+internal data class ResolvedVariableTypefaceSpec(
+    @FontRes val resId: Int,
+    val targetWeight: Int,
+    val isItalic: Boolean,
+    val variationSettings: String,
     val missingStyleFlags: Int,
 )
 
@@ -192,13 +201,14 @@ private fun buildComposeFontCacheKey(
         )
         is EInkFontSource.VariableResources -> {
             val opszBits = src.opticalSize?.takeIf { it.isFinite() && it > 0f }?.toRawBits() ?: 0
+            val slntBits = src.italicSlant?.takeIf { it.isFinite() && it != 0f }?.toRawBits() ?: 0
             val mode = if (usePlatform) "pf-res" else "cl-res"
             ComposeFontCacheKey(
                 fontId = family.id,
                 effectiveWeight = effectiveWeight,
                 isUserFont = family.isUserFont,
                 isCustomFiles = false,
-                signature = "$mode:${src.uprightVfRes}:${src.italicVfRes}:${src.minWeight}:${src.maxWeight}:$opszBits",
+                signature = "$mode:${src.uprightVfRes}:${src.italicVfRes}:${src.minWeight}:${src.maxWeight}:$opszBits:$slntBits",
                 fileStamp = 0L,
             )
         }
@@ -288,6 +298,34 @@ private fun buildUncachedComposeFontFamily(
     }
 }
 
+internal fun resolveVariableResourceSpec(
+    src: EInkFontSource.VariableResources,
+    effective: EInkFontWeight,
+    isBold: Boolean,
+    isItalic: Boolean,
+): ResolvedVariableTypefaceSpec {
+    val useItalicRes = isItalic && src.italicVfRes != 0
+    val validSlant = src.italicSlant?.takeIf { it.isFinite() && it != 0f }
+    val useItalicSlant = isItalic && !useItalicRes && validSlant != null
+    val resId = if (useItalicRes) src.italicVfRes else src.uprightVfRes
+    val targetWght = (if (isBold) 700 else effective.cssWeight)
+        .coerceIn(src.minWeight, src.maxWeight)
+    val targetSlant = if (useItalicSlant) validSlant else null
+    val resolvedItalic = useItalicRes || useItalicSlant
+    val missingFlags = if (isItalic && !resolvedItalic) Typeface.ITALIC else Typeface.NORMAL
+    return ResolvedVariableTypefaceSpec(
+        resId = resId,
+        targetWeight = targetWght,
+        isItalic = resolvedItalic,
+        variationSettings = buildFontVariationSettingsString(
+            weight = targetWght,
+            opticalSize = src.opticalSize,
+            slant = targetSlant,
+        ),
+        missingStyleFlags = missingFlags,
+    )
+}
+
 internal fun resolveVariableResourceSlots(
     src: EInkFontSource.VariableResources,
     effectiveWeight: EInkFontWeight,
@@ -301,6 +339,7 @@ internal fun resolveVariableResourceSlots(
         minWeight = src.minWeight,
         maxWeight = src.maxWeight,
         opticalSize = src.opticalSize,
+        slant = null,
     )
     if (src.italicVfRes != 0) {
         appendVariableAxisSlots(
@@ -311,7 +350,22 @@ internal fun resolveVariableResourceSlots(
             minWeight = src.minWeight,
             maxWeight = src.maxWeight,
             opticalSize = src.opticalSize,
+            slant = null,
         )
+    } else {
+        val validSlant = src.italicSlant?.takeIf { it.isFinite() && it != 0f }
+        if (validSlant != null) {
+            appendVariableAxisSlots(
+                out = out,
+                resId = src.uprightVfRes,
+                isItalic = true,
+                effectiveWeight = effectiveWeight,
+                minWeight = src.minWeight,
+                maxWeight = src.maxWeight,
+                opticalSize = src.opticalSize,
+                slant = validSlant,
+            )
+        }
     }
     return out
 }
@@ -324,6 +378,7 @@ private fun appendVariableAxisSlots(
     minWeight: Int,
     maxWeight: Int,
     opticalSize: Float?,
+    slant: Float? = null,
 ) {
     val semiW = 600.coerceIn(minWeight, maxWeight)
     val boldW = 700.coerceIn(minWeight, maxWeight)
@@ -335,6 +390,7 @@ private fun appendVariableAxisSlots(
                 resId = resId,
                 variationWeight = w.coerceIn(minWeight, maxWeight),
                 opticalSize = opticalSize,
+                slant = slant,
             )
         }
     } else {
@@ -346,6 +402,7 @@ private fun appendVariableAxisSlots(
                 resId = resId,
                 variationWeight = baseW,
                 opticalSize = opticalSize,
+                slant = slant,
             )
         }
     }
@@ -355,6 +412,7 @@ private fun appendVariableAxisSlots(
         resId = resId,
         variationWeight = semiW,
         opticalSize = opticalSize,
+        slant = slant,
     )
     out += ResolvedFontSlot(
         slotWeight = 700,
@@ -362,6 +420,7 @@ private fun appendVariableAxisSlots(
         resId = resId,
         variationWeight = boldW,
         opticalSize = opticalSize,
+        slant = slant,
     )
 }
 
@@ -468,7 +527,7 @@ private fun toComposeResourceFont(slot: ResolvedFontSlot): Font {
             resId = slot.resId,
             weight = weight,
             style = style,
-            variationSettings = buildVariableComposeSettings(varW, slot.opticalSize),
+            variationSettings = buildVariableComposeSettings(varW, slot.opticalSize, slot.slant),
         )
     } else {
         Font(resId = slot.resId, weight = weight, style = style)
@@ -510,7 +569,7 @@ private fun buildVariableResourceComposeFontFamily(
             .setWeight(slot.slotWeight)
             .setSlant(slant)
         slot.variationWeight?.let { w ->
-            builder.setFontVariationSettings(buildFontVariationSettingsString(w, slot.opticalSize))
+            builder.setFontVariationSettings(buildFontVariationSettingsString(w, slot.opticalSize, slot.slant))
         }
         builder.build()
     }
@@ -572,29 +631,44 @@ private fun buildPlatformComposeFontFamily(platformFonts: List<PlatformFont>): F
 private fun buildVariableComposeSettings(
     weight: Int,
     opticalSize: Float? = null,
+    slant: Float? = null,
 ): FontVariation.Settings {
+    val settings = ArrayList<FontVariation.Setting>(3)
+    settings += FontVariation.weight(weight)
     val opsz = opticalSize?.takeIf { it.isFinite() && it > 0f }
-    return if (opsz != null) {
-        FontVariation.Settings(
-            FontVariation.weight(weight),
-            FontVariation.Setting("opsz", opsz),
-        )
-    } else {
-        FontVariation.Settings(FontVariation.weight(weight))
+    if (opsz != null) {
+        settings += FontVariation.Setting("opsz", opsz)
     }
+    val slnt = slant?.takeIf { it.isFinite() && it != 0f }
+    if (slnt != null) {
+        settings += FontVariation.Setting("slnt", slnt)
+    }
+    return FontVariation.Settings(*settings.toTypedArray())
+}
+
+private fun formatVariationFloat(value: Float): String {
+    val raw = if (value == value.toInt().toFloat()) {
+        value.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+    }
+    return if (raw == "-0") "0" else raw
 }
 
 internal fun buildFontVariationSettingsString(
     weight: Int,
     opticalSize: Float? = null,
-): String {
-    val opsz = opticalSize?.takeIf { it.isFinite() && it > 0f } ?: return "'wght' $weight"
-    val opszStr = if (opsz == opsz.toInt().toFloat()) {
-        opsz.toInt().toString()
-    } else {
-        String.format(Locale.US, "%.2f", opsz).trimEnd('0').trimEnd('.')
+    slant: Float? = null,
+): String = buildString {
+    append("'wght' ").append(weight)
+    val opsz = opticalSize?.takeIf { it.isFinite() && it > 0f }
+    if (opsz != null) {
+        append(", 'opsz' ").append(formatVariationFloat(opsz))
     }
-    return "'wght' $weight, 'opsz' $opszStr"
+    val slnt = slant?.takeIf { it.isFinite() && it != 0f }
+    if (slnt != null) {
+        append(", 'slnt' ").append(formatVariationFloat(slnt))
+    }
 }
 
 internal fun resolveAndroidTypefaceOrNullImpl(
@@ -635,14 +709,10 @@ internal fun resolveAndroidTypefaceOrNullImpl(
             if (appCtx == null) {
                 null
             } else {
-                val useItalicRes = isItalic && src.italicVfRes != 0
-                val resId = if (useItalicRes) src.italicVfRes else src.uprightVfRes
-                val targetWght = (if (isBold) 700 else effective.cssWeight)
-                    .coerceIn(src.minWeight, src.maxWeight)
-                val built = buildVariableResourceTypeface(appCtx, resId, targetWght, src.opticalSize)
-                    ?: runCatching { ResourcesCompat.getFont(appCtx, resId) }.getOrNull()
-                val missingFlags = if (isItalic && !useItalicRes) Typeface.ITALIC else Typeface.NORMAL
-                applyMissingStyleIfNeeded(built, missingFlags)
+                val spec = resolveVariableResourceSpec(src, effective, isBold, isItalic)
+                val built = buildVariableResourceTypeface(appCtx, spec)
+                    ?: runCatching { ResourcesCompat.getFont(appCtx, spec.resId) }.getOrNull()
+                applyMissingStyleIfNeeded(built, spec.missingStyleFlags)
             }
         }
 
@@ -814,26 +884,34 @@ private fun applyMissingStyleIfNeeded(base: Typeface?, missingFlags: Int): Typef
 
 private fun buildVariableResourceTypeface(
     context: Context,
-    @FontRes resId: Int,
-    targetWeight: Int,
-    opticalSize: Float? = null,
+    spec: ResolvedVariableTypefaceSpec,
 ): Typeface? {
-    val variation = buildFontVariationSettingsString(targetWeight, opticalSize)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val platformSlant = if (spec.isItalic) {
+            PlatformFontStyle.FONT_SLANT_ITALIC
+        } else {
+            PlatformFontStyle.FONT_SLANT_UPRIGHT
+        }
         val builtApi29 = runCatching {
-            val font = PlatformFont.Builder(context.resources, resId)
-                .setFontVariationSettings(variation)
+            val font = PlatformFont.Builder(context.resources, spec.resId)
+                .setWeight(spec.targetWeight)
+                .setSlant(platformSlant)
+                .setFontVariationSettings(spec.variationSettings)
                 .build()
-            Typeface.CustomFallbackBuilder(PlatformFontFamily.Builder(font).build()).build()
+            Typeface.CustomFallbackBuilder(PlatformFontFamily.Builder(font).build())
+                .setStyle(PlatformFontStyle(spec.targetWeight, platformSlant))
+                .build()
         }.getOrNull()
         if (builtApi29 != null) return builtApi29
     }
     return runCatching {
         val tv = TypedValue()
-        context.resources.getValue(resId, tv, true)
+        context.resources.getValue(spec.resId, tv, true)
         val assetPath = tv.string?.toString()?.takeIf { it.isNotBlank() } ?: return@runCatching null
         Typeface.Builder(context.assets, assetPath)
-            .setFontVariationSettings(variation)
+            .setWeight(spec.targetWeight)
+            .setItalic(spec.isItalic)
+            .setFontVariationSettings(spec.variationSettings)
             .build()
     }.getOrNull()
 }

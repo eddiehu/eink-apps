@@ -96,7 +96,7 @@ object EInkFontCatalog {
             ),
         ),
 
-        // Sans (5)
+        // Sans (6)
         EInkFontFamily(
             id = "atkinson_hyperlegible",
             displayName = "Atkinson Hyperlegible",
@@ -163,6 +163,22 @@ object EInkFontCatalog {
                 italicRes = R.font.pt_sans_italic,
                 boldRes = R.font.pt_sans_bold,
                 boldItalicRes = R.font.pt_sans_bold_italic,
+            ),
+        ),
+        EInkFontFamily(
+            id = "roboto_flex",
+            displayName = "Roboto Flex",
+            category = EInkFontCategory.SANS,
+            isUserFont = false,
+            supportsMedium = true,
+            source = EInkFontSource.VariableResources(
+                uprightVfRes = R.font.roboto_flex_vf,
+                italicVfRes = 0,
+                minWeight = 100,
+                maxWeight = 1000,
+                supportsMedium = true,
+                opticalSize = 15f,
+                italicSlant = -10f,
             ),
         ),
 

@@ -80,6 +80,22 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
+            "Roboto Flex",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "roboto_flex", weight = EInkFontWeight.REGULAR),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Roboto Flex · Med",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "roboto_flex", weight = EInkFontWeight.MEDIUM),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        assertEquals(
             "Bitter · Med",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "bitter", weight = EInkFontWeight.MEDIUM),

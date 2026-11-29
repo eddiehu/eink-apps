@@ -112,6 +112,7 @@ sealed interface EInkFontSource {
         val maxWeight: Int = 700,
         val supportsMedium: Boolean = true,
         val opticalSize: Float? = null,
+        val italicSlant: Float? = null,
     ) : EInkFontSource
 
     data class CustomFiles(

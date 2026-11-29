@@ -241,13 +241,13 @@ class OpenTypeTableSnifferAndCatalogTest {
     }
 
     @Test
-    fun catalog_registers12BundledFontsSortsUserAboveBundledAndResolvesFallbacks() {
+    fun catalog_registers13BundledFontsSortsUserAboveBundledAndResolvesFallbacks() {
         val bundled = EInkFontCatalog.bundledFonts
-        assertEquals(12, bundled.size)
+        assertEquals(13, bundled.size)
         assertEquals(6, bundled.count { it.category == EInkFontCategory.SERIF })
-        assertEquals(5, bundled.count { it.category == EInkFontCategory.SANS })
+        assertEquals(6, bundled.count { it.category == EInkFontCategory.SANS })
         assertEquals(1, bundled.count { it.category == EInkFontCategory.MONO })
-        assertEquals(12, bundled.map { it.id }.toSet().size)
+        assertEquals(13, bundled.map { it.id }.toSet().size)
 
         // Verify static 400+700 fonts report supportsMedium = false
         for (noMedId in listOf("pt_serif", "lato", "noto_sans", "pt_sans", "hack")) {
@@ -256,14 +256,14 @@ class OpenTypeTableSnifferAndCatalogTest {
             assertEquals(EInkFontWeight.REGULAR, font.effectiveWeight(EInkFontWeight.MEDIUM))
         }
         // Verify VFs + Fira Sans support Medium
-        for (medId in listOf("alegreya", "bitter", "gelasio", "literata", "vollkorn", "atkinson_hyperlegible", "fira_sans")) {
+        for (medId in listOf("alegreya", "bitter", "gelasio", "literata", "vollkorn", "atkinson_hyperlegible", "fira_sans", "roboto_flex")) {
             val font = EInkFontCatalog.findById(medId)!!
             assertTrue("Expected supportsMedium=true for $medId", font.supportsMedium)
             assertEquals(EInkFontWeight.MEDIUM, font.effectiveWeight(EInkFontWeight.MEDIUM))
         }
 
         // Verify opsz=15f optical sizing on [opsz,wght] bundled fonts and variation formatting
-        val opszIds = setOf("literata")
+        val opszIds = setOf("literata", "roboto_flex")
         for (font in bundled) {
             val src = font.source
             if (src is EInkFontSource.VariableResources) {
@@ -274,9 +274,21 @@ class OpenTypeTableSnifferAndCatalogTest {
                 }
             }
         }
+        val robotoFlex = EInkFontCatalog.findById("roboto_flex")!!
+        val robotoFlexSrc = robotoFlex.source as EInkFontSource.VariableResources
+        assertEquals(0, robotoFlexSrc.italicVfRes)
+        assertEquals(-10f, robotoFlexSrc.italicSlant!!, 0.01f)
+
         assertEquals("'wght' 500", buildFontVariationSettingsString(weight = 500))
         assertEquals("'wght' 400, 'opsz' 15", buildFontVariationSettingsString(weight = 400, opticalSize = 15f))
         assertEquals("'wght' 500, 'opsz' 15.5", buildFontVariationSettingsString(weight = 500, opticalSize = 15.5f))
+        assertEquals(
+            "'wght' 500, 'opsz' 15, 'slnt' -10",
+            buildFontVariationSettingsString(weight = 500, opticalSize = 15f, slant = -10f),
+        )
+        assertEquals("'wght' 400, 'slnt' -9.5", buildFontVariationSettingsString(weight = 400, slant = -9.5f))
+        assertEquals("'wght' 400", buildFontVariationSettingsString(weight = 400, slant = 0f))
+        assertEquals("'wght' 400", buildFontVariationSettingsString(weight = 400, slant = Float.NaN))
 
         // User fonts sort alphabetically ABOVE bundled fonts sorted alphabetically
         val userZebra = EInkFontFamily(
@@ -323,9 +335,10 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(listOf("My Sans"), sansList.take(1).map { it.displayName })
         assertTrue(sansList.take(1).all { it.isUserFont })
         val bundledSans = sansList.drop(1)
-        assertEquals(5, bundledSans.size)
+        assertEquals(6, bundledSans.size)
         assertTrue(bundledSans.none { it.isUserFont })
         assertTrue("PT Sans" in bundledSans.map { it.displayName })
+        assertTrue("Roboto Flex" in bundledSans.map { it.displayName })
         assertEquals(bundledSans.map { it.displayName }.sorted(), bundledSans.map { it.displayName })
 
         // Missing user font and removed legacy bundled IDs fall back cleanly
@@ -442,18 +455,25 @@ class OpenTypeTableSnifferAndCatalogTest {
             assertEquals(4, setOf(regRes.resId, italRes.resId, boldRes.resId, biRes.resId).size)
         }
 
-        // Validate all 38 bundled font assets in src/main/res/font regardless of module vs repo-root CWD
+        // Validate all 39 bundled font assets in src/main/res/font regardless of module vs repo-root CWD
         val resFontDir = listOf(
             File("src/main/res/font"),
             File("core-eink/src/main/res/font"),
         ).firstOrNull { it.isDirectory }
         assertNotNull("Expected core-eink/src/main/res/font directory to exist", resFontDir)
         val ttfFiles = resFontDir!!.listFiles { f -> f.extension == "ttf" }.orEmpty()
-        assertEquals(38, ttfFiles.size)
+        assertEquals(39, ttfFiles.size)
         for (ttf in ttfFiles) {
             val sniffed = OpenTypeTableSniffer.sniff(ttf)
             assertNotNull("Bundled font failed sniffer: ${ttf.name}", sniffed)
         }
+
+        val sniffedRobotoFlex = OpenTypeTableSniffer.sniff(File(resFontDir, "roboto_flex_vf.ttf"))!!
+        assertEquals("Roboto Flex", sniffedRobotoFlex.familyName)
+        assertTrue(sniffedRobotoFlex.isVariableWght)
+        assertEquals(100f, sniffedRobotoFlex.wghtMin!!, 0.01f)
+        assertEquals(1000f, sniffedRobotoFlex.wghtMax!!, 0.01f)
+        assertFalse(sniffedRobotoFlex.isItalic)
 
         val expectedPtAssets = listOf(
             Triple("pt_serif_regular.ttf", EInkFontCategory.SERIF, 400 to false),
@@ -599,6 +619,62 @@ class OpenTypeTableSnifferAndCatalogTest {
             assertEquals(FontWeight(slot.slotWeight), font.weight)
             assertEquals(if (slot.isItalic) FontStyle.Italic else FontStyle.Normal, font.style)
         }
+
+        // Slant-axis single-file VF (Roboto Flex): Regular + Medium slots & Compose ResourceFont variationSettings
+        val robotoFlex = EInkFontCatalog.findById("roboto_flex")!!
+        val robotoSrc = robotoFlex.source as EInkFontSource.VariableResources
+        val rfRegSlots = resolveVariableResourceSlots(robotoSrc, EInkFontWeight.REGULAR)
+        assertEquals(10, rfRegSlots.size)
+        assertEquals(listOf(300, 400, 500, 600, 700, 300, 400, 500, 600, 700), rfRegSlots.map { it.slotWeight })
+        assertEquals(List(5) { null } + List(5) { -10f }, rfRegSlots.map { it.slant })
+        assertTrue(rfRegSlots.all { it.resId == robotoSrc.uprightVfRes && it.opticalSize == 15f })
+
+        val rfMedSlots = resolveVariableResourceSlots(robotoSrc, EInkFontWeight.MEDIUM)
+        assertEquals(8, rfMedSlots.size)
+        assertEquals(listOf(400, 500, 600, 700, 400, 500, 600, 700), rfMedSlots.map { it.slotWeight })
+        assertEquals(listOf(500, 500, 600, 700, 500, 500, 600, 700), rfMedSlots.map { it.variationWeight })
+        assertEquals(List(4) { null } + List(4) { -10f }, rfMedSlots.map { it.slant })
+
+        val composeRfMedList = robotoFlex.toComposeFontFamily(EInkFontWeight.MEDIUM) as FontListFontFamily
+        assertEquals(rfMedSlots.size, composeRfMedList.fonts.size)
+        rfMedSlots.forEachIndexed { idx, slot ->
+            val font = composeRfMedList.fonts[idx] as ResourceFont
+            assertEquals(robotoSrc.uprightVfRes, font.resId)
+            assertEquals(FontWeight(slot.slotWeight), font.weight)
+            assertEquals(if (slot.isItalic) FontStyle.Italic else FontStyle.Normal, font.style)
+            val axes = font.variationSettings.settings.associate {
+                it.axisName to it.toVariationValue(null)
+            }
+            assertEquals(slot.variationWeight!!.toFloat(), axes["wght"]!!, 0.01f)
+            assertEquals(15f, axes["opsz"]!!, 0.01f)
+            if (slot.isItalic) {
+                assertEquals(-10f, axes["slnt"]!!, 0.01f)
+            } else {
+                assertFalse("Upright slot should not set slnt", "slnt" in axes)
+            }
+        }
+
+        // resolveVariableResourceSpec matrix across slant-axis VF, dual-file VF, and upright-only VF
+        val rfRegUpright = resolveVariableResourceSpec(robotoSrc, EInkFontWeight.REGULAR, isBold = false, isItalic = false)
+        assertEquals(ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 400, false, "'wght' 400, 'opsz' 15", Typeface.NORMAL), rfRegUpright)
+        val rfMedUpright = resolveVariableResourceSpec(robotoSrc, EInkFontWeight.MEDIUM, isBold = false, isItalic = false)
+        assertEquals(ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 500, false, "'wght' 500, 'opsz' 15", Typeface.NORMAL), rfMedUpright)
+        val rfBoldUpright = resolveVariableResourceSpec(robotoSrc, EInkFontWeight.MEDIUM, isBold = true, isItalic = false)
+        assertEquals(ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 700, false, "'wght' 700, 'opsz' 15", Typeface.NORMAL), rfBoldUpright)
+        val rfRegItalic = resolveVariableResourceSpec(robotoSrc, EInkFontWeight.REGULAR, isBold = false, isItalic = true)
+        assertEquals(ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 400, true, "'wght' 400, 'opsz' 15, 'slnt' -10", Typeface.NORMAL), rfRegItalic)
+        val rfMedItalic = resolveVariableResourceSpec(robotoSrc, EInkFontWeight.MEDIUM, isBold = false, isItalic = true)
+        assertEquals(ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 500, true, "'wght' 500, 'opsz' 15, 'slnt' -10", Typeface.NORMAL), rfMedItalic)
+        val rfBoldItalic = resolveVariableResourceSpec(robotoSrc, EInkFontWeight.MEDIUM, isBold = true, isItalic = true)
+        assertEquals(ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 700, true, "'wght' 700, 'opsz' 15, 'slnt' -10", Typeface.NORMAL), rfBoldItalic)
+
+        val literataSrc = EInkFontCatalog.findById("literata")!!.source as EInkFontSource.VariableResources
+        val litItalic = resolveVariableResourceSpec(literataSrc, EInkFontWeight.MEDIUM, isBold = false, isItalic = true)
+        assertEquals(ResolvedVariableTypefaceSpec(literataSrc.italicVfRes, 500, true, "'wght' 500, 'opsz' 15", Typeface.NORMAL), litItalic)
+
+        val uprightOnlyVf = EInkFontSource.VariableResources(uprightVfRes = 201, italicVfRes = 0, minWeight = 100, maxWeight = 900)
+        val uprightOnlyItal = resolveVariableResourceSpec(uprightOnlyVf, EInkFontWeight.REGULAR, isBold = false, isItalic = true)
+        assertEquals(ResolvedVariableTypefaceSpec(201, 400, false, "'wght' 400", Typeface.ITALIC), uprightOnlyItal)
     }
 
     @Test
