@@ -1,7 +1,5 @@
 package com.epod.reader.data
 
-import com.epod.reader.backends.api.AuthSubmission
-import com.epod.reader.backends.api.AuthVerificationResult
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AuthCredentials
@@ -349,98 +347,6 @@ class SaveToLaterFlowTest {
             assertEquals(0f, vm.uiState.value.anchoredProgress, 0.0001f)
             advanceUntilIdle()
             assertNull(vm.uiState.value.readerToastMessage)
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun readwiseRotatedTokenVsDifferentAccountPrompt_isolatesAccountsCorrectly() = runTest(testDispatcher) {
-        val dispatcher = testDispatcher
-        val tempDir = Files.createTempDirectory("readwise_reauth_mismatch").toFile()
-        try {
-            val expiredOld = InMemoryAccountStore.readwiseLegacyRecord(
-                token = "old_token_1111",
-                id = AccountId("rw_old"),
-                needsReauth = true,
-                useBareLocalIds = true,
-            )
-            val accountStore = InMemoryAccountStore.singleAccount(expiredOld, TabSlot.LATER, TabSlot.BOOKS)
-            val feedBackend = FakeFeedBackend()
-            val laterBackend = FakeLaterBackend()
-            val booksBackend = FakeBooksBackend()
-            val registry = FakeBackendRegistry.readwiseOnly(feedBackend, laterBackend, booksBackend) { sub ->
-                when (sub) {
-                    is AuthSubmission.Token -> {
-                        val clean = com.epod.reader.backends.common.sanitizeReadwiseToken(sub.rawToken)
-                        AuthVerificationResult.Success(
-                            displayLabel = com.epod.reader.backends.common.maskReadwiseToken(clean),
-                            serverHost = null,
-                            credentials = AuthCredentials.ReadwiseToken(
-                                clean,
-                                com.epod.reader.backends.common.sha256Hex(clean),
-                            ),
-                        )
-                    }
-                    else -> AuthVerificationResult.Failure("Unsupported")
-                }
-            }
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = dispatcher,
-                accountStore = accountStore,
-                feedBackend = feedBackend,
-                laterBackend = laterBackend,
-                booksBackend = booksBackend,
-                backendRegistry = registry,
-            )
-
-            val vm = createViewModel(harness, dispatcher, dispatcher)
-            vm.openConnectSource(
-                provider = ProviderType.READWISE,
-                targetTab = TabSlot.LATER,
-                reauthAccountId = expiredOld.id,
-                returnToAccounts = true,
-            )
-            vm.updateConnectSourceToken("new_token_2222")
-            vm.submitConnectSource()
-            advanceUntilIdle()
-
-            // Mismatch prompt pauses before saving credentials
-            val prompt = vm.uiState.value.connectSourceState?.readwiseMismatchPrompt
-            assertNotNull(prompt)
-            assertEquals(expiredOld.id, prompt!!.existingAccountId)
-            assertTrue(accountStore.accountFor(expiredOld.id)!!.needsReauth)
-
-            // Branch 1: Same Account (Rotated Token) updates rw_old in place & preserves bindings
-            vm.confirmReadwiseRotatedTokenReauth()
-            advanceUntilIdle()
-            val updatedOld = accountStore.accountFor(expiredOld.id)!!
-            assertFalse(updatedOld.needsReauth)
-            assertEquals(
-                com.epod.reader.backends.common.sha256Hex("new_token_2222"),
-                (updatedOld.credentials as AuthCredentials.ReadwiseToken).tokenSha256,
-            )
-            assertEquals(1, accountStore.stateFlow.value.accounts.size)
-
-            // Branch 2: Different Account creates new isolated account and rebinds LATER without wiping BOOKS
-            accountStore.markNeedsReauth(expiredOld.id, true)
-            vm.openConnectSource(
-                provider = ProviderType.READWISE,
-                targetTab = TabSlot.LATER,
-                reauthAccountId = expiredOld.id,
-                returnToAccounts = false,
-            )
-            vm.updateConnectSourceToken("brand_new_3333")
-            vm.submitConnectSource()
-            advanceUntilIdle()
-            vm.confirmReadwiseDifferentAccountReauth()
-            advanceUntilIdle()
-
-            assertEquals(2, accountStore.stateFlow.value.accounts.size)
-            val newLaterAccId = accountStore.bindingFor(TabSlot.LATER)!!
-            assertTrue(newLaterAccId != expiredOld.id)
-            assertEquals(expiredOld.id, accountStore.bindingFor(TabSlot.BOOKS))
         } finally {
             tempDir.deleteRecursively()
         }

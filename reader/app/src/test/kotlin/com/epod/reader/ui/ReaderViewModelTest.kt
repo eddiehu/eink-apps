@@ -7009,7 +7009,7 @@ class ReaderViewModelTest {
                 tabBindings = mapOf(
                     TabSlot.FEED to feedbinAcc.id,
                     TabSlot.LATER to oldReadwise.id,
-                    TabSlot.BOOKS to null,
+                    TabSlot.BOOKS to oldReadwise.id,
                 ),
             ),
         )
@@ -7089,6 +7089,7 @@ class ReaderViewModelTest {
         val promptState = harness.viewModel.uiState.value.connectSourceState!!
         assertNotNull(promptState.readwiseMismatchPrompt)
         assertEquals(oldReadwise.id, promptState.readwiseMismatchPrompt!!.existingAccountId)
+        assertTrue(harness.accountStore.accountFor(oldReadwise.id)!!.needsReauth)
 
         // Rotated token confirmation keeps existing AccountId and clears needsReauth
         harness.viewModel.confirmReadwiseRotatedTokenReauth()
@@ -7096,12 +7097,11 @@ class ReaderViewModelTest {
         assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
         val updatedOld = harness.accountStore.accountFor(oldReadwise.id)!!
         assertFalse(updatedOld.needsReauth)
-        assertEquals(
-            "new_rotated_tok_5678",
-            (updatedOld.credentials as AuthCredentials.ReadwiseToken).token,
-        )
+        val updatedReadwiseCreds = updatedOld.credentials as AuthCredentials.ReadwiseToken
+        assertEquals("new_rotated_tok_5678", updatedReadwiseCreds.token)
+        assertEquals(sha256Hex("new_rotated_tok_5678"), updatedReadwiseCreds.tokenSha256)
 
-        // Different account confirmation creates a distinct AccountId and rebinds target tab
+        // Different account confirmation creates a distinct AccountId and rebinds target tab without wiping BOOKS
         harness.viewModel.openConnectSource(
             provider = ProviderType.READWISE,
             targetTab = TabSlot.LATER,
@@ -7115,6 +7115,7 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         val boundLaterId = harness.accountStore.bindingFor(TabSlot.LATER)!!
         assertTrue(boundLaterId != oldReadwise.id)
+        assertEquals(oldReadwise.id, harness.accountStore.bindingFor(TabSlot.BOOKS))
         assertEquals(4, harness.accountStore.stateFlow.value.accounts.size)
 
         // 2. Feedbin and GReader re-auth pre-fill and lock identity fields

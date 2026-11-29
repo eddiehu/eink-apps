@@ -68,6 +68,8 @@ class ReadwiseBackendTest {
     @After
     fun tearDown() {
         server.shutdown()
+        okHttp.dispatcher.executorService.shutdown()
+        okHttp.connectionPool.evictAll()
     }
 
     private fun testAccount(

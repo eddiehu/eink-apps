@@ -56,64 +56,68 @@ class StrictTransportGuardInterceptorTest {
                 ),
             )
             .build()
+        try {
+            // 1. Unregistered http://127.0.0.1 fails in production mode
+            server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+            val blockedLoopback = runCatching {
+                client.newCall(
+                    Request.Builder()
+                        .url(server.url("/api/greader.php"))
+                        .build(),
+                ).execute().use { it.code }
+            }.exceptionOrNull()
+            assertTrue(blockedLoopback is IOException)
 
-        // 1. Unregistered http://127.0.0.1 fails in production mode
-        server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
-        val blockedLoopback = runCatching {
-            client.newCall(
+            // 2. Unregistered http://freshrss.lan fails without probe tag or stored account
+            val blockedLan = runCatching {
+                client.newCall(
+                    Request.Builder()
+                        .url("http://freshrss.lan:${server.port}/api/greader.php")
+                        .build(),
+                ).execute().use { it.code }
+            }.exceptionOrNull()
+            assertTrue(blockedLan is IOException)
+
+            // 3. Probe tag permits initial login handshake before account persistence
+            val probeUrl = "http://freshrss.lan:${server.port}/accounts/ClientLogin"
+            val probeReq = Request.Builder()
+                .url(probeUrl)
+                .tag(
+                    LocalOriginAuthProbeTag::class.java,
+                    LocalOriginAuthProbeTag("http", "freshrss.lan", server.port),
+                )
+                .build()
+            val probeCode = client.newCall(probeReq).execute().use { it.code }
+            assertEquals(200, probeCode)
+
+            // 4. Registered origin succeeds without probe tag
+            allowedOrigins.add(Triple("http", "freshrss.lan", server.port))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("subscribed"))
+            val registeredCode = client.newCall(
                 Request.Builder()
-                    .url(server.url("/api/greader.php"))
+                    .url("http://freshrss.lan:${server.port}/reader/api/0/subscription/list")
                     .build(),
             ).execute().use { it.code }
-        }.exceptionOrNull()
-        assertTrue(blockedLoopback is IOException)
+            assertEquals(200, registeredCode)
 
-        // 2. Unregistered http://freshrss.lan fails without probe tag or stored account
-        val blockedLan = runCatching {
-            client.newCall(
-                Request.Builder()
-                    .url("http://freshrss.lan:${server.port}/api/greader.php")
-                    .build(),
-            ).execute().use { it.code }
-        }.exceptionOrNull()
-        assertTrue(blockedLan is IOException)
-
-        // 3. Probe tag permits initial login handshake before account persistence
-        val probeUrl = "http://freshrss.lan:${server.port}/accounts/ClientLogin"
-        val probeReq = Request.Builder()
-            .url(probeUrl)
-            .tag(
-                LocalOriginAuthProbeTag::class.java,
-                LocalOriginAuthProbeTag("http", "freshrss.lan", server.port),
+            // 5. Cleartext cross-origin redirect to different port/host is blocked
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", "http://freshrss.lan:${secondaryServer.port}/other"),
             )
-            .build()
-        val probeCode = client.newCall(probeReq).execute().use { it.code }
-        assertEquals(200, probeCode)
-
-        // 4. Registered origin succeeds without probe tag
-        allowedOrigins.add(Triple("http", "freshrss.lan", server.port))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("subscribed"))
-        val registeredCode = client.newCall(
-            Request.Builder()
-                .url("http://freshrss.lan:${server.port}/reader/api/0/subscription/list")
-                .build(),
-        ).execute().use { it.code }
-        assertEquals(200, registeredCode)
-
-        // 5. Cleartext cross-origin redirect to different port/host is blocked
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(302)
-                .addHeader("Location", "http://freshrss.lan:${secondaryServer.port}/other"),
-        )
-        val crossOriginErr = runCatching {
-            client.newCall(
-                Request.Builder()
-                    .url("http://freshrss.lan:${server.port}/start")
-                    .build(),
-            ).execute().use { it.code }
-        }.exceptionOrNull()
-        assertTrue(crossOriginErr is IOException)
+            val crossOriginErr = runCatching {
+                client.newCall(
+                    Request.Builder()
+                        .url("http://freshrss.lan:${server.port}/start")
+                        .build(),
+                ).execute().use { it.code }
+            }.exceptionOrNull()
+            assertTrue(crossOriginErr is IOException)
+        } finally {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
     }
 
     @Test
@@ -127,20 +131,24 @@ class StrictTransportGuardInterceptorTest {
                 ),
             )
             .build()
-
-        server.enqueue(MockResponse().setResponseCode(200).setBody("test-ok"))
-        val okCode = client.newCall(
-            Request.Builder().url(server.url("/v2/entries.json")).build(),
-        ).execute().use { it.code }
-        assertEquals(200, okCode)
-
-        // Non-loopback host (.lan) still requires registered origin or probe tag even with allowLoopbackHttpForTest=true
-        val lanErr = runCatching {
-            client.newCall(
-                Request.Builder().url("http://freshrss.lan:${server.port}/api").build(),
+        try {
+            server.enqueue(MockResponse().setResponseCode(200).setBody("test-ok"))
+            val okCode = client.newCall(
+                Request.Builder().url(server.url("/v2/entries.json")).build(),
             ).execute().use { it.code }
-        }.exceptionOrNull()
-        assertTrue(lanErr is IOException)
+            assertEquals(200, okCode)
+
+            // Non-loopback host (.lan) still requires registered origin or probe tag even with allowLoopbackHttpForTest=true
+            val lanErr = runCatching {
+                client.newCall(
+                    Request.Builder().url("http://freshrss.lan:${server.port}/api").build(),
+                ).execute().use { it.code }
+            }.exceptionOrNull()
+            assertTrue(lanErr is IOException)
+        } finally {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
     }
 
     @Test
@@ -350,21 +358,26 @@ class StrictTransportGuardInterceptorTest {
                 ),
             )
             .build()
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(307)
-                .addHeader("Location", "http://127.0.0.1:${secondaryServer.port}/capture"),
-        )
-        val httpPivotErr = runCatching {
-            client.newCall(
-                Request.Builder()
-                    .url("http://freshrss.lan:${server.port}/accounts/ClientLogin")
-                    .post(okhttp3.FormBody.Builder().add("Email", "a").add("Passwd", "secret").build())
-                    .build(),
-            ).execute().use { it.code }
-        }.exceptionOrNull()
-        assertTrue(httpPivotErr is IOException)
-        assertEquals(0, secondaryServer.requestCount)
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(307)
+                    .addHeader("Location", "http://127.0.0.1:${secondaryServer.port}/capture"),
+            )
+            val httpPivotErr = runCatching {
+                client.newCall(
+                    Request.Builder()
+                        .url("http://freshrss.lan:${server.port}/accounts/ClientLogin")
+                        .post(okhttp3.FormBody.Builder().add("Email", "a").add("Passwd", "secret").build())
+                        .build(),
+                ).execute().use { it.code }
+            }.exceptionOrNull()
+            assertTrue(httpPivotErr is IOException)
+            assertEquals(0, secondaryServer.requestCount)
+        } finally {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
     }
 
     private class LoopbackDns(private val aliasHost: String) : Dns {

@@ -9,10 +9,20 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.GReaderPreset
+import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import java.io.IOException
+import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -50,6 +60,8 @@ class GReaderBackendTest {
     @After
     fun tearDown() {
         server.shutdown()
+        okHttp.dispatcher.executorService.shutdown()
+        okHttp.connectionPool.evictAll()
     }
 
     private fun baseUrl(): String = server.url("").toString().trimEnd('/')
@@ -407,11 +419,10 @@ class GReaderBackendTest {
         assertTrue(doc.isFavorite)
 
         // Verify GET fallback request was executed after 405
-        val recordedMethods = mutableListOf<Pair<String, String>>()
-        while (true) {
-            val req = runCatching { server.takeRequest(10, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
-                ?: break
-            recordedMethods.add(req.method!! to req.path!!)
+        assertEquals(6, server.requestCount)
+        val recordedMethods = List(6) {
+            val req = server.takeRequest()
+            req.method!! to req.path!!
         }
         assertTrue(recordedMethods.any { (m, p) -> m == "POST" && p.contains("/stream/items/contents") })
         assertTrue(recordedMethods.any { (m, p) -> m == "GET" && p.contains("/stream/items/contents") && p.contains("0000000000012345") })
@@ -536,8 +547,8 @@ class GReaderBackendTest {
         // 4. Off-origin redirect on ClientLogin / edit-tag throws BackendException.Unauthorized even without StrictTransportGuard
         val offOriginServer = MockWebServer()
         offOriginServer.start()
+        val plainClient = OkHttpClient.Builder().build()
         try {
-            val plainClient = OkHttpClient.Builder().build()
             val plainApi = GReaderApiClient(plainClient, AccountCredentialsUpdater { _, _ -> })
             server.enqueue(
                 MockResponse()
@@ -567,7 +578,359 @@ class GReaderBackendTest {
             }.exceptionOrNull()
             assertTrue(editRedirectErr is BackendException.Unauthorized)
         } finally {
+            plainClient.dispatcher.executorService.shutdown()
+            plainClient.connectionPool.evictAll()
             offOriginServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `setFavorite mutates STATE_STARRED tag and maps permanent 400 and transient 503 failures`() = runTest {
+        val backend = GReaderBackend(GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }))
+        val account = testAccount(token = "auth_tok")
+        val itemId = "tag:google.com,2005:reader/item/0000000000000042"
+
+        // 1. setFavorite(true) adds STATE_STARRED and returns knownOpaqueTagsJson
+        server.enqueue(MockResponse().setResponseCode(200).setBody("write_tok_fav"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("OK"))
+        val favRes = backend.setFavorite(account, itemId, isFavorite = true, knownOpaqueTagsJson = """["keep"]""")
+        assertEquals("""["keep"]""", favRes)
+        assertEquals("/reader/api/0/token", server.takeRequest().path)
+        val starBody = server.takeRequest().body.readUtf8()
+        assertTrue(starBody.contains("a=user%2F-%2Fstate%2Fcom.google%2Fstarred"))
+        assertFalse(starBody.contains("r="))
+
+        // 2. setFavorite(false) removes STATE_STARRED reusing cached write token
+        server.enqueue(MockResponse().setResponseCode(200).setBody("OK"))
+        val unfavRes = backend.setFavorite(account, itemId, isFavorite = false, knownOpaqueTagsJson = """["keep"]""")
+        assertEquals("""["keep"]""", unfavRes)
+        val unstarBody = server.takeRequest().body.readUtf8()
+        assertTrue(unstarBody.contains("r=user%2F-%2Fstate%2Fcom.google%2Fstarred"))
+        assertFalse(unstarBody.contains("a="))
+
+        // 3. Permanent HTTP 400 (after T refresh) throws BackendException.PermanentProtocol(400)
+        server.enqueue(MockResponse().setResponseCode(400).setBody("Bad item"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("write_tok_fav_2"))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("Bad item"))
+        val permErr = runCatching {
+            backend.setFavorite(account, itemId, isFavorite = true, knownOpaqueTagsJson = "[]")
+        }.exceptionOrNull()
+        assertTrue(permErr is BackendException.PermanentProtocol && permErr.statusCode == 400)
+        repeat(3) { server.takeRequest() }
+
+        // 4. Transient HTTP 503 throws BackendException.TransientServer(503)
+        server.enqueue(MockResponse().setResponseCode(503))
+        val transErr = runCatching {
+            backend.setFavorite(account, itemId, isFavorite = true, knownOpaqueTagsJson = "[]")
+        }.exceptionOrNull()
+        assertTrue(transErr is BackendException.TransientServer && transErr.statusCode == 503)
+        assertEquals(7, server.requestCount)
+    }
+
+    @Test
+    fun `incremental syncFeed computes otSeconds and thresholdUsec and fetches only delta unread, starred, and read items`() = runTest {
+        val backend = GReaderBackend(
+            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            nowMs = { 1_704_067_500_000L },
+        )
+        val account = testAccount(token = "tok_inc")
+        // prevWatermark = 2024-01-01T00:00:00Z (1_704_067_200_000 ms) -> ot = 1_704_067_080 s; thresholdUsec = 1_704_067_080_000_000
+        val prevState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncWatermark = "2024-01-01T00:00:00Z",
+            backfillCompleted = true,
+            providerExtrasJson = """{"initialized":true,"lastUnreadIds":["0000000000000001","0000000000000002"],"lastStarredIds":["0000000000000003"]}""",
+        )
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{
+                    "itemRefs":[
+                        {"id":"0000000000000001","timestampUsec":"1704067000000000"},
+                        {"id":"0000000000000002","timestampUsec":"1704067090000000"},
+                        {"id":"0000000000000004","timestampUsec":"1704066000000000"}
+                    ]
+                }""",
+            ),
+        ) // unread: #1 skipped (< thresholdUsec & known), #2 fetched (>= thresholdUsec), #4 fetched (new unread)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"0000000000000003"},{"id":"0000000000000005"}]}""",
+            ),
+        ) // starred: #3 skipped (known), #5 fetched (newly starred)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"0000000000000006"}]}""",
+            ),
+        ) // read since otSeconds -> #6 fetched
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{
+                    "items":[
+                        {"id":"tag:google.com,2005:reader/item/0000000000000006","title":"Read 6","summary":{"content":"<p>6</p>"}},
+                        {"id":"tag:google.com,2005:reader/item/0000000000000002","title":"Unread 2","summary":{"content":"<p>2</p>"}},
+                        {"id":"tag:google.com,2005:reader/item/0000000000000004","title":"Unread 4","summary":{"content":"<p>4</p>"}},
+                        {"id":"tag:google.com,2005:reader/item/0000000000000005","title":"Starred 5","summary":{"content":"<p>5</p>"}}
+                    ]
+                }""",
+            ),
+        )
+
+        val res = backend.syncFeed(
+            account = account,
+            syncState = prevState,
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+        )
+        assertTrue(res.authoritativeLocations.isEmpty())
+        assertEquals(
+            setOf(
+                "tag:google.com,2005:reader/item/0000000000000002",
+                "tag:google.com,2005:reader/item/0000000000000004",
+                "tag:google.com,2005:reader/item/0000000000000005",
+                "tag:google.com,2005:reader/item/0000000000000006",
+            ),
+            res.items.map { it.remoteId }.toSet(),
+        )
+        assertEquals(
+            setOf(
+                "tag:google.com,2005:reader/item/0000000000000001",
+                "tag:google.com,2005:reader/item/0000000000000002",
+                "tag:google.com,2005:reader/item/0000000000000004",
+            ),
+            res.authoritativeUnreadRemoteIds,
+        )
+        assertEquals(
+            setOf(
+                "tag:google.com,2005:reader/item/0000000000000003",
+                "tag:google.com,2005:reader/item/0000000000000005",
+            ),
+            res.authoritativeStarredRemoteIds,
+        )
+
+        assertEquals(5, server.requestCount)
+        server.takeRequest() // subscriptions
+        server.takeRequest() // unread
+        server.takeRequest() // starred
+        val readReq = server.takeRequest()
+        assertTrue(readReq.path!!.contains("ot=1704067080"))
+        val contentsBody = server.takeRequest().body.readUtf8()
+        assertFalse(contentsBody.contains("0000000000000001"))
+        assertFalse(contentsBody.contains("0000000000000003"))
+        assertTrue(contentsBody.contains("0000000000000002"))
+        assertTrue(contentsBody.contains("0000000000000004"))
+        assertTrue(contentsBody.contains("0000000000000005"))
+        assertTrue(contentsBody.contains("0000000000000006"))
+    }
+
+    @Test
+    fun `loadMoreFeedHistory skips known page 1 to return page 2, guards duplicate continuation, and stops on historyExhausted`() = runTest {
+        val backend = GReaderBackend(GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }))
+        val account = testAccount(token = "tok_hist")
+        val knownId = "tag:google.com,2005:reader/item/0000000000000001"
+        val newId = "tag:google.com,2005:reader/item/0000000000000002"
+
+        // 1. Page 1 contains only knownId -> skips to page 2 and returns newId with nextCursor = cont_p3
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"0000000000000001"}],"continuation":"cont_p2"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"0000000000000002"}],"continuation":"cont_p3"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[{"id":"$newId","title":"Page 2 Item","summary":{"content":"<p>P2</p>"}}]}""",
+            ),
+        )
+        val batch1 = backend.loadMoreFeedHistory(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                historyCursor = "cont_p1",
+                historyPaginationInitialized = true,
+            ),
+            knownRemoteIds = setOf(knownId),
+        )
+        assertEquals(listOf(newId), batch1.items.map { it.remoteId })
+        assertEquals("cont_p3", batch1.nextCursor)
+        assertEquals(4, server.requestCount)
+        repeat(4) { server.takeRequest() }
+
+        // 2. Duplicate continuation loop guard: server returns same continuation "cont_dup" -> stops cleanly with nextCursor = null
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"0000000000000001"}],"continuation":"cont_dup"}""",
+            ),
+        )
+        val dupBatch = backend.loadMoreFeedHistory(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                historyCursor = "cont_dup",
+                historyPaginationInitialized = true,
+            ),
+            knownRemoteIds = setOf(knownId),
+        )
+        assertTrue(dupBatch.items.isEmpty())
+        assertNull(dupBatch.nextCursor)
+        assertEquals(6, server.requestCount)
+        repeat(2) { server.takeRequest() }
+
+        // 3. historyExhausted or null cursor after initialization short-circuits with 0 HTTP requests
+        val exhaustedBatch = backend.loadMoreFeedHistory(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                historyCursor = "cont_p3",
+                historyPaginationInitialized = true,
+                historyExhausted = true,
+            ),
+            knownRemoteIds = emptySet(),
+        )
+        assertTrue(exhaustedBatch.items.isEmpty())
+        assertNull(exhaustedBatch.nextCursor)
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
+    fun `concurrent 401 responses coalesce into a single ClientLogin and credentialsUpdater call`() = runTest {
+        val loginCalls = AtomicInteger(0)
+        val bothInitial401Entered = CountDownLatch(2)
+        val authHeaders = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path == "/accounts/ClientLogin") {
+                    loginCalls.incrementAndGet()
+                    return MockResponse().setResponseCode(200).setBody("""{"Auth":"coalesced_fresh_tok"}""")
+                }
+                val auth = request.getHeader("Authorization").orEmpty()
+                authHeaders.add(auth)
+                if (auth == "GoogleLogin auth=stale_concurrent_tok") {
+                    bothInitial401Entered.countDown()
+                    assertTrue(bothInitial401Entered.await(5, TimeUnit.SECONDS))
+                    return MockResponse().setResponseCode(401)
+                }
+                return when {
+                    path.startsWith("/reader/api/0/subscription/list") ->
+                        MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}""")
+                    path.startsWith("/reader/api/0/stream/items/ids") ->
+                        MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val updater = AccountCredentialsUpdater { id, creds ->
+            synchronized(updatedCreds) {
+                updatedCreds.add(id to (creds as AuthCredentials.GReaderAuth))
+            }
+        }
+        val api = GReaderApiClient(okHttp, updater)
+        val account = testAccount(token = "stale_concurrent_tok")
+
+        val (subs, ids) = coroutineScope {
+            val d1 = async { api.listSubscriptions(account) }
+            val d2 = async { api.fetchItemIds(account, GReaderBackend.STREAM_READING_LIST) }
+            d1.await() to d2.await()
+        }
+
+        assertTrue(subs.isEmpty())
+        assertTrue(ids.ids.isEmpty())
+        assertEquals(1, loginCalls.get())
+        assertEquals(1, updatedCreds.size)
+        assertEquals("coalesced_fresh_tok", updatedCreds.single().second.authToken)
+        assertEquals(5, server.requestCount)
+        assertEquals(2, authHeaders.count { it == "GoogleLogin auth=coalesced_fresh_tok" })
+    }
+
+    @Test
+    fun `createGReaderProvider with production StrictTransportGuardInterceptor allows ClientLogin probe and blocks untagged sync until registered`() = runTest {
+        var isOriginRegistered = false
+        val prodClient = OkHttpClient.Builder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    if (hostname.equals("freshrss.lan", ignoreCase = true)) {
+                        listOf(InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, 1)))
+                    } else {
+                        Dns.SYSTEM.lookup(hostname)
+                    }
+            })
+            .addNetworkInterceptor(
+                StrictTransportGuardInterceptor(
+                    isLocalCleartextOriginAllowed = { scheme, host, port ->
+                        isOriginRegistered &&
+                            scheme.equals("http", ignoreCase = true) &&
+                            host.equals("freshrss.lan", ignoreCase = true) &&
+                            port == server.port
+                    },
+                    allowLoopbackHttpForTest = false,
+                ),
+            )
+            .build()
+
+        try {
+            val provider = createGReaderProvider(
+                callFactory = prodClient,
+                credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
+            )
+            val lanBaseUrl = "http://freshrss.lan:${server.port}"
+
+            // 1. authenticate() succeeds against http://freshrss.lan:<port> via LocalOriginAuthProbeTag even before registration
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"Auth":"lan_probe_tok"}"""))
+            val authRes = provider.authenticate(
+                AuthSubmission.GReader(
+                    preset = GReaderPreset.CUSTOM,
+                    serverUrl = lanBaseUrl,
+                    username = "alice",
+                    password = "secret",
+                ),
+            )
+            assertTrue(authRes is AuthVerificationResult.Success)
+            val account = AccountRecord(
+                id = AccountId("gr_lan"),
+                provider = ProviderType.GREADER,
+                displayLabel = "alice",
+                serverHost = "freshrss.lan",
+                credentials = (authRes as AuthVerificationResult.Success).credentials,
+            )
+
+            // 2. Untagged syncFeed fails while origin is still unregistered
+            val unregisteredErr = runCatching {
+                provider.feedBackend()!!.syncFeed(
+                    account = account,
+                    syncState = null,
+                    forceFullSync = true,
+                    feedWindowCutoffMs = 0L,
+                )
+            }.exceptionOrNull()
+            assertTrue(unregisteredErr is BackendException.Network && unregisteredErr.cause is IOException)
+            assertEquals(1, server.requestCount)
+
+            // 3. Register origin -> untagged syncFeed succeeds cleanly
+            isOriginRegistered = true
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+            val syncRes = provider.feedBackend()!!.syncFeed(
+                account = account,
+                syncState = null,
+                forceFullSync = true,
+                feedWindowCutoffMs = 0L,
+            )
+            assertTrue(syncRes.items.isEmpty())
+            assertEquals(5, server.requestCount)
+        } finally {
+            prodClient.dispatcher.executorService.shutdown()
+            prodClient.connectionPool.evictAll()
         }
     }
 }

@@ -892,6 +892,7 @@ class CatalogReconcilerAndOutboxTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("new_epub_delta_sweep_test").toFile()
         val server = MockWebServer()
+        val okHttp = OkHttpClient()
         server.start()
         try {
             val now = System.currentTimeMillis()
@@ -975,7 +976,7 @@ class CatalogReconcilerAndOutboxTest {
 
             val accountStore = InMemoryAccountStore.singleAccount(readwiseAcc, TabSlot.BOOKS)
             val registry = DefaultBackendRegistry(
-                callFactory = OkHttpClient(),
+                callFactory = okHttp,
                 credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
                 accountExtrasStore = accountStore,
                 readwiseBaseUrl = baseUrl,
@@ -998,6 +999,8 @@ class CatalogReconcilerAndOutboxTest {
             assertNull(docDao.getById("old_dup"))
             assertNotNull(docDao.getById("new_replacement"))
         } finally {
+            okHttp.dispatcher.executorService.shutdown()
+            okHttp.connectionPool.evictAll()
             server.shutdown()
             tempDir.deleteRecursively()
         }
@@ -1899,6 +1902,7 @@ class CatalogReconcilerAndOutboxTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("outbox_403_reauth_test").toFile()
         val server = MockWebServer()
+        val okHttp = OkHttpClient()
         server.start()
         try {
             val baseUrl = server.url("").toString().trimEnd('/')
@@ -1974,7 +1978,7 @@ class CatalogReconcilerAndOutboxTest {
                 ),
             )
             val registry = DefaultBackendRegistry(
-                callFactory = OkHttpClient(),
+                callFactory = okHttp,
                 credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
                 accountExtrasStore = accountStore,
                 readwiseBaseUrl = baseUrl,
@@ -2015,6 +2019,8 @@ class CatalogReconcilerAndOutboxTest {
 
             assertEquals(3, outboxDao.getAllOrdered().size)
         } finally {
+            okHttp.dispatcher.executorService.shutdown()
+            okHttp.connectionPool.evictAll()
             server.shutdown()
             tempDir.deleteRecursively()
         }

@@ -45,6 +45,8 @@ class AssetDownloaderAndCommonTest {
     fun tearDown() {
         sameOriginServer.shutdown()
         s3CdnServer.shutdown()
+        okHttp.dispatcher.executorService.shutdown()
+        okHttp.connectionPool.evictAll()
     }
 
     @Test

@@ -70,6 +70,8 @@ class FeedbinBackendTest {
     fun tearDown() {
         server.shutdown()
         offOriginServer.shutdown()
+        okHttp.dispatcher.executorService.shutdown()
+        okHttp.connectionPool.evictAll()
     }
 
     private fun testAccount(id: String = "fb_1") = AccountRecord(
@@ -154,7 +156,6 @@ class FeedbinBackendTest {
             nowMs = { fakeNow },
         )
 
-        val chunkPaths = mutableListOf<String>()
         // 510 unread IDs (1000..1509), plus entry 101 in page 1, entry 102 in page 2, entry 9990 in Pages feed
         val manyUnreadIds = (1000L..1509L).toList() + listOf(101L)
         val expectedFetchedMissing = (1000L..1509L).sortedDescending().take(500) // 1509 down to 1010
@@ -203,13 +204,8 @@ class FeedbinBackendTest {
         )
 
         // Check requests: missing chunks were capped at 500 descending & chunked <= 100
-        while (true) {
-            val req = runCatching { server.takeRequest(10, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
-                ?: break
-            if (req.path!!.contains("ids=")) {
-                chunkPaths.add(req.path!!)
-            }
-        }
+        assertEquals(11, server.requestCount)
+        val chunkPaths = List(11) { server.takeRequest().path!! }.filter { it.contains("ids=") }
         assertEquals(5, chunkPaths.size)
         assertTrue(chunkPaths.first().contains("ids=1509"))
         assertFalse(chunkPaths.last().contains("1009"))
@@ -258,13 +254,9 @@ class FeedbinBackendTest {
             forceFullSync = false,
             feedWindowCutoffMs = 0L,
         )
-        // Drain requests to verify since= equals watermark - 120s (2024-01-01T00:00:00Z - 2m -> 2023-12-31T23:58:00Z)
-        val deltaPaths = mutableListOf<String>()
-        while (true) {
-            val req = runCatching { server.takeRequest(10, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
-                ?: break
-            deltaPaths.add(req.path!!)
-        }
+        // Drain exact 6 delta requests (11 initial + 6 delta = 17)
+        assertEquals(17, server.requestCount)
+        val deltaPaths = List(6) { server.takeRequest().path!! }
         assertTrue(deltaPaths.any { it.contains("since=2023-12-31T23%3A58%3A00Z") || it.contains("since=2023-12-31T23:58:00Z") })
         assertEquals(setOf("2001", "2002"), delta.items.map { it.remoteId }.toSet())
         assertTrue(delta.authoritativeUnreadRemoteIds!!.contains("2001"))
@@ -421,10 +413,9 @@ class FeedbinBackendTest {
         assertTrue(archiveDoc.isFavorite)
         assertNotNull(pagesSync.nextHistoryCursor)
 
-        // Drain discovery + entries requests, then test loadMoreArchive
-        while (server.requestCount > 0) {
-            runCatching { server.takeRequest(10, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull() ?: break
-        }
+        // Drain 13 discovery + entries requests (6 earlier + 13 = 19), then test loadMoreArchive
+        assertEquals(19, server.requestCount)
+        repeat(13) { server.takeRequest() }
         server.enqueue(MockResponse().setResponseCode(200).setBody("[901]")) // unread
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // starred
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // icons
@@ -735,5 +726,174 @@ class FeedbinBackendTest {
         assertTrue(idsReq.contains("6000") && idsReq.contains("16000"))
         assertFalse("Old IDs below unreadFloorId must NOT be re-fetched", idsReq.contains("ids=1,"))
         assertFalse("Old IDs below starredFloorId must NOT be re-fetched", idsReq.contains("10001"))
+    }
+
+    @Test
+    fun `moveToLater, archiveArticle, and setFavorite(false) send expected HTTP methods and reject invalid IDs`() = runTest {
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+        )
+        val laterBackend = backend.asLaterBackend()
+
+        // 1. moveToLater -> POST /v2/unread_entries.json
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[301]"))
+        laterBackend.moveToLater(account, "301", fromFeedInPlace = false)
+        val moveReq = server.takeRequest()
+        assertEquals("POST", moveReq.method)
+        assertEquals("/v2/unread_entries.json", moveReq.path)
+        assertTrue(moveReq.getHeader("Content-Type")!!.contains("application/json"))
+        assertTrue(moveReq.getHeader("Content-Type")!!.lowercase().contains("charset=utf-8"))
+        assertTrue(moveReq.body.readUtf8().contains("301"))
+
+        // 2. archiveArticle -> DELETE /v2/unread_entries.json
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[301]"))
+        laterBackend.archiveArticle(account, "301")
+        val archReq = server.takeRequest()
+        assertEquals("DELETE", archReq.method)
+        assertEquals("/v2/unread_entries.json", archReq.path)
+        assertTrue(archReq.getHeader("Content-Type")!!.contains("application/json"))
+        assertTrue(archReq.getHeader("Content-Type")!!.lowercase().contains("charset=utf-8"))
+        assertTrue(archReq.body.readUtf8().contains("301"))
+
+        // 3. setFavorite(false) -> DELETE /v2/starred_entries.json
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[301]"))
+        val returnedTags = laterBackend.setFavorite(account, "301", isFavorite = false, knownOpaqueTagsJson = """["keep"]""")
+        assertEquals("""["keep"]""", returnedTags)
+        val unstarReq = server.takeRequest()
+        assertEquals("DELETE", unstarReq.method)
+        assertEquals("/v2/starred_entries.json", unstarReq.path)
+        assertTrue(unstarReq.getHeader("Content-Type")!!.contains("application/json"))
+        assertTrue(unstarReq.getHeader("Content-Type")!!.lowercase().contains("charset=utf-8"))
+        assertTrue(unstarReq.body.readUtf8().contains("301"))
+
+        // 4. Non-numeric remoteId throws PermanentProtocol(400) without hitting network
+        val badIdErr = runCatching {
+            laterBackend.moveToLater(account, "not-a-number", fromFeedInPlace = false)
+        }.exceptionOrNull()
+        assertTrue(badIdErr is BackendException.PermanentProtocol && badIdErr.statusCode == 400)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `loadMoreArchive rejects off-origin historyCursor with PermanentProtocol 400 and multi-link Link header parses rel next prefetch`() = runTest {
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+        )
+        val offOriginBase = offOriginServer.url("").toString().trimEnd('/')
+
+        // 1. Off-origin historyCursor fails before network calls
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // unread
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // starred
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // icons
+        val offOriginErr = runCatching {
+            backend.loadMoreArchive(
+                account = account,
+                syncState = TabSyncState(
+                    accountId = account.id.value,
+                    historyCursor = "$offOriginBase/v2/feeds/777/entries.json?page=2",
+                ),
+            )
+        }.exceptionOrNull()
+        assertTrue(offOriginErr is BackendException.PermanentProtocol && offOriginErr.statusCode == 400)
+        assertEquals(0, offOriginServer.requestCount)
+        assertEquals(3, server.requestCount)
+        repeat(3) { server.takeRequest() }
+
+        // 2. Multi-link Link header ignores off-origin rel="prev" and extracts same-origin rel="next prefetch"
+        val parsedNext = FeedbinLinkHeaderParser.parseNextSameOriginUrl(
+            linkHeaders = listOf("""<https://other.example/p1>; rel="prev", <${baseUrl()}/v2/entries.json?page=2>; rel="next prefetch""""),
+            requestUrl = "${baseUrl()}/v2/entries.json".toHttpUrl(),
+            baseOrigin = baseUrl().toHttpUrl(),
+        )
+        assertEquals("${baseUrl()}/v2/entries.json?page=2", parsedNext?.toString())
+
+        // Off-origin rel="next" after same-origin rel="prev" still returns null
+        val rejectedNext = FeedbinLinkHeaderParser.parseNextSameOriginUrl(
+            linkHeaders = listOf("""<${baseUrl()}/v2/entries.json?page=1>; rel="prev", <$offOriginBase/v2/entries.json?page=2>; rel="next prefetch""""),
+            requestUrl = "${baseUrl()}/v2/entries.json".toHttpUrl(),
+            baseOrigin = baseUrl().toHttpUrl(),
+        )
+        assertNull(rejectedNext)
+    }
+
+    @Test
+    fun `fetchFullArticleHtml handles null cachedExtractedUrl and double-403 returning null`() = runTest {
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+        )
+        val extractedUrl = offOriginServer.url("/extract/from-entry").toString()
+
+        // 1. cachedExtractedUrl = null -> fetches /v2/entries/{id}.json first, then unauthenticated extracted_content_url
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":904,"feed_id":888,"extracted_content_url":"$extractedUrl"}""",
+            ),
+        )
+        offOriginServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"title":"Null Cache Title","content":"<p>Fetched without cache</p>","author":"Alice","word_count":200,"url":"https://site.test/null-cache"}""",
+            ),
+        )
+        val res = backend.asLaterBackend().fetchFullArticleHtml(account, "904", cachedExtractedUrl = null)
+        assertNotNull(res)
+        assertEquals("<p>Fetched without cache</p>", res!!.htmlContent)
+        assertEquals(extractedUrl, res.freshExtractedContentUrl)
+        assertEquals("/v2/entries/904.json?mode=extended", server.takeRequest().path)
+        assertNull(offOriginServer.takeRequest().getHeader("Authorization"))
+
+        // 2. Double-403 (cached URL returns 403, refreshed URL also returns 403) -> returns null cleanly
+        val staleUrl = offOriginServer.url("/extract/stale").toString()
+        val refreshedUrl = offOriginServer.url("/extract/also-expired").toString()
+        offOriginServer.enqueue(MockResponse().setResponseCode(403))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":904,"feed_id":888,"extracted_content_url":"$refreshedUrl"}""",
+            ),
+        )
+        offOriginServer.enqueue(MockResponse().setResponseCode(403))
+
+        val double403 = backend.asLaterBackend().fetchFullArticleHtml(account, "904", cachedExtractedUrl = staleUrl)
+        assertNull(double403)
+        assertEquals(2, server.requestCount)
+        assertEquals(3, offOriginServer.requestCount)
+    }
+
+    @Test
+    fun `503 retry exhaustion throws TransientServer 503 without poisoning shared 429 cooldown for sibling calls`() = runTest {
+        val sleptDurations = mutableListOf<Long>()
+        val executor = RateLimitExecutor(
+            clockMs = { 10_000L },
+            sleepFn = { ms -> sleptDurations.add(ms) },
+            maxRateLimitRetries = 2,
+        )
+        val api = FeedbinApiClient(
+            callFactory = okHttp,
+            baseUrl = baseUrl(),
+            rateLimitExecutor = executor,
+        )
+        val account = testAccount()
+
+        // 1 initial attempt + 2 retries = 3x 503 -> TransientServer(503)
+        repeat(3) {
+            server.enqueue(MockResponse().setResponseCode(503).addHeader("Retry-After", "1"))
+        }
+        // Sibling call on same account succeeds immediately with 0 cooldown block
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+
+        val err = runCatching {
+            api.listSubscriptions(account)
+        }.exceptionOrNull()
+        assertTrue(err is BackendException.TransientServer && err.statusCode == 503)
+        assertEquals(listOf(1_000L, 1_000L), sleptDurations)
+
+        val siblingIcons = api.listIcons(account)
+        assertTrue(siblingIcons.isEmpty())
+        assertEquals(4, server.requestCount)
     }
 }
