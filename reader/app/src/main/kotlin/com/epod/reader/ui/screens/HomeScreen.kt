@@ -57,7 +57,6 @@ import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
-import com.epod.reader.data.FaviconKeyResolver
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -992,60 +991,4 @@ fun HomeScreen(
         }
     }
     }
-}
-
-@Composable
-private fun ScrollableArticleRow(
-    doc: ReaderDocumentEntity,
-    metaText: String,
-    isSeenDisplay: Boolean,
-    horizontalPadding: Dp,
-    nonEInkMode: Boolean,
-    isScreenInteractive: Boolean,
-    faviconCacheVersion: Int,
-    peekCachedFavicon: (ReaderDocumentEntity) -> Bitmap?,
-    loadFaviconBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
-    onOpenDocument: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val spec = remember(doc.id, doc.sourceIconUrl, doc.feedHomeUrl, doc.sourceUrl, doc.sourceName, doc.kind) {
-        FaviconKeyResolver.resolve(doc)
-    }
-    var faviconBitmap by remember(spec.stableBatchKey, nonEInkMode) {
-        mutableStateOf(peekCachedFavicon(doc))
-    }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(spec.stableBatchKey, nonEInkMode, isScreenInteractive, faviconCacheVersion, lifecycleOwner) {
-        if (!isScreenInteractive) return@LaunchedEffect
-        if (faviconBitmap == null) {
-            peekCachedFavicon(doc)?.let { cached ->
-                faviconBitmap = cached
-                return@LaunchedEffect
-            }
-        } else {
-            return@LaunchedEffect
-        }
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (faviconBitmap != null) return@repeatOnLifecycle
-            val loaded = peekCachedFavicon(doc) ?: loadFaviconBitmap(doc)
-            if (loaded != null) {
-                faviconBitmap = loaded
-            }
-        }
-    }
-    ArticleRow(
-        doc = doc,
-        metaText = metaText,
-        isSeenDisplay = isSeenDisplay,
-        titleMaxLines = 2,
-        snippetMaxLines = 2,
-        verticalPadding = 10.dp,
-        rowGap = 3.dp,
-        horizontalPadding = horizontalPadding,
-        faviconBitmap = faviconBitmap,
-        faviconMonogram = spec.monogram,
-        nonEInkMode = nonEInkMode,
-        onOpenDocument = onOpenDocument,
-        modifier = modifier,
-    )
 }

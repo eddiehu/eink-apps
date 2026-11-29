@@ -507,6 +507,59 @@ internal fun ArticleRowPage(
 }
 
 @Composable
+internal fun ScrollableArticleRow(
+    doc: ReaderDocumentEntity,
+    metaText: String,
+    isSeenDisplay: Boolean,
+    horizontalPadding: Dp,
+    nonEInkMode: Boolean,
+    isScreenInteractive: Boolean,
+    faviconCacheVersion: Int,
+    peekCachedFavicon: (ReaderDocumentEntity) -> Bitmap?,
+    loadFaviconBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
+    onOpenDocument: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val spec = remember(doc.id, doc.sourceIconUrl, doc.feedHomeUrl, doc.sourceUrl, doc.sourceName, doc.kind) {
+        FaviconKeyResolver.resolve(doc)
+    }
+    var faviconBitmap by remember(spec.stableBatchKey, nonEInkMode) {
+        mutableStateOf(peekCachedFavicon(doc))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(spec.stableBatchKey, nonEInkMode, isScreenInteractive, lifecycleOwner) {
+        if (!isScreenInteractive || faviconBitmap != null) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (faviconBitmap != null) return@repeatOnLifecycle
+            val loaded = peekCachedFavicon(doc) ?: loadFaviconBitmap(doc)
+            if (loaded != null) {
+                faviconBitmap = loaded
+            }
+        }
+    }
+    LaunchedEffect(spec.stableBatchKey, nonEInkMode, faviconCacheVersion) {
+        if (faviconBitmap == null) {
+            peekCachedFavicon(doc)?.let { faviconBitmap = it }
+        }
+    }
+    ArticleRow(
+        doc = doc,
+        metaText = metaText,
+        isSeenDisplay = isSeenDisplay,
+        titleMaxLines = 2,
+        snippetMaxLines = 2,
+        verticalPadding = 10.dp,
+        rowGap = 3.dp,
+        horizontalPadding = horizontalPadding,
+        faviconBitmap = faviconBitmap,
+        faviconMonogram = spec.monogram,
+        nonEInkMode = nonEInkMode,
+        onOpenDocument = onOpenDocument,
+        modifier = modifier,
+    )
+}
+
+@Composable
 internal fun ArticleRow(
     doc: ReaderDocumentEntity,
     metaText: String,

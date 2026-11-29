@@ -296,6 +296,86 @@ class IcoDecoderTest {
         assertNull(IcoDecoder.decodeBestFrame(buildIco(listOf(IcoEntryInput(48, 48, 32, oversizedDibHeaderOnly)))))
     }
 
+    @Test
+    fun decodeBestFrame_rejectsExcessBiClrUsedAndNon32Bitfields_andHandlesSingleHeightZeroAlphaAndNon8BitMasks() {
+        // 1. Reject biClrUsed > (1 shl biBitCount) (300 on 8-bpp)
+        val excessPaletteDib = ByteArray(40 + 300 * 4 + 4 * 2).apply {
+            writeInt32LE(this, 0, 40)
+            writeInt32LE(this, 4, 2)
+            writeInt32LE(this, 8, 4)
+            writeUInt16LE(this, 12, 1)
+            writeUInt16LE(this, 14, 8)
+            writeInt32LE(this, 32, 300)
+        }
+        assertNull(IcoDecoder.decodeBestFrame(buildIco(listOf(IcoEntryInput(2, 2, 8, excessPaletteDib)))))
+
+        // 2. Reject non-32-bpp BI_BITFIELDS (24-bpp)
+        val bitfields24Dib = ByteArray(40 + 8 * 2).apply {
+            writeInt32LE(this, 0, 40)
+            writeInt32LE(this, 4, 2)
+            writeInt32LE(this, 8, 4)
+            writeUInt16LE(this, 12, 1)
+            writeUInt16LE(this, 14, 24)
+            writeInt32LE(this, 16, 3) // BI_BITFIELDS
+        }
+        assertNull(IcoDecoder.decodeBestFrame(buildIco(listOf(IcoEntryInput(2, 2, 24, bitfields24Dib)))))
+
+        // 3. Single-height DIB (absDibH == entryHeight) + 32-bpp all-zero alpha with NO AND mask promoted to 0xFF opaque
+        val singleHeightZeroAlphaNoAnd = ByteArray(40 + 2 * 2 * 4).apply {
+            writeInt32LE(this, 0, 40)
+            writeInt32LE(this, 4, 2)
+            writeInt32LE(this, 8, 2) // single height == entryHeight
+            writeUInt16LE(this, 12, 1)
+            writeUInt16LE(this, 14, 32)
+            for (i in 0 until 4) {
+                val off = 40 + i * 4
+                this[off] = 0x56
+                this[off + 1] = 0x34
+                this[off + 2] = 0x12
+                this[off + 3] = 0x00 // all-zero alpha
+            }
+        }
+        val singleFrame = IcoDecoder.decodeBestFrame(
+            buildIco(listOf(IcoEntryInput(2, 2, 32, singleHeightZeroAlphaNoAnd))),
+        ) as? IcoDecodedFrame.ArgbPixels
+        assertNotNull(singleFrame)
+        assertEquals(2, singleFrame!!.width)
+        assertEquals(2, singleFrame.height)
+        for (px in singleFrame.argb) {
+            assertEquals(0xFF123456.toInt(), px)
+        }
+
+        // 4. Non-8-bit BI_BITFIELDS channel scaling: 5-6-5 in 32-bpp container (no alpha mask -> promoted 0xFF)
+        val packed565 = (16 shl 11) or (32 shl 5) or 31 // R=16->132, G=32->130, B=31->255
+        val dib565 = makeDib32CustomBitfields(
+            width = 2,
+            height = 2,
+            rMask = 0x0000F800L,
+            gMask = 0x000007E0L,
+            bMask = 0x0000001FL,
+            aMask = 0L,
+            packedPixel = packed565,
+        )
+        val frame565 = IcoDecoder.decodeBestFrame(buildIco(listOf(IcoEntryInput(2, 2, 32, dib565)))) as? IcoDecodedFrame.ArgbPixels
+        assertNotNull(frame565)
+        assertEquals(0xFF8482FF.toInt(), frame565!!.argb[0])
+
+        // 5. Non-8-bit BI_BITFIELDS channel scaling: 10-10-10-2 in 32-bpp container
+        val packed1010102 = (2 shl 30) or (0x3FF shl 20) or (0x200 shl 10) or 0x104 // A=2->170(0xAA), R=255, G=128, B=65
+        val dib1010102 = makeDib32CustomBitfields(
+            width = 2,
+            height = 2,
+            rMask = 0x3FF00000L,
+            gMask = 0x000FFC00L,
+            bMask = 0x000003FFL,
+            aMask = 0xC0000000L,
+            packedPixel = packed1010102,
+        )
+        val frame10 = IcoDecoder.decodeBestFrame(buildIco(listOf(IcoEntryInput(2, 2, 32, dib1010102)))) as? IcoDecodedFrame.ArgbPixels
+        assertNotNull(frame10)
+        assertEquals(0xAAFF8041.toInt(), frame10!!.argb[0])
+    }
+
     private data class IcoEntryInput(
         val width: Int,
         val height: Int,
@@ -418,6 +498,33 @@ class IcoDecoderTest {
         val packed = (r and 0xFF) or ((g and 0xFF) shl 8) or ((b and 0xFF) shl 16) or ((a and 0xFF) shl 24)
         for (i in 0 until width * height) {
             writeInt32LE(out, xorOffset + i * 4, packed)
+        }
+        return out
+    }
+
+    private fun makeDib32CustomBitfields(
+        width: Int,
+        height: Int,
+        rMask: Long,
+        gMask: Long,
+        bMask: Long,
+        aMask: Long,
+        packedPixel: Int,
+    ): ByteArray {
+        val biSize = 56
+        val out = ByteArray(biSize + width * height * 4)
+        writeInt32LE(out, 0, biSize)
+        writeInt32LE(out, 4, width)
+        writeInt32LE(out, 8, height * 2)
+        writeUInt16LE(out, 12, 1)
+        writeUInt16LE(out, 14, 32)
+        writeInt32LE(out, 16, 3) // BI_BITFIELDS
+        writeInt32LE(out, 40, rMask.toInt())
+        writeInt32LE(out, 44, gMask.toInt())
+        writeInt32LE(out, 48, bMask.toInt())
+        writeInt32LE(out, 52, aMask.toInt())
+        for (i in 0 until width * height) {
+            writeInt32LE(out, biSize + i * 4, packedPixel)
         }
         return out
     }

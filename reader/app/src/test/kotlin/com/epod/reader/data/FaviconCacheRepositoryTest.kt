@@ -619,7 +619,10 @@ class FaviconCacheRepositoryTest {
 
             // Immediate cancellation right after start does not leak inFlight
             val quickCancelUrl = "https://cdn.example.com/quick_cancel.png"
+            val quickCancelFailUrl = "https://cdn.example.com/quick_cancel_fail.png"
             val qcGate = CompletableDeferred<Unit>()
+            val qcFailGate = CompletableDeferred<Unit>()
+            val qcFailFetchCount = AtomicInteger(0)
             val qcDownloader = object : AssetDownloader by FakeAssetDownloader() {
                 override suspend fun fetchRawBytes(
                     url: String,
@@ -627,6 +630,14 @@ class FaviconCacheRepositoryTest {
                     account: AccountRecord?,
                     includeAccountAuthIfSameOrigin: Boolean,
                 ): ByteArray {
+                    if (url == quickCancelFailUrl) {
+                        val attempt = qcFailFetchCount.incrementAndGet()
+                        if (attempt == 1) {
+                            qcFailGate.await()
+                            throw IOException("Quick cancel transient failure")
+                        }
+                        return slowPng
+                    }
                     qcGate.await()
                     return slowPng
                 }
@@ -648,7 +659,24 @@ class FaviconCacheRepositoryTest {
             qcJob.cancel()
             qcGate.complete(Unit)
             advanceUntilIdle()
+            assertEquals(0, repoQc.inFlightCountForTest())
             assertNotNull(repoQc.peekCachedBitmap(docQc))
+
+            // Quick cancellation on a failing URL cleans up inFlight and allows subsequent fetch to re-dispatch
+            val docQcFail = articleDoc("qc_fail", sourceIconUrl = quickCancelFailUrl, sourceUrl = null)
+            val qcFailJob = launch { repoQc.getOrLoadFavicon(docQcFail) }
+            runCurrent()
+            qcFailJob.cancel()
+            qcFailGate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(0, repoQc.inFlightCountForTest())
+            assertEquals(1, qcFailFetchCount.get())
+            assertNull(repoQc.peekCachedBitmap(docQcFail))
+
+            now += FaviconCacheRepository.TRANSIENT_COOLDOWN_MS + 1L
+            assertNotNull(repoQc.getOrLoadFavicon(docQcFail))
+            assertEquals(2, qcFailFetchCount.get())
+            assertEquals(0, repoQc.inFlightCountForTest())
 
             // 2. clearCache increments cacheGeneration and blocks in-flight resurrection
             val resGate = CompletableDeferred<Unit>()
@@ -688,11 +716,12 @@ class FaviconCacheRepositoryTest {
             assertFalse(File(tempDir, "fav_res").listFiles().orEmpty().any { it.isFile })
             assertTrue(resRepo.cacheVersionFlow.value > initialVer)
 
-            // 3. Disk LRU cap <= 1,000 files & preserveEpochAfter under frozen nowMs
+            // 3. Disk LRU cap <= maxDiskFiles (default 1,000) & preserveEpochAfter under frozen nowMs
+            assertEquals(1_000, FaviconCacheRepository.MAX_FAVICON_DISK_FILES)
             val lruDir = File(tempDir, "fav_lru").apply { mkdirs() }
             val assets = HashMap<String, ByteArray>()
-            val lruDocs = ArrayList<ReaderDocumentEntity>(1005)
-            for (i in 0 until 1005) {
+            val lruDocs = ArrayList<ReaderDocumentEntity>(12)
+            for (i in 0 until 12) {
                 val u = "https://cdn.example.com/lru_$i.png"
                 assets[u] = makeDistinctPng(1000 + i)
                 lruDocs.add(articleDoc("lru_$i", sourceIconUrl = u, sourceUrl = null))
@@ -707,30 +736,395 @@ class FaviconCacheRepositoryTest {
                 ioDispatcher = ioDispatcher,
                 nowMs = { now }, // frozen clock!
                 bitmapDecoder = deterministicDecoder(),
+                maxDiskFiles = 8,
             )
-            for (i in 0 until 1005) {
-                if (i == 1000) {
-                    // Snapshot writeEpoch at 1,000 before remaining 5 writes under frozen nowMs
+            for (i in 0 until 12) {
+                if (i == 8) {
+                    // Snapshot writeEpoch at 8 before remaining 4 writes under frozen nowMs
                     val snapEpoch = lruRepo.currentWriteEpoch()
-                    for (j in 1000 until 1005) {
+                    for (j in 8 until 12) {
                         assertNotNull(lruRepo.getOrLoadFavicon(lruDocs[j]))
                     }
                     val activeFiles = lruDir.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(".tmp") }
-                    assertEquals(FaviconCacheRepository.MAX_FAVICON_DISK_FILES, activeFiles.size)
-                    // Keep only lru_500 via activeSafeStems; lru_1000..1004 survive via preserveEpochAfter!
-                    val keepStem = setOf(SafeKey.toSafeFileStem("url:https://cdn.example.com/lru_500.png"))
+                    assertEquals(8, activeFiles.size)
+                    // Keep only lru_4 via activeSafeStems; lru_8..11 survive via preserveEpochAfter!
+                    val keepStem = setOf(SafeKey.toSafeFileStem("url:https://cdn.example.com/lru_4.png"))
                     lruRepo.pruneOrphanedFavicons(activeSafeStems = keepStem, preserveEpochAfter = snapEpoch)
                     val postPruneFiles = lruDir.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(".tmp") }
-                    assertEquals(6, postPruneFiles.size)
-                    assertNotNull(lruRepo.peekCachedBitmap(lruDocs[500]))
-                    assertNotNull(lruRepo.peekCachedBitmap(lruDocs[1004]))
-                    assertNull(lruRepo.peekCachedBitmap(lruDocs[10]))
+                    assertEquals(5, postPruneFiles.size)
+                    assertNotNull(lruRepo.peekCachedBitmap(lruDocs[4]))
+                    assertNotNull(lruRepo.peekCachedBitmap(lruDocs[11]))
+                    assertNull(lruRepo.peekCachedBitmap(lruDocs[0]))
                     break
                 }
                 assertNotNull(lruRepo.getOrLoadFavicon(lruDocs[i]))
             }
         } finally {
             qcScope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun warmDiskHitTouchesStaleMtime_andCorruptDiskFileDeletesAndRefetches() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("fav_disk_warm").toFile()
+        try {
+            val favDir = File(tempDir, "favicons").apply { mkdirs() }
+            val prefs = InMemoryAppPreferences()
+            val net = FakeNetworkMonitor()
+            var now = DEFAULT_TEST_NOW_MS
+            val warmUrl = "https://cdn.example.com/warm.png"
+            val warmPng = makeDistinctPng(901)
+            val fetchCounts = HashMap<String, Int>()
+            val downloader = object : AssetDownloader by FakeAssetDownloader(
+                binaryAssets = mutableMapOf(warmUrl to warmPng),
+            ) {
+                override suspend fun fetchRawBytes(
+                    url: String,
+                    maxBytes: Int,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                ): ByteArray {
+                    fetchCounts[url] = (fetchCounts[url] ?: 0) + 1
+                    return warmPng
+                }
+            }
+            val decoder = deterministicDecoder()
+
+            val repo1 = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = downloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                bitmapDecoder = decoder,
+            )
+            val doc = articleDoc("warm_1", sourceIconUrl = warmUrl, sourceUrl = null)
+            assertNotNull(repo1.getOrLoadFavicon(doc))
+            assertEquals(1, fetchCounts[warmUrl])
+
+            val activeFile = SafeKey.resolveChildFile(favDir, "url:$warmUrl", ".mono.png")
+            assertTrue(activeFile.exists())
+            val staleTime = now - FaviconCacheRepository.LRU_TOUCH_THROTTLE_MS - 10_000L
+            assertTrue(activeFile.setLastModified(staleTime))
+
+            // Fresh repository instance hits disk .mono.png with zero network fetches and updates stale mtime
+            val repo2 = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = downloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                bitmapDecoder = decoder,
+            )
+            assertNull(repo2.peekCachedBitmap(doc))
+            val diskBmp = repo2.getOrLoadFavicon(doc)
+            assertNotNull(diskBmp)
+            assertEquals(1, fetchCounts[warmUrl])
+            assertTrue(activeFile.lastModified() >= now - 1_000L)
+            assertSame(diskBmp, repo2.peekCachedBitmap(doc))
+
+            // Corrupt disk .mono.png on a fresh repository instance auto-deletes and re-fetches remotely
+            SafeKey.writeBytesAtomically(activeFile, "not-a-valid-png".toByteArray(StandardCharsets.UTF_8))
+            val repo3 = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = downloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                bitmapDecoder = decoder,
+            )
+            val repairedBmp = repo3.getOrLoadFavicon(doc)
+            assertNotNull(repairedBmp)
+            assertEquals(2, fetchCounts[warmUrl])
+            assertTrue(activeFile.exists())
+            assertSame(repairedBmp, repo3.peekCachedBitmap(doc))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ddgProbe_404IoExceptionAndNullTranscoderRespectBackoffWithoutOverwritingValidSha() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("fav_probe_err").toFile()
+        try {
+            val favDir = File(tempDir, "favicons").apply { mkdirs() }
+            val prefs = InMemoryAppPreferences()
+            val net = FakeNetworkMonitor()
+            var now = DEFAULT_TEST_NOW_MS
+            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
+            val validGlobe = makeDistinctPng(910)
+            val validSha = sha256Hex(validGlobe)
+            prefs.setDdgDefaultFaviconCache(validSha, now)
+
+            val probeRequests = AtomicInteger(0)
+            var probeBehavior: () -> ByteArray = { validGlobe }
+            var allowTranscode = true
+
+            val baseDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    "https://icons.duckduckgo.com/ip3/site1.com.ico" to makeDistinctPng(911),
+                    "https://icons.duckduckgo.com/ip3/site2.com.ico" to makeDistinctPng(912),
+                    "https://icons.duckduckgo.com/ip3/site3.com.ico" to makeDistinctPng(913),
+                    "https://icons.duckduckgo.com/ip3/site4.com.ico" to makeDistinctPng(914),
+                    "https://icons.duckduckgo.com/ip3/site5.com.ico" to makeDistinctPng(915),
+                    "https://icons.duckduckgo.com/ip3/site6.com.ico" to makeDistinctPng(916),
+                ),
+            )
+            val customDownloader = object : AssetDownloader by baseDownloader {
+                override suspend fun fetchRawBytes(
+                    url: String,
+                    maxBytes: Int,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                ): ByteArray {
+                    if (url == globeUrl) {
+                        probeRequests.incrementAndGet()
+                        return probeBehavior()
+                    }
+                    return baseDownloader.fetchRawBytes(url, maxBytes, account, includeAccountAuthIfSameOrigin)
+                }
+            }
+
+            val repo = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = customDownloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                faviconTranscoder = { bytes, color ->
+                    if (!allowTranscode) null else FaviconImageTranscoder.transcodeToFaviconPng(bytes, color)
+                },
+                bitmapDecoder = deterministicDecoder(),
+            )
+
+            // 1. Advance past 30d TTL and simulate HTTP 404 -> 24h backoff, valid SHA-256 preserved
+            now += FaviconCacheRepository.DDG_DEFAULT_GLOBE_TTL_MS + 1_000L
+            probeBehavior = { throw BackendException.PermanentProtocol(404, "Not found") }
+            assertNotNull(repo.getOrLoadFavicon(articleDoc("s1", sourceUrl = "https://site1.com/a")))
+            assertEquals(1, probeRequests.get())
+            assertEquals(validSha, prefs.getDdgDefaultFaviconSha256())
+
+            // Within 24h backoff, probe is suppressed
+            now += 60_000L
+            assertNotNull(repo.getOrLoadFavicon(articleDoc("s2", sourceUrl = "https://site2.com/a")))
+            assertEquals(1, probeRequests.get())
+
+            // 2. After 24h backoff expires, simulate IOException -> 60s backoff
+            now += FaviconCacheRepository.INVALID_PROBE_BACKOFF_MS
+            probeBehavior = { throw IOException("Timed out") }
+            assertNotNull(repo.getOrLoadFavicon(articleDoc("s3", sourceUrl = "https://site3.com/a")))
+            assertEquals(2, probeRequests.get())
+            assertEquals(validSha, prefs.getDdgDefaultFaviconSha256())
+
+            now += 30_000L
+            assertNotNull(repo.getOrLoadFavicon(articleDoc("s4", sourceUrl = "https://site4.com/a")))
+            assertEquals(2, probeRequests.get())
+
+            // 3. After 60s backoff expires, probe returns bytes where faviconTranscoder returns null -> 24h backoff
+            now += 30_000L
+            allowTranscode = false
+            probeBehavior = { makeDistinctPng(919) }
+            assertNull(repo.getOrLoadFavicon(articleDoc("s5", sourceUrl = "https://site5.com/a")))
+            assertEquals(3, probeRequests.get())
+            assertEquals(validSha, prefs.getDdgDefaultFaviconSha256())
+
+            now += 60_000L
+            allowTranscode = true
+            assertNotNull(repo.getOrLoadFavicon(articleDoc("s6", sourceUrl = "https://site6.com/a")))
+            assertEquals(3, probeRequests.get())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun offlineFreshUrl429RetryAfterHtmlSvgTier2FallbackExpiredFailEvictionAndOrphanMapCleanup() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("fav_edge_cases").toFile()
+        try {
+            val favDir = File(tempDir, "favicons").apply { mkdirs() }
+            val prefs = InMemoryAppPreferences()
+            val net = FakeNetworkMonitor()
+            var now = DEFAULT_TEST_NOW_MS
+
+            val offlineFreshUrl = "https://cdn.example.com/offline_fresh.png"
+            val url429 = "https://cdn.example.com/retry429.png"
+            val htmlTier1Url = "https://cdn.example.com/html_icon.png"
+            val svgTier1Url = "https://cdn.example.com/svg_icon.svg"
+            val goneFailUrl = "https://cdn.example.com/gone_fail.png"
+            val gone410Tier1 = "https://cdn.example.com/gone_t1.png"
+            val flaky503Url = "https://cdn.example.com/flaky_503.png"
+            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
+            val tier2HostA = "https://icons.duckduckgo.com/ip3/htmlfallback.com.ico"
+            val tier2HostB = "https://icons.duckduckgo.com/ip3/svgfallback.com.ico"
+            val tier2HostC = "https://icons.duckduckgo.com/ip3/prunekept.com.ico"
+
+            val okPng = makeDistinctPng(950)
+            val hostAPng = makeDistinctPng(951)
+            val hostBPng = makeDistinctPng(952)
+            val hostCPng = makeDistinctPng(953)
+            val fetchCounts = HashMap<String, Int>()
+            var fail429 = true
+            var fail503 = true
+
+            val baseDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    globeUrl to makeDistinctPng(999),
+                    tier2HostA to hostAPng,
+                    tier2HostB to hostBPng,
+                    tier2HostC to hostCPng,
+                    htmlTier1Url to "<!DOCTYPE html><html>not-an-icon</html>".toByteArray(StandardCharsets.UTF_8),
+                    svgTier1Url to "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".toByteArray(StandardCharsets.UTF_8),
+                ),
+                failDownloadStatusByUrl = mutableMapOf(
+                    goneFailUrl to 410,
+                    gone410Tier1 to 410,
+                ),
+            )
+            val customDownloader = object : AssetDownloader by baseDownloader {
+                override suspend fun fetchRawBytes(
+                    url: String,
+                    maxBytes: Int,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                ): ByteArray {
+                    fetchCounts[url] = (fetchCounts[url] ?: 0) + 1
+                    if (url == url429) {
+                        if (fail429) throw BackendException.RateLimited(12_000L, "Slow down")
+                        return okPng
+                    }
+                    if (url == flaky503Url) {
+                        if (fail503) throw BackendException.TransientServer(503, "Busy")
+                        return okPng
+                    }
+                    return baseDownloader.fetchRawBytes(url, maxBytes, account, includeAccountAuthIfSameOrigin)
+                }
+            }
+
+            val repo = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = customDownloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                bitmapDecoder = deterministicDecoder(),
+            )
+
+            // 1. Offline fetch on a clean URL never in transient cooldown writes 0 .fail markers and 0 network fetches
+            net.setState(isConnected = false)
+            assertNull(repo.getOrLoadFavicon(articleDoc("off_fresh", sourceIconUrl = offlineFreshUrl, sourceUrl = null)))
+            assertEquals(0, fetchCounts[offlineFreshUrl] ?: 0)
+            assertFalse(SafeKey.resolveChildFile(favDir, "url:$offlineFreshUrl", ".fail").exists())
+            net.setState(isConnected = true)
+
+            // 2. 429 retryAfterMs suppresses before expiry and retries after expiry
+            val doc429 = articleDoc("d429", sourceIconUrl = url429, sourceUrl = null)
+            assertNull(repo.getOrLoadFavicon(doc429))
+            assertEquals(1, fetchCounts[url429])
+            fail429 = false
+            now += 11_999L
+            assertNull(repo.getOrLoadFavicon(doc429))
+            assertEquals(1, fetchCounts[url429])
+            now += 1L
+            assertNotNull(repo.getOrLoadFavicon(doc429))
+            assertEquals(2, fetchCounts[url429])
+
+            // 3. 200 OK HTML and SVG payloads write .fail for Tier 1 and fall back to Tier 2
+            val docHtml = articleDoc("dhtml", sourceIconUrl = htmlTier1Url, sourceUrl = "https://htmlfallback.com/post")
+            assertNotNull(repo.getOrLoadFavicon(docHtml))
+            assertTrue(SafeKey.resolveChildFile(favDir, "url:$htmlTier1Url", ".fail").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:htmlfallback.com", ".mono.png").exists())
+
+            val docSvg = articleDoc("dsvg", sourceIconUrl = svgTier1Url, sourceUrl = "https://svgfallback.com/post")
+            assertNotNull(repo.getOrLoadFavicon(docSvg))
+            assertTrue(SafeKey.resolveChildFile(favDir, "url:$svgTier1Url", ".fail").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:svgfallback.com", ".mono.png").exists())
+
+            // 4. pruneOrphanedFavicons removes deleted stems from knownFailedTier1Keys & transientCooldownUntilMs
+            val docTier1FailKeepTier2 = articleDoc(
+                "prune_t1",
+                sourceIconUrl = gone410Tier1,
+                sourceUrl = "https://prunekept.com/post",
+            )
+            assertNotNull(repo.getOrLoadFavicon(docTier1FailKeepTier2))
+            // Tier 2 bitmap is peekable while Tier 1 key is in knownFailedTier1Keys
+            assertNotNull(repo.peekCachedBitmap(docTier1FailKeepTier2))
+
+            val doc503 = articleDoc("d503", sourceIconUrl = flaky503Url, sourceUrl = null)
+            assertNull(repo.getOrLoadFavicon(doc503))
+            assertEquals(1, fetchCounts[flaky503Url])
+
+            val keptTier2Stem = SafeKey.toSafeFileStem("ddg:prunekept.com")
+            repo.pruneOrphanedFavicons(activeSafeStems = setOf(keptTier2Stem))
+            // knownFailedTier1Keys cleared for pruned Tier 1 stem -> Tier 2 no longer peekable via Tier 1 failure!
+            assertNull(repo.peekCachedBitmap(docTier1FailKeepTier2))
+            // transientCooldownUntilMs cleared for pruned 503 stem -> immediate retry succeeds without advancing clock!
+            fail503 = false
+            assertNotNull(repo.getOrLoadFavicon(doc503))
+            assertEquals(2, fetchCounts[flaky503Url])
+
+            // 5. enforceDiskLimitLocked evicts expired .fail markers before live PNGs
+            val evictDir = File(tempDir, "fav_evict_fail").apply { mkdirs() }
+            var evictNow = DEFAULT_TEST_NOW_MS
+            val live1Url = "https://cdn.example.com/live1.png"
+            val live2Url = "https://cdn.example.com/live2.png"
+            val live3Url = "https://cdn.example.com/live3.png"
+            val fail1Url = "https://cdn.example.com/expired_fail1.png"
+            val fail2Url = "https://cdn.example.com/expired_fail2.png"
+            val evictRepo = FaviconCacheRepository(
+                faviconsDir = evictDir,
+                assetDownloader = FakeAssetDownloader(
+                    binaryAssets = mutableMapOf(
+                        live1Url to makeDistinctPng(970),
+                        live2Url to makeDistinctPng(971),
+                        live3Url to makeDistinctPng(972),
+                    ),
+                    failDownloadStatusByUrl = mutableMapOf(
+                        fail1Url to 410,
+                        fail2Url to 410,
+                    ),
+                ),
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { evictNow },
+                bitmapDecoder = deterministicDecoder(),
+                maxDiskFiles = 3,
+            )
+            // Create 2 .fail markers at t=0, then advance past 24h TTL before writing 3 live PNGs
+            assertNull(evictRepo.getOrLoadFavicon(articleDoc("ef1", sourceIconUrl = fail1Url, sourceUrl = null)))
+            assertNull(evictRepo.getOrLoadFavicon(articleDoc("ef2", sourceIconUrl = fail2Url, sourceUrl = null)))
+            evictNow += FaviconCacheRepository.FAILURE_MARKER_TTL_MS + 1_000L
+            assertNotNull(evictRepo.getOrLoadFavicon(articleDoc("el1", sourceIconUrl = live1Url, sourceUrl = null)))
+            assertNotNull(evictRepo.getOrLoadFavicon(articleDoc("el2", sourceIconUrl = live2Url, sourceUrl = null)))
+            assertNotNull(evictRepo.getOrLoadFavicon(articleDoc("el3", sourceIconUrl = live3Url, sourceUrl = null)))
+
+            assertFalse(SafeKey.resolveChildFile(evictDir, "url:$fail1Url", ".fail").exists())
+            assertFalse(SafeKey.resolveChildFile(evictDir, "url:$fail2Url", ".fail").exists())
+            assertTrue(SafeKey.resolveChildFile(evictDir, "url:$live1Url", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(evictDir, "url:$live2Url", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(evictDir, "url:$live3Url", ".mono.png").exists())
+        } finally {
             tempDir.deleteRecursively()
         }
     }

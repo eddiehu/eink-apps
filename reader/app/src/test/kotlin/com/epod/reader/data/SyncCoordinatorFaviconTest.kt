@@ -644,4 +644,222 @@ class SyncCoordinatorFaviconTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun syncTab_cancelsPriorPrefetchJobPrunesRemovedDocSynchronouslyAndPreservesQuotaAndTier2Dedup() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("sync_fav_audit11").toFile()
+        val bgScope = CoroutineScope(ioDispatcher + SupervisorJob())
+        try {
+            val accStore = InMemoryAccountStore.readwiseLegacy()
+            val prefs = InMemoryAppPreferences()
+            val net = FakeNetworkMonitor()
+            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
+
+            // 1. Back-to-back syncTab cancels prior activeFaviconPrefetchJobs
+            val firstBatchBlockedUrls = (0 until 4).map { "https://first-blocked-$it.com/i.png" }
+            val firstBatchUnstartedUrl = "https://first-unstarted.com/i.png"
+            val secondBatchUrl = "https://second-sync.com/i.png"
+            val allFirstBusy = CompletableDeferred<Unit>()
+            val releaseFirstGate = CompletableDeferred<Unit>()
+            val requestedUrls = Collections.synchronizedList(ArrayList<String>())
+
+            val assets = mutableMapOf(
+                globeUrl to makeDistinctPng(1),
+                firstBatchUnstartedUrl to makeDistinctPng(2),
+                secondBatchUrl to makeDistinctPng(3),
+            ).apply {
+                firstBatchBlockedUrls.forEachIndexed { idx, u -> put(u, makeDistinctPng(10 + idx)) }
+            }
+            val baseDownloader = FakeAssetDownloader(binaryAssets = assets)
+            val gatingDownloader = object : AssetDownloader by baseDownloader {
+                override suspend fun fetchRawBytes(
+                    url: String,
+                    maxBytes: Int,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                ): ByteArray {
+                    requestedUrls.add(url)
+                    if (url in firstBatchBlockedUrls) {
+                        if (firstBatchBlockedUrls.all { it in requestedUrls }) {
+                            allFirstBusy.complete(Unit)
+                        }
+                        releaseFirstGate.await()
+                    }
+                    return baseDownloader.fetchRawBytes(url, maxBytes, account, includeAccountAuthIfSameOrigin)
+                }
+            }
+
+            val favDir = File(tempDir, "files/favicons").apply { mkdirs() }
+            val favRepo = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = gatingDownloader,
+                accountStore = accStore,
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = bgScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { DEFAULT_TEST_NOW_MS },
+            )
+
+            val feedBackend = FakeFeedBackend(
+                authoritativeFeedInResult = true,
+                feedDocs = firstBatchBlockedUrls.mapIndexed { idx, url ->
+                    testNormalizedDocument(
+                        remoteId = "b1_$idx",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        publishedAtMs = DEFAULT_TEST_NOW_MS - 10_000L + idx * 10L,
+                        sourceIconUrl = url,
+                    )
+                } + testNormalizedDocument(
+                    remoteId = "b1_tail",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    publishedAtMs = DEFAULT_TEST_NOW_MS - 5_000L,
+                    sourceIconUrl = firstBatchUnstartedUrl,
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accStore,
+                preferences = prefs,
+                networkMonitor = net,
+                assetDownloader = baseDownloader,
+                feedBackend = feedBackend,
+                nowMs = { DEFAULT_TEST_NOW_MS },
+                orphanCleanupScope = bgScope,
+                faviconCacheRepository = favRepo,
+                prefetchScope = bgScope,
+            )
+
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
+            runCurrent()
+            allFirstBusy.await()
+            assertFalse(firstBatchUnstartedUrl in requestedUrls)
+
+            // Second syncTab cancels the prior FEED prefetch job before b1_tail ever starts
+            feedBackend.feedDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = "b2_0",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    publishedAtMs = DEFAULT_TEST_NOW_MS - 1_000L,
+                    sourceIconUrl = secondBatchUrl,
+                ),
+            )
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
+            releaseFirstGate.complete(Unit)
+            advanceUntilIdle()
+
+            assertFalse(firstBatchUnstartedUrl in requestedUrls)
+            assertFalse(SafeKey.resolveChildFile(favDir, "url:$firstBatchUnstartedUrl", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "url:$secondBatchUrl", ".mono.png").exists())
+
+            // 2. Subsequent syncTab removing a doc synchronously prunes its orphaned favicon
+            val removeUrl = "https://to-remove.com/i.png"
+            val keepUrl = "https://to-keep.com/i.png"
+            baseDownloader.binaryAssets[removeUrl] = makeDistinctPng(20)
+            baseDownloader.binaryAssets[keepUrl] = makeDistinctPng(21)
+
+            val docKeep = testNormalizedDocument(
+                remoteId = "keep_1",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
+                publishedAtMs = DEFAULT_TEST_NOW_MS - 900L,
+                sourceIconUrl = keepUrl,
+            )
+            val docRemove = testNormalizedDocument(
+                remoteId = "rem_1",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
+                publishedAtMs = DEFAULT_TEST_NOW_MS - 800L,
+                sourceIconUrl = removeUrl,
+            )
+            feedBackend.feedDocs = listOf(docKeep, docRemove)
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
+            advanceUntilIdle()
+            assertTrue(SafeKey.resolveChildFile(favDir, "url:$removeUrl", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "url:$keepUrl", ".mono.png").exists())
+
+            // Removing docRemove in next syncTab prunes its favicon synchronously inside syncTab
+            feedBackend.feedDocs = listOf(docKeep)
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
+            assertFalse(SafeKey.resolveChildFile(favDir, "url:$removeUrl", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "url:$keepUrl", ".mono.png").exists())
+            advanceUntilIdle()
+
+            // 3. shouldPrefetchSpec skips already-cached disk icons without consuming the 40-item prefetch quota,
+            //    and distinct tier2 hosts sharing a failed tier1 URL both get prefetched via stableBatchKey dedup!
+            val preCachedCount = 5
+            val quotaDocs = ArrayList<com.epod.reader.backends.model.NormalizedDocument>(45)
+            for (i in 0 until 45) {
+                val url = "https://quota-$i.com/i.png"
+                baseDownloader.binaryAssets[url] = makeDistinctPng(100 + i)
+                if (i < preCachedCount) {
+                    favRepo.getOrLoadFavicon(
+                        ReaderDocumentEntity(
+                            id = "pre_$i",
+                            tabSlot = TabSlot.FEED.name,
+                            kind = DocumentKinds.ARTICLE,
+                            location = DocumentLocations.FEED,
+                            title = "Pre $i",
+                            sourceIconUrl = url,
+                        ),
+                    )
+                }
+                quotaDocs.add(
+                    testNormalizedDocument(
+                        remoteId = "q_$i",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        publishedAtMs = DEFAULT_TEST_NOW_MS - 20_000L + i * 10L,
+                        sourceIconUrl = url,
+                    ),
+                )
+            }
+            requestedUrls.clear()
+            feedBackend.feedDocs = quotaDocs
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
+            advanceUntilIdle()
+            // 5 pre-cached skipped -> all 40 remaining docs (5..44) were prefetched!
+            assertEquals(40, requestedUrls.size)
+            for (i in preCachedCount until 45) {
+                val url = "https://quota-$i.com/i.png"
+                assertTrue("Expected $url to be cached within 40 quota", SafeKey.resolveChildFile(favDir, "url:$url", ".mono.png").exists())
+            }
+
+            // Distinct tier2 hosts sharing a failed tier1 URL both get prefetched via stableBatchKey
+            val sharedBrokenTier1 = "https://cdn-broken.com/404.png"
+            baseDownloader.failDownloadStatusByUrl[sharedBrokenTier1] = 404
+            baseDownloader.binaryAssets["https://icons.duckduckgo.com/ip3/alpha-blog.com.ico"] = makeDistinctPng(301)
+            baseDownloader.binaryAssets["https://icons.duckduckgo.com/ip3/beta-blog.com.ico"] = makeDistinctPng(302)
+            feedBackend.feedDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = "t2_alpha",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    publishedAtMs = DEFAULT_TEST_NOW_MS - 500L,
+                    sourceUrl = "https://alpha-blog.com/post",
+                    sourceIconUrl = sharedBrokenTier1,
+                ),
+                testNormalizedDocument(
+                    remoteId = "t2_beta",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    publishedAtMs = DEFAULT_TEST_NOW_MS - 400L,
+                    sourceUrl = "https://beta-blog.com/post",
+                    sourceIconUrl = sharedBrokenTier1,
+                ),
+            )
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
+            advanceUntilIdle()
+            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:alpha-blog.com", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:beta-blog.com", ".mono.png").exists())
+        } finally {
+            bgScope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
 }

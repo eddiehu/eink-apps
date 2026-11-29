@@ -126,6 +126,8 @@ class FaviconCacheRepository(
     private val usesDefaultBitmapDecoder: Boolean =
         bitmapDecoder === FaviconImageTranscoder.DEFAULT_BITMAP_DECODER
 
+    internal fun inFlightCountForTest(): Int = synchronized(inFlightLock) { inFlight.size }
+
     fun currentWriteEpoch(): Long = writeEpoch.get()
 
     fun totalDiskBytes(): Long =
