@@ -493,7 +493,7 @@ class FeedbinBackendTest {
     }
 
     @Test
-    fun `syncLaterAndArchive excludes subscribed RSS unread IDs, marks LATER truncated past 500, omits ARCHIVE htmlContent, coalesces cycle reads, and supports incremental sync`() = runTest {
+    fun `syncLaterAndArchive preserves entryIds matching subscribed feedIds, marks LATER truncated past 500, omits ARCHIVE htmlContent, coalesces cycle reads, and supports incremental sync`() = runTest {
         val account = testAccount()
         extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":777,"is_authoritative":true}""")
         var fakeNow = 1_704_067_200_000L
@@ -895,5 +895,108 @@ class FeedbinBackendTest {
         val siblingIcons = api.listIcons(account)
         assertTrue(siblingIcons.isEmpty())
         assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun `Pages sync does not drop entry ID colliding with subscribed feed_id and marks LATER truncated when RSS unread IDs saturate cap`() = runTest {
+        val account = testAccount()
+        extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":777,"is_authoritative":true}""")
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { 1_704_067_200_000L },
+        )
+
+        // Subscribed feed_id is 10L AND an unread Pages entry has entry.id = 10L!
+        // Also 505 high-numbered RSS unread entries (30_000..30_504) saturate MAX_MISSING_UNREAD_IDS = 500.
+        val rssUnreadIds = (30_000L..30_504L).toList()
+        val allUnread = rssUnreadIds + listOf(10L)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/v2/subscriptions.json" -> MockResponse().setResponseCode(200).setBody(
+                        """[{"id":1,"feed_id":10,"title":"Subscribed Blog","feed_url":"https://blog.test/feed"}]""",
+                    )
+                    path == "/v2/icons.json" -> MockResponse().setResponseCode(200).setBody("[]")
+                    path == "/v2/unread_entries.json" -> MockResponse().setResponseCode(200).setBody(
+                        allUnread.joinToString(",", "[", "]"),
+                    )
+                    path == "/v2/starred_entries.json" -> MockResponse().setResponseCode(200).setBody("[]")
+                    path.startsWith("/v2/feeds/777/entries.json") && !path.contains("since=") -> {
+                        val page = request.requestUrl?.queryParameter("page")?.toIntOrNull() ?: 1
+                        MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Link", """<${baseUrl()}/v2/feeds/777/entries.json?page=${page + 1}>; rel="next"""")
+                            .setBody("""[{"id":902,"feed_id":777,"title":"Archived Page","published":"2024-01-01T00:00:00Z"}]""")
+                    }
+                    path.startsWith("/v2/entries.json?ids=") -> {
+                        val ids = request.requestUrl!!.queryParameter("ids")!!.split(",").map { it.toLong() }
+                        val body = ids.joinToString(",", "[", "]") { id ->
+                            if (id == 10L) {
+                                """{"id":10,"feed_id":777,"title":"Collision Page","content":"<p>Kept</p>"}"""
+                            } else {
+                                """{"id":$id,"feed_id":10,"title":"RSS $id"}"""
+                            }
+                        }
+                        MockResponse().setResponseCode(200).setBody(body)
+                    }
+                    path.startsWith("/v2/feeds/777/entries.json") && path.contains("since=") -> {
+                        MockResponse().setResponseCode(200).setBody("[]")
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("[]")
+                }
+            }
+        }
+
+        // 1. Saturated initial sync marks LATER truncated so missing entry.id=10L won't be deleted
+        val saturatedInitial = backend.asLaterBackend().syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+        assertTrue(NormalizedArticleLocation.LATER in saturatedInitial.truncatedLocations)
+
+        // 2. Incremental sync where entry.id = 10L collides numerically with feed_id = 10L retains entry 10L
+        val incState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncWatermark = saturatedInitial.syncWatermarkIsoOrMs,
+            historyPaginationInitialized = true,
+        )
+        val delta = backend.asLaterBackend().syncLaterAndArchive(
+            account = account,
+            syncState = incState,
+            forceFullSync = false,
+            includeHtmlContent = true,
+        )
+        // Update unread to small set containing 10L so 10L isn't sliced off by cap -> verifies not dropped by feed_id collision
+        assertTrue(delta.authoritativeUnreadRemoteIds!!.contains("10"))
+
+        val smallServer = MockWebServer()
+        smallServer.start()
+        try {
+            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Blog"}]"""))
+            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("[10]"))
+            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"feed_id":777,"title":"Collision Page","content":"<p>Kept</p>"}]"""))
+            val collisionBackend = FeedbinBackend(
+                apiClient = FeedbinApiClient(okHttp, smallServer.url("").toString().trimEnd('/')),
+                accountExtrasStore = extrasStore,
+                nowMs = { 1_704_067_500_000L },
+            )
+            val incHit = collisionBackend.asLaterBackend().syncLaterAndArchive(
+                account = account,
+                syncState = incState,
+                forceFullSync = false,
+                includeHtmlContent = true,
+            )
+            assertEquals(listOf("10"), incHit.items.map { it.remoteId })
+            assertEquals(6, smallServer.requestCount)
+        } finally {
+            smallServer.shutdown()
+        }
     }
 }

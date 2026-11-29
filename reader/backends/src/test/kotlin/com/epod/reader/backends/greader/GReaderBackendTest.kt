@@ -171,6 +171,14 @@ class GReaderBackendTest {
             "tag:google.com,2005:reader/item/000000000000002a",
             GReaderIdCodec.canonicalizeItemId("42"),
         )
+        assertEquals(
+            "tag:google.com,2005:reader/item/9123456789012345",
+            GReaderIdCodec.canonicalizeItemId("tag:google.com,2005:reader/item/9123456789012345"),
+        )
+        assertEquals(
+            "tag:google.com,2005:reader/item/1000000000000000",
+            GReaderIdCodec.canonicalizeItemId("tag:google.com,2005:reader/item/1000000000000000"),
+        )
     }
 
     @Test
@@ -932,5 +940,63 @@ class GReaderBackendTest {
             prodClient.dispatcher.executorService.shutdown()
             prodClient.connectionPool.evictAll()
         }
+    }
+
+    @Test
+    fun `incremental syncFeed preserves all-digit 16-hex IDs starting with 1-9 across extras roundtrip without re-fetching contents`() = runTest {
+        val backend = GReaderBackend(
+            GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            nowMs = { 1_704_067_200_000L },
+        )
+        val account = testAccount()
+        val dec1 = java.lang.Long.parseUnsignedLong("9123456789012345", 16).toString()
+        val dec2 = "1152921504606846976"
+        val fullDigitHex1 = "tag:google.com,2005:reader/item/9123456789012345"
+        val fullDigitHex2 = "tag:google.com,2005:reader/item/1000000000000000"
+
+        // 1. Initial sync converts decimal itemRefs to 9123456789012345 / 1000000000000000 and stores stripped suffixes
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"$dec1","timestampUsec":"1704067000000000"}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"$dec2","timestampUsec":"1704067000000000"}]}""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[{"id":"$fullDigitHex1","title":"Hex1","summary":{"content":"<p>h1</p>"}},{"id":"$fullDigitHex2","title":"Hex2","summary":{"content":"<p>h2</p>"}}]}""",
+            ),
+        )
+        val initial = backend.syncFeed(account, syncState = null, forceFullSync = true, feedWindowCutoffMs = 0L)
+        assertEquals(setOf(fullDigitHex1, fullDigitHex2), initial.items.map { it.remoteId }.toSet())
+
+        // 2. Incremental sync with unchanged old timestamps decodes all-digit hex IDs verbatim -> ZERO /stream/items/contents calls!
+        val incState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncWatermark = initial.syncWatermarkIsoOrMs,
+            backfillCompleted = true,
+            providerExtrasJson = initial.updatedExtrasJson!!,
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"$dec1","timestampUsec":"1704067000000000"}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"$dec2","timestampUsec":"1704067000000000"}]}""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+        // Notice no contents response queued; if decoded wrong as decimal it would issue a 10th request and fail!
+        val delta = backend.syncFeed(account, syncState = incState, forceFullSync = false, feedWindowCutoffMs = 0L)
+        assertTrue(delta.items.isEmpty())
+        assertEquals(9, server.requestCount)
     }
 }

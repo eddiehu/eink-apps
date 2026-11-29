@@ -17,6 +17,7 @@ import com.epod.reader.backends.model.NormalizedFeed
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import java.util.Locale
 import kotlinx.serialization.encodeToString
 
 internal class GReaderBackend(
@@ -460,12 +461,25 @@ internal class GReaderBackend(
         if (!decoded.initialized) return decoded
         return decoded.copy(
             lastUnreadIds = decoded.lastUnreadIds.mapNotNullTo(HashSet(decoded.lastUnreadIds.size)) {
-                GReaderIdCodec.tryCanonicalizeItemId(it)
+                decodeStoredItemId(it)
             },
             lastStarredIds = decoded.lastStarredIds.mapNotNullTo(HashSet(decoded.lastStarredIds.size)) {
-                GReaderIdCodec.tryCanonicalizeItemId(it)
+                decodeStoredItemId(it)
             },
         )
+    }
+
+    private fun decodeStoredItemId(raw: String): String? {
+        val trimmed = raw.trim().takeIf { it.isNotEmpty() } ?: return null
+        val body = if (trimmed.startsWith(GReaderIdCodec.ITEM_PREFIX, ignoreCase = true)) {
+            trimmed.substring(GReaderIdCodec.ITEM_PREFIX.length).trim()
+        } else {
+            trimmed
+        }
+        if (CANONICAL_HEX_BODY_REGEX.matches(body)) {
+            return "${GReaderIdCodec.ITEM_PREFIX}${body.lowercase(Locale.US)}"
+        }
+        return GReaderIdCodec.tryCanonicalizeItemId(trimmed)
     }
 
     private fun encodeTabSyncExtras(unreadIds: Set<String>, starredIds: Set<String>): String {
@@ -503,6 +517,7 @@ internal class GReaderBackend(
         private const val MAX_HISTORY_CATCHUP_PAGES = 5
         private const val LOAD_MORE_PAGE_SIZE = 100
         private const val MAX_STORED_EXTRA_IDS = 10_000
+        private val CANONICAL_HEX_BODY_REGEX = Regex("^(?:[0-9a-fA-F]{16}|[0-9a-fA-F]{24})$")
 
         val FEED_CAPABILITIES = BackendCapabilities(
             supportsRemoteProgressSync = false,

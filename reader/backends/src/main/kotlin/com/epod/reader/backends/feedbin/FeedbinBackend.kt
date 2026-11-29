@@ -291,7 +291,6 @@ internal class FeedbinBackend(
                 starredIds = starredIds,
                 prevExtras = prevExtras,
                 alreadyFetchedIds = entriesById.keys,
-                excludedIds = emptySet(),
                 includeStarredWhenUninitialized = true,
             )
             if (missingCandidates.isNotEmpty()) {
@@ -349,7 +348,7 @@ internal class FeedbinBackend(
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
 
-        // Always fetch subscriptions even when FEED uses another provider, so RSS unread IDs never leak into Pages.
+        // Fetch subscriptions so Pages discovery can exclude subscribed feeds.
         val shared = getOrFetchSharedAccountSnapshot(account, syncCycleId)
         val subscribedFeedIds = shared.subscribedFeedIds
         val iconIndex = shared.iconIndex
@@ -403,7 +402,6 @@ internal class FeedbinBackend(
                 starredIds = starredIds,
                 prevExtras = prevExtras,
                 alreadyFetchedIds = entriesById.keys,
-                excludedIds = subscribedFeedIds,
                 includeStarredWhenUninitialized = false,
             )
             if (missingCandidates.isNotEmpty()) {
@@ -452,7 +450,7 @@ internal class FeedbinBackend(
         var missingUnreadTruncated = false
         if (hasMoreArchive) {
             val allMissingUnread = unreadIds
-                .filter { it !in subscribedFeedIds && it !in entriesById }
+                .filter { it !in entriesById }
             missingUnreadTruncated = allMissingUnread.size > MAX_MISSING_UNREAD_IDS
             val missingUnread = allMissingUnread
                 .sortedDescending()
@@ -519,7 +517,7 @@ internal class FeedbinBackend(
             entriesById[entry.id] = entry
         }
         val missingUnread = unreadIds
-            .filter { it !in subscribedFeedIds && it !in entriesById }
+            .filter { it !in entriesById }
             .sortedDescending()
             .take(MAX_MISSING_UNREAD_IDS)
         if (missingUnread.isNotEmpty()) {
@@ -972,21 +970,19 @@ internal class FeedbinBackend(
         starredIds: Set<Long>,
         prevExtras: FeedbinTabSyncExtras,
         alreadyFetchedIds: Set<Long>,
-        excludedIds: Set<Long>,
         includeStarredWhenUninitialized: Boolean,
     ): List<Long> {
         if (!prevExtras.initialized) {
             val base = if (includeStarredWhenUninitialized) unreadIds + starredIds else unreadIds
             return base.asSequence()
-                .filter { it !in excludedIds && it !in alreadyFetchedIds }
+                .filter { it !in alreadyFetchedIds }
                 .sortedDescending()
                 .take(MAX_MISSING_UNREAD_IDS)
                 .toList()
         }
         val candidates = LinkedHashSet<Long>()
         for (id in unreadIds) {
-            if (id !in excludedIds &&
-                id !in alreadyFetchedIds &&
+            if (id !in alreadyFetchedIds &&
                 id !in prevExtras.lastUnreadIds &&
                 (prevExtras.unreadFloorId == null || id >= prevExtras.unreadFloorId)
             ) {
@@ -994,8 +990,7 @@ internal class FeedbinBackend(
             }
         }
         for (id in starredIds) {
-            if (id !in excludedIds &&
-                id !in alreadyFetchedIds &&
+            if (id !in alreadyFetchedIds &&
                 id !in prevExtras.lastStarredIds &&
                 (prevExtras.starredFloorId == null || id >= prevExtras.starredFloorId)
             ) {
