@@ -241,29 +241,29 @@ class OpenTypeTableSnifferAndCatalogTest {
     }
 
     @Test
-    fun catalog_registers22BundledFontsSortsUserAboveBundledAndResolvesFallbacks() {
+    fun catalog_registers12BundledFontsSortsUserAboveBundledAndResolvesFallbacks() {
         val bundled = EInkFontCatalog.bundledFonts
-        assertEquals(22, bundled.size)
-        assertEquals(10, bundled.count { it.category == EInkFontCategory.SERIF })
-        assertEquals(9, bundled.count { it.category == EInkFontCategory.SANS })
-        assertEquals(3, bundled.count { it.category == EInkFontCategory.MONO })
-        assertEquals(22, bundled.map { it.id }.toSet().size)
+        assertEquals(12, bundled.size)
+        assertEquals(6, bundled.count { it.category == EInkFontCategory.SERIF })
+        assertEquals(5, bundled.count { it.category == EInkFontCategory.SANS })
+        assertEquals(1, bundled.count { it.category == EInkFontCategory.MONO })
+        assertEquals(12, bundled.map { it.id }.toSet().size)
 
         // Verify static 400+700 fonts report supportsMedium = false
-        for (noMedId in listOf("chareink", "noto_serif", "pt_serif", "lato", "noto_sans", "pt_sans", "hack")) {
+        for (noMedId in listOf("pt_serif", "lato", "noto_sans", "pt_sans", "hack")) {
             val font = EInkFontCatalog.findById(noMedId)!!
             assertFalse("Expected supportsMedium=false for $noMedId", font.supportsMedium)
             assertEquals(EInkFontWeight.REGULAR, font.effectiveWeight(EInkFontWeight.MEDIUM))
         }
-        // Verify VFs + Fira Sans + System Sans support Medium
-        for (medId in listOf("alegreya", "bitter", "gelasio", "literata", "newsreader", "source_serif_4", "vollkorn", "atkinson_hyperlegible", "fira_sans", "inter", "lexend", "source_sans_3", "system_sans", "jetbrains_mono", "source_code_pro")) {
+        // Verify VFs + Fira Sans support Medium
+        for (medId in listOf("alegreya", "bitter", "gelasio", "literata", "vollkorn", "atkinson_hyperlegible", "fira_sans")) {
             val font = EInkFontCatalog.findById(medId)!!
             assertTrue("Expected supportsMedium=true for $medId", font.supportsMedium)
             assertEquals(EInkFontWeight.MEDIUM, font.effectiveWeight(EInkFontWeight.MEDIUM))
         }
 
         // Verify opsz=15f optical sizing on [opsz,wght] bundled fonts and variation formatting
-        val opszIds = setOf("inter", "literata", "newsreader", "source_serif_4")
+        val opszIds = setOf("literata")
         for (font in bundled) {
             val src = font.source
             if (src is EInkFontSource.VariableResources) {
@@ -311,7 +311,7 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(listOf("Alpha Serif", "Zebra Serif"), serifList.take(2).map { it.displayName })
         assertTrue(serifList.take(2).all { it.isUserFont })
         val bundledSerifs = serifList.drop(2)
-        assertEquals(10, bundledSerifs.size)
+        assertEquals(6, bundledSerifs.size)
         assertTrue(bundledSerifs.none { it.isUserFont })
         assertTrue("PT Serif" in bundledSerifs.map { it.displayName })
         assertEquals(bundledSerifs.map { it.displayName }.sorted(), bundledSerifs.map { it.displayName })
@@ -323,41 +323,51 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(listOf("My Sans"), sansList.take(1).map { it.displayName })
         assertTrue(sansList.take(1).all { it.isUserFont })
         val bundledSans = sansList.drop(1)
-        assertEquals(9, bundledSans.size)
+        assertEquals(5, bundledSans.size)
         assertTrue(bundledSans.none { it.isUserFont })
         assertTrue("PT Sans" in bundledSans.map { it.displayName })
         assertEquals(bundledSans.map { it.displayName }.sorted(), bundledSans.map { it.displayName })
 
-        // Missing user font falls back cleanly
+        // Missing user font and removed legacy bundled IDs fall back cleanly
         val fallback = EInkFontCatalog.resolveOrFallback(
             fontId = "user_deleted_font",
             userFonts = emptyList(),
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
         )
-        assertEquals("noto_serif", fallback.id)
+        assertEquals("literata", fallback.id)
+        for (removedId in listOf("system_sans", "noto_serif", "inter", "jetbrains_mono")) {
+            assertEquals(
+                "lato",
+                EInkFontCatalog.resolveOrFallback(removedId, fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID).id,
+            )
+            assertEquals(
+                "literata",
+                EInkFontCatalog.resolveOrFallback(removedId, fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID).id,
+            )
+        }
     }
 
     @Test
     fun preferencesAndTypography_preserveWeightsAndManifestRoundTrip() {
         val prefs = EphemeralMemorySharedPreferences()
-        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.REGULAR), readUiFontFromPrefs(prefs))
+        assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR), readUiFontFromPrefs(prefs))
 
-        val customSelection = EInkFontSelection("inter", EInkFontWeight.MEDIUM)
+        val customSelection = EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM)
         writeUiFontToPrefs(prefs, customSelection)
         assertEquals(customSelection, readUiFontFromPrefs(prefs))
 
-        val defaultTypo = buildEInkTypography(EInkFontSelection("system_sans", EInkFontWeight.REGULAR))
-        assertEquals(FontFamily.SansSerif, defaultTypo.body.fontFamily)
+        val defaultTypo = buildEInkTypography(EInkFontSelection("lato", EInkFontWeight.REGULAR))
+        assertTrue(defaultTypo.body.fontFamily != FontFamily.SansSerif)
         assertEquals(FontWeight.Medium, defaultTypo.body.fontWeight)
         assertEquals(FontWeight.Bold, defaultTypo.headerTitle.fontWeight)
         assertEquals(false, defaultTypo.body.platformStyle?.paragraphStyle?.includeFontPadding)
 
-        val interTypo = buildEInkTypography(EInkFontSelection("inter", EInkFontWeight.MEDIUM))
-        assertTrue(interTypo.body.fontFamily != FontFamily.SansSerif)
-        assertEquals(FontWeight.Medium, interTypo.body.fontWeight)
-        assertEquals(FontWeight.SemiBold, interTypo.caption.fontWeight)
-        assertEquals(FontWeight.Bold, interTypo.rowTitle.fontWeight)
-        assertEquals(FontWeight.Bold, interTypo.headerTitle.fontWeight)
+        val atkinsonTypo = buildEInkTypography(EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM))
+        assertTrue(atkinsonTypo.body.fontFamily != FontFamily.SansSerif)
+        assertEquals(FontWeight.Medium, atkinsonTypo.body.fontWeight)
+        assertEquals(FontWeight.SemiBold, atkinsonTypo.caption.fontWeight)
+        assertEquals(FontWeight.Bold, atkinsonTypo.rowTitle.fontWeight)
+        assertEquals(FontWeight.Bold, atkinsonTypo.headerTitle.fontWeight)
 
         // UI / REGULAR mode keeps distinct Normal (400) vs Medium (500) vs Bold (700) faces for StaticResources
         val firaSans = EInkFontCatalog.findById("fira_sans")!!
@@ -369,8 +379,8 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertTrue(firaMedFont.resId != firaBoldFont.resId)
 
         // Variable fallback in REGULAR mode exposes Light (300), Normal (400), Medium (500), SemiBold (600), Bold (700)
-        val interFallback = EInkFontCatalog.findById("inter")!!.toComposeFontFamily(EInkFontWeight.REGULAR) as FontListFontFamily
-        val weights = interFallback.fonts.map { it.weight }.toSet()
+        val literataFallback = EInkFontCatalog.findById("literata")!!.toComposeFontFamily(EInkFontWeight.REGULAR) as FontListFontFamily
+        val weights = literataFallback.fonts.map { it.weight }.toSet()
         assertTrue(FontWeight.Light in weights)
         assertTrue(FontWeight.Normal in weights)
         assertTrue(FontWeight.Medium in weights)
@@ -432,14 +442,14 @@ class OpenTypeTableSnifferAndCatalogTest {
             assertEquals(4, setOf(regRes.resId, italRes.resId, boldRes.resId, biRes.resId).size)
         }
 
-        // Validate all 59 bundled font assets in src/main/res/font regardless of module vs repo-root CWD
+        // Validate all 38 bundled font assets in src/main/res/font regardless of module vs repo-root CWD
         val resFontDir = listOf(
             File("src/main/res/font"),
             File("core-eink/src/main/res/font"),
         ).firstOrNull { it.isDirectory }
         assertNotNull("Expected core-eink/src/main/res/font directory to exist", resFontDir)
         val ttfFiles = resFontDir!!.listFiles { f -> f.extension == "ttf" }.orEmpty()
-        assertEquals(59, ttfFiles.size)
+        assertEquals(38, ttfFiles.size)
         for (ttf in ttfFiles) {
             val sniffed = OpenTypeTableSniffer.sniff(ttf)
             assertNotNull("Bundled font failed sniffer: ${ttf.name}", sniffed)
@@ -622,12 +632,8 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertSame(first, peekCachedComposeFontFamily(staticUser))
         assertEquals("Expected zero File.lastModified/length stat() calls", 0, statCalls)
 
-        // SystemSans returns SansSerif synchronously without touching cache
-        val sysSans = EInkFontCatalog.findById("system_sans")!!
-        assertEquals(FontFamily.SansSerif, peekCachedComposeFontFamily(sysSans))
-
         // Bundled font survives evictCustomComposeFontCache(), user/custom fonts do not
-        val bundled = EInkFontCatalog.findById("inter")!!
+        val bundled = EInkFontCatalog.findById("atkinson_hyperlegible")!!
         val bundledCached = bundled.toComposeFontFamily()
         assertEquals(2, composeFontCacheSizeForTest())
         evictCustomComposeFontCache()

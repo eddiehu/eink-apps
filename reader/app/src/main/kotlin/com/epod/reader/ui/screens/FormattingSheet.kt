@@ -92,7 +92,7 @@ fun FormattingSheet(
     onSetDualPane: (Boolean) -> Unit = {},
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetPaginationEnabled: (Boolean) -> Unit = {},
-    fontPickerSheetHeight: Dp? = null,
+    fontPickerMaxSheetHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -121,7 +121,7 @@ fun FormattingSheet(
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
                 horizontalCutoutInset = horizontalCutoutInset,
                 nonEInkMode = nonEInkMode,
-                sheetHeight = fontPickerSheetHeight,
+                maxSheetHeight = fontPickerMaxSheetHeight,
                 onSelect = onSetReadingFontSelection,
                 onBack = { showFontPicker = false },
             )

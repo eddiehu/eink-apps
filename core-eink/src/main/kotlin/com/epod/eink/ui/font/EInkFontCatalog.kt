@@ -4,13 +4,13 @@ import com.epod.eink.R
 import java.util.Locale
 
 object EInkFontCatalog {
-    const val DEFAULT_UI_FONT_ID = "system_sans"
-    const val DEFAULT_READING_FONT_ID = "noto_serif"
+    const val DEFAULT_UI_FONT_ID = "lato"
+    const val DEFAULT_READING_FONT_ID = "literata"
     const val DEFAULT_READING_SANS_ID = "noto_sans"
     const val DEFAULT_READING_MONO_ID = "hack"
 
     val bundledFonts: List<EInkFontFamily> = listOf(
-        // Serif (10)
+        // Serif (6)
         EInkFontFamily(
             id = "alegreya",
             displayName = "Alegreya",
@@ -37,20 +37,6 @@ object EInkFontCatalog {
                 minWeight = 100,
                 maxWeight = 900,
                 supportsMedium = true,
-            ),
-        ),
-        // Bundled under ChareInk id/display name using upstream Charis SIL (SIL OFL base of ChareInk).
-        EInkFontFamily(
-            id = "chareink",
-            displayName = "ChareInk",
-            category = EInkFontCategory.SERIF,
-            isUserFont = false,
-            supportsMedium = false,
-            source = EInkFontSource.StaticResources(
-                regularRes = R.font.chareink_regular,
-                italicRes = R.font.chareink_italic,
-                boldRes = R.font.chareink_bold,
-                boldItalicRes = R.font.chareink_bold_italic,
             ),
         ),
         EInkFontFamily(
@@ -83,34 +69,6 @@ object EInkFontCatalog {
             ),
         ),
         EInkFontFamily(
-            id = "newsreader",
-            displayName = "Newsreader",
-            category = EInkFontCategory.SERIF,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.newsreader_vf,
-                italicVfRes = R.font.newsreader_italic_vf,
-                minWeight = 200,
-                maxWeight = 800,
-                supportsMedium = true,
-                opticalSize = 15f,
-            ),
-        ),
-        EInkFontFamily(
-            id = "noto_serif",
-            displayName = "Noto Serif",
-            category = EInkFontCategory.SERIF,
-            isUserFont = false,
-            supportsMedium = false,
-            source = EInkFontSource.StaticResources(
-                regularRes = R.font.noto_serif_regular,
-                italicRes = R.font.noto_serif_italic,
-                boldRes = R.font.noto_serif_bold,
-                boldItalicRes = R.font.noto_serif_bold_italic,
-            ),
-        ),
-        EInkFontFamily(
             id = "pt_serif",
             displayName = "PT Serif",
             category = EInkFontCategory.SERIF,
@@ -121,21 +79,6 @@ object EInkFontCatalog {
                 italicRes = R.font.pt_serif_italic,
                 boldRes = R.font.pt_serif_bold,
                 boldItalicRes = R.font.pt_serif_bold_italic,
-            ),
-        ),
-        EInkFontFamily(
-            id = "source_serif_4",
-            displayName = "Source Serif 4",
-            category = EInkFontCategory.SERIF,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.source_serif_4_vf,
-                italicVfRes = R.font.source_serif_4_italic_vf,
-                minWeight = 200,
-                maxWeight = 900,
-                supportsMedium = true,
-                opticalSize = 15f,
             ),
         ),
         EInkFontFamily(
@@ -153,7 +96,7 @@ object EInkFontCatalog {
             ),
         ),
 
-        // Sans (9)
+        // Sans (5)
         EInkFontFamily(
             id = "atkinson_hyperlegible",
             displayName = "Atkinson Hyperlegible",
@@ -184,21 +127,6 @@ object EInkFontCatalog {
             ),
         ),
         EInkFontFamily(
-            id = "inter",
-            displayName = "Inter",
-            category = EInkFontCategory.SANS,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.inter_vf,
-                italicVfRes = R.font.inter_italic_vf,
-                minWeight = 100,
-                maxWeight = 900,
-                supportsMedium = true,
-                opticalSize = 15f,
-            ),
-        ),
-        EInkFontFamily(
             id = "lato",
             displayName = "Lato",
             category = EInkFontCategory.SANS,
@@ -209,20 +137,6 @@ object EInkFontCatalog {
                 italicRes = R.font.lato_italic,
                 boldRes = R.font.lato_bold,
                 boldItalicRes = R.font.lato_bold_italic,
-            ),
-        ),
-        EInkFontFamily(
-            id = "lexend",
-            displayName = "Lexend",
-            category = EInkFontCategory.SANS,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.lexend_vf,
-                italicVfRes = 0,
-                minWeight = 100,
-                maxWeight = 900,
-                supportsMedium = true,
             ),
         ),
         EInkFontFamily(
@@ -251,30 +165,8 @@ object EInkFontCatalog {
                 boldItalicRes = R.font.pt_sans_bold_italic,
             ),
         ),
-        EInkFontFamily(
-            id = "source_sans_3",
-            displayName = "Source Sans 3",
-            category = EInkFontCategory.SANS,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.source_sans_3_vf,
-                italicVfRes = R.font.source_sans_3_italic_vf,
-                minWeight = 200,
-                maxWeight = 900,
-                supportsMedium = true,
-            ),
-        ),
-        EInkFontFamily(
-            id = "system_sans",
-            displayName = "System Sans",
-            category = EInkFontCategory.SANS,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.SystemSans,
-        ),
 
-        // Mono (3)
+        // Mono (1)
         EInkFontFamily(
             id = "hack",
             displayName = "Hack",
@@ -286,34 +178,6 @@ object EInkFontCatalog {
                 italicRes = R.font.hack_italic,
                 boldRes = R.font.hack_bold,
                 boldItalicRes = R.font.hack_bold_italic,
-            ),
-        ),
-        EInkFontFamily(
-            id = "jetbrains_mono",
-            displayName = "JetBrains Mono",
-            category = EInkFontCategory.MONO,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.jetbrains_mono_vf,
-                italicVfRes = R.font.jetbrains_mono_italic_vf,
-                minWeight = 100,
-                maxWeight = 800,
-                supportsMedium = true,
-            ),
-        ),
-        EInkFontFamily(
-            id = "source_code_pro",
-            displayName = "Source Code Pro",
-            category = EInkFontCategory.MONO,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.source_code_pro_vf,
-                italicVfRes = R.font.source_code_pro_italic_vf,
-                minWeight = 200,
-                maxWeight = 900,
-                supportsMedium = true,
             ),
         ),
     )

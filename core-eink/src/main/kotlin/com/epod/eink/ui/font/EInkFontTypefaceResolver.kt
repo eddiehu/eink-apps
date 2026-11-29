@@ -106,7 +106,6 @@ fun peekCachedComposeFontFamily(
     preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
     context: Context? = null,
 ): FontFamily? {
-    if (family.source is EInkFontSource.SystemSans) return FontFamily.SansSerif
     val effective = family.effectiveWeight(preferredWeight)
     val key = buildComposeFontCacheKey(family, effective, context) ?: return null
     return synchronized(composeFontCacheLock) { composeFontCache[key] }
@@ -161,9 +160,6 @@ internal fun buildComposeFontFamily(
     preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
     context: Context? = null,
 ): FontFamily {
-    if (family.source is EInkFontSource.SystemSans) {
-        return FontFamily.SansSerif
-    }
     val effective = family.effectiveWeight(preferredWeight)
     val key = buildComposeFontCacheKey(family, effective, context)
     if (key != null) {
@@ -189,7 +185,6 @@ private fun buildComposeFontCacheKey(
 ): ComposeFontCacheKey? {
     val usePlatform = context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     return when (val src = family.source) {
-        EInkFontSource.SystemSans -> null
         is EInkFontSource.StaticResources -> ComposeFontCacheKey(
             fontId = family.id,
             effectiveWeight = effectiveWeight,
@@ -242,8 +237,6 @@ private fun buildUncachedComposeFontFamily(
     effective: EInkFontWeight,
     context: Context?,
 ): FontFamily = when (source) {
-    EInkFontSource.SystemSans -> FontFamily.SansSerif
-
     is EInkFontSource.StaticResources -> {
         val fonts = ArrayList<Font>(8)
         val normalUpright = if (effective == EInkFontWeight.MEDIUM && source.mediumRes != 0) {
@@ -629,19 +622,6 @@ internal fun resolveAndroidTypefaceOrNullImpl(
     }
 
     val resolved: Typeface? = when (val src = family.source) {
-        EInkFontSource.SystemSans -> {
-            if (!isBold && effective == EInkFontWeight.MEDIUM) {
-                val medBase = runCatching { Typeface.create("sans-serif-medium", Typeface.NORMAL) }.getOrNull()
-                if (medBase != null && isItalic) {
-                    runCatching { Typeface.create(medBase, Typeface.ITALIC) }.getOrNull() ?: medBase
-                } else {
-                    medBase
-                }
-            } else {
-                runCatching { Typeface.create(Typeface.SANS_SERIF, cleanFlags) }.getOrNull()
-            }
-        }
-
         is EInkFontSource.StaticResources -> {
             val appCtx = context?.applicationContext ?: context
             if (appCtx == null) {

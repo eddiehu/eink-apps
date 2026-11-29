@@ -146,11 +146,8 @@ class EInkSettingsScaffoldTest {
         assertEquals("Black", formatLauncherIconOptionLabel(LauncherIconStyle.DARK, nonEInkMode = true))
         assertEquals("White", formatLauncherIconOptionLabel(LauncherIconStyle.WHITE, nonEInkMode = true))
         assertEquals("Black", formatLauncherIconOptionLabel(LauncherIconStyle.BLACK, nonEInkMode = true))
-        assertEquals("Sepia", formatLauncherIconOptionLabel(LauncherIconStyle.SEPIA, nonEInkMode = true))
         assertEquals("Navy", formatLauncherIconOptionLabel(LauncherIconStyle.NAVY, nonEInkMode = true))
-        assertEquals("Orange", formatLauncherIconOptionLabel(LauncherIconStyle.ORANGE, nonEInkMode = true))
         assertEquals("Red", formatLauncherIconOptionLabel(LauncherIconStyle.RED, nonEInkMode = true))
-        assertEquals("Yellow", formatLauncherIconOptionLabel(LauncherIconStyle.YELLOW, nonEInkMode = true))
         assertEquals("Green", formatLauncherIconOptionLabel(LauncherIconStyle.GREEN, nonEInkMode = true))
         assertEquals("Blue", formatLauncherIconOptionLabel(LauncherIconStyle.BLUE, nonEInkMode = true))
 
@@ -166,13 +163,10 @@ class EInkSettingsScaffoldTest {
             listOf(
                 LauncherIconStyle.LIGHT,
                 LauncherIconStyle.DARK,
-                LauncherIconStyle.SEPIA,
+                LauncherIconStyle.BLUE,
                 LauncherIconStyle.NAVY,
                 LauncherIconStyle.RED,
-                LauncherIconStyle.ORANGE,
-                LauncherIconStyle.YELLOW,
                 LauncherIconStyle.GREEN,
-                LauncherIconStyle.BLUE,
             ),
             NON_EINK_LAUNCHER_ICON_STYLES,
         )

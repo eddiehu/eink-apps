@@ -39,9 +39,8 @@ import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
 import com.epod.reader.ui.screens.VisiblePageItemBounds
-import com.epod.reader.ui.screens.computeFeedItemsPerPage
-import com.epod.reader.ui.screens.computeFeedRowLayout
-import com.epod.reader.ui.screens.computeSavedArticleRowLayout
+import com.epod.reader.ui.screens.computeArticleItemsPerPage
+import com.epod.reader.ui.screens.computeArticleRowLayout
 import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
 import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
@@ -187,7 +186,7 @@ class ReaderViewModelTest {
         assertEquals(8, harness.viewModel.uiState.value.laterArticles.size)
         assertEquals(0, harness.viewModel.uiState.value.laterPage)
 
-        // Volume Down advances Later page (8 items -> 2 pages of 6)
+        // Volume Down advances Later page (8 items -> 2 pages of 4)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(1, harness.viewModel.uiState.value.laterPage)
         // Clamped at max page
@@ -1567,15 +1566,15 @@ class ReaderViewModelTest {
         assertFalse(harness.preferences.darkAppIconFlow.value)
         assertEquals(com.epod.eink.system.LauncherIconStyle.WHITE, harness.viewModel.uiState.value.launcherIconStyle)
 
-        harness.viewModel.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.SEPIA)
+        harness.viewModel.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.BLUE)
         advanceUntilIdle()
-        assertEquals(com.epod.eink.system.LauncherIconStyle.SEPIA, harness.viewModel.uiState.value.launcherIconStyle)
-        assertEquals(com.epod.eink.system.LauncherIconStyle.SEPIA, harness.preferences.launcherIconStyleFlow.value)
+        assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, harness.viewModel.uiState.value.launcherIconStyle)
+        assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, harness.preferences.launcherIconStyleFlow.value)
         assertFalse(harness.viewModel.uiState.value.darkAppIcon)
 
         harness.viewModel.signOut()
         advanceUntilIdle()
-        assertEquals(com.epod.eink.system.LauncherIconStyle.SEPIA, harness.viewModel.uiState.value.launcherIconStyle)
+        assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, harness.viewModel.uiState.value.launcherIconStyle)
     }
 
     @Test
@@ -1721,25 +1720,6 @@ class ReaderViewModelTest {
         assertEquals(0.35f, mcp.recordedSessions[0].endProgress, 0.0001f)
         assertTrue(mcp.recordedSessions[0].postToFeed)
         assertNull(prefs.persistedBookSessionJson)
-    }
-
-    @Test
-    fun articleRowLayout_enforcesMaxTwoLineTitlesWithoutOverflowAcrossKompaktViewports() {
-        for (availableHeightDp in KOMPAKT_TEST_VIEWPORTS) {
-            val spec = computeSavedArticleRowLayout(availableHeightDp = availableHeightDp)
-            assertEquals("Expected 2-line title for height $availableHeightDp", 2, spec.titleMaxLines)
-            assertTrue(
-                "Expected no overflow for height $availableHeightDp (spec=$spec)",
-                spec.verticalPaddingDp * 2f + spec.rowGapDp + 57f <= spec.slotHeightDp + 0.01f,
-            )
-        }
-
-        val largeScaleSpec = computeSavedArticleRowLayout(
-            availableHeightDp = 413.33f,
-            fontScale = 1.4f,
-        )
-        assertEquals(1, largeScaleSpec.titleMaxLines)
-        assertTrue(largeScaleSpec.titleMaxLines in 1..2)
     }
 
     @Test
@@ -2099,9 +2079,9 @@ class ReaderViewModelTest {
     }
 
     @Test
-    fun feedRowLayout_fitsTwoLineTitlesAcrossKompaktViewportsWithoutOverflow() {
+    fun articleRowLayout_fitsTwoLineTitlesAcrossKompaktViewportsWithoutOverflow() {
         for (availableHeightDp in KOMPAKT_TEST_VIEWPORTS) {
-            val spec = computeFeedRowLayout(availableHeightDp = availableHeightDp)
+            val spec = computeArticleRowLayout(availableHeightDp = availableHeightDp)
             assertEquals("Expected 2-line title for height $availableHeightDp", 2, spec.titleMaxLines)
             val expectedSnippetMaxLines = if (availableHeightDp >= 413f) 2 else 1
             assertEquals(
@@ -2116,7 +2096,7 @@ class ReaderViewModelTest {
             )
         }
 
-        val largeScaleSpec = computeFeedRowLayout(
+        val largeScaleSpec = computeArticleRowLayout(
             availableHeightDp = 413.33f,
             fontScale = 1.35f,
         )
@@ -2129,34 +2109,34 @@ class ReaderViewModelTest {
     }
 
     @Test
-    fun computeFeedItemsPerPage_keepsFourOnKompaktAndScalesWithComfortablePadding() {
+    fun computeArticleItemsPerPage_keepsFourOnKompaktAndScalesWithComfortablePadding() {
         for (kompaktHeight in KOMPAKT_TEST_VIEWPORTS.filter { it <= 450f }) {
             assertEquals(
                 "Expected 4 rows for Kompakt viewport $kompaktHeight",
                 4,
-                computeFeedItemsPerPage(availableHeightDp = kompaktHeight),
+                computeArticleItemsPerPage(availableHeightDp = kompaktHeight),
             )
         }
 
-        assertEquals(4, computeFeedItemsPerPage(availableHeightDp = 530f))
-        assertEquals(5, computeFeedItemsPerPage(availableHeightDp = 650f))
-        assertEquals(6, computeFeedItemsPerPage(availableHeightDp = 750f))
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 530f))
+        assertEquals(5, computeArticleItemsPerPage(availableHeightDp = 650f))
+        assertEquals(6, computeArticleItemsPerPage(availableHeightDp = 750f))
 
         // Larger font scales fit fewer rows on the same viewport
-        assertEquals(5, computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1f))
-        assertEquals(4, computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1.3f))
-        assertEquals(4, computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f))
+        assertEquals(5, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1f))
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1.3f))
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f))
 
         for (heightDp in KOMPAKT_TEST_VIEWPORTS + listOf(530f, 750f)) {
-            val rows = computeFeedItemsPerPage(availableHeightDp = heightDp)
-            val spec = computeFeedRowLayout(availableHeightDp = heightDp, rowsPerPage = rows)
+            val rows = computeArticleItemsPerPage(availableHeightDp = heightDp)
+            val spec = computeArticleRowLayout(availableHeightDp = heightDp, rowsPerPage = rows)
             assertEquals(2, spec.titleMaxLines)
             val textHeightDp = if (spec.snippetMaxLines == 2) 91f else 74f
             assertTrue(
                 "Expected no overflow for height $heightDp, rows=$rows (spec=$spec)",
                 spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
             )
-            if (rows > ReaderViewModel.FEED_ITEMS_PER_PAGE) {
+            if (rows > ReaderViewModel.ARTICLES_PER_PAGE) {
                 assertEquals(2, spec.snippetMaxLines)
                 assertTrue(
                     "Expected >= 9dp vertical padding for dynamic rows=$rows at height=$heightDp",
@@ -2166,9 +2146,9 @@ class ReaderViewModelTest {
         }
 
         // Sync banner reducing inner height on a tall screen tightens padding without overflow
-        val outerRows = computeFeedItemsPerPage(availableHeightDp = 650f)
+        val outerRows = computeArticleItemsPerPage(availableHeightDp = 650f)
         assertEquals(5, outerRows)
-        val bannerSpec = computeFeedRowLayout(availableHeightDp = 611f, rowsPerPage = outerRows)
+        val bannerSpec = computeArticleRowLayout(availableHeightDp = 611f, rowsPerPage = outerRows)
         assertEquals(2, bannerSpec.titleMaxLines)
         assertEquals(2, bannerSpec.snippetMaxLines)
         assertTrue(
@@ -2177,9 +2157,9 @@ class ReaderViewModelTest {
         )
 
         // Large fontScale (1.5f) with sync banner height reduction also fits without overflow
-        val largeScaleOuterRows = computeFeedItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f)
+        val largeScaleOuterRows = computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f)
         assertEquals(4, largeScaleOuterRows)
-        val largeScaleBannerSpec = computeFeedRowLayout(
+        val largeScaleBannerSpec = computeArticleRowLayout(
             availableHeightDp = 611f,
             fontScale = 1.5f,
             rowsPerPage = largeScaleOuterRows,
@@ -2190,9 +2170,9 @@ class ReaderViewModelTest {
             largeScaleBannerSpec.verticalPaddingDp * 2f + largeScaleBannerSpec.rowGapDp * 2f + 91f * 1.5f <=
                 largeScaleBannerSpec.slotHeightDp + 0.01f,
         )
-        val kompaktLargeScaleBannerRows = computeFeedItemsPerPage(availableHeightDp = 413.33f, fontScale = 1.5f)
+        val kompaktLargeScaleBannerRows = computeArticleItemsPerPage(availableHeightDp = 413.33f, fontScale = 1.5f)
         assertEquals(4, kompaktLargeScaleBannerRows)
-        val kompaktLargeScaleBannerSpec = computeFeedRowLayout(
+        val kompaktLargeScaleBannerSpec = computeArticleRowLayout(
             availableHeightDp = 374.33f,
             fontScale = 1.5f,
             rowsPerPage = kompaktLargeScaleBannerRows,
@@ -2218,7 +2198,7 @@ class ReaderViewModelTest {
     }
 
     @Test
-    fun setFeedItemsPerPage_updatesMarkSeenBatchSizeAndPreservesPageAnchor() = runTest(testDispatcher) {
+    fun setArticlesPerPage_updatesMarkSeenBatchSizeAndPreservesPageAnchorsAcrossFeedLaterArchive() = runTest(testDispatcher) {
         val unseenDocs = (1..15).map { idx ->
             ReaderDocumentEntity(
                 id = "feed_dyn_$idx",
@@ -2239,34 +2219,62 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = (200 - idx) * 1_000L,
             )
         }
+        val laterDocs = (1..15).map { idx ->
+            ReaderDocumentEntity(
+                id = "later_dyn_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Later Dyn $idx",
+                sortTimestampMs = (300 - idx) * 1_000L,
+            )
+        }
+        val archiveDocs = (1..15).map { idx ->
+            ReaderDocumentEntity(
+                id = "archive_dyn_$idx",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Archive Dyn $idx",
+                sortTimestampMs = (400 - idx) * 1_000L,
+            )
+        }
         val api = FakeReaderApi(validToken = "tok")
         val harness = createHarness(
             authStore = InMemoryAuthStore("tok"),
             readerApi = api,
-            initialDocs = unseenDocs + seenDocs,
+            initialDocs = unseenDocs + seenDocs + laterDocs + archiveDocs,
         )
         advanceUntilIdle()
 
-        assertEquals(ReaderViewModel.FEED_ITEMS_PER_PAGE, harness.viewModel.uiState.value.feedItemsPerPage)
+        assertEquals(ReaderViewModel.ARTICLES_PER_PAGE, harness.viewModel.uiState.value.articlesPerPage)
         assertEquals(15, harness.viewModel.uiState.value.feedUnseenArticles.size)
+        assertEquals(4, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.articlesPerPage))
 
-        // Anchor preservation when resizing between 4 and 6 rows/page
+        // Anchor preservation across Feed Unseen/Seen, Later, and Archive when resizing between 4 and 6 rows/page
         harness.viewModel.setFeedUnseenPage(2) // first visible item index = 8
         harness.viewModel.setFeedSeenPage(2) // first visible item index = 8
+        harness.viewModel.setLaterPage(2) // first visible item index = 8
+        harness.viewModel.setArchivePage(2) // first visible item index = 8
         advanceUntilIdle()
         assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage)
         assertEquals(2, harness.viewModel.uiState.value.feedSeenPage)
+        assertEquals(2, harness.viewModel.uiState.value.laterPage)
+        assertEquals(2, harness.viewModel.uiState.value.archivePage)
 
-        harness.viewModel.setFeedItemsPerPage(6)
-        assertEquals(6, harness.viewModel.uiState.value.feedItemsPerPage)
+        harness.viewModel.setArticlesPerPage(6)
+        assertEquals(6, harness.viewModel.uiState.value.articlesPerPage)
+        assertEquals(3, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.articlesPerPage))
         assertEquals(1, harness.viewModel.uiState.value.feedUnseenPage) // (2 * 4) / 6 = 1
         assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
+        assertEquals(1, harness.viewModel.uiState.value.laterPage)
+        assertEquals(1, harness.viewModel.uiState.value.archivePage)
 
-        // Minimum clamp to FEED_ITEMS_PER_PAGE (4)
-        harness.viewModel.setFeedItemsPerPage(2)
-        assertEquals(4, harness.viewModel.uiState.value.feedItemsPerPage)
+        // Minimum clamp to ARTICLES_PER_PAGE (4)
+        harness.viewModel.setArticlesPerPage(2)
+        assertEquals(4, harness.viewModel.uiState.value.articlesPerPage)
         assertEquals(1, harness.viewModel.uiState.value.feedUnseenPage) // (1 * 6) / 4 = 1
         assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
+        assertEquals(1, harness.viewModel.uiState.value.laterPage)
+        assertEquals(1, harness.viewModel.uiState.value.archivePage)
 
         // Reset to fresh harness to verify exact 6-item mark-seen-on-flip and final-page flush
         val markApi = FakeReaderApi(validToken = "tok")
@@ -2277,8 +2285,8 @@ class ReaderViewModelTest {
         )
         advanceUntilIdle()
 
-        markHarness.viewModel.setFeedItemsPerPage(6)
-        assertEquals(3, ReaderViewModel.homePageCount(15, markHarness.viewModel.uiState.value.feedItemsPerPage))
+        markHarness.viewModel.setArticlesPerPage(6)
+        assertEquals(3, ReaderViewModel.homePageCount(15, markHarness.viewModel.uiState.value.articlesPerPage))
 
         markHarness.viewModel.setFeedUnseenPage(1)
         advanceUntilIdle()
@@ -2705,7 +2713,7 @@ class ReaderViewModelTest {
         )
         advanceUntilIdle()
 
-        // Initial sync loads 2 Archive pages (200 items = 34 UI pages: 0..33)
+        // Initial sync loads 2 Archive pages (200 items = 50 UI pages: 0..49)
         harness.viewModel.syncNow()
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.LATER)
@@ -2716,20 +2724,20 @@ class ReaderViewModelTest {
 
         // Non-final page flip must not prefetch
         api.listCalls.clear()
-        harness.viewModel.setArchivePage(32)
+        harness.viewModel.setArchivePage(48)
         advanceUntilIdle()
         assertTrue(api.listCalls.isEmpty())
         assertFalse(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
 
-        // Flip to final loaded page (33) -> prefetches +100 items; concurrent Volume Down shares the in-flight job
+        // Flip to final loaded page (49) -> prefetches +100 items; concurrent Volume Down shares the in-flight job
         val gate = CompletableDeferred<Unit>()
         api.onListPageHook = { location, _ ->
             if (location == DocumentLocations.ARCHIVE) {
                 gate.await()
             }
         }
-        harness.viewModel.setArchivePage(33)
-        assertEquals(33, harness.viewModel.uiState.value.archivePage)
+        harness.viewModel.setArchivePage(49)
+        assertEquals(49, harness.viewModel.uiState.value.archivePage)
         assertTrue(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
 
         // Immediate Volume Down while prefetch is still in-flight shares the single job (no 2nd API call)
@@ -2741,12 +2749,12 @@ class ReaderViewModelTest {
         val archiveCalls = api.listCalls.filter { it.location == DocumentLocations.ARCHIVE }
         assertEquals("Prefetch + concurrent advancePastFinalArchivePage must issue exactly 1 API call", 1, archiveCalls.size)
         assertEquals(300, harness.viewModel.uiState.value.archiveArticles.size)
-        assertEquals("Advance past boundary page 33 must land on page 34", 34, harness.viewModel.uiState.value.archivePage)
+        assertEquals("Advance past boundary page 49 must land on page 50", 50, harness.viewModel.uiState.value.archivePage)
 
-        // Exhausted Archive: flipping to final page (49) marks exhausted; further swipe-past-end is a clean no-op
+        // Exhausted Archive: flipping to final page (74) marks exhausted; further swipe-past-end is a clean no-op
         api.onListPageHook = null
         api.listCalls.clear()
-        harness.viewModel.setArchivePage(49)
+        harness.viewModel.setArchivePage(74)
         advanceUntilIdle()
         assertFalse(harness.preferences.canLoadMoreArchiveFlow.value)
         assertTrue(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
@@ -2756,7 +2764,7 @@ class ReaderViewModelTest {
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
         assertTrue(api.listCalls.isEmpty())
-        assertEquals(49, harness.viewModel.uiState.value.archivePage)
+        assertEquals(74, harness.viewModel.uiState.value.archivePage)
     }
 
     @Test
@@ -2909,11 +2917,11 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.FEED)
         harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
-        harness.viewModel.setFeedItemsPerPage(6)
+        harness.viewModel.setArticlesPerPage(6)
 
         // 20 seen items at 6 rows/page = 4 UI pages (0..3)
         assertEquals(20, harness.viewModel.uiState.value.feedSeenArticles.size)
-        assertEquals(4, ReaderViewModel.homePageCount(20, harness.viewModel.uiState.value.feedItemsPerPage))
+        assertEquals(4, ReaderViewModel.homePageCount(20, harness.viewModel.uiState.value.articlesPerPage))
 
         // Flip to non-final page 2 -> no prefetch
         api.listCalls.clear()
@@ -2947,7 +2955,7 @@ class ReaderViewModelTest {
 
     @Test
     fun archiveAndFeedBoundaryAdvance_whenOfflineOrExhausted_areCleanNoOps() = runTest(testDispatcher) {
-        val archiveDocs = (1..6).map { idx ->
+        val archiveDocs = (1..4).map { idx ->
             ReaderDocumentEntity(
                 id = "arch_offline_$idx",
                 kind = DocumentKinds.ARTICLE,
@@ -5001,7 +5009,7 @@ class ReaderViewModelTest {
         )
 
         val prefs = InMemoryAppPreferences()
-        prefs.setUiFontSelection(EInkFontSelection("inter", EInkFontWeight.MEDIUM))
+        prefs.setUiFontSelection(EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("bitter", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.REGULAR))
         prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("literata", EInkFontWeight.MEDIUM))
@@ -5013,7 +5021,7 @@ class ReaderViewModelTest {
         )
         advanceUntilIdle()
 
-        assertEquals(EInkFontSelection("inter", EInkFontWeight.MEDIUM), harness.viewModel.uiState.value.uiFontSelection)
+        assertEquals(EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM), harness.viewModel.uiState.value.uiFontSelection)
 
         harness.viewModel.openDocument(feedUnseen)
         advanceUntilIdle()
@@ -5044,9 +5052,9 @@ class ReaderViewModelTest {
         assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
 
         // Changing UI font leaves active book reading formatting intact
-        harness.viewModel.setUiFontSelection(EInkFontSelection("jetbrains_mono", EInkFontWeight.REGULAR))
+        harness.viewModel.setUiFontSelection(EInkFontSelection("hack", EInkFontWeight.REGULAR))
         advanceUntilIdle()
-        assertEquals(EInkFontSelection("jetbrains_mono", EInkFontWeight.REGULAR), harness.viewModel.uiState.value.uiFontSelection)
+        assertEquals(EInkFontSelection("hack", EInkFontWeight.REGULAR), harness.viewModel.uiState.value.uiFontSelection)
         assertEquals("literata", harness.viewModel.uiState.value.formatting.fontId)
         assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
     }
@@ -5211,19 +5219,19 @@ class ReaderViewModelTest {
         assertNotNull(afterBitter.paginatedDocument)
         assertFalse(afterBitter.paginatedDocument === initialPaginated)
 
-        // 400-only font ("noto_serif") with MEDIUM clamps formatting.fontWeight to REGULAR and repaginates
+        // 400-only font ("pt_serif") with MEDIUM clamps formatting.fontWeight to REGULAR and repaginates
         val afterBitterPaginated = afterBitter.paginatedDocument
-        val notoMed = EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM)
-        harness.viewModel.setReadingFontSelection(notoMed)
+        val ptMed = EInkFontSelection("pt_serif", EInkFontWeight.MEDIUM)
+        harness.viewModel.setReadingFontSelection(ptMed)
         advanceUntilIdle()
 
-        val afterNoto = harness.viewModel.uiState.value
-        assertEquals(notoMed, afterNoto.activeReadingFontSelection)
-        assertEquals("noto_serif", afterNoto.formatting.fontId)
-        assertEquals(EInkFontWeight.REGULAR, afterNoto.formatting.fontWeight)
-        assertEquals(notoMed, harness.preferences.readingFontSelectionsFlow.value[HomeTabKey.FEED])
-        assertNotNull(afterNoto.paginatedDocument)
-        assertFalse(afterNoto.paginatedDocument === afterBitterPaginated)
+        val afterPt = harness.viewModel.uiState.value
+        assertEquals(ptMed, afterPt.activeReadingFontSelection)
+        assertEquals("pt_serif", afterPt.formatting.fontId)
+        assertEquals(EInkFontWeight.REGULAR, afterPt.formatting.fontWeight)
+        assertEquals(ptMed, harness.preferences.readingFontSelectionsFlow.value[HomeTabKey.FEED])
+        assertNotNull(afterPt.paginatedDocument)
+        assertFalse(afterPt.paginatedDocument === afterBitterPaginated)
 
         // 2-arg explicit-tab overload updates BOOKS without altering active FEED formatting
         val literataMed = EInkFontSelection("literata", EInkFontWeight.MEDIUM)
@@ -5231,7 +5239,7 @@ class ReaderViewModelTest {
         advanceUntilIdle()
 
         assertEquals(literataMed, harness.preferences.readingFontSelectionsFlow.value[HomeTabKey.BOOKS])
-        assertEquals("noto_serif", harness.viewModel.uiState.value.formatting.fontId)
+        assertEquals("pt_serif", harness.viewModel.uiState.value.formatting.fontId)
     }
 
     private fun buildMinimalSfntBytes(familyName: String): ByteArray {

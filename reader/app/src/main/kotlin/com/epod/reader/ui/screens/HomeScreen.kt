@@ -138,7 +138,7 @@ fun HomeScreen(
     feedUnseenPage: Int = 0,
     feedSeenPage: Int = 0,
     feedUnseenScrollResetGeneration: Int = 0,
-    feedItemsPerPage: Int = ReaderViewModel.FEED_ITEMS_PER_PAGE,
+    articlesPerPage: Int = ReaderViewModel.ARTICLES_PER_PAGE,
     laterPage: Int,
     archivePage: Int,
     booksPage: Int,
@@ -160,7 +160,7 @@ fun HomeScreen(
     onSelectArticleFilter: (ArticleFilter) -> Unit,
     onFeedUnseenPageChange: (Int) -> Unit = {},
     onFeedSeenPageChange: (Int) -> Unit = {},
-    onFeedItemsPerPageChange: (Int) -> Unit = {},
+    onArticlesPerPageChange: (Int) -> Unit = {},
     onAdvancePastFinalFeedUnseenPage: () -> Unit = {},
     onAdvancePastFinalFeedSeenPage: () -> Unit = {},
     onMarkFeedArticlesSeenOnScroll: (List<String>) -> Unit = {},
@@ -256,10 +256,10 @@ fun HomeScreen(
         FeedFilter.UNSEEN -> feedUnseenPage
         FeedFilter.SEEN -> feedSeenPage
     }
-    val effectiveFeedItemsPerPage = feedItemsPerPage.coerceAtLeast(ReaderViewModel.FEED_ITEMS_PER_PAGE)
+    val effectiveArticlesPerPage = articlesPerPage.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
     val feedTotalPages = ReaderViewModel.homePageCount(
         activeFeedItems.size,
-        effectiveFeedItemsPerPage,
+        effectiveArticlesPerPage,
     )
 
     val activeArticles = when (articleFilter) {
@@ -272,7 +272,7 @@ fun HomeScreen(
     }
     val articlesTotalPages = ReaderViewModel.homePageCount(
         activeArticles.size,
-        ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
+        effectiveArticlesPerPage,
     )
     val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && openedSeriesKey != null
     val activeBookLibraryItems = remember(selectedTab, openedSeriesBooks, openedSeriesKey, organizedBooks) {
@@ -628,7 +628,7 @@ fun HomeScreen(
                     )
                 }
 
-            val latestOnFeedItemsPerPageChange by rememberUpdatedState(onFeedItemsPerPageChange)
+            val latestOnArticlesPerPageChange by rememberUpdatedState(onArticlesPerPageChange)
 
             BoxWithConstraints(
                 modifier = Modifier
@@ -638,12 +638,12 @@ fun HomeScreen(
                 val density = LocalDensity.current
                 val effectiveBookGridWidthDp = (maxWidth.value - expandedOuterHorizPadDp.value * 2f).coerceAtLeast(0f)
                 val bookScrollColumns = computeScrollableBookColumns(effectiveBookGridWidthDp)
-                val measuredFeedItemsPerPage = computeFeedItemsPerPage(
+                val measuredArticlesPerPage = computeArticleItemsPerPage(
                     availableHeightDp = maxHeight.value,
                     fontScale = density.fontScale,
                 )
-                LaunchedEffect(measuredFeedItemsPerPage) {
-                    latestOnFeedItemsPerPageChange(measuredFeedItemsPerPage)
+                LaunchedEffect(measuredArticlesPerPage) {
+                    latestOnArticlesPerPageChange(measuredArticlesPerPage)
                 }
 
                 val useScrollableList = nonEInkMode && !currentListIsEmpty
@@ -753,11 +753,14 @@ fun HomeScreen(
                                                     footerContent = footerContent,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
-                                                    FeedArticleRow(
+                                                    ArticleRow(
                                                         doc = doc,
+                                                        metaText = EInkFormatters.formatFeedMeta(
+                                                            doc = doc,
+                                                            isDownloading = doc.id in activeDownloads,
+                                                            charsPerMinute = articleCharsPerMinute,
+                                                        ),
                                                         isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
-                                                        isDownloading = doc.id in activeDownloads,
-                                                        readingCharsPerMinute = articleCharsPerMinute,
                                                         titleMaxLines = 2,
                                                         snippetMaxLines = 2,
                                                         verticalPadding = 10.dp,
@@ -774,7 +777,7 @@ fun HomeScreen(
                                     HomePagedTabBody(
                                         items = activeFeedItems,
                                         currentPage = activePage,
-                                        pageSize = effectiveFeedItemsPerPage,
+                                        pageSize = effectiveArticlesPerPage,
                                         isSyncing = isSyncing,
                                         syncProgress = displayedSyncProgress,
                                         syncingMessage = "Syncing Readwise feed…",
@@ -782,12 +785,16 @@ fun HomeScreen(
                                         onPageChange = onPageChange,
                                         onSwipePastEnd = swipePastEndHandler,
                                     ) { pageItems ->
-                                        FeedRowPage(
+                                        ArticleRowPage(
                                             items = pageItems,
-                                            rowsPerPage = effectiveFeedItemsPerPage,
-                                            sessionSeenIds = sessionSeenIds,
+                                            rowsPerPage = effectiveArticlesPerPage,
                                             activeDownloads = activeDownloads,
                                             readingCharsPerMinute = articleCharsPerMinute,
+                                            metaFormatter = { d, isDl, cpm ->
+                                                EInkFormatters.formatFeedMeta(d, isDl, cpm)
+                                            },
+                                            sessionSeenIds = sessionSeenIds,
+                                            showSeenState = true,
                                             horizontalPadding = rowHorizPadDp,
                                             onOpenDocument = onOpenDocument,
                                         )
@@ -835,11 +842,16 @@ fun HomeScreen(
                                                     isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
-                                                    SavedArticleRow(
+                                                    ArticleRow(
                                                         doc = doc,
-                                                        isDownloading = doc.id in activeDownloads,
-                                                        readingCharsPerMinute = articleCharsPerMinute,
+                                                        metaText = EInkFormatters.formatArticleMeta(
+                                                            doc = doc,
+                                                            isDownloading = doc.id in activeDownloads,
+                                                            charsPerMinute = articleCharsPerMinute,
+                                                        ),
+                                                        isSeenDisplay = false,
                                                         titleMaxLines = 2,
+                                                        snippetMaxLines = 2,
                                                         verticalPadding = 10.dp,
                                                         rowGap = 3.dp,
                                                         horizontalPadding = rowHorizPadDp,
@@ -854,7 +866,7 @@ fun HomeScreen(
                                     HomePagedTabBody(
                                         items = activeArticles,
                                         currentPage = activePage,
-                                        pageSize = ReaderViewModel.SAVED_ARTICLES_PER_PAGE,
+                                        pageSize = effectiveArticlesPerPage,
                                         isSyncing = isSyncing,
                                         syncProgress = displayedSyncProgress,
                                         syncingMessage = "Syncing Later articles…",
@@ -862,10 +874,15 @@ fun HomeScreen(
                                         onPageChange = onPageChange,
                                         onSwipePastEnd = swipePastEndHandler,
                                     ) { pageItems ->
-                                        SavedArticlesSixRowPage(
+                                        ArticleRowPage(
                                             items = pageItems,
+                                            rowsPerPage = effectiveArticlesPerPage,
                                             activeDownloads = activeDownloads,
                                             readingCharsPerMinute = articleCharsPerMinute,
+                                            metaFormatter = { d, isDl, cpm ->
+                                                EInkFormatters.formatArticleMeta(d, isDl, cpm)
+                                            },
+                                            showSeenState = false,
                                             horizontalPadding = rowHorizPadDp,
                                             onOpenDocument = onOpenDocument,
                                         )

@@ -261,23 +261,22 @@ class LauncherIconManagerTest {
     fun `LauncherIconStyle parses storage keys and migrates legacy dark_app_icon boolean`() {
         assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey(null))
         assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey("invalid"))
+        assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey("sepia"))
+        assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey("orange"))
+        assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey("yellow"))
         assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.fromStorageKey(" white "))
         assertEquals(LauncherIconStyle.LIGHT, LauncherIconStyle.fromStorageKey("light"))
         assertEquals(LauncherIconStyle.LIGHT, LauncherIconStyle.fromStorageKey("LIGHT_GRAY"))
-        assertEquals(LauncherIconStyle.SEPIA, LauncherIconStyle.fromStorageKey("sepia"))
         assertEquals(LauncherIconStyle.BLACK, LauncherIconStyle.fromStorageKey("black"))
         assertEquals(LauncherIconStyle.DARK, LauncherIconStyle.fromStorageKey("dark"))
         assertEquals(LauncherIconStyle.DARK, LauncherIconStyle.fromStorageKey("dark_gray"))
         assertEquals(LauncherIconStyle.NAVY, LauncherIconStyle.fromStorageKey(" NAVY "))
-        assertEquals(LauncherIconStyle.ORANGE, LauncherIconStyle.fromStorageKey("orange"))
         assertEquals(LauncherIconStyle.RED, LauncherIconStyle.fromStorageKey(" RED "))
-        assertEquals(LauncherIconStyle.YELLOW, LauncherIconStyle.fromStorageKey(" yellow "))
         assertEquals(LauncherIconStyle.GREEN, LauncherIconStyle.fromStorageKey("GREEN"))
         assertEquals(LauncherIconStyle.BLUE, LauncherIconStyle.fromStorageKey("blue"))
-        assertEquals(11, LauncherIconStyle.entries.size)
-        assertEquals(".LauncherIconOrange", LauncherIconStyle.ORANGE.aliasClassSuffix)
+        assertEquals(8, LauncherIconStyle.entries.size)
+        assertEquals(".LauncherIconNavy", LauncherIconStyle.NAVY.aliasClassSuffix)
         assertEquals(".LauncherIconRed", LauncherIconStyle.RED.aliasClassSuffix)
-        assertEquals(".LauncherIconYellow", LauncherIconStyle.YELLOW.aliasClassSuffix)
         assertEquals(".LauncherIconGreen", LauncherIconStyle.GREEN.aliasClassSuffix)
         assertEquals(".LauncherIconBlue", LauncherIconStyle.BLUE.aliasClassSuffix)
 
@@ -294,14 +293,14 @@ class LauncherIconManagerTest {
         }
         assertEquals(LauncherIconStyle.WHITE, LauncherIconStyle.readFromPrefs(legacyFalse))
 
-        LauncherIconStyle.writeToPrefs(legacyTrue, LauncherIconStyle.ORANGE)
+        LauncherIconStyle.writeToPrefs(legacyTrue, LauncherIconStyle.BLUE)
         assertFalse(legacyTrue.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
-        assertEquals("orange", legacyTrue.getString(LauncherIconStyle.DEFAULT_PREF_KEY, null))
-        assertEquals(LauncherIconStyle.ORANGE, LauncherIconStyle.readFromPrefs(legacyTrue))
+        assertEquals("blue", legacyTrue.getString(LauncherIconStyle.DEFAULT_PREF_KEY, null))
+        assertEquals(LauncherIconStyle.BLUE, LauncherIconStyle.readFromPrefs(legacyTrue))
     }
 
     @Test
-    fun `multi-style switching works across all 11 styles on API 31 and API 34`() {
+    fun `multi-style switching works across all 8 styles on API 31 and API 34`() {
         for (target in LauncherIconStyle.entries) {
             if (target == LauncherIconStyle.WHITE) continue
             val ops34 = FakeComponentStateOps()
@@ -353,7 +352,7 @@ class LauncherIconManagerTest {
         val ops = FakeComponentStateOps(
             initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             extraStates = mapOf(
-                "com.epod.app.LauncherIconSepia" to PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                "com.epod.app.LauncherIconBlue" to PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 "com.epod.app.LauncherIconNavy" to PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             ),
         )
@@ -362,7 +361,7 @@ class LauncherIconManagerTest {
 
         assertEquals("com.epod.app.LauncherIconDarkGray", ops.setCalls.first().first)
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.setCalls.first().second)
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconSepia"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconBlue"])
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconNavy"])
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconDarkGray"])
     }
@@ -372,7 +371,7 @@ class LauncherIconManagerTest {
         val ops = FakeComponentStateOps(
             initialLightState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             extraStates = mapOf(
-                "com.epod.app.LauncherIconSepia" to PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                "com.epod.app.LauncherIconBlue" to PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 "com.epod.app.LauncherIconNavy" to PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             ),
         )
@@ -384,12 +383,12 @@ class LauncherIconManagerTest {
             listOf(
                 listOf(
                     Triple(
-                        "com.epod.app.LauncherIconSepia",
+                        "com.epod.app.LauncherIconNavy",
                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
                     Triple(
-                        "com.epod.app.LauncherIconNavy",
+                        "com.epod.app.LauncherIconBlue",
                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                         PackageManager.DONT_KILL_APP,
                     ),
@@ -402,7 +401,7 @@ class LauncherIconManagerTest {
             ),
             ops.atomicBatchCalls,
         )
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconSepia"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconBlue"])
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, ops.states["com.epod.app.LauncherIconNavy"])
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconDarkGray"])
     }
@@ -437,7 +436,7 @@ class LauncherIconManagerTest {
         coordinator.onActivityStarted(activity)
 
         coordinator.scheduleApply(LauncherIconStyle.LIGHT)
-        coordinator.scheduleApply(LauncherIconStyle.SEPIA)
+        coordinator.scheduleApply(LauncherIconStyle.BLUE)
         coordinator.scheduleApply(LauncherIconStyle.NAVY)
 
         assertEquals(0, executor.runAll())
@@ -497,7 +496,7 @@ class LauncherIconManagerTest {
 
         coordinator.onHostInstalled()
         coordinator.onActivityStarted(act1)
-        coordinator.scheduleApply(LauncherIconStyle.SEPIA)
+        coordinator.scheduleApply(LauncherIconStyle.BLUE)
 
         // Rotation stops act1 with isChangingConfigurations=true and starts act2 -> must not flush yet
         coordinator.onActivityStopped(act1, isChangingConfigurations = true)
@@ -513,7 +512,7 @@ class LauncherIconManagerTest {
         coordinator.onActivityStopped(act2, isChangingConfigurations = false)
         assertEquals(1, executor.runAll())
         assertEquals(1, ops.atomicBatchCalls.size)
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconSepia"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconBlue"])
     }
 
     @Test
@@ -596,9 +595,9 @@ class LauncherIconManagerTest {
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconNavy"])
 
         // When no activity is started, reconcileOnStartup applies storedStyle immediately
-        coordinator.reconcileOnStartup(LauncherIconStyle.ORANGE)
+        coordinator.reconcileOnStartup(LauncherIconStyle.RED)
         assertEquals(2, ops.atomicBatchCalls.size)
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconOrange"])
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, ops.states["com.epod.app.LauncherIconRed"])
     }
 
     @Test

@@ -40,8 +40,7 @@ data class HomeScrollPosition(
 }
 
 internal object HomePaginationHelper {
-    const val FEED_ITEMS_PER_PAGE = 4
-    const val SAVED_ARTICLES_PER_PAGE = 6
+    const val ARTICLES_PER_PAGE = 4
     const val BOOKS_PER_PAGE = 4
     const val BOOKS_LIST_PER_PAGE = 6
 
@@ -88,12 +87,14 @@ internal object HomePaginationHelper {
 
     fun pageSize(
         slice: HomeSlice,
-        feedItemsPerPage: Int = FEED_ITEMS_PER_PAGE,
+        articlesPerPage: Int = ARTICLES_PER_PAGE,
         bookViewMode: BookViewMode = BookViewMode.GRID,
     ): Int = when (slice) {
-        HomeSlice.FEED_UNSEEN, HomeSlice.FEED_SEEN ->
-            feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
-        HomeSlice.LATER, HomeSlice.ARCHIVE -> SAVED_ARTICLES_PER_PAGE
+        HomeSlice.FEED_UNSEEN,
+        HomeSlice.FEED_SEEN,
+        HomeSlice.LATER,
+        HomeSlice.ARCHIVE,
+        -> articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
         HomeSlice.BOOKS, HomeSlice.BOOKS_SERIES -> booksPageSize(bookViewMode)
     }
 
@@ -101,7 +102,7 @@ internal object HomePaginationHelper {
         val clamped = clampPage(
             page = targetPage,
             itemCount = itemCount(state, slice),
-            pageSize = pageSize(slice, state.feedItemsPerPage, state.bookViewMode),
+            pageSize = pageSize(slice, state.articlesPerPage, state.bookViewMode),
         )
         return when (slice) {
             HomeSlice.FEED_UNSEEN -> state.copy(feedUnseenPage = clamped)
@@ -125,13 +126,13 @@ internal object HomePaginationHelper {
         archiveCount: Int,
         booksCount: Int = state.organizedBooks.size,
     ): ReaderUiState {
-        val feedPageSize = state.feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
+        val articlePageSize = state.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
         val booksPageSize = booksPageSize(state.bookViewMode)
         return state.copy(
-            feedUnseenPage = clampPage(state.feedUnseenPage, feedUnseenCount, feedPageSize),
-            feedSeenPage = clampPage(state.feedSeenPage, feedSeenCount, feedPageSize),
-            laterPage = clampPage(state.laterPage, laterCount, SAVED_ARTICLES_PER_PAGE),
-            archivePage = clampPage(state.archivePage, archiveCount, SAVED_ARTICLES_PER_PAGE),
+            feedUnseenPage = clampPage(state.feedUnseenPage, feedUnseenCount, articlePageSize),
+            feedSeenPage = clampPage(state.feedSeenPage, feedSeenCount, articlePageSize),
+            laterPage = clampPage(state.laterPage, laterCount, articlePageSize),
+            archivePage = clampPage(state.archivePage, archiveCount, articlePageSize),
             booksPage = clampPage(state.booksPage, booksCount, booksPageSize),
             seriesBooksPage = if (state.openedSeriesKey == null) {
                 0
@@ -146,10 +147,10 @@ internal object HomePaginationHelper {
         prevPage: Int,
         targetPage: Int,
         markSeenOnFlip: Boolean,
-        pageSize: Int = FEED_ITEMS_PER_PAGE,
+        pageSize: Int = ARTICLES_PER_PAGE,
     ): List<String> {
         if (!markSeenOnFlip || items.isEmpty()) return emptyList()
-        val safePageSize = pageSize.coerceAtLeast(FEED_ITEMS_PER_PAGE)
+        val safePageSize = pageSize.coerceAtLeast(ARTICLES_PER_PAGE)
         val clampedPrev = clampPage(prevPage, items.size, safePageSize)
         val clampedTarget = clampPage(targetPage, items.size, safePageSize)
         if (clampedTarget <= clampedPrev) return emptyList()
@@ -173,20 +174,24 @@ internal object HomePaginationHelper {
 
     fun isAtFinalFeedUnseenPage(state: ReaderUiState): Boolean {
         val items = state.feedUnseenArticles
-        val feedPageSize = state.feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
-        val totalPages = homePageCount(items.size, feedPageSize)
-        val activePage = clampPage(state.feedUnseenPage, items.size, feedPageSize)
+        val articlePageSize = state.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
+        val totalPages = homePageCount(items.size, articlePageSize)
+        val activePage = clampPage(state.feedUnseenPage, items.size, articlePageSize)
         return activePage >= totalPages - 1
     }
 
     fun isAtFinalArchivePage(state: ReaderUiState): Boolean =
-        isAtFinalSlicePage(state.archiveArticles, state.archivePage, SAVED_ARTICLES_PER_PAGE)
+        isAtFinalSlicePage(
+            items = state.archiveArticles,
+            page = state.archivePage,
+            pageSize = state.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE),
+        )
 
     fun isAtFinalFeedSeenPage(state: ReaderUiState): Boolean =
         isAtFinalSlicePage(
             items = state.feedSeenArticles,
             page = state.feedSeenPage,
-            pageSize = state.feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE),
+            pageSize = state.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE),
         )
 
     private fun isAtFinalSlicePage(
@@ -202,9 +207,9 @@ internal object HomePaginationHelper {
 
     fun finalFeedUnseenPageIds(state: ReaderUiState): List<String> {
         val items = state.feedUnseenArticles
-        val feedPageSize = state.feedItemsPerPage.coerceAtLeast(FEED_ITEMS_PER_PAGE)
-        val activePage = clampPage(state.feedUnseenPage, items.size, feedPageSize)
-        val startIdx = activePage * feedPageSize
+        val articlePageSize = state.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
+        val activePage = clampPage(state.feedUnseenPage, items.size, articlePageSize)
+        val startIdx = activePage * articlePageSize
         return if (startIdx < items.size) {
             items.subList(startIdx, items.size).map { it.id }
         } else {

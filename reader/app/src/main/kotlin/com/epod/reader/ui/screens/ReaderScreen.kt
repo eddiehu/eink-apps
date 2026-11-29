@@ -851,7 +851,7 @@ fun ReaderScreen(
                                     onSetDualPane = onSetDualPane,
                                     onSetNightModeSetting = onSetNightModeSetting,
                                     onSetPaginationEnabled = onSetPaginationEnabled,
-                                    fontPickerSheetHeight = maxSheetHeight,
+                                    fontPickerMaxSheetHeight = maxSheetHeight,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }

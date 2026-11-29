@@ -350,24 +350,26 @@ private fun HomeClickableRowShell(
 }
 
 @Composable
-internal fun FeedRowPage(
+internal fun ArticleRowPage(
     items: List<ReaderDocumentEntity>,
     rowsPerPage: Int,
-    sessionSeenIds: Set<String>,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float,
+    metaFormatter: (ReaderDocumentEntity, Boolean, Float) -> String,
+    sessionSeenIds: Set<String> = emptySet(),
+    showSeenState: Boolean = false,
     horizontalPadding: Dp = 12.dp,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
-    val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.FEED_ITEMS_PER_PAGE)
+    val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val adaptiveRowsPerPage = computeAdaptiveFeedRowsPerPage(
+        val adaptiveRowsPerPage = computeAdaptiveArticleRowsPerPage(
             availableHeightDp = maxHeight.value,
             fontScale = density.fontScale,
             requestedRowsPerPage = requestedRowsPerPage,
         )
-        val rowLayout = computeFeedRowLayout(
+        val rowLayout = computeArticleRowLayout(
             availableHeightDp = maxHeight.value,
             fontScale = density.fontScale,
             rowsPerPage = adaptiveRowsPerPage,
@@ -386,11 +388,10 @@ internal fun FeedRowPage(
             ) {
                 items.forEachIndexed { index, doc ->
                     if (index > 0) EInkDivider(thickness = 1.dp)
-                    FeedArticleRow(
+                    ArticleRow(
                         doc = doc,
-                        isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
-                        isDownloading = doc.id in activeDownloads,
-                        readingCharsPerMinute = readingCharsPerMinute,
+                        metaText = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute),
+                        isSeenDisplay = showSeenState && (doc.isSeen || doc.id in sessionSeenIds),
                         titleMaxLines = titleMaxLines,
                         snippetMaxLines = snippetMaxLines,
                         verticalPadding = verticalPadding,
@@ -408,11 +409,10 @@ internal fun FeedRowPage(
                 items = items,
                 rowsPerPage = adaptiveRowsPerPage,
             ) { doc, rowModifier ->
-                FeedArticleRow(
+                ArticleRow(
                     doc = doc,
-                    isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
-                    isDownloading = doc.id in activeDownloads,
-                    readingCharsPerMinute = readingCharsPerMinute,
+                    metaText = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute),
+                    isSeenDisplay = showSeenState && (doc.isSeen || doc.id in sessionSeenIds),
                     titleMaxLines = titleMaxLines,
                     snippetMaxLines = snippetMaxLines,
                     verticalPadding = verticalPadding,
@@ -427,11 +427,10 @@ internal fun FeedRowPage(
 }
 
 @Composable
-internal fun FeedArticleRow(
+internal fun ArticleRow(
     doc: ReaderDocumentEntity,
-    isSeenDisplay: Boolean,
-    isDownloading: Boolean,
-    readingCharsPerMinute: Float,
+    metaText: String,
+    isSeenDisplay: Boolean = false,
     titleMaxLines: Int,
     snippetMaxLines: Int,
     verticalPadding: Dp,
@@ -477,7 +476,7 @@ internal fun FeedArticleRow(
                 )
             }
             BasicText(
-                text = EInkFormatters.formatFeedMeta(doc, isDownloading, readingCharsPerMinute),
+                text = metaText,
                 style = EInkTypography.caption.copy(
                     color = colors.inkSecondary,
                     fontFeatureSettings = "tnum",
@@ -494,126 +493,6 @@ internal fun FeedArticleRow(
                     fontWeight = FontWeight.Normal,
                 ),
                 maxLines = snippetMaxLines.coerceIn(1, 2),
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun SavedArticlesSixRowPage(
-    items: List<ReaderDocumentEntity>,
-    activeDownloads: Set<String>,
-    readingCharsPerMinute: Float,
-    horizontalPadding: Dp = 12.dp,
-    onOpenDocument: (ReaderDocumentEntity) -> Unit,
-) {
-    val density = LocalDensity.current
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val adaptiveRowsPerPage = computeAdaptiveSavedArticleRowsPerPage(
-            availableHeightDp = maxHeight.value,
-            fontScale = density.fontScale,
-        )
-        val rowLayout = computeSavedArticleRowLayout(
-            availableHeightDp = maxHeight.value,
-            fontScale = density.fontScale,
-            rowsPerPage = adaptiveRowsPerPage,
-        )
-        val titleMaxLines = rowLayout.titleMaxLines
-        val verticalPadding = rowLayout.verticalPaddingDp.dp
-        val rowGap = rowLayout.rowGapDp.dp
-
-        if (items.size > adaptiveRowsPerPage) {
-            val minSlotDp = (37f * density.fontScale.coerceAtLeast(0.85f) + 6f).dp
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                items.forEachIndexed { index, doc ->
-                    if (index > 0) EInkDivider(thickness = 1.dp)
-                    SavedArticleRow(
-                        doc = doc,
-                        isDownloading = doc.id in activeDownloads,
-                        readingCharsPerMinute = readingCharsPerMinute,
-                        titleMaxLines = titleMaxLines,
-                        verticalPadding = verticalPadding,
-                        rowGap = rowGap,
-                        horizontalPadding = horizontalPadding,
-                        onOpenDocument = { onOpenDocument(doc) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = minSlotDp),
-                    )
-                }
-            }
-        } else {
-            FixedSlotRowPage(
-                items = items,
-                rowsPerPage = adaptiveRowsPerPage,
-            ) { doc, rowModifier ->
-                SavedArticleRow(
-                    doc = doc,
-                    isDownloading = doc.id in activeDownloads,
-                    readingCharsPerMinute = readingCharsPerMinute,
-                    titleMaxLines = titleMaxLines,
-                    verticalPadding = verticalPadding,
-                    rowGap = rowGap,
-                    horizontalPadding = horizontalPadding,
-                    onOpenDocument = { onOpenDocument(doc) },
-                    modifier = rowModifier,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SavedArticleRow(
-    doc: ReaderDocumentEntity,
-    isDownloading: Boolean,
-    readingCharsPerMinute: Float,
-    titleMaxLines: Int,
-    verticalPadding: Dp,
-    rowGap: Dp,
-    onOpenDocument: () -> Unit,
-    modifier: Modifier = Modifier,
-    horizontalPadding: Dp = 12.dp,
-) {
-    val colors = EInkTheme.colors
-    HomeClickableRowShell(
-        verticalPadding = verticalPadding,
-        rowGap = rowGap,
-        onClick = onOpenDocument,
-        modifier = modifier,
-        horizontalPadding = horizontalPadding,
-    ) {
-        BasicText(
-            text = doc.title.ifBlank { "Untitled Article" },
-            style = EInkTypography.rowTitle.copy(color = colors.ink),
-            maxLines = titleMaxLines.coerceIn(1, 2),
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (doc.isFavorite) {
-                HeartGlyph(
-                    filled = true,
-                    color = colors.accent,
-                    modifier = Modifier.size(11.dp),
-                    contentDescription = "Favorite",
-                )
-            }
-            BasicText(
-                text = EInkFormatters.formatArticleMeta(doc, isDownloading, readingCharsPerMinute),
-                style = EInkTypography.caption.copy(
-                    color = colors.inkSecondary,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }

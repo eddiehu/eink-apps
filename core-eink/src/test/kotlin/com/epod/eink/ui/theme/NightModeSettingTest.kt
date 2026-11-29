@@ -10,7 +10,8 @@ import com.epod.eink.ui.components.EInkSelectionRowColors
 import com.epod.eink.ui.components.resolveEInkButtonVisuals
 import com.epod.eink.ui.components.resolveEInkSelectionRowColors
 import com.epod.eink.ui.font.EInkFontCatalog
-import com.epod.eink.ui.font.peekCachedComposeFontFamily
+import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.categoryFallbackComposeFontFamily
 import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -414,10 +415,14 @@ class NightModeSettingTest {
     }
 
     @Test
-    fun `bootstrap splash palette resolves without non-system font builds`() {
-        val systemSans = EInkFontCatalog.findById(EInkFontCatalog.DEFAULT_UI_FONT_ID)!!
-        assertEquals(FontFamily.SansSerif, peekCachedComposeFontFamily(systemSans))
-        assertEquals(FontFamily.SansSerif, DefaultEInkTypography.body.fontFamily)
+    fun `bootstrap splash palette resolves without custom font store reads and falls back to SansSerif`() {
+        val defaultUiFont = EInkFontCatalog.findById(EInkFontCatalog.DEFAULT_UI_FONT_ID)!!
+        assertEquals("lato", defaultUiFont.id)
+        assertEquals(FontFamily.SansSerif, categoryFallbackComposeFontFamily(defaultUiFont.category))
+        assertEquals(
+            defaultUiFont.toComposeFontFamily(EInkFontWeight.REGULAR),
+            DefaultEInkTypography.body.fontFamily,
+        )
         assertEquals(
             LightColorTheme.SEPIA.colors,
             resolveEInkColors(

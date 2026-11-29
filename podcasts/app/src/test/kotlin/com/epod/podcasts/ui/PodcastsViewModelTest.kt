@@ -414,7 +414,7 @@ class PodcastsViewModelTest {
         assertFalse(vm.uiState.value.nonEInkMode)
 
         vm.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.NAVY)
-        val customUiFont = EInkFontSelection("inter", EInkFontWeight.REGULAR)
+        val customUiFont = EInkFontSelection("fira_sans", EInkFontWeight.REGULAR)
         vm.setUiFontSelection(customUiFont)
         advanceUntilIdle()
         assertEquals(com.epod.eink.system.LauncherIconStyle.NAVY, vm.uiState.value.launcherIconStyle)
@@ -564,9 +564,9 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
 
-        vm.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.ORANGE)
+        vm.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.BLUE)
         advanceUntilIdle()
-        assertEquals(com.epod.eink.system.LauncherIconStyle.ORANGE, vm.uiState.value.launcherIconStyle)
+        assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, vm.uiState.value.launcherIconStyle)
     }
 
     @Test

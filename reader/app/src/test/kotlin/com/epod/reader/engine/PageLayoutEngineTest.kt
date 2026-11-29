@@ -2415,7 +2415,7 @@ class PageLayoutEngineTest {
             baseFontId = "literata",
             baseFontWeight = EInkFontWeight.REGULAR,
             baseStyle = Typeface.NORMAL,
-            codeFontId = "jetbrains_mono",
+            codeFontId = "hack",
             codeFontWeight = EInkFontWeight.REGULAR,
             customFontGeneration = 0L,
             onSpanAdded = { addedSpan, start, end ->

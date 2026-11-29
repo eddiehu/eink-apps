@@ -96,8 +96,6 @@ fun writeUiFontToPrefs(prefs: SharedPreferences, selection: EInkFontSelection) {
 
 @Immutable
 sealed interface EInkFontSource {
-    data object SystemSans : EInkFontSource
-
     data class StaticResources(
         @FontRes val regularRes: Int,
         @FontRes val italicRes: Int = 0,

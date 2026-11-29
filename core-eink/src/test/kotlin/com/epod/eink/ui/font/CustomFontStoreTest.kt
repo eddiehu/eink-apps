@@ -301,7 +301,7 @@ class CustomFontStoreTest {
         assertEquals(1, CustomFontStore.readCachedManifest(cacheDir).size)
 
         // clearFolder releases permission, deletes cache, evicts custom Compose cache, bumps generation
-        val bundledFamily = EInkFontCatalog.findById("inter")!!
+        val bundledFamily = EInkFontCatalog.findById("literata")!!
         val bundledCached = bundledFamily.toComposeFontFamily()
         val customCached = rescanFailed.userFonts.single().toComposeFontFamily()
         assertEquals(2, composeFontCacheSizeForTest())

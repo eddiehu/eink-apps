@@ -30,7 +30,7 @@ class EInkFontPickerTest {
         category = EInkFontCategory.SERIF,
         isUserFont = false,
         supportsMedium = true,
-        source = EInkFontSource.SystemSans,
+        source = EInkFontSource.StaticResources(regularRes = 1),
     )
 
     @Test
@@ -64,17 +64,17 @@ class EInkFontPickerTest {
     @Test
     fun `formatFontSelectionSummary appends Med only when weight is MEDIUM and font supportsMedium`() {
         assertEquals(
-            "System Sans",
+            "Fira Sans",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "system_sans", weight = EInkFontWeight.REGULAR),
+                selection = EInkFontSelection(fontId = "fira_sans", weight = EInkFontWeight.REGULAR),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         assertEquals(
-            "System Sans · Med",
+            "Fira Sans · Med",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "system_sans", weight = EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection(fontId = "fira_sans", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
@@ -87,13 +87,13 @@ class EInkFontPickerTest {
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
-        // 400-only font (Noto Serif, PT Serif, PT Sans, supportsMedium = false) omits Med suffix
+        // 400-only fonts (Lato, PT Serif, PT Sans, Noto Sans, supportsMedium = false) omit Med suffix
         assertEquals(
-            "Noto Serif",
+            "Lato",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "noto_serif", weight = EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection(fontId = "lato", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
-                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         assertEquals(
@@ -112,9 +112,25 @@ class EInkFontPickerTest {
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
-        // Missing custom font falls back cleanly
         assertEquals(
-            "Noto Serif",
+            "Noto Sans",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "noto_sans", weight = EInkFontWeight.MEDIUM),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        // Missing custom font falls back cleanly to Literata
+        assertEquals(
+            "Literata",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "missing_custom", weight = EInkFontWeight.REGULAR),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Literata · Med",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "missing_custom", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
@@ -256,5 +272,61 @@ class EInkFontPickerTest {
         assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(1.5f), 0.001f)
         assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(2.0f), 0.001f)
         assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(Float.NaN), 0.001f)
+    }
+
+    @Test
+    fun `computeCompactPagedFontListHeightDp wraps content without exceeding viewport`() {
+        val pagerReserveDp = computePagerBarReserveDp(1.0f)
+        // Kompakt (~185dp list viewport): 4 rows/page at 34dp = 136dp (<= 185 - 36 = 149dp)
+        assertEquals(
+            136f,
+            computeCompactPagedFontListHeightDp(
+                availableHeightDp = 185f,
+                pagerReserveDp = pagerReserveDp,
+                rowsPerPage = 4,
+                rowHeightDp = 34f,
+                hasUserBundledDivider = false,
+            ),
+            0.001f,
+        )
+        // With user/bundled divider: +1dp
+        assertEquals(
+            137f,
+            computeCompactPagedFontListHeightDp(
+                availableHeightDp = 185f,
+                pagerReserveDp = pagerReserveDp,
+                rowsPerPage = 4,
+                rowHeightDp = 34f,
+                hasUserBundledDivider = true,
+            ),
+            0.001f,
+        )
+        // Tall viewport (520dp) still wraps to needed rows * rowHeight rather than stretching
+        assertEquals(
+            204f,
+            computeCompactPagedFontListHeightDp(
+                availableHeightDp = 520f,
+                pagerReserveDp = pagerReserveDp,
+                rowsPerPage = 6,
+                rowHeightDp = 34f,
+                hasUserBundledDivider = false,
+            ),
+            0.001f,
+        )
+        // Tight viewports (67..115dp) clamp cleanly within availableHeight - pagerReserve
+        for (availableHeightDp in listOf(67f, 82f, 95f, 115f)) {
+            val h = computeCompactPagedFontListHeightDp(
+                availableHeightDp = availableHeightDp,
+                pagerReserveDp = pagerReserveDp,
+                rowsPerPage = 3,
+                rowHeightDp = 34f,
+                hasUserBundledDivider = true,
+            )
+            assertTrue(
+                "List height $h must fit within $availableHeightDp - $pagerReserveDp",
+                h <= (availableHeightDp - pagerReserveDp).coerceAtLeast(0f) + 0.001f,
+            )
+            assertTrue(h >= 0f)
+        }
     }
 }

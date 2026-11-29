@@ -25,13 +25,10 @@ enum class LauncherIconStyle(
 ) {
     WHITE("white", "White", ".LauncherIconLight", isDefaultEnabled = true),
     LIGHT("light", "Light", ".LauncherIconLightGray"),
-    SEPIA("sepia", "Sepia", ".LauncherIconSepia"),
     BLACK("black", "Black", ".LauncherIconDark"),
     DARK("dark", "Dark", ".LauncherIconDarkGray"),
     NAVY("navy", "Navy", ".LauncherIconNavy"),
-    ORANGE("orange", "Orange", ".LauncherIconOrange"),
     RED("red", "Red", ".LauncherIconRed"),
-    YELLOW("yellow", "Yellow", ".LauncherIconYellow"),
     GREEN("green", "Green", ".LauncherIconGreen"),
     BLUE("blue", "Blue", ".LauncherIconBlue");
 
@@ -43,13 +40,10 @@ enum class LauncherIconStyle(
             when (value?.trim()?.lowercase(Locale.US)) {
                 "white" -> WHITE
                 "light", "light_gray" -> LIGHT
-                "sepia" -> SEPIA
                 "black" -> BLACK
                 "dark", "dark_gray" -> DARK
                 "navy" -> NAVY
-                "orange" -> ORANGE
                 "red" -> RED
-                "yellow" -> YELLOW
                 "green" -> GREEN
                 "blue" -> BLUE
                 else -> WHITE

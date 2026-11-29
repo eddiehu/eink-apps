@@ -98,14 +98,13 @@ class AppPreferencesTest {
         val migratedDark = SharedPrefsAppPreferences(legacyDarkPrefs)
         assertEquals(LauncherIconStyle.BLACK, migratedDark.launcherIconStyleFlow.value)
         assertTrue(migratedDark.darkAppIconFlow.value)
-        migratedDark.setLauncherIconStyle(LauncherIconStyle.SEPIA)
+        migratedDark.setLauncherIconStyle(LauncherIconStyle.BLUE)
         assertFalse(legacyDarkPrefs.contains(LauncherIconStyle.LEGACY_BOOL_PREF_KEY))
-        assertEquals(LauncherIconStyle.SEPIA, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
+        assertEquals(LauncherIconStyle.BLUE, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
 
         for (accentStyle in listOf(
-            LauncherIconStyle.ORANGE,
+            LauncherIconStyle.NAVY,
             LauncherIconStyle.RED,
-            LauncherIconStyle.YELLOW,
             LauncherIconStyle.GREEN,
             LauncherIconStyle.BLUE,
         )) {
@@ -115,11 +114,11 @@ class AppPreferencesTest {
     }
 
     @Test
-    fun `uiFontSelection defaults to system_sans regular, persists across reload, and survives resetSyncState`() {
+    fun `uiFontSelection defaults to lato regular, persists across reload, and survives resetSyncState`() {
         val raw = EphemeralMemorySharedPreferences()
         val prefs = SharedPrefsAppPreferences(raw)
 
-        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.REGULAR), prefs.uiFontSelectionFlow.value)
+        assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR), prefs.uiFontSelectionFlow.value)
 
         prefs.setUiFontSelection(EInkFontSelection("literata", EInkFontWeight.MEDIUM))
         assertEquals(EInkFontSelection("literata", EInkFontWeight.MEDIUM), prefs.uiFontSelectionFlow.value)
@@ -130,9 +129,9 @@ class AppPreferencesTest {
         reloaded.resetSyncState()
         assertEquals(EInkFontSelection("literata", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
 
-        // Blank fontId normalizes to default system_sans while preserving weight
+        // Blank fontId normalizes to default lato while preserving weight
         reloaded.setUiFontSelection(EInkFontSelection("   ", EInkFontWeight.MEDIUM))
-        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
+        assertEquals(EInkFontSelection("lato", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
     }
 
     @Test

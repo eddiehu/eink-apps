@@ -23,9 +23,9 @@ import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_PROGRESS_BUCKETS
 import com.epod.reader.ui.screens.ReaderTapAction
+import com.epod.reader.ui.screens.computeAdaptiveArticleRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveBookListRowsPerPage
-import com.epod.reader.ui.screens.computeAdaptiveFeedRowsPerPage
-import com.epod.reader.ui.screens.computeAdaptiveSavedArticleRowsPerPage
+import com.epod.reader.ui.screens.computeArticleItemsPerPage
 import com.epod.reader.ui.screens.computeBookListRowLayout
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
@@ -429,13 +429,11 @@ class ResponsiveLayoutHelperTest {
 
     @Test
     fun `adaptive home rowsPerPage shrinks on compact landscape short heights`() {
-        assertEquals(6, computeAdaptiveSavedArticleRowsPerPage(availableHeightDp = 420f, fontScale = 1f))
-        assertTrue(computeAdaptiveSavedArticleRowsPerPage(availableHeightDp = 180f, fontScale = 1f) < 6)
-        assertEquals(2, computeAdaptiveSavedArticleRowsPerPage(availableHeightDp = 60f, fontScale = 1f))
-
-        assertEquals(4, computeAdaptiveFeedRowsPerPage(availableHeightDp = 420f, fontScale = 1f, requestedRowsPerPage = 4))
-        assertTrue(computeAdaptiveFeedRowsPerPage(availableHeightDp = 180f, fontScale = 1f, requestedRowsPerPage = 4) < 4)
-        assertEquals(2, computeAdaptiveFeedRowsPerPage(availableHeightDp = 80f, fontScale = 1f, requestedRowsPerPage = 4))
+        assertEquals(4, ReaderViewModel.ARTICLES_PER_PAGE)
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 420f, fontScale = 1f))
+        assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = 420f, fontScale = 1f, requestedRowsPerPage = 4))
+        assertTrue(computeAdaptiveArticleRowsPerPage(availableHeightDp = 180f, fontScale = 1f, requestedRowsPerPage = 4) < 4)
+        assertEquals(2, computeAdaptiveArticleRowsPerPage(availableHeightDp = 80f, fontScale = 1f, requestedRowsPerPage = 4))
 
         assertEquals(6, ReaderViewModel.BOOKS_LIST_PER_PAGE)
         assertEquals(6, HomePaginationHelper.booksPageSize(BookViewMode.LIST))

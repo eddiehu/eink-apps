@@ -96,13 +96,10 @@ fun shouldShowExpandedAppIconPicker(
 internal val NON_EINK_LAUNCHER_ICON_STYLES = listOf(
     LauncherIconStyle.LIGHT,
     LauncherIconStyle.DARK,
-    LauncherIconStyle.SEPIA,
+    LauncherIconStyle.BLUE,
     LauncherIconStyle.NAVY,
     LauncherIconStyle.RED,
-    LauncherIconStyle.ORANGE,
-    LauncherIconStyle.YELLOW,
     LauncherIconStyle.GREEN,
-    LauncherIconStyle.BLUE,
 )
 
 fun formatLauncherIconOptionLabel(
@@ -350,7 +347,7 @@ fun EInkSettingsScaffold(
                 }
 
                 if (onOpenUiFontPicker != null) {
-                    val fontLabel = uiFontSummary?.takeIf { it.isNotBlank() } ?: "System Sans"
+                    val fontLabel = uiFontSummary?.takeIf { it.isNotBlank() } ?: "Lato"
                     EInkSettingRow(title = "UI FONT") {
                         EInkSelectButton(
                             selectedLabel = fontLabel,

@@ -240,6 +240,45 @@ class EInkFormattersTest {
         val minFallback = baseArticle.copy(charCount = 0, wordCount = 0, readingMinutes = 4)
         assertEquals("Example · 8 min · 25%", EInkFormatters.formatArticleMeta(minFallback, isDownloading = false, charsPerMinute = 640f))
 
+        val nov18_2026Ms = 1_795_003_200_000L
+        val nov18_2025Ms = 1_763_467_200_000L
+        val datedLater = baseArticle.copy(
+            feedPublishedAtMs = nov18_2026Ms,
+            isDownloaded = false,
+        )
+        assertEquals(
+            "Example · Nov 18 · 5 min · 25% · Cloud",
+            EInkFormatters.formatArticleMeta(
+                doc = datedLater,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms + 86_400_000L,
+            ),
+        )
+        assertEquals(
+            "Example · Nov 18 · 5 min · 25% · DL…",
+            EInkFormatters.formatArticleMeta(
+                doc = datedLater,
+                isDownloading = true,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms + 86_400_000L,
+            ),
+        )
+        val priorYearLater = baseArticle.copy(
+            feedPublishedAtMs = 0L,
+            addedAtMs = nov18_2025Ms,
+            isDownloaded = true,
+        )
+        assertEquals(
+            "Example · Nov 18, 2025 · 5 min · 25%",
+            EInkFormatters.formatArticleMeta(
+                doc = priorYearLater,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = nov18_2026Ms,
+            ),
+        )
+
         val longBody = "a".repeat(3_200)
         val ch2Body = "b".repeat(1_600)
         val doc = ParsedDocument.create(

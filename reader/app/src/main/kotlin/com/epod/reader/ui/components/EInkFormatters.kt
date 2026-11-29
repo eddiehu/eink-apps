@@ -50,16 +50,23 @@ object EInkFormatters {
         doc: ReaderDocumentEntity,
         isDownloading: Boolean,
         charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+        nowEpochMs: Long = System.currentTimeMillis(),
     ): String {
         val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Article" }
         val mins = estimateReadingMinutes(doc, charsPerMinute)
         val pct = formatProgressPercent(doc.readingProgress)
+        val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
+        val dateSegment = formatPublishedDateSegment(publishedMs, nowEpochMs)
         val suffix = when {
             isDownloading -> " · DL…"
             !doc.isDownloaded -> " · Cloud"
             else -> ""
         }
-        return "$source · $mins min · $pct%$suffix"
+        return if (dateSegment != null) {
+            "$source · $dateSegment · $mins min · $pct%$suffix"
+        } else {
+            "$source · $mins min · $pct%$suffix"
+        }
     }
 
     fun formatFeedMeta(

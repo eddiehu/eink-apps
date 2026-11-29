@@ -354,11 +354,10 @@ class AppPreferencesFormattingTest {
         assertEquals(LauncherIconStyle.NAVY, SharedPrefsAppPreferences(legacyTruePrefs).launcherIconStyleFlow.value)
 
         for (accentStyle in listOf(
-            LauncherIconStyle.ORANGE,
             LauncherIconStyle.RED,
-            LauncherIconStyle.YELLOW,
             LauncherIconStyle.GREEN,
             LauncherIconStyle.BLUE,
+            LauncherIconStyle.DARK,
         )) {
             reloaded.setLauncherIconStyle(accentStyle)
             assertEquals(accentStyle, SharedPrefsAppPreferences(legacyTruePrefs).launcherIconStyleFlow.value)
@@ -370,18 +369,18 @@ class AppPreferencesFormattingTest {
         val rawPrefs = EphemeralMemorySharedPreferences()
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
-        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.REGULAR), prefs.uiFontSelectionFlow.value)
+        assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR), prefs.uiFontSelectionFlow.value)
         for (tab in HomeTabKey.entries) {
-            assertEquals(EInkFontSelection("noto_serif", EInkFontWeight.REGULAR), prefs.readingFontSelectionFor(tab))
+            assertEquals(EInkFontSelection("literata", EInkFontWeight.REGULAR), prefs.readingFontSelectionFor(tab))
         }
 
-        prefs.setUiFontSelection(EInkFontSelection("inter", EInkFontWeight.MEDIUM))
+        prefs.setUiFontSelection(EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("literata", EInkFontWeight.MEDIUM))
-        prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("jetbrains_mono", EInkFontWeight.REGULAR))
+        prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("hack", EInkFontWeight.REGULAR))
 
         val reloaded = SharedPrefsAppPreferences(rawPrefs)
-        assertEquals(EInkFontSelection("inter", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
+        assertEquals(EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
         assertEquals(
             EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM),
             reloaded.readingFontSelectionFor(HomeTabKey.FEED),
@@ -391,14 +390,14 @@ class AppPreferencesFormattingTest {
             reloaded.readingFontSelectionFor(HomeTabKey.LATER),
         )
         assertEquals(
-            EInkFontSelection("jetbrains_mono", EInkFontWeight.REGULAR),
+            EInkFontSelection("hack", EInkFontWeight.REGULAR),
             reloaded.readingFontSelectionFor(HomeTabKey.BOOKS),
         )
 
-        // Non-supportsMedium font clamps MEDIUM to REGULAR; missing user font falls back to noto_serif
-        reloaded.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM))
+        // Non-supportsMedium font ("pt_serif") clamps MEDIUM to REGULAR; missing user font falls back to literata
+        reloaded.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("pt_serif", EInkFontWeight.MEDIUM))
         val clampedLater = reloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.LATER)
-        assertEquals("noto_serif", clampedLater.fontId)
+        assertEquals("pt_serif", clampedLater.fontId)
         assertEquals(EInkFontWeight.REGULAR, clampedLater.fontWeight)
 
         val userFont = EInkFontFamily(
@@ -426,15 +425,15 @@ class AppPreferencesFormattingTest {
             customFontGeneration = 4L,
             userFonts = emptyList(),
         )
-        assertEquals("noto_serif", fallbackBook.fontId)
-        assertEquals(EInkFontWeight.REGULAR, fallbackBook.fontWeight)
+        assertEquals("literata", fallbackBook.fontId)
+        assertEquals(EInkFontWeight.MEDIUM, fallbackBook.fontWeight)
 
         // Legacy font_family migrates into reading tabs without affecting UI font
         val legacyPrefs = EphemeralMemorySharedPreferences().apply {
             edit().putString("font_family", ReaderFontFamily.SANS.name).apply()
         }
         val migrated = SharedPrefsAppPreferences(legacyPrefs)
-        assertEquals(EInkFontSelection("system_sans", EInkFontWeight.REGULAR), migrated.uiFontSelectionFlow.value)
+        assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR), migrated.uiFontSelectionFlow.value)
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.FEED))
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.LATER))
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.BOOKS))

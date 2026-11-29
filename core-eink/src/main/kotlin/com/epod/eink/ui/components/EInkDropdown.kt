@@ -111,24 +111,13 @@ fun computeSettingControlWidthDp(
 fun resolveLauncherIconSwatchColors(style: LauncherIconStyle): EInkColors = when (style) {
     LauncherIconStyle.WHITE -> DayEInkColors
     LauncherIconStyle.LIGHT -> LightColorTheme.LIGHT_GRAY.colors
-    LauncherIconStyle.SEPIA -> LightColorTheme.SEPIA.colors
     LauncherIconStyle.BLACK -> NightEInkColors
     LauncherIconStyle.DARK -> DarkColorTheme.DARK_GRAY.colors
     LauncherIconStyle.NAVY -> DarkColorTheme.NAVY.colors
-    LauncherIconStyle.ORANGE -> EInkColors(
-        background = Color(0xFFDF6B2C),
-        ink = Color(0xFFFFFFFF),
-        isNightMode = true,
-    )
     LauncherIconStyle.RED -> EInkColors(
         background = Color(0xFFD83529),
         ink = Color(0xFFFFFFFF),
         isNightMode = true,
-    )
-    LauncherIconStyle.YELLOW -> EInkColors(
-        background = Color(0xFFD6A32E),
-        ink = Color(0xFF442C16),
-        isNightMode = false,
     )
     LauncherIconStyle.GREEN -> EInkColors(
         background = Color(0xFF004225),
