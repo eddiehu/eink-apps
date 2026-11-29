@@ -1,0 +1,266 @@
+package com.epod.reader.ui.components
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.DayEInkColors
+import com.epod.eink.ui.theme.EInkColors
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.FaviconMonogram
+
+internal val FAVICON_BADGE_SHAPE_EINK: Shape = RectangleShape
+internal val FAVICON_BADGE_SHAPE_TONAL: Shape = RoundedCornerShape(2.dp)
+
+internal data class FaviconBadgeVisualSpec(
+    val shape: Shape,
+    val plateColor: Color?,
+    val borderColor: Color?,
+    val insetDp: Dp,
+    val contentColor: Color,
+)
+
+internal fun resolveFaviconBadgeVisualSpec(
+    hasBitmap: Boolean,
+    nonEInkMode: Boolean,
+    colors: EInkColors,
+): FaviconBadgeVisualSpec {
+    val shape = if (nonEInkMode) FAVICON_BADGE_SHAPE_TONAL else FAVICON_BADGE_SHAPE_EINK
+    if (hasBitmap) {
+        return if (colors.isNightMode) {
+            FaviconBadgeVisualSpec(
+                shape = shape,
+                plateColor = DayEInkColors.background,
+                borderColor = if (nonEInkMode) colors.border else null,
+                insetDp = 1.dp,
+                contentColor = colors.ink,
+            )
+        } else {
+            FaviconBadgeVisualSpec(
+                shape = shape,
+                plateColor = null,
+                borderColor = null,
+                insetDp = 0.dp,
+                contentColor = colors.ink,
+            )
+        }
+    }
+    val plateColor = when {
+        nonEInkMode -> colors.surfaceSubtle
+        colors.isNightMode -> colors.surface
+        else -> colors.background
+    }
+    return FaviconBadgeVisualSpec(
+        shape = shape,
+        plateColor = plateColor,
+        borderColor = colors.border,
+        insetDp = 0.dp,
+        contentColor = colors.ink,
+    )
+}
+
+internal fun resolveMonogramTypographyMetrics(density: Density): Pair<TextUnit, TextUnit> =
+    with(density) { 9.dp.toSp() to 10.dp.toSp() }
+
+@Composable
+fun HomeFaviconBadge(
+    bitmap: Bitmap?,
+    monogram: FaviconMonogram,
+    nonEInkMode: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val spec = resolveFaviconBadgeVisualSpec(
+        hasBitmap = bitmap != null,
+        nonEInkMode = nonEInkMode,
+        colors = colors,
+    )
+    Box(
+        modifier = modifier
+            .size(14.dp)
+            .clip(spec.shape)
+            .then(
+                if (spec.plateColor != null) {
+                    Modifier.background(spec.plateColor, spec.shape)
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                if (spec.borderColor != null) {
+                    Modifier.border(1.dp, spec.borderColor, spec.shape)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(spec.insetDp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            val letter = monogram.letter
+            if (letter != null) {
+                val (monogramFontSize, monogramLineHeight) = resolveMonogramTypographyMetrics(LocalDensity.current)
+                BasicText(
+                    text = letter.toString(),
+                    style = EInkTypography.caption.copy(
+                        color = spec.contentColor,
+                        fontSize = monogramFontSize,
+                        lineHeight = monogramLineHeight,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokePx = 1.2.dp.toPx()
+                    drawRoundRect(
+                        color = spec.contentColor,
+                        topLeft = Offset(2.5.dp.toPx(), 2.dp.toPx()),
+                        size = Size(9.dp.toPx(), 10.dp.toPx()),
+                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawLine(
+                        color = spec.contentColor,
+                        start = Offset(4.5.dp.toPx(), 5.5.dp.toPx()),
+                        end = Offset(9.5.dp.toPx(), 5.5.dp.toPx()),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = spec.contentColor,
+                        start = Offset(4.5.dp.toPx(), 8.dp.toPx()),
+                        end = Offset(9.5.dp.toPx(), 8.dp.toPx()),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FaviconBadgeSampleRow(nonEInkMode: Boolean) {
+    val sampleBitmap = remember {
+        Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(210, 72, 42))
+        }
+    }
+    Row(
+        modifier = Modifier
+            .background(EInkTheme.colors.background)
+            .padding(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HomeFaviconBadge(
+            bitmap = sampleBitmap,
+            monogram = FaviconMonogram('S'),
+            nonEInkMode = nonEInkMode,
+        )
+        HomeFaviconBadge(
+            bitmap = null,
+            monogram = FaviconMonogram('N'),
+            nonEInkMode = nonEInkMode,
+        )
+        HomeFaviconBadge(
+            bitmap = null,
+            monogram = FaviconMonogram(null),
+            nonEInkMode = nonEInkMode,
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun HomeFaviconBadgeEInkDayPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
+        FaviconBadgeSampleRow(nonEInkMode = false)
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun HomeFaviconBadgeEInkNightPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.ON, nonEInkMode = false) {
+        FaviconBadgeSampleRow(nonEInkMode = false)
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun HomeFaviconBadgeSepiaLargeFontPreview() {
+    val baseDensity = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1.35f)) {
+        EInkTheme(
+            nightModeSetting = NightModeSetting.OFF,
+            nonEInkMode = true,
+            lightColorTheme = LightColorTheme.SEPIA,
+        ) {
+            FaviconBadgeSampleRow(nonEInkMode = true)
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun HomeFaviconBadgeNavyDarkPreview() {
+    EInkTheme(
+        nightModeSetting = NightModeSetting.ON,
+        nonEInkMode = true,
+        darkColorTheme = DarkColorTheme.NAVY,
+    ) {
+        FaviconBadgeSampleRow(nonEInkMode = true)
+    }
+}

@@ -190,6 +190,7 @@ data class ReaderUiState(
     val selectedLinkUrl: String? = null,
     val tocPage: Int = 0,
     val tocTotalPages: Int = 1,
+    val faviconCacheVersion: Int = 0,
 ) {
     val hasAnyConfiguredTab: Boolean
         get() = accountSnapshot.tabBindings.values.any { it != null }

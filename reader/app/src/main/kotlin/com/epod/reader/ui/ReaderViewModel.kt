@@ -38,6 +38,7 @@ import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FaviconCacheRepository
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.OutboxDao
@@ -100,6 +101,7 @@ class ReaderViewModel(
     private val customFontStore: CustomFontStore? = null,
     private val isCoreReadyFlow: StateFlow<Boolean> = MutableStateFlow(true),
     private val networkMonitor: NetworkMonitor? = null,
+    private val faviconCacheRepository: FaviconCacheRepository? = null,
 ) : ViewModel() {
 
     private val feedSeenController = FeedSeenController(
@@ -190,6 +192,7 @@ class ReaderViewModel(
                 selectedTab = initialTab,
                 rates = preferences.readingCharsPerMinuteByTabFlow.value,
             ),
+            faviconCacheVersion = faviconCacheRepository?.cacheVersionFlow?.value ?: 0,
             ),
             snapshot = initialSnapshot,
         ),
@@ -284,6 +287,7 @@ class ReaderViewModel(
         observeAccountAndTabState()
         observeDocumentsAndSync()
         observePreferences()
+        observeFaviconCacheUpdates()
         viewModelScope.launch {
             isCoreReadyFlow.first { it }
             sessionController.recoverStartupSessionIfLoggedIn(
@@ -317,6 +321,17 @@ class ReaderViewModel(
                 }
                 _uiState.update { cur ->
                     cur.copy(pendingOutboxCountByTab = mapped)
+                }
+            }
+        }
+    }
+
+    private fun observeFaviconCacheUpdates() {
+        val repo = faviconCacheRepository ?: return
+        viewModelScope.launch {
+            repo.cacheVersionFlow.collect { version ->
+                _uiState.update { cur ->
+                    if (cur.faviconCacheVersion == version) cur else cur.copy(faviconCacheVersion = version)
                 }
             }
         }
@@ -1517,6 +1532,15 @@ class ReaderViewModel(
     fun peekCachedCoverBitmap(docId: String): Bitmap? =
         artworkRepository.peekCachedBitmapOrNull(docId)
 
+    fun peekCachedFavicon(doc: ReaderDocumentEntity): Bitmap? =
+        faviconCacheRepository?.peekCachedBitmap(doc)
+
+    suspend fun loadFaviconBitmap(doc: ReaderDocumentEntity): Bitmap? =
+        faviconCacheRepository?.getOrLoadFavicon(doc)
+
+    suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, Bitmap?> =
+        faviconCacheRepository?.loadFaviconsForPage(docs) ?: emptyMap()
+
     fun peekLocalFileBitmap(filePath: String): Bitmap? =
         artworkRepository.peekLocalFileBitmap(filePath)
 
@@ -1619,6 +1643,7 @@ class ReaderViewModel(
                 customFontStore = container.customFontStore,
                 isCoreReadyFlow = container.isCoreReadyFlow,
                 networkMonitor = container.networkMonitor,
+                faviconCacheRepository = container.faviconCacheRepository,
             ) as T
         }
 

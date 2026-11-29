@@ -1,5 +1,6 @@
 package com.epod.reader.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +22,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,20 +37,35 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FaviconKeyResolver
+import com.epod.reader.data.FaviconMonogram
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EyeGlyph
 import com.epod.reader.ui.components.HeartGlyph
+import com.epod.reader.ui.components.HomeFaviconBadge
 
 @Composable
 internal fun <T> HomePagedTabBody(
@@ -359,10 +381,62 @@ internal fun ArticleRowPage(
     sessionSeenIds: Set<String> = emptySet(),
     showSeenState: Boolean = false,
     horizontalPadding: Dp = 12.dp,
+    nonEInkMode: Boolean = false,
+    isScreenInteractive: Boolean = true,
+    faviconCacheVersion: Int = 0,
+    peekCachedFavicon: (ReaderDocumentEntity) -> Bitmap? = { null },
+    loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, Bitmap?> = { emptyMap() },
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
     val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
     val density = LocalDensity.current
+    val faviconSpecs = remember(items) {
+        items.associate { it.id to FaviconKeyResolver.resolve(it) }
+    }
+    val pageRequestKey = remember(items, faviconSpecs) {
+        items.map { it.id to faviconSpecs.getValue(it.id).stableBatchKey }
+    }
+    var faviconsByDocId by remember(pageRequestKey, nonEInkMode) {
+        mutableStateOf(items.associate { it.id to peekCachedFavicon(it) })
+    }
+    val currentFavicons by rememberUpdatedState(faviconsByDocId)
+    val currentItems by rememberUpdatedState(items)
+    val currentPageRequestKey by rememberUpdatedState(pageRequestKey)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(pageRequestKey, nonEInkMode, isScreenInteractive, faviconCacheVersion, lifecycleOwner) {
+        if (!isScreenInteractive) return@LaunchedEffect
+        val requestKeyAtStart = pageRequestKey
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val snapshotItems = currentItems
+            val existing = currentFavicons
+            val missingDocs = snapshotItems.filter { it.isArticle && existing[it.id] == null }
+            if (missingDocs.isEmpty()) return@repeatOnLifecycle
+            val peekedHits = buildMap<String, Bitmap> {
+                for (doc in missingDocs) {
+                    peekCachedFavicon(doc)?.let { put(doc.id, it) }
+                }
+            }
+            val stillMissing = missingDocs.filter { it.id !in peekedHits }
+            val loaded = if (stillMissing.isNotEmpty()) {
+                loadFaviconsForPage(stillMissing)
+            } else {
+                emptyMap()
+            }
+            if (currentPageRequestKey != requestKeyAtStart) return@repeatOnLifecycle
+            val mergedNew = buildMap<String, Bitmap> {
+                putAll(peekedHits)
+                for ((id, bmp) in loaded) {
+                    if (bmp != null) put(id, bmp)
+                }
+            }
+            val latest = currentFavicons
+            if (mergedNew.any { (id, _) -> latest[id] == null }) {
+                faviconsByDocId = latest + mergedNew
+            }
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val adaptiveRowsPerPage = computeAdaptiveArticleRowsPerPage(
             availableHeightDp = maxHeight.value,
@@ -397,6 +471,9 @@ internal fun ArticleRowPage(
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
                         horizontalPadding = horizontalPadding,
+                        faviconBitmap = faviconsByDocId[doc.id],
+                        faviconMonogram = faviconSpecs[doc.id]?.monogram,
+                        nonEInkMode = nonEInkMode,
                         onOpenDocument = { onOpenDocument(doc) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -418,6 +495,9 @@ internal fun ArticleRowPage(
                     verticalPadding = verticalPadding,
                     rowGap = rowGap,
                     horizontalPadding = horizontalPadding,
+                    faviconBitmap = faviconsByDocId[doc.id],
+                    faviconMonogram = faviconSpecs[doc.id]?.monogram,
+                    nonEInkMode = nonEInkMode,
                     onOpenDocument = { onOpenDocument(doc) },
                     modifier = rowModifier,
                 )
@@ -438,6 +518,9 @@ internal fun ArticleRow(
     onOpenDocument: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
+    faviconBitmap: Bitmap? = null,
+    faviconMonogram: FaviconMonogram? = null,
+    nonEInkMode: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     HomeClickableRowShell(
@@ -461,6 +544,13 @@ internal fun ArticleRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            if (doc.isArticle) {
+                HomeFaviconBadge(
+                    bitmap = faviconBitmap,
+                    monogram = faviconMonogram ?: FaviconKeyResolver.resolveMonogram(doc),
+                    nonEInkMode = nonEInkMode,
+                )
+            }
             if (doc.isFavorite) {
                 HeartGlyph(
                     filled = true,
@@ -483,6 +573,7 @@ internal fun ArticleRow(
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
         if (doc.summary.isNotBlank()) {
@@ -496,5 +587,117 @@ internal fun ArticleRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
+    val sampleBitmap = remember {
+        Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(34, 116, 165))
+        }
+    }
+    val docs = remember {
+        listOf(
+            ReaderDocumentEntity(
+                id = "p1",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Understanding E-Ink Refresh Cycles on Mudita Kompakt",
+                sourceName = "Stratechery",
+                sourceUrl = "https://stratechery.com/2026/eink",
+                summary = "A look at waveform tables, partial updates, and why single-batch rendering eliminates flash.",
+                readingMinutes = 6,
+                isFavorite = true,
+            ),
+            ReaderDocumentEntity(
+                id = "p2",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "A Very Long Metadata Line Test With Seen And Favorite Badges",
+                sourceName = "The Pragmatic Engineer",
+                sourceUrl = "https://newsletter.pragmaticengineer.com/p/test",
+                summary = "Testing 320dp metadata row truncation with badge, heart, and eye glyphs.",
+                readingMinutes = 12,
+                isSeen = true,
+                isFavorite = true,
+            ),
+            ReaderDocumentEntity(
+                id = "p3",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.GREADER.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "日本語ニュースフィードのテスト記事",
+                sourceName = "日本語",
+                sourceUrl = "https://example.jp/article",
+                summary = "Fallback Canvas document glyph when source name and host yield no ASCII alphanumeric.",
+                readingMinutes = 4,
+            ),
+        )
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(EInkTheme.colors.background),
+    ) {
+        ArticleRowPage(
+            items = docs,
+            rowsPerPage = 4,
+            activeDownloads = emptySet(),
+            readingCharsPerMinute = 1100f,
+            metaFormatter = { d, isDl, cpm -> EInkFormatters.formatFeedMeta(d, isDl, cpm) },
+            showSeenState = true,
+            nonEInkMode = nonEInkMode,
+            peekCachedFavicon = { if (it.id == "p1") sampleBitmap else null },
+            onOpenDocument = {},
+        )
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 437, showBackground = true)
+@Composable
+private fun ArticleRowPageEInkDayKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
+        ArticleRowPagePreviewContent(nonEInkMode = false)
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 437, showBackground = true)
+@Composable
+private fun ArticleRowPageEInkNightKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.ON, nonEInkMode = false) {
+        ArticleRowPagePreviewContent(nonEInkMode = false)
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 437, showBackground = true)
+@Composable
+private fun ArticleRowPageSepiaLargeFontKompaktPreview() {
+    val baseDensity = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1.35f)) {
+        EInkTheme(
+            nightModeSetting = NightModeSetting.OFF,
+            nonEInkMode = true,
+            lightColorTheme = LightColorTheme.SEPIA,
+        ) {
+            ArticleRowPagePreviewContent(nonEInkMode = true)
+        }
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 437, showBackground = true)
+@Composable
+private fun ArticleRowPageNavyDarkKompaktPreview() {
+    EInkTheme(
+        nightModeSetting = NightModeSetting.ON,
+        nonEInkMode = true,
+        darkColorTheme = DarkColorTheme.NAVY,
+    ) {
+        ArticleRowPagePreviewContent(nonEInkMode = true)
     }
 }

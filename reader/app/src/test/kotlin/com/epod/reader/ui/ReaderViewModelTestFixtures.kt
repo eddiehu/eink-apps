@@ -38,8 +38,10 @@ import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FaviconCacheRepository
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MutationTypes
 import com.epod.reader.data.ReaderDocumentEntity
@@ -195,6 +197,9 @@ abstract class ReaderViewModelTestBase {
         val documentDao: InMemoryReaderDocumentDao,
         val outboxDao: InMemoryOutboxDao,
         val preferences: InMemoryAppPreferences,
+        val downloadManager: ContentDownloadManager,
+        val networkMonitor: FakeNetworkMonitor,
+        val faviconCacheRepository: FaviconCacheRepository? = null,
     )
 
     protected fun createHarness(
@@ -214,6 +219,7 @@ abstract class ReaderViewModelTestBase {
         preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
         networkOnline: Boolean = true,
         customFontStore: CustomFontStore? = null,
+        faviconCacheRepository: FaviconCacheRepository? = null,
     ): Harness {
         val normalizedInitialDocs = initialDocs.map { doc ->
             val inferredTab = when {
@@ -244,6 +250,7 @@ abstract class ReaderViewModelTestBase {
             backendRegistry = backendRegistry,
             nowMs = nowMs,
             sessionTracker = sessionTracker,
+            faviconCacheRepository = faviconCacheRepository,
         )
         val pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
 
@@ -262,6 +269,8 @@ abstract class ReaderViewModelTestBase {
             defaultDispatcher = testDispatcher,
             nowMs = nowMs,
             customFontStore = customFontStore,
+            networkMonitor = syncHarness.networkMonitor,
+            faviconCacheRepository = faviconCacheRepository,
         )
         return Harness(
             viewModel = vm,
@@ -273,6 +282,9 @@ abstract class ReaderViewModelTestBase {
             documentDao = syncHarness.documentDao,
             outboxDao = syncHarness.outboxDao,
             preferences = preferences,
+            downloadManager = syncHarness.downloadManager,
+            networkMonitor = syncHarness.networkMonitor,
+            faviconCacheRepository = faviconCacheRepository,
         )
     }
 }

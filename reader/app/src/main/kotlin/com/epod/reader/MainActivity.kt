@@ -431,6 +431,10 @@ private fun ReaderAppShell(
                             onSaveHomeScrollPosition = viewModel::saveHomeScrollPosition,
                             peekCachedCover = viewModel::peekCachedCoverBitmap,
                             loadCoverBitmap = viewModel::loadCoverBitmap,
+                            faviconCacheVersion = state.faviconCacheVersion,
+                            peekCachedFavicon = viewModel::peekCachedFavicon,
+                            loadFaviconsForPage = viewModel::loadFaviconsForPage,
+                            loadFaviconBitmap = viewModel::loadFaviconBitmap,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
