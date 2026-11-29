@@ -15,6 +15,10 @@ import com.epod.eink.ui.font.writeUiFontToPrefs
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.TabSyncStateStore
+import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.ReaderFontFamily
@@ -44,7 +48,7 @@ enum class HomeTabKey {
     }
 }
 
-interface AppPreferences {
+interface AppPreferences : TabSyncStateStore {
     val nightModeSettingFlow: StateFlow<NightModeSetting>
     val darkAppIconFlow: StateFlow<Boolean>
     val launcherIconStyleFlow: StateFlow<LauncherIconStyle>
@@ -74,39 +78,7 @@ interface AppPreferences {
     val bookStackSeriesFlow: StateFlow<Boolean>
     val lastReadBookIdFlow: StateFlow<String?>
 
-    var lastReaderSyncIso: String?
-    var lastFullSyncEpochMs: Long
-    var hasCompletedFeedBackfill: Boolean
-    var hasCompletedTagsBackfill: Boolean
     var persistedBookSessionJson: String?
-    var archiveNextPageCursor: String?
-    var archivePaginationInitialized: Boolean
-    var archiveHistoryExhausted: Boolean
-    var feedNextPageCursor: String?
-    var feedPaginationInitialized: Boolean
-    var feedHistoryExhausted: Boolean
-    var oldestLoadedFeedCutoffMs: Long
-    var sessionOwnerTokenHash: String?
-
-    fun updateArchivePaginationState(
-        nextPageCursor: String?,
-        initialized: Boolean,
-        exhausted: Boolean,
-    ) {
-        archiveNextPageCursor = nextPageCursor
-        archivePaginationInitialized = initialized
-        archiveHistoryExhausted = exhausted
-    }
-
-    fun updateFeedPaginationState(
-        nextPageCursor: String?,
-        initialized: Boolean,
-        exhausted: Boolean,
-    ) {
-        feedNextPageCursor = nextPageCursor
-        feedPaginationInitialized = initialized
-        feedHistoryExhausted = exhausted
-    }
 
     fun setNightModeSetting(setting: NightModeSetting)
     fun setDarkAppIcon(darkIcon: Boolean)
@@ -227,16 +199,8 @@ class SharedPrefsAppPreferences internal constructor(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
     private val _readingCharsPerMinuteByTabFlow = MutableStateFlow(loadReadingCharsPerMinuteByTab())
-    private val _canLoadMoreArchiveFlow = MutableStateFlow(
-        (
-            prefs.getBoolean(KEY_ARCHIVE_PAGINATION_INITIALIZED, false) ||
-                !prefs.getString(KEY_LAST_READER_SYNC_ISO, null).isNullOrBlank() ||
-                prefs.getLong(KEY_LAST_FULL_SYNC_MS, 0L) > 0L
-            ) && !prefs.getBoolean(KEY_ARCHIVE_HISTORY_EXHAUSTED, false),
-    )
-    private val _canLoadMoreFeedFlow = MutableStateFlow(
-        !prefs.getBoolean(KEY_FEED_HISTORY_EXHAUSTED, false),
-    )
+    private val _canLoadMoreArchiveFlow = MutableStateFlow(computeCanLoadMoreArchive())
+    private val _canLoadMoreFeedFlow = MutableStateFlow(computeCanLoadMoreFeed())
     private val _bookShelfFilterFlow = MutableStateFlow(
         BookShelfFilter.fromStorageKey(prefs.getString(KEY_BOOK_SHELF_FILTER, null)),
     )
@@ -289,40 +253,6 @@ class SharedPrefsAppPreferences internal constructor(
     override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
     override val lastReadBookIdFlow: StateFlow<String?> = _lastReadBookIdFlow.asStateFlow()
 
-    override var lastReaderSyncIso: String?
-        get() = prefs.getString(KEY_LAST_READER_SYNC_ISO, null)?.takeIf { it.isNotBlank() }
-        set(value) {
-            if (value.isNullOrBlank()) {
-                prefs.edit().remove(KEY_LAST_READER_SYNC_ISO).apply()
-            } else {
-                prefs.edit().putString(KEY_LAST_READER_SYNC_ISO, value).apply()
-            }
-            refreshPaginationFlows()
-        }
-
-    override var lastFullSyncEpochMs: Long
-        get() = prefs.getLong(KEY_LAST_FULL_SYNC_MS, 0L).coerceAtLeast(0L)
-        set(value) {
-            if (value <= 0L) {
-                prefs.edit().remove(KEY_LAST_FULL_SYNC_MS).apply()
-            } else {
-                prefs.edit().putLong(KEY_LAST_FULL_SYNC_MS, value).apply()
-            }
-            refreshPaginationFlows()
-        }
-
-    override var hasCompletedFeedBackfill: Boolean
-        get() = prefs.getBoolean(KEY_FEED_BACKFILL_V3, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_FEED_BACKFILL_V3, value).apply()
-        }
-
-    override var hasCompletedTagsBackfill: Boolean
-        get() = prefs.getBoolean(KEY_TAGS_BACKFILL_V6, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_TAGS_BACKFILL_V6, value).apply()
-        }
-
     override var persistedBookSessionJson: String?
         get() = prefs.getString(KEY_PERSISTED_BOOK_SESSION_JSON, null)?.takeIf { it.isNotBlank() }
         set(value) {
@@ -333,125 +263,29 @@ class SharedPrefsAppPreferences internal constructor(
             }
         }
 
-    override var archiveNextPageCursor: String?
-        get() = prefs.getString(KEY_ARCHIVE_NEXT_PAGE_CURSOR, null)?.trim()?.takeIf { it.isNotEmpty() }
-        set(value) {
-            val cleaned = value?.trim()?.takeIf { it.isNotEmpty() }
-            if (cleaned == null) {
-                prefs.edit().remove(KEY_ARCHIVE_NEXT_PAGE_CURSOR).apply()
-            } else {
-                prefs.edit().putString(KEY_ARCHIVE_NEXT_PAGE_CURSOR, cleaned).apply()
-            }
-            refreshPaginationFlows()
-        }
-
-    override var archivePaginationInitialized: Boolean
-        get() = prefs.getBoolean(KEY_ARCHIVE_PAGINATION_INITIALIZED, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_ARCHIVE_PAGINATION_INITIALIZED, value).apply()
-            refreshPaginationFlows()
-        }
-
-    override var archiveHistoryExhausted: Boolean
-        get() = prefs.getBoolean(KEY_ARCHIVE_HISTORY_EXHAUSTED, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_ARCHIVE_HISTORY_EXHAUSTED, value).apply()
-            refreshPaginationFlows()
-        }
-
-    override var feedNextPageCursor: String?
-        get() = prefs.getString(KEY_FEED_NEXT_PAGE_CURSOR, null)?.trim()?.takeIf { it.isNotEmpty() }
-        set(value) {
-            val cleaned = value?.trim()?.takeIf { it.isNotEmpty() }
-            if (cleaned == null) {
-                prefs.edit().remove(KEY_FEED_NEXT_PAGE_CURSOR).apply()
-            } else {
-                prefs.edit().putString(KEY_FEED_NEXT_PAGE_CURSOR, cleaned).apply()
-            }
-            refreshPaginationFlows()
-        }
-
-    override var feedPaginationInitialized: Boolean
-        get() = prefs.getBoolean(KEY_FEED_PAGINATION_INITIALIZED, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_FEED_PAGINATION_INITIALIZED, value).apply()
-            refreshPaginationFlows()
-        }
-
-    override var feedHistoryExhausted: Boolean
-        get() = prefs.getBoolean(KEY_FEED_HISTORY_EXHAUSTED, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_FEED_HISTORY_EXHAUSTED, value).apply()
-            refreshPaginationFlows()
-        }
-
-    override var oldestLoadedFeedCutoffMs: Long
-        get() = prefs.getLong(KEY_OLDEST_LOADED_FEED_CUTOFF_MS, 0L).coerceAtLeast(0L)
-        set(value) {
-            if (value <= 0L) {
-                prefs.edit().remove(KEY_OLDEST_LOADED_FEED_CUTOFF_MS).apply()
-            } else {
-                prefs.edit().putLong(KEY_OLDEST_LOADED_FEED_CUTOFF_MS, value).apply()
-            }
-        }
-
-    override var sessionOwnerTokenHash: String?
-        get() = prefs.getString(KEY_SESSION_OWNER_TOKEN_HASH, null)?.trim()?.takeIf { it.isNotEmpty() }
-        set(value) {
-            val cleaned = value?.trim()?.takeIf { it.isNotEmpty() }
-            if (cleaned == null) {
-                prefs.edit().remove(KEY_SESSION_OWNER_TOKEN_HASH).apply()
-            } else {
-                prefs.edit().putString(KEY_SESSION_OWNER_TOKEN_HASH, cleaned).apply()
-            }
-        }
-
-    override fun updateArchivePaginationState(
-        nextPageCursor: String?,
-        initialized: Boolean,
-        exhausted: Boolean,
-    ) {
-        updatePaginationState(
-            cursorKey = KEY_ARCHIVE_NEXT_PAGE_CURSOR,
-            initializedKey = KEY_ARCHIVE_PAGINATION_INITIALIZED,
-            exhaustedKey = KEY_ARCHIVE_HISTORY_EXHAUSTED,
-            nextPageCursor = nextPageCursor,
-            initialized = initialized,
-            exhausted = exhausted,
-        )
+    override fun get(tab: TabSlot): TabSyncState? {
+        val raw = prefs.getString(tabSyncStateKey(tab), null)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return runCatching {
+            SharedJson.json.decodeFromString(TabSyncState.serializer(), raw)
+        }.getOrNull()
     }
 
-    override fun updateFeedPaginationState(
-        nextPageCursor: String?,
-        initialized: Boolean,
-        exhausted: Boolean,
-    ) {
-        updatePaginationState(
-            cursorKey = KEY_FEED_NEXT_PAGE_CURSOR,
-            initializedKey = KEY_FEED_PAGINATION_INITIALIZED,
-            exhaustedKey = KEY_FEED_HISTORY_EXHAUSTED,
-            nextPageCursor = nextPageCursor,
-            initialized = initialized,
-            exhausted = exhausted,
-        )
+    override fun save(tab: TabSlot, state: TabSyncState) {
+        val encoded = SharedJson.json.encodeToString(TabSyncState.serializer(), state)
+        prefs.edit().putString(tabSyncStateKey(tab), encoded).apply()
+        refreshPaginationFlows()
     }
 
-    private fun updatePaginationState(
-        cursorKey: String,
-        initializedKey: String,
-        exhaustedKey: String,
-        nextPageCursor: String?,
-        initialized: Boolean,
-        exhausted: Boolean,
-    ) {
-        val cleaned = nextPageCursor?.trim()?.takeIf { it.isNotEmpty() }
+    override fun clear(tab: TabSlot) {
+        prefs.edit().remove(tabSyncStateKey(tab)).apply()
+        refreshPaginationFlows()
+    }
+
+    override fun clearAll() {
         val editor = prefs.edit()
-            .putBoolean(initializedKey, initialized)
-            .putBoolean(exhaustedKey, exhausted)
-        if (cleaned == null) {
-            editor.remove(cursorKey)
-        } else {
-            editor.putString(cursorKey, cleaned)
+        for (tab in TabSlot.entries) {
+            editor.remove(tabSyncStateKey(tab))
         }
         editor.apply()
         refreshPaginationFlows()
@@ -658,38 +492,46 @@ class SharedPrefsAppPreferences internal constructor(
     }
 
     override fun resetSyncState() {
-        prefs.edit()
+        val editor = prefs.edit()
             .remove(KEY_POST_SESSIONS_TO_FEED)
-            .remove(KEY_SESSION_OWNER_TOKEN_HASH)
-            .remove(KEY_LAST_READER_SYNC_ISO)
-            .remove(KEY_LAST_FULL_SYNC_MS)
-            .remove(KEY_FEED_BACKFILL_V3)
-            .remove(KEY_TAGS_BACKFILL_V6)
             .remove(KEY_LAST_SYNC_MS)
             .remove(KEY_PERSISTED_BOOK_SESSION_JSON)
-            .remove(KEY_ARCHIVE_NEXT_PAGE_CURSOR)
-            .remove(KEY_ARCHIVE_PAGINATION_INITIALIZED)
-            .remove(KEY_ARCHIVE_HISTORY_EXHAUSTED)
-            .remove(KEY_FEED_NEXT_PAGE_CURSOR)
-            .remove(KEY_FEED_PAGINATION_INITIALIZED)
-            .remove(KEY_FEED_HISTORY_EXHAUSTED)
-            .remove(KEY_OLDEST_LOADED_FEED_CUTOFF_MS)
             .remove(KEY_LAST_READ_BOOK_ID)
-            .apply()
+        for (tab in TabSlot.entries) {
+            editor.remove(tabSyncStateKey(tab))
+        }
+        for (legacyKey in ALL_LEGACY_READWISE_PREF_KEYS) {
+            editor.remove(legacyKey)
+        }
+        editor.apply()
         _postSessionsToFeedFlow.value = false
         _lastSyncEpochMsFlow.value = null
         _lastReadBookIdFlow.value = null
         refreshPaginationFlows()
     }
 
-    private fun refreshPaginationFlows() {
-        _canLoadMoreArchiveFlow.value = (
-            archivePaginationInitialized ||
-                !lastReaderSyncIso.isNullOrBlank() ||
-                lastFullSyncEpochMs > 0L
-            ) && !archiveHistoryExhausted
-        _canLoadMoreFeedFlow.value = !feedHistoryExhausted
+    private fun computeCanLoadMoreArchive(): Boolean {
+        val laterState = get(TabSlot.LATER)
+        return laterState != null &&
+            (
+                laterState.historyPaginationInitialized ||
+                    !laterState.lastSyncWatermark.isNullOrBlank() ||
+                    laterState.lastFullSyncEpochMs > 0L
+                ) &&
+            !laterState.historyExhausted
     }
+
+    private fun computeCanLoadMoreFeed(): Boolean {
+        val feedState = get(TabSlot.FEED)
+        return !(feedState?.historyExhausted ?: false)
+    }
+
+    private fun refreshPaginationFlows() {
+        _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive()
+        _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed()
+    }
+
+    private fun tabSyncStateKey(tab: TabSlot): String = "tab_sync_state_${tab.name}"
 
     private fun loadReadingFontSelections(
         legacyFontFamily: ReaderFontFamily,
@@ -895,7 +737,7 @@ class SharedPrefsAppPreferences internal constructor(
         "fmt_${bucket.storageKey}_dual_pane"
 
     companion object {
-        private const val PREFS_NAME = "epod_reader_preferences"
+        const val PREFS_NAME = "epod_reader_preferences"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_POST_SESSIONS_TO_FEED = "post_sessions_to_feed"
         private const val KEY_SELECTED_HOME_TAB = "selected_home_tab"
@@ -921,28 +763,43 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
         private const val KEY_CUTOUT_OVERLAY_MODE = "cutout_overlay_mode"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
-        private const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"
-        private const val KEY_LAST_FULL_SYNC_MS = "last_full_sync_epoch_ms"
-        private const val KEY_FEED_BACKFILL_V3 = "feed_backfill_v3_done"
-        private const val KEY_TAGS_BACKFILL_V6 = "tags_backfill_v6_done"
+        const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"
+        const val KEY_LAST_FULL_SYNC_MS = "last_full_sync_epoch_ms"
+        const val KEY_FEED_BACKFILL_V3 = "feed_backfill_v3_done"
+        const val KEY_TAGS_BACKFILL_V6 = "tags_backfill_v6_done"
         private const val KEY_READING_CHARS_PER_MINUTE = "reading_chars_per_minute"
         private const val KEY_READING_CHARS_PER_MINUTE_LATER = "reading_chars_per_minute_later"
         private const val KEY_READING_CHARS_PER_MINUTE_BOOKS = "reading_chars_per_minute_books"
         private const val KEY_PERSISTED_BOOK_SESSION_JSON = "persisted_active_book_session_json"
-        private const val KEY_ARCHIVE_NEXT_PAGE_CURSOR = "archive_next_page_cursor"
-        private const val KEY_ARCHIVE_PAGINATION_INITIALIZED = "archive_pagination_initialized"
-        private const val KEY_ARCHIVE_HISTORY_EXHAUSTED = "archive_history_exhausted"
-        private const val KEY_FEED_NEXT_PAGE_CURSOR = "feed_next_page_cursor"
-        private const val KEY_FEED_PAGINATION_INITIALIZED = "feed_pagination_initialized"
-        private const val KEY_FEED_HISTORY_EXHAUSTED = "feed_history_exhausted"
-        private const val KEY_OLDEST_LOADED_FEED_CUTOFF_MS = "oldest_loaded_feed_cutoff_ms"
-        private const val KEY_SESSION_OWNER_TOKEN_HASH = "session_owner_token_hash"
+        const val KEY_ARCHIVE_NEXT_PAGE_CURSOR = "archive_next_page_cursor"
+        const val KEY_ARCHIVE_PAGINATION_INITIALIZED = "archive_pagination_initialized"
+        const val KEY_ARCHIVE_HISTORY_EXHAUSTED = "archive_history_exhausted"
+        const val KEY_FEED_NEXT_PAGE_CURSOR = "feed_next_page_cursor"
+        const val KEY_FEED_PAGINATION_INITIALIZED = "feed_pagination_initialized"
+        const val KEY_FEED_HISTORY_EXHAUSTED = "feed_history_exhausted"
+        const val KEY_OLDEST_LOADED_FEED_CUTOFF_MS = "oldest_loaded_feed_cutoff_ms"
+        const val KEY_SESSION_OWNER_TOKEN_HASH = "session_owner_token_hash"
         private const val KEY_BOOK_SHELF_FILTER = "book_shelf_filter"
         private const val KEY_BOOK_SORT_OPTION = "book_sort_option"
         private const val KEY_BOOK_VIEW_MODE = "book_view_mode"
         private const val KEY_BOOK_PIN_READING_FIRST = "book_pin_reading_first"
         private const val KEY_BOOK_STACK_SERIES = "book_stack_series"
         private const val KEY_LAST_READ_BOOK_ID = "last_read_book_id"
+
+        val ALL_LEGACY_READWISE_PREF_KEYS: List<String> = listOf(
+            KEY_SESSION_OWNER_TOKEN_HASH,
+            KEY_LAST_READER_SYNC_ISO,
+            KEY_LAST_FULL_SYNC_MS,
+            KEY_FEED_BACKFILL_V3,
+            KEY_TAGS_BACKFILL_V6,
+            KEY_ARCHIVE_NEXT_PAGE_CURSOR,
+            KEY_ARCHIVE_PAGINATION_INITIALIZED,
+            KEY_ARCHIVE_HISTORY_EXHAUSTED,
+            KEY_FEED_NEXT_PAGE_CURSOR,
+            KEY_FEED_PAGINATION_INITIALIZED,
+            KEY_FEED_HISTORY_EXHAUSTED,
+            KEY_OLDEST_LOADED_FEED_CUTOFF_MS,
+        )
 
         private fun createSharedPrefs(appContext: Context): SharedPreferences =
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

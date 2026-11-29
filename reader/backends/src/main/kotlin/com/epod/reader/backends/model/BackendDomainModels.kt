@@ -1,0 +1,142 @@
+package com.epod.reader.backends.model
+
+import com.epod.reader.backends.common.sha256Hex
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class TabSlot(val label: String) {
+    FEED("Feed"),
+    LATER("Later"),
+    BOOKS("Books");
+
+    fun toDocumentKind(): String = when (this) {
+        FEED, LATER -> "ARTICLE"
+        BOOKS -> "BOOK"
+    }
+}
+
+@Serializable
+enum class ProviderType(
+    val id: String,
+    val displayName: String,
+    val supportedTabs: Set<TabSlot>,
+) {
+    READWISE("readwise", "Readwise", setOf(TabSlot.FEED, TabSlot.LATER, TabSlot.BOOKS)),
+    FEEDBIN("feedbin", "Feedbin", setOf(TabSlot.FEED, TabSlot.LATER)),
+    GREADER("greader", "Google Reader", setOf(TabSlot.FEED));
+
+    companion object {
+        fun fromId(id: String?): ProviderType? =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
+    }
+}
+
+@JvmInline
+@Serializable
+value class AccountId(val value: String) {
+    init {
+        require(value.isNotBlank()) { "AccountId must not be blank" }
+    }
+}
+
+@Serializable
+enum class GReaderPreset(
+    val id: String,
+    val label: String,
+    val defaultBaseUrl: String?,
+) {
+    FRESHRSS("freshrss", "FreshRSS", null),
+    BAZQUX("bazqux", "BazQux", "https://bazqux.com"),
+    MINIFLUX("miniflux", "Miniflux", null),
+    THE_OLD_READER("theoldreader", "The Old Reader", "https://theoldreader.com"),
+    CUSTOM("custom", "Custom Server", null),
+}
+
+@Serializable
+sealed interface AuthCredentials {
+    @Serializable
+    data class ReadwiseToken(
+        val token: String,
+        val tokenSha256: String = "",
+    ) : AuthCredentials
+
+    @Serializable
+    data class FeedbinBasic(
+        val email: String,
+        val password: String,
+    ) : AuthCredentials
+
+    @Serializable
+    data class GReaderAuth(
+        val preset: GReaderPreset,
+        val serverBaseUrl: String,
+        val username: String,
+        val password: String,
+        val authToken: String,
+    ) : AuthCredentials
+}
+
+@Serializable
+data class AccountRecord(
+    val id: AccountId,
+    val provider: ProviderType,
+    val displayLabel: String,
+    val serverHost: String? = null,
+    val credentials: AuthCredentials,
+    val needsReauth: Boolean = false,
+    val useBareLocalIds: Boolean = false,
+    val createdAtMs: Long = 0L,
+)
+
+sealed interface AuthSpec {
+    data class TokenAuth(
+        val tokenLabel: String = "ACCESS TOKEN",
+        val helperText: String,
+        val allowPasteButton: Boolean = true,
+    ) : AuthSpec
+
+    data class BasicAuth(
+        val usernameLabel: String = "EMAIL",
+        val passwordLabel: String = "PASSWORD",
+        val helperText: String,
+    ) : AuthSpec
+
+    data class GReaderLogin(
+        val presets: List<GReaderPreset> = GReaderPreset.entries,
+        val helperText: String,
+    ) : AuthSpec
+}
+
+data class BackendCapabilities(
+    val supportsRemoteProgressSync: Boolean = false,
+    val canMoveFromFeedInPlace: Boolean = false,
+    val supportsManualFullTextFetch: Boolean = false,
+    val supportsReadingSessions: Boolean = false,
+    val supportsLoadMoreHistory: Boolean = false,
+    val supportsArchive: Boolean = false,
+    val supportsFavorites: Boolean = false,
+    val supportsFavicons: Boolean = false,
+    val supportsSaveUrl: Boolean = false,
+)
+
+data class BackendDescriptor(
+    val provider: ProviderType,
+    val displayName: String,
+    val supportedTabs: Set<TabSlot>,
+    val authSpec: AuthSpec,
+    val capabilitiesByTab: Map<TabSlot, BackendCapabilities>,
+)
+
+fun buildLocalDocId(account: AccountRecord, remoteId: String): String {
+    require(remoteId.isNotBlank()) { "remoteId must not be blank" }
+    return if (account.useBareLocalIds) remoteId else "${account.id.value}:$remoteId"
+}
+
+fun buildSaveUrlOutboxDocId(accountId: AccountId, normalizedUrl: String): String {
+    val hash = sha256Hex(normalizedUrl)
+    return if (accountId.value == "readwise_legacy") {
+        "save_url:$hash"
+    } else {
+        "save_url:${accountId.value}:$hash"
+    }
+}

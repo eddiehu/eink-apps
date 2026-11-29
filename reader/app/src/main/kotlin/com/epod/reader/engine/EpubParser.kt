@@ -3,7 +3,8 @@ package com.epod.reader.engine
 import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.storage.SafeKey
-import com.epod.reader.api.PlainTextSanitizer
+import com.epod.reader.backends.common.HtmlEntities
+import com.epod.reader.backends.common.PlainTextSanitizer
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream

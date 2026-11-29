@@ -1,6 +1,7 @@
 package com.epod.reader
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import androidx.room.withTransaction
 import com.epod.eink.system.AndroidNetworkMonitor
@@ -10,12 +11,15 @@ import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.prewarmComposeFontFamily
-import com.epod.reader.api.BooksMcpApi
-import com.epod.reader.api.EncryptedPrefsAuthStore
-import com.epod.reader.api.ReaderApi
-import com.epod.reader.api.ReadwiseMcpClient
-import com.epod.reader.api.ReadwiseReaderApiClient
-import com.epod.reader.api.TokenStorage
+import com.epod.reader.backends.api.AccountCredentialsUpdater
+import com.epod.reader.backends.api.AssetDownloader
+import com.epod.reader.backends.api.BackendRegistry
+import com.epod.reader.backends.api.DefaultBackendRegistry
+import com.epod.reader.backends.api.OkHttpAssetDownloader
+import com.epod.reader.backends.auth.AccountStore
+import com.epod.reader.backends.auth.DefaultAccountStore
+import com.epod.reader.data.AndroidCredentialKeyValueStore
+import com.epod.reader.data.AndroidLegacyReadwiseMigrationSource
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.FeedSyncScheduler
@@ -26,6 +30,7 @@ import com.epod.reader.data.ReaderDatabase
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.ResolvedTabBackend
 import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
@@ -52,13 +57,16 @@ class AppContainer(context: Context) {
     private val _isCoreReadyFlow = MutableStateFlow(false)
     val isCoreReadyFlow: StateFlow<Boolean> = _isCoreReadyFlow.asStateFlow()
 
-    @Volatile
-    private var isMcpClientCreated: Boolean = false
-
-    val authStore: TokenStorage by lazy { EncryptedPrefsAuthStore(appContext) }
     val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
     val customFontStore: CustomFontStore by lazy { CustomFontStore(appContext) }
     val networkMonitor: NetworkMonitor by lazy { AndroidNetworkMonitor(appContext) }
+
+    val credentialStore: AndroidCredentialKeyValueStore by lazy {
+        AndroidCredentialKeyValueStore(appContext)
+    }
+    val accountStore: AccountStore by lazy {
+        DefaultAccountStore(credentialStore = credentialStore)
+    }
 
     val database: ReaderDatabase by lazy { ReaderDatabase.build(appContext) }
     val documentDao: ReaderDocumentDao by lazy { database.documentDao() }
@@ -77,30 +85,31 @@ class AppContainer(context: Context) {
         okHttpClient.newCall(request)
     }
 
-    private val readerApiClient: ReadwiseReaderApiClient by lazy {
-        ReadwiseReaderApiClient(
+    val backendRegistry: BackendRegistry by lazy {
+        DefaultBackendRegistry(
             callFactory = lazyCallFactory,
-            authStore = authStore,
+            credentialsUpdater = AccountCredentialsUpdater { accountId, newCredentials ->
+                accountStore.updateCredentials(accountId, newCredentials)
+            },
+            accountExtrasStore = accountStore,
+            deviceModel = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
+            deviceVendor = Build.MANUFACTURER?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
-    val readerApi: ReaderApi
-        get() = readerApiClient
 
-    private val mcpClient: ReadwiseMcpClient by lazy {
-        ReadwiseMcpClient(
+    val assetDownloader: AssetDownloader by lazy {
+        OkHttpAssetDownloader(
             callFactory = lazyCallFactory,
-            authStore = authStore,
-        ).also {
-            isMcpClientCreated = true
-        }
+            greaderCredentialsUpdater = AccountCredentialsUpdater { accountId, newCredentials ->
+                accountStore.updateCredentials(accountId, newCredentials)
+            },
+        )
     }
-    val booksMcpApi: BooksMcpApi
-        get() = mcpClient
 
     val artworkRepository: MonochromeArtworkRepository by lazy {
         MonochromeArtworkRepository(
             coversDir = File(appContext.filesDir, "covers"),
-            readerApi = readerApi,
+            assetDownloader = assetDownloader,
             colorModeProvider = { appPreferences.nonEInkModeFlow.value },
         )
     }
@@ -109,7 +118,18 @@ class AppContainer(context: Context) {
         ContentDownloadManager(
             filesRootDir = appContext.filesDir,
             cacheRootDir = appContext.cacheDir,
-            readerApi = readerApi,
+            assetDownloader = assetDownloader,
+            resolveBackend = { _, accountId ->
+                val account = accountStore.accountFor(accountId) ?: return@ContentDownloadManager null
+                val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+                    ?: return@ContentDownloadManager null
+                ResolvedTabBackend(
+                    account = account,
+                    feedBackend = provider.feedBackend(),
+                    laterBackend = provider.laterBackend(),
+                    booksBackend = provider.booksBackend(),
+                )
+            },
             documentDao = documentDao,
             artworkRepository = artworkRepository,
             canAutoBackfill = {
@@ -142,9 +162,9 @@ class AppContainer(context: Context) {
 
     val syncCoordinator: SyncCoordinator by lazy {
         SyncCoordinator(
-            authStore = authStore,
-            readerApi = readerApi,
-            booksMcpApi = booksMcpApi,
+            accountStore = accountStore,
+            backendRegistry = backendRegistry,
+            tabSyncStateStore = appPreferences,
             documentDao = documentDao,
             outboxDao = outboxDao,
             downloadManager = contentDownloadManager,
@@ -152,15 +172,12 @@ class AppContainer(context: Context) {
             preferences = appPreferences,
             networkMonitor = networkMonitor,
             sessionTracker = sessionTracker,
-            onSignOutCallback = ::cancelBackgroundSync,
+            onAllTabsDisconnected = ::cancelBackgroundSync,
             runInTransaction = { block -> database.withTransaction { block() } },
         )
     }
 
     fun cancelBackgroundSync() {
-        if (isMcpClientCreated) {
-            mcpClient.clearSession()
-        }
         FeedSyncScheduler.cancel(appContext)
     }
 
@@ -169,14 +186,20 @@ class AppContainer(context: Context) {
     }
 
     /**
-     * Pre-warms Keystore/Tink, Room DB, disk cache directories, and OkHttp TLS on a background IO
-     * thread so Application.onCreate() and MainActivity Frame 1 never block on Main.
+     * Pre-warms encrypted account storage + legacy v7 migration, Room DB, disk cache directories,
+     * and OkHttp TLS on a background IO thread so Application.onCreate() and Frame 1 never block Main.
      */
     fun prewarmAsync() {
         if (!prewarmStarted.compareAndSet(false, true)) return
         appScope.launch(Dispatchers.IO) {
             try {
-                val authWarm = launch { authStore }
+                val accountWarm = launch {
+                    val legacySource = AndroidLegacyReadwiseMigrationSource(
+                        context = appContext,
+                        tabSyncStateStore = appPreferences,
+                    )
+                    accountStore.initializeAndMigrate(legacySource)
+                }
                 val fontsWarm = launch { customFontStore.warmFromCache() }
                 val dbWarm = launch {
                     runCatching { database.openHelper.writableDatabase }
@@ -187,7 +210,7 @@ class AppContainer(context: Context) {
                 appPreferences
                 LauncherIconManager.reconcileOnStartup(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
-                authWarm.join()
+                accountWarm.join()
                 fontsWarm.join()
                 val userFonts = customFontStore.state.value.userFonts
                 val uiSel = appPreferences.uiFontSelectionFlow.value
@@ -214,8 +237,8 @@ class AppContainer(context: Context) {
                     context = appContext,
                 )
                 launch {
-                    authStore.tokenFlow.collect { token ->
-                        if (!token.isNullOrBlank()) {
+                    accountStore.stateFlow.collect { snapshot ->
+                        if (snapshot.tabBindings.values.any { it != null }) {
                             FeedSyncScheduler.ensureScheduled(appContext)
                         } else {
                             FeedSyncScheduler.cancel(appContext)
@@ -224,8 +247,8 @@ class AppContainer(context: Context) {
                 }
                 dbWarm.join()
                 httpWarm.join()
-                readerApi
-                booksMcpApi
+                backendRegistry
+                assetDownloader
                 artworkRepository
                 contentDownloadManager
                 runCatching {
@@ -240,7 +263,7 @@ class AppContainer(context: Context) {
                 sessionTracker
                 readingPaceTracker
                 syncCoordinator
-                runCatching { syncCoordinator.ensureSessionOwnerIntegrity() }
+                runCatching { syncCoordinator.ensureIntegrity() }
             } finally {
                 _isCoreReadyFlow.value = true
             }
@@ -258,7 +281,6 @@ class AppContainer(context: Context) {
                     context = appContext,
                 )
             }
-            // Pre-warm monochrome cover bitmaps for the first page of books
             val topBookIds = runCatching {
                 documentDao.getTopBookIds(4)
             }.getOrDefault(emptyList())

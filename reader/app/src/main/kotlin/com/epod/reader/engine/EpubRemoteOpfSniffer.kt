@@ -1,8 +1,8 @@
 package com.epod.reader.engine
 
-import com.epod.reader.api.RangeBytesResult
-import com.epod.reader.api.ReaderApi
-import com.epod.reader.api.ReadwiseApiException
+import com.epod.reader.backends.api.AssetDownloader
+import com.epod.reader.backends.api.RangeBytesResult
+import com.epod.reader.backends.model.BackendException
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.zip.Inflater
@@ -14,7 +14,7 @@ import kotlinx.coroutines.CancellationException
  * `META-INF/container.xml`, and OPF package file (~8–64 KB instead of multi-MB full downloads).
  */
 class EpubRemoteOpfSniffer(
-    private val readerApi: ReaderApi,
+    private val assetDownloader: AssetDownloader,
 ) {
     suspend fun sniffSeriesMetadata(rawSourceUrl: String): EpubSeriesMetadata? {
         val cleanUrl = rawSourceUrl.trim()
@@ -150,15 +150,16 @@ class EpubRemoteOpfSniffer(
         rangeHeader: String,
         maxBytes: Int,
     ): RangeBytesResult? = try {
-        readerApi.fetchRangeBytes(
+        assetDownloader.fetchRangeBytes(
             url = url,
             rangeHeader = rangeHeader,
             maxBytes = maxBytes,
-            includeAuth = false,
+            account = null,
+            includeAccountAuthIfSameOrigin = false,
         )
     } catch (e: CancellationException) {
         throw e
-    } catch (e: ReadwiseApiException) {
+    } catch (e: BackendException) {
         // Propagate 400/403 so callers can refresh expired pre-signed S3 URLs once
         if (e.statusCode == 400 || e.statusCode == 403) throw e
         null

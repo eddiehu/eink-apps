@@ -1,6 +1,7 @@
 package com.epod.reader.data
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -14,6 +15,7 @@ import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.epod.reader.backends.model.TabSlot
 import kotlinx.coroutines.flow.Flow
 
 private const val SQLITE_BIND_CHUNK_SIZE = 500
@@ -43,19 +45,31 @@ object MutationTypes {
     const val SAVE_URL_TO_LATER = "SAVE_URL_TO_LATER"
 }
 
+data class TabOutboxCount(
+    val tabSlot: String,
+    val count: Int,
+)
+
 @Entity(
     tableName = "reader_documents",
     indices = [
-        Index(value = ["kind", "location", "sortTimestampMs"]),
-        Index(value = ["kind", "location", "feedPublishedAtMs", "id"]),
+        Index(value = ["tabSlot", "kind", "location", "sortTimestampMs"]),
+        Index(value = ["tabSlot", "kind", "location", "feedPublishedAtMs", "id"]),
+        Index(value = ["tabSlot", "accountId"]),
         Index(value = ["readwiseBookId"]),
+        Index(value = ["accountId", "remoteId"]),
     ],
 )
 data class ReaderDocumentEntity(
     @PrimaryKey val id: String,
+    val tabSlot: String = "LATER",
+    val providerId: String = "readwise",
+    val accountId: String = "readwise_legacy",
+    val remoteId: String = id,
     val kind: String,
     val location: String,
-    val readwiseBookId: String? = null,
+    @ColumnInfo(name = "readwiseBookId")
+    val remoteBookId: String? = null,
     val shelf: String? = null,
     val title: String,
     val author: String = "",
@@ -82,7 +96,15 @@ data class ReaderDocumentEntity(
     val seriesName: String = "",
     val seriesIndex: Float? = null,
     val seriesMetadataScanned: Boolean = false,
+    val isFullTextFetched: Boolean = true,
+    val extractedContentUrl: String? = null,
+    val feedId: String? = null,
+    val feedHomeUrl: String? = null,
+    val sourceIconUrl: String? = null,
 ) {
+    val resolvedTabSlot: TabSlot
+        get() = TabSlot.entries.firstOrNull { it.name == tabSlot } ?: TabSlot.LATER
+
     val isBook: Boolean
         get() = kind == DocumentKinds.BOOK
 
@@ -120,12 +142,15 @@ data class ReaderDocumentEntity(
 @Entity(
     tableName = "sync_outbox",
     indices = [
+        Index(value = ["tabSlot", "createdAtMs"]),
         Index(value = ["docId"]),
         Index(value = ["createdAtMs"]),
     ],
 )
 data class OutboxMutationEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val tabSlot: String = "LATER",
+    val accountId: String = "readwise_legacy",
     val docId: String,
     val mutationType: String,
     val payloadJson: String,
@@ -138,7 +163,7 @@ interface ReaderDocumentDao {
     @Query(
         """
         SELECT * FROM reader_documents
-        WHERE kind = 'ARTICLE' AND location = :location
+        WHERE tabSlot = 'LATER' AND kind = 'ARTICLE' AND location = :location
         ORDER BY sortTimestampMs DESC, id ASC
         """,
     )
@@ -147,7 +172,7 @@ interface ReaderDocumentDao {
     @Query(
         """
         SELECT * FROM reader_documents
-        WHERE kind = 'ARTICLE' AND location = 'feed'
+        WHERE tabSlot = 'FEED' AND kind = 'ARTICLE' AND location = 'feed'
         ORDER BY feedPublishedAtMs ASC, id ASC
         """,
     )
@@ -156,7 +181,7 @@ interface ReaderDocumentDao {
     @Query(
         """
         SELECT * FROM reader_documents
-        WHERE kind = 'BOOK'
+        WHERE tabSlot = 'BOOKS' AND kind = 'BOOK'
         ORDER BY sortTimestampMs DESC, id ASC
         """,
     )
@@ -181,13 +206,25 @@ interface ReaderDocumentDao {
     @Query("SELECT * FROM reader_documents")
     suspend fun getAll(): List<ReaderDocumentEntity>
 
+    @Query("SELECT * FROM reader_documents WHERE tabSlot = :tabSlot")
+    suspend fun getByTab(tabSlot: String): List<ReaderDocumentEntity>
+
+    @Query("SELECT * FROM reader_documents WHERE tabSlot = :tabSlot AND accountId = :accountId")
+    suspend fun getByTabAndAccount(tabSlot: String, accountId: String): List<ReaderDocumentEntity>
+
+    @Query("SELECT id FROM reader_documents WHERE tabSlot = :tabSlot")
+    suspend fun getIdsByTab(tabSlot: String): List<String>
+
     @Query("SELECT EXISTS(SELECT 1 FROM reader_documents LIMIT 1)")
     suspend fun hasAnyDocuments(): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM reader_documents WHERE tabSlot = :tabSlot LIMIT 1)")
+    suspend fun hasAnyDocumentsInTab(tabSlot: String): Boolean
 
     @Query(
         """
         SELECT id FROM reader_documents
-        WHERE kind = 'BOOK'
+        WHERE tabSlot = 'BOOKS' AND kind = 'BOOK'
         """,
     )
     suspend fun getAllBookIds(): List<String>
@@ -195,24 +232,26 @@ interface ReaderDocumentDao {
     @Query(
         """
         SELECT * FROM reader_documents
-        WHERE (kind = 'ARTICLE' AND location = 'later' AND isDownloaded = 0)
-           OR (kind = 'BOOK' AND (
-                 (localCoverPath IS NULL AND coverUrl IS NOT NULL AND coverUrl != '')
-                 OR (
-                     location != 'archive'
-                     AND (shelf IS NULL OR shelf NOT IN ('finished', 'did_not_finish'))
-                     AND (shelf = 'currently_reading' OR (readingProgress > 0 AND (shelf IS NULL OR shelf != 'want_to_read')))
-                     AND isDownloaded = 0
-                 )
-              ))
+        WHERE tabSlot = :tabSlot AND (
+            (kind = 'ARTICLE' AND location = 'later' AND isDownloaded = 0)
+            OR (kind = 'BOOK' AND (
+                (localCoverPath IS NULL AND coverUrl IS NOT NULL AND coverUrl != '')
+                OR (
+                    location != 'archive'
+                    AND (shelf IS NULL OR shelf NOT IN ('finished', 'did_not_finish'))
+                    AND (shelf = 'currently_reading' OR (readingProgress > 0 AND (shelf IS NULL OR shelf != 'want_to_read')))
+                    AND isDownloaded = 0
+                )
+            ))
+        )
         """,
     )
-    suspend fun getPendingAutoDownloadCandidates(): List<ReaderDocumentEntity>
+    suspend fun getPendingAutoDownloadCandidatesForTab(tabSlot: String): List<ReaderDocumentEntity>
 
     @Query(
         """
         SELECT * FROM reader_documents
-        WHERE kind = 'BOOK' AND seriesMetadataScanned = 0
+        WHERE tabSlot = 'BOOKS' AND kind = 'BOOK' AND seriesMetadataScanned = 0
         """,
     )
     suspend fun getUnscannedBookCandidates(): List<ReaderDocumentEntity>
@@ -220,7 +259,7 @@ interface ReaderDocumentDao {
     @Query(
         """
         SELECT id FROM reader_documents
-        WHERE kind = 'BOOK'
+        WHERE tabSlot = 'BOOKS' AND kind = 'BOOK'
         ORDER BY sortTimestampMs DESC, id ASC
         LIMIT :limit
         """,
@@ -240,6 +279,32 @@ interface ReaderDocumentDao {
     suspend fun deleteByIds(ids: List<String>) {
         if (ids.isEmpty()) return
         ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { deleteByIdsBatch(it) }
+    }
+
+    @Query("DELETE FROM reader_documents WHERE tabSlot = :tabSlot AND id IN (:ids)")
+    suspend fun deleteByIdsForTabBatch(tabSlot: String, ids: List<String>)
+
+    @Transaction
+    suspend fun deleteByIdsForTab(tabSlot: String, ids: List<String>) {
+        if (ids.isEmpty()) return
+        ids.distinct().chunked(SQLITE_BIND_CHUNK_SIZE - 1).forEach {
+            deleteByIdsForTabBatch(tabSlot, it)
+        }
+    }
+
+    @Query("DELETE FROM reader_documents WHERE tabSlot = :tabSlot")
+    suspend fun deleteByTab(tabSlot: String)
+
+    @Query("DELETE FROM reader_documents WHERE accountId NOT IN (:validAccountIds)")
+    suspend fun deleteNotInAccountIds(validAccountIds: List<String>)
+
+    @Transaction
+    suspend fun deleteOrphanedAccountRows(validAccountIds: Set<String>) {
+        if (validAccountIds.isEmpty()) {
+            clearAll()
+        } else {
+            deleteNotInAccountIds(validAccountIds.toList())
+        }
     }
 
     @Query("DELETE FROM reader_documents")
@@ -262,6 +327,34 @@ interface ReaderDocumentDao {
         localCoverPath: String?,
         clearCover: Boolean = false,
         charCount: Int = 0,
+    )
+
+    @Query(
+        """
+        UPDATE reader_documents
+        SET isFullTextFetched = :isFullTextFetched,
+            isDownloaded = :isDownloaded,
+            localContentPath = :localContentPath,
+            charCount = CASE WHEN :charCount > 0 THEN :charCount ELSE charCount END,
+            wordCount = CASE WHEN :wordCount > 0 THEN :wordCount ELSE wordCount END,
+            readingMinutes = CASE WHEN :readingMinutes > 0 THEN :readingMinutes ELSE readingMinutes END,
+            title = COALESCE(:title, title),
+            author = COALESCE(:author, author),
+            sourceUrl = COALESCE(:sourceUrl, sourceUrl)
+        WHERE id = :id
+        """,
+    )
+    suspend fun updateFullTextState(
+        id: String,
+        isFullTextFetched: Boolean,
+        isDownloaded: Boolean,
+        localContentPath: String?,
+        charCount: Int,
+        wordCount: Int,
+        readingMinutes: Int,
+        title: String? = null,
+        author: String? = null,
+        sourceUrl: String? = null,
     )
 
     @Query("UPDATE reader_documents SET charCount = :charCount WHERE id = :id")
@@ -344,6 +437,25 @@ interface OutboxDao {
     @Query("SELECT * FROM sync_outbox ORDER BY createdAtMs ASC, id ASC")
     suspend fun getAllOrdered(): List<OutboxMutationEntity>
 
+    @Query("SELECT * FROM sync_outbox WHERE tabSlot = :tabSlot ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getOrderedForTab(tabSlot: String): List<OutboxMutationEntity>
+
+    @Query("SELECT * FROM sync_outbox WHERE docId IN (:docIds) ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getByDocIdsBatch(docIds: List<String>): List<OutboxMutationEntity>
+
+    @Transaction
+    suspend fun getByDocIds(docIds: List<String>): List<OutboxMutationEntity> {
+        if (docIds.isEmpty()) return emptyList()
+        val results = ArrayList<OutboxMutationEntity>()
+        for (chunk in docIds.distinct().chunked(SQLITE_BIND_CHUNK_SIZE)) {
+            results.addAll(getByDocIdsBatch(chunk))
+        }
+        return results
+    }
+
+    @Query("SELECT tabSlot, COUNT(*) AS count FROM sync_outbox GROUP BY tabSlot")
+    fun countByTab(): Flow<List<TabOutboxCount>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(mutation: OutboxMutationEntity): Long
 
@@ -378,6 +490,42 @@ interface OutboxDao {
         }
     }
 
+    @Query("DELETE FROM sync_outbox WHERE tabSlot = :tabSlot AND docId IN (:docIds) AND mutationType IN (:types)")
+    suspend fun deleteByDocsAndTypesForTabBatch(
+        tabSlot: String,
+        docIds: List<String>,
+        types: List<String>,
+    )
+
+    @Transaction
+    suspend fun deleteByDocsAndTypesForTab(
+        tabSlot: String,
+        docIds: List<String>,
+        types: List<String>,
+    ) {
+        if (docIds.isEmpty() || types.isEmpty()) return
+        val distinctTypes = types.distinct()
+        val docChunkSize = (SQLITE_BIND_CHUNK_SIZE - distinctTypes.size - 1).coerceAtLeast(1)
+        docIds.distinct().chunked(docChunkSize).forEach { chunk ->
+            deleteByDocsAndTypesForTabBatch(tabSlot, chunk, distinctTypes)
+        }
+    }
+
+    @Query("DELETE FROM sync_outbox WHERE tabSlot = :tabSlot")
+    suspend fun deleteByTab(tabSlot: String)
+
+    @Query("DELETE FROM sync_outbox WHERE accountId NOT IN (:validAccountIds)")
+    suspend fun deleteNotInAccountIds(validAccountIds: List<String>)
+
+    @Transaction
+    suspend fun deleteOrphanedAccountMutations(validAccountIds: Set<String>) {
+        if (validAccountIds.isEmpty()) {
+            clearAll()
+        } else {
+            deleteNotInAccountIds(validAccountIds.toList())
+        }
+    }
+
     @Query("UPDATE sync_outbox SET attemptCount = attemptCount + 1 WHERE id IN (:ids)")
     suspend fun incrementAttemptCountBatch(ids: List<Long>)
 
@@ -396,7 +544,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -453,6 +601,78 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN tabSlot TEXT NOT NULL DEFAULT 'LATER'")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN providerId TEXT NOT NULL DEFAULT 'readwise'")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN accountId TEXT NOT NULL DEFAULT 'readwise_legacy'")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN remoteId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN isFullTextFetched INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN extractedContentUrl TEXT")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN feedId TEXT")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN feedHomeUrl TEXT")
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN sourceIconUrl TEXT")
+
+                db.execSQL(
+                    """
+                    UPDATE reader_documents
+                    SET tabSlot = CASE
+                        WHEN kind = 'BOOK' THEN 'BOOKS'
+                        WHEN location = 'feed' THEN 'FEED'
+                        ELSE 'LATER'
+                    END,
+                    remoteId = id
+                    """.trimIndent(),
+                )
+
+                db.execSQL("DROP INDEX IF EXISTS index_reader_documents_kind_location_sortTimestampMs")
+                db.execSQL("DROP INDEX IF EXISTS index_reader_documents_kind_location_feedPublishedAtMs_id")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reader_documents_tabSlot_kind_location_sortTimestampMs " +
+                        "ON reader_documents(tabSlot, kind, location, sortTimestampMs)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reader_documents_tabSlot_kind_location_feedPublishedAtMs_id " +
+                        "ON reader_documents(tabSlot, kind, location, feedPublishedAtMs, id)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reader_documents_tabSlot_accountId " +
+                        "ON reader_documents(tabSlot, accountId)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reader_documents_accountId_remoteId " +
+                        "ON reader_documents(accountId, remoteId)",
+                )
+
+                db.execSQL("ALTER TABLE sync_outbox ADD COLUMN tabSlot TEXT NOT NULL DEFAULT 'LATER'")
+                db.execSQL("ALTER TABLE sync_outbox ADD COLUMN accountId TEXT NOT NULL DEFAULT 'readwise_legacy'")
+                db.execSQL(
+                    """
+                    UPDATE sync_outbox
+                    SET tabSlot = COALESCE(
+                        (SELECT d.tabSlot FROM reader_documents d WHERE d.id = sync_outbox.docId LIMIT 1),
+                        CASE mutationType
+                            WHEN 'MARK_SEEN' THEN 'FEED'
+                            WHEN 'MARK_UNSEEN' THEN 'FEED'
+                            WHEN 'FINISH_BOOK' THEN 'BOOKS'
+                            WHEN 'RESTART_BOOK' THEN 'BOOKS'
+                            WHEN 'SET_BOOK_STATUS' THEN 'BOOKS'
+                            WHEN 'CREATE_BOOK_SESSION' THEN 'BOOKS'
+                            WHEN 'MOVE_TO_LATER' THEN 'LATER'
+                            WHEN 'ARCHIVE_ARTICLE' THEN 'LATER'
+                            WHEN 'SAVE_URL_TO_LATER' THEN 'LATER'
+                            ELSE 'LATER'
+                        END
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_sync_outbox_tabSlot_createdAtMs " +
+                        "ON sync_outbox(tabSlot, createdAtMs)",
+                )
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -466,6 +686,7 @@ abstract class ReaderDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
+                    MIGRATION_7_8,
                 )
                 .fallbackToDestructiveMigration()
                 .build()

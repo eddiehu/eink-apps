@@ -22,5 +22,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "epod-reader"
 include(":app")
+include(":reader-backends")
+project(":reader-backends").projectDir = file("backends")
 include(":core-eink")
 project(":core-eink").projectDir = file("../core-eink")

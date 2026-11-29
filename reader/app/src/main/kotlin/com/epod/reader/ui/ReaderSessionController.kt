@@ -22,6 +22,7 @@ internal class ReaderSessionController(
     private val syncCoordinator: SyncCoordinator,
     private val sessionTracker: ReadingSessionTracker,
     private val readingPaceTracker: ReadingPaceTracker,
+    private val supportsReadingSessions: () -> Boolean = { true },
     private val progressPersistDebounceMs: Long = DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS,
 ) {
     @Volatile
@@ -36,7 +37,7 @@ internal class ReaderSessionController(
     private var lockedSessionSplitJob: Job? = null
 
     fun recoverStartupSessionIfLoggedIn(isLoggedIn: Boolean) {
-        if (!isLoggedIn) return
+        if (!isLoggedIn || !supportsReadingSessions()) return
         val recovered = sessionTracker.drainRestoredOrExpiredSession()
         if (recovered != null) {
             scope.launch {
@@ -75,10 +76,13 @@ internal class ReaderSessionController(
             }
         }
 
-        val closedPrevSession = if (doc.kind == DocumentKinds.BOOK && !doc.isDoneBook) {
+        val closedPrevSession = if (doc.kind == DocumentKinds.BOOK &&
+            !doc.isDoneBook &&
+            supportsReadingSessions()
+        ) {
             sessionTracker.onBookOpened(
                 docId = doc.id,
-                readwiseBookId = doc.readwiseBookId,
+                remoteBookId = doc.remoteBookId,
                 initialProgress = doc.readingProgress,
                 pageCount = doc.pageCount.takeIf { it > 0 },
                 isScreenInteractive = isScreenInteractive,
@@ -112,9 +116,10 @@ internal class ReaderSessionController(
             activeDoc.id == parsedDocId &&
             activeDoc.isBook &&
             !activeDoc.isDoneBook &&
-            !activeDoc.readwiseBookId.isNullOrBlank()
+            supportsReadingSessions() &&
+            !activeDoc.remoteBookId.isNullOrBlank()
         ) {
-            sessionTracker.updateBookMetadata(activeDoc.readwiseBookId, activeDoc.pageCount.takeIf { it > 0 })
+            sessionTracker.updateBookMetadata(activeDoc.remoteBookId, activeDoc.pageCount.takeIf { it > 0 })
         }
     }
 
@@ -155,7 +160,7 @@ internal class ReaderSessionController(
             )
         }
 
-        if (doc.isBook && !doc.isDoneBook) {
+        if (doc.isBook && !doc.isDoneBook && supportsReadingSessions()) {
             val splitSession = sessionTracker.onPageTurn(newProgress)
             if (splitSession != null) {
                 scope.launch { syncCoordinator.recordCompletedSession(splitSession) }
@@ -177,10 +182,14 @@ internal class ReaderSessionController(
 
     fun ensureBookSessionActive(state: ReaderUiState) {
         val doc = state.activeDoc ?: return
-        if (doc.isBook && !doc.isDoneBook && sessionTracker.activeDocId != doc.id) {
+        if (doc.isBook &&
+            !doc.isDoneBook &&
+            supportsReadingSessions() &&
+            sessionTracker.activeDocId != doc.id
+        ) {
             val closedPrev = sessionTracker.onBookOpened(
                 docId = doc.id,
-                readwiseBookId = doc.readwiseBookId,
+                remoteBookId = doc.remoteBookId,
                 initialProgress = state.anchoredProgress,
                 pageCount = doc.pageCount.takeIf { it > 0 },
                 isScreenInteractive = isScreenInteractive,

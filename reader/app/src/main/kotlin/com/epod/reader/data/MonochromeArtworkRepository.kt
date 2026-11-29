@@ -4,7 +4,7 @@ import android.graphics.Bitmap
 import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.storage.SafeKey
-import com.epod.reader.api.ReaderApi
+import com.epod.reader.backends.api.AssetDownloader
 import com.epod.reader.engine.GifFirstFrameExtractor
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 
 class MonochromeArtworkRepository(
     private val coversDir: File,
-    private val readerApi: ReaderApi,
+    private val assetDownloader: AssetDownloader,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val colorModeProvider: () -> Boolean = { false },
     private val imageTranscoder: (ByteArray, Int, Int) -> ByteArray? = ::decodeAndConvertToMonochromePng,
@@ -150,7 +150,7 @@ class MonochromeArtworkRepository(
 
         if (!remoteUrl.isNullOrBlank()) {
             val raw = MonochromeArtworkCache.runCatchingCancellable {
-                readerApi.fetchRawBytes(remoteUrl, MAX_IMAGE_DOWNLOAD_BYTES)
+                assetDownloader.fetchRawBytes(remoteUrl, MAX_IMAGE_DOWNLOAD_BYTES)
             }.getOrNull()
             if (raw != null && raw.isNotEmpty()) {
                 val transcoded = transcodeForMode(raw, MAX_COVER_WIDTH_PX, MAX_COVER_HEIGHT_PX, colorMode)

@@ -2,10 +2,16 @@ package com.epod.reader.data
 
 import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.storage.SafeKey
-import com.epod.reader.api.PlainTextSanitizer
-import com.epod.reader.api.ReaderApi
-import com.epod.reader.api.ReadwiseApiException
-import com.epod.reader.api.RemoteDocumentDeletedException
+import com.epod.reader.backends.api.AssetDownloader
+import com.epod.reader.backends.api.BooksBackend
+import com.epod.reader.backends.api.FeedBackend
+import com.epod.reader.backends.api.LaterBackend
+import com.epod.reader.backends.common.PlainTextSanitizer
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EpubParser
 import com.epod.reader.engine.EpubRemoteOpfSniffer
@@ -20,6 +26,7 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +38,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+data class ResolvedTabBackend(
+    val account: AccountRecord,
+    val feedBackend: FeedBackend? = null,
+    val laterBackend: LaterBackend? = null,
+    val booksBackend: BooksBackend? = null,
+)
 
 data class StorageStats(
     val cachedArticleCount: Int,
@@ -46,7 +60,8 @@ data class StorageStats(
 class ContentDownloadManager(
     private val filesRootDir: File,
     private val cacheRootDir: File,
-    private val readerApi: ReaderApi,
+    private val assetDownloader: AssetDownloader,
+    private val resolveBackend: (TabSlot, AccountId) -> ResolvedTabBackend?,
     private val documentDao: ReaderDocumentDao,
     private val artworkRepository: MonochromeArtworkRepository,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -64,8 +79,9 @@ class ContentDownloadManager(
     private val animatedMediaLocks = HashMap<String, Mutex>()
     private val animatedCachePruneMutex = Mutex()
     private val downloadGeneration = AtomicLong(0L)
+    private val tabGenerations = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val mapGuard = Any()
-    private val remoteOpfSniffer = EpubRemoteOpfSniffer(readerApi)
+    private val remoteOpfSniffer = EpubRemoteOpfSniffer(assetDownloader)
 
     private val _activeDownloadsFlow = MutableStateFlow<Set<String>>(emptySet())
     val activeDownloadsFlow: StateFlow<Set<String>> = _activeDownloadsFlow.asStateFlow()
@@ -147,11 +163,13 @@ class ContentDownloadManager(
         preloadedHtml: String? = null,
     ): ReaderDocumentEntity? {
         val expectedGen = downloadGeneration.get()
+        val expectedTab = doc.resolvedTabSlot
+        val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
         return withContext(ioDispatcher) {
-            if (downloadGeneration.get() != expectedGen) return@withContext null
+            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
             mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
-                if (downloadGeneration.get() != expectedGen) return@withLock null
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
                 val current = documentDao.getById(doc.id) ?: doc
                 val destHtmlFile = articleHtmlFile(doc.id)
                 if (current.isDownloaded && destHtmlFile.exists() && destHtmlFile.length() > 0L && preloadedHtml == null) {
@@ -161,12 +179,29 @@ class ContentDownloadManager(
                 markDownloading(doc.id, true)
                 try {
                     var resolvedSourceUrl: String? = null
+                    var resolvedIsFullText = current.isFullTextFetched
                     val rawHtmlContent = preloadedHtml?.takeIf { it.isNotBlank() }
                         ?: run {
-                            val fetched = readerApi.fetchDocumentById(doc.id, withHtmlContent = true)
-                            if (current.sourceUrl.isNullOrBlank() && fetched != null) {
-                                resolvedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
-                                    ?: PlainTextSanitizer.sanitizeHttpUrl(fetched.url)
+                            val resolvedBackend = resolveBackend(
+                                current.resolvedTabSlot,
+                                AccountId(current.accountId),
+                            )
+                            val fetched = when (current.resolvedTabSlot) {
+                                TabSlot.FEED -> resolvedBackend?.feedBackend?.fetchArticleHtml(
+                                    resolvedBackend.account,
+                                    current.remoteId,
+                                )
+                                TabSlot.LATER -> resolvedBackend?.laterBackend?.fetchArticleHtml(
+                                    resolvedBackend.account,
+                                    current.remoteId,
+                                )
+                                TabSlot.BOOKS -> null
+                            }
+                            if (fetched != null) {
+                                if (current.sourceUrl.isNullOrBlank()) {
+                                    resolvedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
+                                }
+                                resolvedIsFullText = current.isFullTextFetched || fetched.isFullTextContent
                             }
                             fetched?.htmlContent?.takeIf { it.isNotBlank() }
                                 ?: fetched?.summary?.takeIf { it.isNotBlank() }?.let { "<p>${escapeBasicHtml(it)}</p>" }
@@ -175,24 +210,23 @@ class ContentDownloadManager(
                     val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
 
                     currentCoroutineContext().ensureActive()
-                    if (downloadGeneration.get() != expectedGen) return@withLock null
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
 
-                    // Parse image URLs and stream/monochrome-dither inline http(s) images (slicing Frame 0 for GIFs)
                     val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
                     val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
                     val remoteImageUrls = collectRemoteInlineImageUrls(parsedPreview.blocks)
 
-                    fetchAndCacheInlineImages(doc.id, remoteImageUrls, expectedGen)
+                    fetchAndCacheInlineImages(doc.id, remoteImageUrls, expectedGen, expectedTab, expectedTabGen)
 
                     currentCoroutineContext().ensureActive()
-                    if (downloadGeneration.get() != expectedGen) {
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                         runCatching { articleImagesDir(doc.id).deleteRecursively() }
                         return@withLock null
                     }
 
                     SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
 
-                    if (downloadGeneration.get() != expectedGen) {
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                         runCatching { destHtmlFile.delete() }
                         runCatching { articleImagesDir(doc.id).deleteRecursively() }
                         return@withLock null
@@ -206,11 +240,23 @@ class ContentDownloadManager(
                         localCoverPath = current.localCoverPath,
                         charCount = parsedCharCount,
                     )
-                    if (current.sourceUrl.isNullOrBlank() && resolvedSourceUrl != null) {
-                        documentDao.updateSourceUrl(doc.id, resolvedSourceUrl)
+                    if (resolvedIsFullText != current.isFullTextFetched ||
+                        (current.sourceUrl.isNullOrBlank() && resolvedSourceUrl != null)
+                    ) {
+                        documentDao.updateFullTextState(
+                            id = doc.id,
+                            isFullTextFetched = resolvedIsFullText,
+                            isDownloaded = true,
+                            localContentPath = destHtmlFile.absolutePath,
+                            charCount = parsedCharCount,
+                            wordCount = 0,
+                            readingMinutes = 0,
+                            sourceUrl = resolvedSourceUrl?.takeIf { current.sourceUrl.isNullOrBlank() },
+                        )
                     }
                     documentDao.getById(doc.id) ?: current.copy(
                         isDownloaded = true,
+                        isFullTextFetched = resolvedIsFullText,
                         localContentPath = destHtmlFile.absolutePath,
                         charCount = parsedCharCount,
                         sourceUrl = resolvedSourceUrl ?: current.sourceUrl,
@@ -242,16 +288,18 @@ class ContentDownloadManager(
         docId: String,
         imageUrls: List<String>,
         expectedGen: Long,
+        expectedTab: TabSlot? = null,
+        expectedTabGen: Long = 0L,
         abortIfMissingContentFile: File? = null,
     ): Int {
-        if (imageUrls.isEmpty() || downloadGeneration.get() != expectedGen) return 0
+        if (imageUrls.isEmpty() || !isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return 0
         val imgDir = articleImagesDir(docId).apply { mkdirs() }
         val colorMode = artworkRepository.isColorMode
         val targetSuffix = artworkRepository.pngSuffixFor(colorMode)
         var newlyCached = 0
         for (rawUrl in imageUrls) {
             currentCoroutineContext().ensureActive()
-            if (downloadGeneration.get() != expectedGen) return newlyCached
+            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return newlyCached
             if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) break
             val imgUrl = rawUrl.trim()
             if (!isSupportedHttpImageUrl(imgUrl)) continue
@@ -266,9 +314,10 @@ class ContentDownloadManager(
             if (hasFreshFailureMarker(failMarkerFile)) continue
 
             val extracted = try {
-                readerApi.streamRemoteAsset(
+                assetDownloader.streamRemoteAsset(
                     url = imgUrl,
-                    includeAuth = false,
+                    account = null,
+                    includeAccountAuthIfSameOrigin = false,
                     acceptHeader = INLINE_IMAGE_ACCEPT_HEADER,
                 ) { stream ->
                     GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(stream)
@@ -279,7 +328,7 @@ class ContentDownloadManager(
                 null
             }
             if (extracted == null) {
-                if (downloadGeneration.get() == expectedGen &&
+                if (isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
                     (abortIfMissingContentFile == null || abortIfMissingContentFile.exists())
                 ) {
                     writeFailureMarker(failMarkerFile)
@@ -333,11 +382,13 @@ class ContentDownloadManager(
         preloadedRawSourceUrl: String? = null,
     ): ReaderDocumentEntity? {
         val expectedGen = downloadGeneration.get()
+        val expectedTab = TabSlot.BOOKS
+        val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
         return withContext(ioDispatcher) {
-            if (downloadGeneration.get() != expectedGen) return@withContext null
+            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
             mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
-                if (downloadGeneration.get() != expectedGen) return@withLock null
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
                 val current = documentDao.getById(doc.id) ?: doc
                 val destEpub = bookEpubFile(doc.id)
                 val partFile = bookEpubPartFile(doc.id)
@@ -346,48 +397,57 @@ class ContentDownloadManager(
                     return@withLock current
                 }
 
+                val resolvedBackend = resolveBackend(TabSlot.BOOKS, AccountId(current.accountId))
+                val booksBackend = resolvedBackend?.booksBackend
                 markDownloading(doc.id, true)
                 try {
                     var candidateUrl = preloadedRawSourceUrl?.takeIf { it.isNotBlank() }
                     if (candidateUrl == null) {
-                        val remoteDoc = readerApi.fetchDocumentById(
-                            docId = doc.id,
-                            withRawSourceUrl = true,
-                        ) ?: throw RemoteDocumentDeletedException(doc.id)
-                        candidateUrl = remoteDoc.rawSourceUrl?.takeIf { it.isNotBlank() }
-                            ?: throw ReadwiseApiException(404, "No downloadable EPUB raw_source_url for ${doc.id}")
+                        val backend = booksBackend
+                            ?: throw BackendException.Unauthorized(401, "Books backend unavailable for ${current.id}")
+                        candidateUrl = backend.refreshBookDownloadUrl(resolvedBackend.account, current.remoteId)
+                            ?: throw BackendException.PermanentProtocol(
+                                404,
+                                "No downloadable EPUB raw_source_url for ${current.id}",
+                            )
                     }
 
                     currentCoroutineContext().ensureActive()
-                    if (downloadGeneration.get() != expectedGen) return@withLock null
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
 
                     try {
-                        readerApi.downloadToFile(
+                        assetDownloader.downloadToFile(
                             url = candidateUrl,
                             destFile = destEpub,
                             resumePartFile = partFile,
+                            account = resolvedBackend?.account,
+                            includeAccountAuthIfSameOrigin = false,
                         )
-                    } catch (err: ReadwiseApiException) {
-                        // S3 pre-signed raw_source_url expires after 1 hour (HTTP 403/400): refresh once
-                        if (preloadedRawSourceUrl != null && (err.statusCode == 403 || err.statusCode == 400)) {
+                    } catch (err: BackendException) {
+                        // Pre-signed S3 raw_source_url expires (HTTP 403/400): refresh once via BooksBackend
+                        if (preloadedRawSourceUrl != null &&
+                            booksBackend != null &&
+                            resolvedBackend != null &&
+                            (err.statusCode == 403 || err.statusCode == 400)
+                        ) {
                             partFile.delete()
-                            val refreshedDoc = readerApi.fetchDocumentById(
-                                docId = doc.id,
-                                withRawSourceUrl = true,
-                            ) ?: throw RemoteDocumentDeletedException(doc.id)
-                            val freshUrl = refreshedDoc.rawSourceUrl?.takeIf { it.isNotBlank() }
-                                ?: throw err
-                            readerApi.downloadToFile(
+                            val freshUrl = booksBackend.refreshBookDownloadUrl(
+                                resolvedBackend.account,
+                                current.remoteId,
+                            ) ?: throw err
+                            assetDownloader.downloadToFile(
                                 url = freshUrl,
                                 destFile = destEpub,
                                 resumePartFile = partFile,
+                                account = resolvedBackend.account,
+                                includeAccountAuthIfSameOrigin = false,
                             )
                         } else {
                             throw err
                         }
                     }
 
-                    if (downloadGeneration.get() != expectedGen) {
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                         destEpub.delete()
                         partFile.delete()
                         return@withLock null
@@ -524,27 +584,31 @@ class ContentDownloadManager(
                     }
                 }
 
+                val resolvedBackend = resolveBackend(TabSlot.BOOKS, AccountId(current.accountId))
+                val booksBackend = resolvedBackend?.booksBackend
                 var candidateUrl = preloadedRawSourceUrl?.trim()?.takeIf { it.isNotEmpty() }
                 val usedPreloaded = candidateUrl != null
-                if (candidateUrl == null) {
+                if (candidateUrl == null && booksBackend != null && resolvedBackend != null) {
                     candidateUrl = runCatching {
-                        readerApi.fetchDocumentById(
-                            docId = doc.id,
-                            withRawSourceUrl = true,
-                        )?.rawSourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        booksBackend.refreshBookDownloadUrl(resolvedBackend.account, current.remoteId)
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
                     }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                 }
                 if (candidateUrl == null) return@withLock null
 
                 val meta = try {
                     remoteOpfSniffer.sniffSeriesMetadata(candidateUrl)
-                } catch (err: ReadwiseApiException) {
-                    if (usedPreloaded && (err.statusCode == 400 || err.statusCode == 403)) {
+                } catch (err: BackendException) {
+                    if (usedPreloaded &&
+                        booksBackend != null &&
+                        resolvedBackend != null &&
+                        (err.statusCode == 400 || err.statusCode == 403)
+                    ) {
                         val freshUrl = runCatching {
-                            readerApi.fetchDocumentById(
-                                docId = doc.id,
-                                withRawSourceUrl = true,
-                            )?.rawSourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+                            booksBackend.refreshBookDownloadUrl(resolvedBackend.account, current.remoteId)
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() }
                         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                         if (freshUrl != null) {
                             runCatching {
@@ -696,8 +760,19 @@ class ContentDownloadManager(
                 ?.let(PlainTextSanitizer::sanitizeHttpUrl)
             if (existing != null) return@withContext existing
 
+            val resolvedBackend = resolveBackend(doc.resolvedTabSlot, AccountId(doc.accountId))
             val fetched = try {
-                readerApi.fetchDocumentById(doc.id, withHtmlContent = false)
+                when (doc.resolvedTabSlot) {
+                    TabSlot.FEED -> resolvedBackend?.feedBackend?.fetchArticleHtml(
+                        resolvedBackend.account,
+                        doc.remoteId,
+                    )
+                    TabSlot.LATER -> resolvedBackend?.laterBackend?.fetchArticleHtml(
+                        resolvedBackend.account,
+                        doc.remoteId,
+                    )
+                    TabSlot.BOOKS -> null
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -705,7 +780,6 @@ class ContentDownloadManager(
             } ?: return@withContext null
 
             val resolved = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
-                ?: PlainTextSanitizer.sanitizeHttpUrl(fetched.url)
                 ?: return@withContext null
             if (downloadGeneration.get() != expectedGen) return@withContext null
             currentCoroutineContext().ensureActive()
@@ -802,12 +876,13 @@ class ContentDownloadManager(
                 }
 
                 val downloaded = try {
-                    readerApi.downloadToFile(
+                    assetDownloader.downloadToFile(
                         url = trimmedSrc,
                         destFile = dest,
                         resumePartFile = part,
                         maxBytes = MAX_ANIMATED_MEDIA_BYTES,
-                        includeAuth = false,
+                        account = null,
+                        includeAccountAuthIfSameOrigin = false,
                         acceptHeader = ANIMATED_MEDIA_ACCEPT_HEADER,
                     )
                 } catch (e: CancellationException) {
@@ -964,8 +1039,149 @@ class ContentDownloadManager(
         animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
+    fun invalidateTabDownloads(tab: TabSlot) {
+        tabGenerations[tab]?.incrementAndGet()
+    }
+
     fun invalidateActiveDownloads() {
         downloadGeneration.incrementAndGet()
+        tabGenerations.values.forEach { it.incrementAndGet() }
+    }
+
+    private fun isGenerationValid(
+        expectedGen: Long,
+        expectedTab: TabSlot?,
+        expectedTabGen: Long,
+    ): Boolean {
+        if (downloadGeneration.get() != expectedGen) return false
+        if (expectedTab != null && (tabGenerations[expectedTab]?.get() ?: 0L) != expectedTabGen) {
+            return false
+        }
+        return true
+    }
+
+    suspend fun persistInlineArticleHtml(
+        doc: ReaderDocumentEntity,
+        rawHtmlContent: String,
+        isFullText: Boolean,
+        downloadInlineImages: Boolean,
+    ): ReaderDocumentEntity? {
+        if (rawHtmlContent.isBlank()) return null
+        val expectedGen = downloadGeneration.get()
+        val expectedTab = doc.resolvedTabSlot
+        val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
+        return withContext(ioDispatcher) {
+            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
+            mutexFor(doc.id).withLock {
+                currentCoroutineContext().ensureActive()
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                val destHtmlFile = articleHtmlFile(doc.id)
+                val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
+                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+                if (downloadInlineImages) {
+                    val remoteImageUrls = collectRemoteInlineImageUrls(parsedPreview.blocks)
+                    fetchAndCacheInlineImages(doc.id, remoteImageUrls, expectedGen, expectedTab, expectedTabGen)
+                }
+                currentCoroutineContext().ensureActive()
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                    return@withLock null
+                }
+                SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                    runCatching { destHtmlFile.delete() }
+                    return@withLock null
+                }
+                documentDao.updateFullTextState(
+                    id = doc.id,
+                    isFullTextFetched = isFullText,
+                    isDownloaded = true,
+                    localContentPath = destHtmlFile.absolutePath,
+                    charCount = parsedCharCount,
+                    wordCount = 0,
+                    readingMinutes = 0,
+                )
+                documentDao.getById(doc.id) ?: doc.copy(
+                    isFullTextFetched = isFullText,
+                    isDownloaded = true,
+                    localContentPath = destHtmlFile.absolutePath,
+                    charCount = parsedCharCount,
+                )
+            }
+        }
+    }
+
+    suspend fun writeFullTextArticle(
+        doc: ReaderDocumentEntity,
+        extracted: ExtractedArticleContent,
+    ): ReaderDocumentEntity? {
+        if (extracted.htmlContent.isBlank()) return null
+        val expectedGen = downloadGeneration.get()
+        val expectedTab = doc.resolvedTabSlot
+        val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
+        return withContext(ioDispatcher) {
+            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
+            mutexFor(doc.id).withLock {
+                currentCoroutineContext().ensureActive()
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                val destHtmlFile = articleHtmlFile(doc.id)
+                val htmlContent = capHtmlUtf8Bytes(extracted.htmlContent, MAX_HTML_BYTES)
+                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+                val remoteImageUrls = collectRemoteInlineImageUrls(parsedPreview.blocks)
+                val imgDir = articleImagesDir(doc.id)
+                for (rawImgUrl in remoteImageUrls) {
+                    val trimmed = rawImgUrl.trim()
+                    if (!isSupportedHttpImageUrl(trimmed)) continue
+                    runCatching {
+                        SafeKey.resolveChildFile(imgDir, trimmed, INLINE_FAIL_MARKER_SUFFIX).delete()
+                    }
+                }
+                fetchAndCacheInlineImages(doc.id, remoteImageUrls, expectedGen, expectedTab, expectedTabGen)
+                currentCoroutineContext().ensureActive()
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+
+                SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                    runCatching { destHtmlFile.delete() }
+                    return@withLock null
+                }
+
+                val wordCount = (extracted.wordCount ?: 0).coerceAtLeast(0)
+                val readingMinutes = if (wordCount > 0) {
+                    (wordCount / 220.0).roundToInt().coerceAtLeast(1)
+                } else {
+                    0
+                }
+                val cleanTitle = extracted.title?.let { PlainTextSanitizer.sanitizeTitle(it) }?.takeIf { it.isNotEmpty() }
+                val cleanAuthor = extracted.author?.let { PlainTextSanitizer.sanitizeAuthor(it) }?.takeIf { it.isNotEmpty() }
+                val cleanSourceUrl = extracted.sourceUrl?.let { PlainTextSanitizer.sanitizeHttpUrl(it) }
+
+                documentDao.updateFullTextState(
+                    id = doc.id,
+                    isFullTextFetched = true,
+                    isDownloaded = true,
+                    localContentPath = destHtmlFile.absolutePath,
+                    charCount = parsedCharCount,
+                    wordCount = wordCount,
+                    readingMinutes = readingMinutes,
+                    title = cleanTitle,
+                    author = cleanAuthor,
+                    sourceUrl = cleanSourceUrl,
+                )
+                documentDao.getById(doc.id) ?: doc.copy(
+                    isFullTextFetched = true,
+                    isDownloaded = true,
+                    localContentPath = destHtmlFile.absolutePath,
+                    charCount = parsedCharCount,
+                    wordCount = if (wordCount > 0) wordCount else doc.wordCount,
+                    readingMinutes = if (readingMinutes > 0) readingMinutes else doc.readingMinutes,
+                    title = cleanTitle ?: doc.title,
+                    author = cleanAuthor ?: doc.author,
+                    sourceUrl = cleanSourceUrl ?: doc.sourceUrl,
+                )
+            }
+        }
     }
 
     suspend fun clearAllLocalFiles() {

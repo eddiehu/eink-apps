@@ -110,6 +110,7 @@ android {
 
 dependencies {
     implementation(project(":core-eink"))
+    implementation(project(":reader-backends"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

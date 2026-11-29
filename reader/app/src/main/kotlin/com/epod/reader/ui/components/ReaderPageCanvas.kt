@@ -60,6 +60,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.EmbedCardMetrics
 import com.epod.reader.engine.EmbedKind
@@ -68,7 +69,6 @@ import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.engine.computePageQuoteBarRuns
-import com.epod.reader.engine.resolveExternalHttpUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File

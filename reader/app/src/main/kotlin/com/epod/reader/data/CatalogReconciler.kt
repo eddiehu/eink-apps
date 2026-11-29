@@ -1,39 +1,28 @@
 package com.epod.reader.data
 
-import com.epod.reader.api.PlainTextSanitizer
-import com.epod.reader.api.ReaderApiDocument
-import com.epod.reader.api.ReadwiseBook
-import com.epod.reader.api.ReadwiseJson
-import com.epod.reader.api.ReadwiseTags
-import com.epod.reader.api.ReadwiseTimestamps
-import java.net.URI
+import com.epod.reader.backends.common.PlainTextSanitizer
+import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.BackendSyncResult
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.NormalizedBook
+import com.epod.reader.backends.model.NormalizedBookShelf
+import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.buildLocalDocId
+import kotlin.math.roundToInt
 
 internal class CatalogReconciler(
     private val downloadManager: ContentDownloadManager,
     private val nowMs: () -> Long,
 ) {
-    data class BatchReconcileResult(
-        val upserts: MutableList<ReaderDocumentEntity>,
-        val remoteIdsSeen: MutableSet<String>,
-        val expiredFeedIds: MutableSet<String>,
-        val usedBookIds: MutableSet<String>,
-    )
-
     data class ReconcileOutcome(
         val existingById: Map<String, ReaderDocumentEntity>,
         val upserts: List<ReaderDocumentEntity>,
         val removedIds: List<String>,
+        val skippedCrossTabDocIds: Set<String> = emptySet(),
         val hasExpiredFeedItems: Boolean = false,
     )
-
-    fun isEpubCandidate(doc: ReaderApiDocument): Boolean =
-        doc.id.isNotBlank() && doc.category?.equals("epub", ignoreCase = true) == true
-
-    fun isArticleCandidate(doc: ReaderApiDocument): Boolean {
-        if (doc.id.isBlank()) return false
-        val cat = doc.category?.trim()?.lowercase()
-        return cat != "epub" && cat != "highlight" && cat != "note"
-    }
 
     fun isExpiredFeedArticle(entity: ReaderDocumentEntity, cutoffMs: Long): Boolean {
         if (!entity.isArticle || entity.location != DocumentLocations.FEED) return false
@@ -41,228 +30,222 @@ internal class CatalogReconciler(
         return entity.feedPublishedAtMs < cutoffMs && entity.addedAtMs < cutoffMs
     }
 
-    fun reconcileCatalogBatch(
-        remoteArticles: Collection<ReaderApiDocument>,
-        remoteEpubs: Collection<ReaderApiDocument>,
-        mcpBooks: List<ReadwiseBook>?,
-        existingById: Map<String, ReaderDocumentEntity>,
-        pendingMutationsByDoc: Map<String, List<OutboxMutationEntity>>,
-        feedCutoffMs: Long,
-    ): BatchReconcileResult {
-        val upserts = ArrayList<ReaderDocumentEntity>(remoteArticles.size + remoteEpubs.size)
-        val remoteIdsSeen = HashSet<String>()
-        val expiredFeedIds = HashSet<String>()
-        val usedBookIds = HashSet<String>()
-
-        for (remoteDoc in remoteArticles) {
-            val local = existingById[remoteDoc.id]
-            val pending = pendingMutationsByDoc[remoteDoc.id].orEmpty()
-            val reconciled = reconcileArticleEntity(remoteDoc, local, pending)
-            if (isExpiredFeedArticle(reconciled, feedCutoffMs)) {
-                expiredFeedIds.add(remoteDoc.id)
-                continue
-            }
-            remoteIdsSeen.add(remoteDoc.id)
-            upserts.add(reconciled)
-        }
-
-        for (remoteEpub in remoteEpubs) {
-            remoteIdsSeen.add(remoteEpub.id)
-            val local = existingById[remoteEpub.id]
-            val pending = pendingMutationsByDoc[remoteEpub.id].orEmpty()
-            val matchedBook = mcpBooks?.let { matchReadwiseBook(remoteEpub, local, it, usedBookIds) }
-            if (matchedBook != null) {
-                usedBookIds.add(matchedBook.id)
-            }
-            upserts.add(reconcileBookEntity(remoteEpub, matchedBook, local, pending))
-        }
-
-        return BatchReconcileResult(
-            upserts = upserts,
-            remoteIdsSeen = remoteIdsSeen,
-            expiredFeedIds = expiredFeedIds,
-            usedBookIds = usedBookIds,
-        )
-    }
-
-    suspend fun reconcileIntoDatabase(
+    suspend fun reconcileArticlesForTab(
         documentDao: ReaderDocumentDao,
         outboxDao: OutboxDao,
-        isFullSync: Boolean,
+        tabSlot: TabSlot,
+        account: AccountRecord,
+        syncResult: BackendSyncResult<NormalizedDocument>,
         feedCutoffMs: Long,
-        mergedRemoteArticles: Map<String, ReaderApiDocument>,
-        mergedRemoteEpubs: Map<String, ReaderApiDocument>,
-        movedOutArticleIds: Set<String>,
-        mcpBooks: List<ReadwiseBook>?,
-        archiveHeadTruncated: Boolean = false,
         fullSyncFeedQueryCutoffMs: Long? = null,
-        feedAndArchiveIncrementalOnly: Boolean = false,
-        reconcileAllBooks: Boolean = isFullSync,
-        booksCatalogTruncated: Boolean = false,
     ): ReconcileOutcome {
-        val existingById = documentDao.getAll().associateBy { it.id }
-        val remainingOutbox = outboxDao.getAllOrdered()
-        val pendingMutationsByDoc = remainingOutbox.groupBy { it.docId }
-
-        val batch = reconcileCatalogBatch(
-            remoteArticles = mergedRemoteArticles.values,
-            remoteEpubs = mergedRemoteEpubs.values,
-            mcpBooks = mcpBooks,
-            existingById = existingById,
-            pendingMutationsByDoc = pendingMutationsByDoc,
-            feedCutoffMs = feedCutoffMs,
-        )
-        val upserts = batch.upserts
-        val remoteIdsSeen = batch.remoteIdsSeen
-        val expiredFeedIds = batch.expiredFeedIds
-        val usedBookIds = batch.usedBookIds
-
-        // On delta-only or truncated syncs, also apply MCP book updates (e.g. shelf -> finished) whose Reader EPUB wasn't swept
-        if (!isFullSync && (!reconcileAllBooks || booksCatalogTruncated) && !mcpBooks.isNullOrEmpty()) {
-            val unmatchedMcpBooks = mcpBooks.filter { it.id !in usedBookIds }
-            if (unmatchedMcpBooks.isNotEmpty()) {
-                for (localBook in existingById.values) {
-                    if (!localBook.isBook || localBook.id in remoteIdsSeen) continue
-                    val syntheticEpub = ReaderApiDocument(
-                        id = localBook.id,
-                        title = localBook.title,
-                        author = localBook.author,
-                        category = "epub",
-                        location = localBook.location,
-                        wordCount = localBook.wordCount,
-                        readingProgress = localBook.readingProgress,
-                        imageUrl = localBook.coverUrl,
-                        savedAt = ReadwiseTimestamps.formatEpochMs(localBook.addedAtMs),
-                        updatedAt = if (localBook.remoteUpdatedAtMs > 0L) {
-                            ReadwiseTimestamps.formatEpochMs(localBook.remoteUpdatedAtMs)
-                        } else {
-                            null
-                        },
-                    )
-                    val matchedBook = matchReadwiseBook(
-                        syntheticEpub,
-                        localBook,
-                        unmatchedMcpBooks,
-                        usedBookIds,
-                    ) ?: continue
-                    usedBookIds.add(matchedBook.id)
-                    remoteIdsSeen.add(localBook.id)
-                    val resolvedShelf = resolveMatchedBookShelf(matchedBook)
-                    val resolvedSyntheticEpub = syntheticEpub.copy(
-                        location = BookStatus.fromStorageKey(resolvedShelf)?.targetLocation ?: localBook.location,
-                    )
-                    val pending = pendingMutationsByDoc[localBook.id].orEmpty()
-                    upserts.add(reconcileBookEntity(resolvedSyntheticEpub, matchedBook, localBook, pending))
-                }
-            }
+        require(tabSlot == TabSlot.FEED || tabSlot == TabSlot.LATER) {
+            "reconcileArticlesForTab requires FEED or LATER, got $tabSlot"
         }
 
-        val removedIds = if (isFullSync) {
-            existingById.entries.mapNotNull { (id, local) ->
-                val incrementalExpiredFeed = feedAndArchiveIncrementalOnly &&
-                    local.isArticle &&
-                    local.location == DocumentLocations.FEED &&
-                    id !in remoteIdsSeen &&
-                    isExpiredFeedArticle(local, feedCutoffMs)
-                if (incrementalExpiredFeed) {
-                    expiredFeedIds.add(id)
-                }
-                val preserveIncrementalArchiveOrFeed = feedAndArchiveIncrementalOnly &&
-                    local.isArticle &&
-                    (local.location == DocumentLocations.ARCHIVE || local.location == DocumentLocations.FEED) &&
-                    !incrementalExpiredFeed &&
-                    id !in expiredFeedIds &&
-                    id !in movedOutArticleIds
-                val preserveTruncatedArchive = archiveHeadTruncated &&
-                    local.isArticle &&
-                    local.location == DocumentLocations.ARCHIVE &&
-                    id !in expiredFeedIds &&
-                    id !in movedOutArticleIds
-                val preserveTruncatedBooks = (booksCatalogTruncated || !reconcileAllBooks) && local.isBook
-                val outsideFullSyncFeedWindow = fullSyncFeedQueryCutoffMs != null && (
-                    if (local.remoteUpdatedAtMs > 0L) {
-                        local.remoteUpdatedAtMs < fullSyncFeedQueryCutoffMs
-                    } else {
-                        local.feedPublishedAtMs < fullSyncFeedQueryCutoffMs &&
-                            local.addedAtMs < fullSyncFeedQueryCutoffMs
-                    }
-                    )
-                val preserveOlderFeedHistory = outsideFullSyncFeedWindow &&
-                    local.isArticle &&
-                    local.location == DocumentLocations.FEED &&
-                    !isExpiredFeedArticle(local, feedCutoffMs) &&
-                    id !in expiredFeedIds &&
-                    id !in movedOutArticleIds
-                if (id !in remoteIdsSeen &&
-                    !preserveIncrementalArchiveOrFeed &&
-                    !preserveTruncatedArchive &&
-                    !preserveTruncatedBooks &&
-                    !preserveOlderFeedHistory &&
-                    pendingMutationsByDoc[id].isNullOrEmpty()
-                ) {
-                    id
-                } else {
-                    null
+        val existingTabDocs = documentDao.getByTab(tabSlot.name).associateBy { it.id }
+        val pendingByDoc = outboxDao.getOrderedForTab(tabSlot.name).groupBy { it.docId }
+
+        // Cross-tab MOVE_TO_LATER preservation guard during FEED reconciliation
+        val existingAnyTab: Map<String, ReaderDocumentEntity>
+        val pendingAnyTab: Map<String, List<OutboxMutationEntity>>
+        if (tabSlot == TabSlot.FEED && syncResult.items.isNotEmpty()) {
+            val candidateIds = syncResult.items.map { buildLocalDocId(account, it.remoteId) }
+            existingAnyTab = documentDao.getByIds(candidateIds).associateBy { it.id }
+            pendingAnyTab = outboxDao.getByDocIds(candidateIds).groupBy { it.docId }
+        } else {
+            existingAnyTab = emptyMap()
+            pendingAnyTab = emptyMap()
+        }
+
+        val upserts = ArrayList<ReaderDocumentEntity>(syncResult.items.size)
+        val remoteIdsSeen = HashSet<String>(syncResult.items.size)
+        val expiredFeedIds = HashSet<String>()
+        val skippedCrossTabDocIds = HashSet<String>()
+
+        for (remoteDoc in syncResult.items) {
+            val localId = buildLocalDocId(account, remoteDoc.remoteId)
+            if (tabSlot == TabSlot.FEED) {
+                val anyTabExisting = existingAnyTab[localId]
+                val anyTabPending = pendingAnyTab[localId].orEmpty()
+                val movedLocallyToLater = anyTabExisting?.tabSlot == TabSlot.LATER.name ||
+                    anyTabPending.any { it.mutationType == MutationTypes.MOVE_TO_LATER }
+                if (movedLocallyToLater) {
+                    skippedCrossTabDocIds.add(localId)
+                    continue
                 }
             }
-        } else {
-            for (local in existingById.values) {
+
+            val local = existingTabDocs[localId]
+            val pending = pendingByDoc[localId].orEmpty()
+            val entity = reconcileArticleEntity(
+                account = account,
+                tabSlot = tabSlot,
+                remote = remoteDoc,
+                local = local,
+                pending = pending,
+            )
+            if (tabSlot == TabSlot.FEED && isExpiredFeedArticle(entity, feedCutoffMs)) {
+                expiredFeedIds.add(localId)
+                continue
+            }
+            remoteIdsSeen.add(localId)
+            upserts.add(entity)
+        }
+
+        val movedOutLocalIds = syncResult.deletedOrMovedOutRemoteIds
+            .mapTo(HashSet()) { buildLocalDocId(account, it) }
+
+        if (tabSlot == TabSlot.FEED && NormalizedArticleLocation.FEED !in syncResult.authoritativeLocations) {
+            for (local in existingTabDocs.values) {
                 if (local.id !in remoteIdsSeen && isExpiredFeedArticle(local, feedCutoffMs)) {
                     expiredFeedIds.add(local.id)
                 }
             }
-            val removedArticles = (movedOutArticleIds + expiredFeedIds).filter { id ->
-                existingById[id]?.isArticle == true && pendingMutationsByDoc[id].isNullOrEmpty()
-            }
-            val removedBooks = if (reconcileAllBooks && !booksCatalogTruncated) {
-                existingById.values.mapNotNull { local ->
-                    if (local.isBook &&
-                        local.id !in remoteIdsSeen &&
-                        pendingMutationsByDoc[local.id].isNullOrEmpty()
-                    ) {
-                        local.id
-                    } else {
-                        null
-                    }
-                }
-            } else {
-                emptyList()
-            }
-            removedArticles + removedBooks
-        }
-        if (removedIds.isNotEmpty()) {
-            documentDao.deleteByIds(removedIds)
         }
 
-        val changedUpserts = upserts.filter { entity -> existingById[entity.id] != entity }
+        val removedIds = existingTabDocs.entries.mapNotNull { (id, local) ->
+            if (!pendingByDoc[id].isNullOrEmpty() || id in skippedCrossTabDocIds) {
+                return@mapNotNull null
+            }
+            if (local.accountId != account.id.value) {
+                return@mapNotNull id
+            }
+            if (id in movedOutLocalIds || id in expiredFeedIds) {
+                return@mapNotNull id
+            }
+            val localLocation = when (local.location) {
+                DocumentLocations.FEED -> NormalizedArticleLocation.FEED
+                DocumentLocations.ARCHIVE -> NormalizedArticleLocation.ARCHIVE
+                else -> NormalizedArticleLocation.LATER
+            }
+            if (localLocation !in syncResult.authoritativeLocations ||
+                localLocation in syncResult.truncatedLocations
+            ) {
+                return@mapNotNull null
+            }
+            if (id in remoteIdsSeen) {
+                return@mapNotNull null
+            }
+            if (tabSlot == TabSlot.FEED &&
+                fullSyncFeedQueryCutoffMs != null &&
+                localLocation == NormalizedArticleLocation.FEED
+            ) {
+                val outsideFullSyncFeedWindow = if (local.remoteUpdatedAtMs > 0L) {
+                    local.remoteUpdatedAtMs < fullSyncFeedQueryCutoffMs
+                } else {
+                    local.feedPublishedAtMs < fullSyncFeedQueryCutoffMs &&
+                        local.addedAtMs < fullSyncFeedQueryCutoffMs
+                }
+                if (outsideFullSyncFeedWindow && !isExpiredFeedArticle(local, feedCutoffMs)) {
+                    return@mapNotNull null
+                }
+            }
+            id
+        }
+
+        if (removedIds.isNotEmpty()) {
+            documentDao.deleteByIdsForTab(tabSlot.name, removedIds)
+        }
+        val changedUpserts = upserts.filter { entity -> existingTabDocs[entity.id] != entity }
         if (changedUpserts.isNotEmpty()) {
             documentDao.upsertAll(changedUpserts)
         }
 
         return ReconcileOutcome(
-            existingById = existingById,
+            existingById = existingTabDocs,
             upserts = upserts,
             removedIds = removedIds,
+            skippedCrossTabDocIds = skippedCrossTabDocIds,
             hasExpiredFeedItems = expiredFeedIds.isNotEmpty(),
         )
     }
 
+    suspend fun reconcileBooks(
+        documentDao: ReaderDocumentDao,
+        outboxDao: OutboxDao,
+        account: AccountRecord,
+        syncResult: BackendSyncResult<NormalizedBook>,
+    ): ReconcileOutcome {
+        val existingTabDocs = documentDao.getByTab(TabSlot.BOOKS.name).associateBy { it.id }
+        val pendingByDoc = outboxDao.getOrderedForTab(TabSlot.BOOKS.name).groupBy { it.docId }
+
+        val upserts = ArrayList<ReaderDocumentEntity>(syncResult.items.size)
+        val remoteIdsSeen = HashSet<String>(syncResult.items.size)
+
+        for (remoteBook in syncResult.items) {
+            val localId = buildLocalDocId(account, remoteBook.remoteDocId)
+            remoteIdsSeen.add(localId)
+            val local = existingTabDocs[localId]
+            val pending = pendingByDoc[localId].orEmpty()
+            upserts.add(
+                reconcileBookEntity(
+                    account = account,
+                    remote = remoteBook,
+                    local = local,
+                    pending = pending,
+                ),
+            )
+        }
+
+        val movedOutLocalIds = syncResult.deletedOrMovedOutRemoteIds
+            .mapTo(HashSet()) { buildLocalDocId(account, it) }
+
+        val isAuthoritativeUntruncated = syncResult.isAuthoritativeBookSnapshot &&
+            !syncResult.isTruncatedBookSnapshot
+
+        val removedIds = existingTabDocs.entries.mapNotNull { (id, local) ->
+            if (!pendingByDoc[id].isNullOrEmpty()) return@mapNotNull null
+            if (local.accountId != account.id.value) return@mapNotNull id
+            if (id in movedOutLocalIds) return@mapNotNull id
+            if (isAuthoritativeUntruncated && id !in remoteIdsSeen) id else null
+        }
+
+        if (removedIds.isNotEmpty()) {
+            documentDao.deleteByIdsForTab(TabSlot.BOOKS.name, removedIds)
+        }
+        val changedUpserts = upserts.filter { entity -> existingTabDocs[entity.id] != entity }
+        if (changedUpserts.isNotEmpty()) {
+            documentDao.upsertAll(changedUpserts)
+        }
+
+        return ReconcileOutcome(
+            existingById = existingTabDocs,
+            upserts = upserts,
+            removedIds = removedIds,
+        )
+    }
+
+    fun reconcileSingleArticle(
+        account: AccountRecord,
+        tabSlot: TabSlot,
+        remote: NormalizedDocument,
+        local: ReaderDocumentEntity?,
+        pending: List<OutboxMutationEntity> = emptyList(),
+    ): ReaderDocumentEntity = reconcileArticleEntity(
+        account = account,
+        tabSlot = tabSlot,
+        remote = remote,
+        local = local,
+        pending = pending,
+    )
+
     private fun reconcileArticleEntity(
-        remote: ReaderApiDocument,
+        account: AccountRecord,
+        tabSlot: TabSlot,
+        remote: NormalizedDocument,
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity>,
     ): ReaderDocumentEntity {
+        val localId = buildLocalDocId(account, remote.remoteId)
         val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
-        val remoteLoc = remote.location?.trim()?.lowercase()
         val location = when {
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> DocumentLocations.ARCHIVE
             MutationTypes.MOVE_TO_LATER in pendingTypes -> DocumentLocations.LATER
-            remoteLoc == DocumentLocations.FEED -> DocumentLocations.FEED
-            remoteLoc == DocumentLocations.ARCHIVE -> DocumentLocations.ARCHIVE
-            else -> DocumentLocations.LATER
+            else -> remote.location.toDbLocation()
         }
 
-        val remoteUpdatedMs = ReadwiseTimestamps.parseEpochMs(remote.updatedAt)
+        val remoteUpdatedMs = remote.remoteUpdatedAtMs
         val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes ||
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes
 
@@ -270,7 +253,7 @@ internal class CatalogReconciler(
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> 1f
             hasPendingProgress && local != null -> local.readingProgress
             local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> {
-                remote.readingProgress.coerceIn(0f, 1f)
+                remote.readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
             }
             else -> local.readingProgress
         }
@@ -278,28 +261,26 @@ internal class CatalogReconciler(
         val latestSeenMutation = pending.lastOrNull {
             it.mutationType == MutationTypes.MARK_SEEN || it.mutationType == MutationTypes.MARK_UNSEEN
         }?.mutationType
-        val remoteSeen = !remote.firstOpenedAt.isNullOrBlank()
         val resolvedSeen = when {
             latestSeenMutation == MutationTypes.MARK_SEEN -> true
             latestSeenMutation == MutationTypes.MARK_UNSEEN -> false
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> true
-            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remoteSeen
+            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remote.isSeen
             else -> local.isSeen
         }
 
-        val addedMs = ReadwiseTimestamps.parseEpochMs(remote.savedAt ?: remote.createdAt)
-            .takeIf { it > 0L }
+        val addedMs = remote.addedAtMs.takeIf { it > 0L }
             ?: local?.addedAtMs?.takeIf { it > 0L }
             ?: nowMs()
 
-        val feedPublishedMs = remote.resolvedPublishedAtMs().takeIf { it > 0L }
+        val feedPublishedMs = remote.publishedAtMs.takeIf { it > 0L }
             ?: local?.feedPublishedAtMs?.takeIf { it > 0L }
             ?: addedMs
 
-        val resolvedSummary = remote.normalizedSummary()
+        val resolvedSummary = PlainTextSanitizer.sanitizeSummary(remote.summary)
             .ifEmpty { PlainTextSanitizer.sanitizeSummary(local?.summary) }
 
-        val lastMovedMs = ReadwiseTimestamps.parseEpochMs(remote.lastMovedAt)
+        val lastMovedMs = remote.lastMovedAtMs
         val lastReadMs = maxOf(
             local?.lastReadAtMs ?: 0L,
             if (resolvedProgress > 0f) lastMovedMs else 0L,
@@ -313,28 +294,66 @@ internal class CatalogReconciler(
             !transitionedToArchive &&
             downloadManager.hasValidLocalContent(local)
 
+        // Never regress already-fetched full-text HTML back to an RSS feed excerpt on routine sync
+        val preserveFullText = local?.isFullTextFetched == true &&
+            !remote.isFullTextContent &&
+            !transitionedToArchive
+        val resolvedIsFullText = when {
+            remote.isFullTextContent -> true
+            preserveFullText -> true
+            remote.htmlContent != null -> false
+            else -> local?.isFullTextFetched ?: true
+        }
+
         val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(remote.title)
             .ifEmpty { PlainTextSanitizer.sanitizeTitle(local?.title) }
             .ifEmpty { "Untitled Article" }
         val sanitizedAuthor = PlainTextSanitizer.sanitizeAuthor(remote.author)
-        val sanitizedCoverUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.imageUrl)
+            .ifEmpty { PlainTextSanitizer.sanitizeAuthor(local?.author) }
+        val sanitizedSourceName = PlainTextSanitizer.sanitizeSourceName(remote.sourceName)
+            .ifEmpty { PlainTextSanitizer.sanitizeSourceName(local?.sourceName) }
+            .ifEmpty { "Article" }
+        val sanitizedCoverUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.coverUrl)
+            ?: PlainTextSanitizer.sanitizeHttpUrl(local?.coverUrl)
         val sanitizedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.sourceUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(local?.sourceUrl)
-            ?: PlainTextSanitizer.sanitizeHttpUrl(remote.url)
-        val (resolvedFavorite, resolvedTagsJson) = resolveTagsAndFavorite(remote, local, pending)
+
+        val (resolvedFavorite, resolvedTagsJson) = resolveFavoriteAndTags(
+            remoteFavorite = remote.isFavorite,
+            remoteOpaqueTagsJson = remote.opaqueTagsJson,
+            remoteUpdatedAtMs = remoteUpdatedMs,
+            local = local,
+            pending = pending,
+        )
+
+        val resolvedWordCount = when {
+            preserveFullText && (local?.wordCount ?: 0) > 0 -> local!!.wordCount
+            remote.wordCount > 0 -> remote.wordCount
+            else -> local?.wordCount ?: 0
+        }
+        val resolvedMinutes = when {
+            preserveFullText && (local?.readingMinutes ?: 0) > 0 -> local!!.readingMinutes
+            remote.readingMinutes > 0 -> remote.readingMinutes
+            resolvedWordCount > 0 -> (resolvedWordCount / 220.0).roundToInt().coerceAtLeast(1)
+            else -> local?.readingMinutes ?: 1
+        }
 
         return ReaderDocumentEntity(
-            id = remote.id,
+            id = localId,
+            tabSlot = tabSlot.name,
+            providerId = account.provider.id,
+            accountId = account.id.value,
+            remoteId = remote.remoteId,
             kind = DocumentKinds.ARTICLE,
             location = location,
-            readwiseBookId = null,
+            remoteBookId = null,
             shelf = null,
-            title = sanitizedTitle,
-            author = sanitizedAuthor,
-            sourceName = extractSourceName(remote, sanitizedAuthor),
+            title = if (preserveFullText && !local?.title.isNullOrBlank()) local!!.title else sanitizedTitle,
+            author = if (preserveFullText && !local?.author.isNullOrBlank()) local!!.author else sanitizedAuthor,
+            sourceName = sanitizedSourceName,
             summary = resolvedSummary,
-            wordCount = remote.wordCount ?: local?.wordCount ?: 0,
-            readingMinutes = remote.estimatedReadingMinutes().takeIf { it > 0 } ?: local?.readingMinutes ?: 1,
+            wordCount = resolvedWordCount,
+            readingMinutes = resolvedMinutes,
             pageCount = 0,
             charCount = if (keepLocalContent) (local?.charCount ?: 0) else 0,
             coverUrl = sanitizedCoverUrl,
@@ -351,15 +370,21 @@ internal class CatalogReconciler(
             sourceUrl = sanitizedSourceUrl,
             isFavorite = resolvedFavorite,
             tagsJson = resolvedTagsJson,
+            isFullTextFetched = resolvedIsFullText,
+            extractedContentUrl = remote.extractedContentUrl ?: local?.extractedContentUrl,
+            feedId = remote.feedId ?: local?.feedId,
+            feedHomeUrl = remote.feedHomeUrl ?: local?.feedHomeUrl,
+            sourceIconUrl = remote.sourceIconUrl ?: local?.sourceIconUrl,
         )
     }
 
     private fun reconcileBookEntity(
-        remote: ReaderApiDocument,
-        matchedBook: ReadwiseBook?,
+        account: AccountRecord,
+        remote: NormalizedBook,
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity>,
     ): ReaderDocumentEntity {
+        val localId = buildLocalDocId(account, remote.remoteDocId)
         val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
         val latestBookMutation = pending.lastOrNull {
             it.mutationType == MutationTypes.SET_BOOK_STATUS ||
@@ -370,7 +395,7 @@ internal class CatalogReconciler(
             ?.takeIf { it.mutationType == MutationTypes.SET_BOOK_STATUS }
             ?.let { mutation ->
                 runCatching {
-                    ReadwiseJson.decodeFromString(
+                    SharedJson.json.decodeFromString(
                         SetBookStatusMutationPayload.serializer(),
                         mutation.payloadJson,
                     )
@@ -387,40 +412,22 @@ internal class CatalogReconciler(
 
         val normalizedBookShelf = when {
             pendingStatus != null -> pendingStatus.mcpShelf
-            matchedBook != null -> resolveMatchedBookShelf(matchedBook)
+            remote.shelf != null -> remote.shelf!!.toDbShelf()
             else -> local?.shelf
         }
 
-        val epubUpdatedMs = ReadwiseTimestamps.parseEpochMs(remote.updatedAt)
-        val bookUpdatedMs = ReadwiseTimestamps.parseEpochMs(matchedBook?.updatedAt)
-        val mcpStatus = if (matchedBook != null) BookStatus.fromStorageKey(normalizedBookShelf) else null
+        val remoteUpdatedMs = remote.remoteUpdatedAtMs
         val location = when {
             pendingStatus != null -> pendingStatus.targetLocation
-            mcpStatus != null && bookUpdatedMs > 0L && bookUpdatedMs > epubUpdatedMs -> mcpStatus.targetLocation
-            remote.location == DocumentLocations.ARCHIVE -> DocumentLocations.ARCHIVE
-            else -> DocumentLocations.LATER
+            else -> remote.location.toDbLocation()
         }
 
-        val remoteUpdatedMs = maxOf(epubUpdatedMs, bookUpdatedMs)
         val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes || pendingStatus != null
         val isDnfBook = normalizedBookShelf == BookStatus.DID_NOT_FINISH.mcpShelf
         val isFinishedBook = !isDnfBook && (location == DocumentLocations.ARCHIVE || normalizedBookShelf == BookStatus.FINISHED.mcpShelf)
         val isDoneBook = isFinishedBook || isDnfBook
 
-        val remoteProgress = run {
-            val epubProgress = remote.readingProgress.coerceIn(0f, 1f)
-            val mcpProgress = matchedBook?.progress
-                ?.takeIf { it.isFinite() }
-                ?.coerceIn(0f, 1f)
-                ?.takeUnless { !isFinishedBook && it >= 1f && epubProgress < 1f }
-            when {
-                mcpProgress == null -> epubProgress
-                bookUpdatedMs > 0L && bookUpdatedMs >= epubUpdatedMs -> mcpProgress
-                epubUpdatedMs > bookUpdatedMs -> epubProgress
-                else -> maxOf(epubProgress, mcpProgress)
-            }
-        }
-
+        val remoteProgress = remote.readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
         val latestProgressMutationId = pending
             .lastOrNull { it.mutationType == MutationTypes.UPDATE_PROGRESS }
             ?.id ?: Long.MIN_VALUE
@@ -450,26 +457,19 @@ internal class CatalogReconciler(
             else -> local.readingProgress
         }
 
-        val addedMs = ReadwiseTimestamps.parseEpochMs(remote.savedAt ?: remote.createdAt)
-            .takeIf { it > 0L }
+        val addedMs = remote.addedAtMs.takeIf { it > 0L }
             ?: local?.addedAtMs?.takeIf { it > 0L }
             ?: nowMs()
 
-        val remoteActivityMs = if (isDoneBook || resolvedProgress > 0f || normalizedBookShelf == "currently_reading") {
-            maxOf(
-                ReadwiseTimestamps.parseEpochMs(remote.lastMovedAt),
-                ReadwiseTimestamps.parseEpochMs(remote.lastOpenedAt),
-                ReadwiseTimestamps.parseEpochMs(matchedBook?.updatedAt),
-                ReadwiseTimestamps.parseEpochMs(remote.updatedAt),
-            )
+        val remoteActivityMs = if (isDoneBook || resolvedProgress > 0f || remote.shelf == NormalizedBookShelf.CURRENTLY_READING) {
+            remote.lastActivityAtMs.takeIf { it > 0L } ?: remoteUpdatedMs
         } else {
             0L
         }
         val lastReadMs = maxOf(local?.lastReadAtMs ?: 0L, remoteActivityMs)
         val sortTs = maxOf(lastReadMs, addedMs)
 
-        val coverUrl = PlainTextSanitizer.sanitizeHttpUrl(matchedBook?.coverUrl)
-            ?: PlainTextSanitizer.sanitizeHttpUrl(remote.imageUrl)
+        val coverUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.coverUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(local?.coverUrl)
         val transitionedToDone = local != null && !local.isDoneBook && isDoneBook
         val validLocalContent = local != null &&
@@ -477,26 +477,34 @@ internal class CatalogReconciler(
             downloadManager.hasValidLocalContent(local)
 
         val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(remote.title)
-            .ifEmpty { PlainTextSanitizer.sanitizeTitle(matchedBook?.title) }
             .ifEmpty { PlainTextSanitizer.sanitizeTitle(local?.title) }
             .ifEmpty { "Untitled Book" }
         val sanitizedAuthor = PlainTextSanitizer.sanitizeAuthor(remote.author)
-            .ifEmpty { PlainTextSanitizer.sanitizeAuthor(matchedBook?.author) }
             .ifEmpty { PlainTextSanitizer.sanitizeAuthor(local?.author) }
-        val (resolvedFavorite, resolvedTagsJson) = resolveTagsAndFavorite(remote, local, pending)
+        val (resolvedFavorite, resolvedTagsJson) = resolveFavoriteAndTags(
+            remoteFavorite = remote.isFavorite,
+            remoteOpaqueTagsJson = remote.opaqueTagsJson,
+            remoteUpdatedAtMs = remoteUpdatedMs,
+            local = local,
+            pending = pending,
+        )
 
         return ReaderDocumentEntity(
-            id = remote.id,
+            id = localId,
+            tabSlot = TabSlot.BOOKS.name,
+            providerId = account.provider.id,
+            accountId = account.id.value,
+            remoteId = remote.remoteDocId,
             kind = DocumentKinds.BOOK,
             location = location,
-            readwiseBookId = matchedBook?.id ?: local?.readwiseBookId,
+            remoteBookId = remote.remoteBookId ?: local?.remoteBookId,
             shelf = normalizedBookShelf,
             title = sanitizedTitle,
             author = sanitizedAuthor,
             sourceName = "Book",
-            wordCount = remote.wordCount ?: local?.wordCount ?: 0,
-            readingMinutes = remote.estimatedReadingMinutes(),
-            pageCount = matchedBook?.pageCount?.takeIf { it > 0 } ?: local?.pageCount ?: 0,
+            wordCount = remote.wordCount.takeIf { it > 0 } ?: local?.wordCount ?: 0,
+            readingMinutes = remote.readingMinutes.takeIf { it > 0 } ?: local?.readingMinutes ?: 0,
+            pageCount = remote.pageCount.takeIf { it > 0 } ?: local?.pageCount ?: 0,
             charCount = if (validLocalContent) (local?.charCount ?: 0) else 0,
             coverUrl = coverUrl,
             localCoverPath = local?.localCoverPath,
@@ -515,112 +523,38 @@ internal class CatalogReconciler(
         )
     }
 
-    private fun resolveMatchedBookShelf(book: ReadwiseBook): String? = when {
-        book.isDidNotFinish -> BookStatus.DID_NOT_FINISH.mcpShelf
-        book.isFinished -> BookStatus.FINISHED.mcpShelf
-        book.isCurrentlyReading -> BookStatus.READING.mcpShelf
-        else -> book.normalizedShelf
-    }
-
-    private fun resolveTagsAndFavorite(
-        remote: ReaderApiDocument,
+    private fun resolveFavoriteAndTags(
+        remoteFavorite: Boolean,
+        remoteOpaqueTagsJson: String,
+        remoteUpdatedAtMs: Long,
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity>,
     ): Pair<Boolean, String> {
-        val baseTags = if (remote.tags != null) {
-            remote.parsedTagNames()
-        } else {
-            ReadwiseTags.decodeTagsJson(local?.tagsJson)
-        }
         val pendingFav = pending.lastOrNull { it.mutationType == MutationTypes.SET_FAVORITE }
-        val finalTags = if (pendingFav != null) {
-            val payload = runCatching {
-                ReadwiseJson.decodeFromString(SetFavoriteMutationPayload.serializer(), pendingFav.payloadJson)
-            }.getOrNull()
-            ReadwiseTags.withFavoriteTag(baseTags, payload?.isFavorite ?: (local?.isFavorite ?: false))
+        val tagsJson = if (remoteOpaqueTagsJson.isNotBlank() && remoteOpaqueTagsJson != "[]") {
+            remoteOpaqueTagsJson
         } else {
-            baseTags
+            local?.tagsJson ?: "[]"
         }
-        val isFavorite = if (remote.tags == null && pendingFav == null) {
-            local?.isFavorite ?: ReadwiseTags.hasFavoriteTag(finalTags)
-        } else {
-            ReadwiseTags.hasFavoriteTag(finalTags)
+        val resolvedFavorite = when {
+            pendingFav != null -> {
+                val payload = runCatching {
+                    SharedJson.json.decodeFromString(
+                        SetFavoriteMutationPayload.serializer(),
+                        pendingFav.payloadJson,
+                    )
+                }.getOrNull()
+                payload?.isFavorite ?: local?.isFavorite ?: remoteFavorite
+            }
+            local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedAtMs, local) -> remoteFavorite
+            else -> local.isFavorite
         }
-        return isFavorite to ReadwiseTags.encodeTagsJson(finalTags)
+        return resolvedFavorite to tagsJson
     }
 
     private fun remoteUpdatedAtBeatsLocal(remoteMs: Long, local: ReaderDocumentEntity): Boolean {
         val localBaselineMs = maxOf(local.remoteUpdatedAtMs, local.lastReadAtMs)
         if (localBaselineMs <= 0L) return remoteMs > 0L
         return remoteMs > localBaselineMs
-    }
-
-    private fun matchReadwiseBook(
-        epub: ReaderApiDocument,
-        local: ReaderDocumentEntity?,
-        books: List<ReadwiseBook>,
-        usedBookIds: Set<String>,
-    ): ReadwiseBook? {
-        val available = books.filter { it.id !in usedBookIds }
-        if (available.isEmpty()) return null
-
-        // 1. Direct readerDocId link or previously linked readwiseBookId
-        available.firstOrNull { it.readerDocId == epub.id }?.let { return it }
-        if (!local?.readwiseBookId.isNullOrBlank()) {
-            available.firstOrNull { it.id == local?.readwiseBookId }?.let { return it }
-        }
-
-        // 2. Normalized Title + Author match
-        val epubTitle = epub.title.orEmpty()
-        val epubAuthor = epub.author.orEmpty()
-        if (epubTitle.isNotBlank()) {
-            available.firstOrNull { b ->
-                titlesMatch(b.title, epubTitle) && authorsCompatible(b.author, epubAuthor)
-            }?.let { return it }
-        }
-
-        return null
-    }
-
-    private fun extractSourceName(doc: ReaderApiDocument, sanitizedAuthor: String): String {
-        PlainTextSanitizer.sanitizeSourceName(doc.siteName).takeIf { it.isNotEmpty() }?.let { return it }
-        val candidateUrl = doc.sourceUrl?.takeIf { it.isNotBlank() } ?: doc.url
-        val host = runCatching { URI(candidateUrl).host }.getOrNull()
-            ?.removePrefix("www.")
-            ?.let(PlainTextSanitizer::sanitizeSourceName)
-        if (!host.isNullOrEmpty() && !host.contains("readwise.io")) {
-            return host
-        }
-        PlainTextSanitizer.sanitizeSourceName(sanitizedAuthor).takeIf { it.isNotEmpty() }?.let { return it }
-        return "Article"
-    }
-
-    companion object {
-        private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
-        private val MULTI_SPACE_REGEX = Regex("\\s+")
-
-        private fun normalizeCompareKey(raw: String?): String {
-            if (raw.isNullOrBlank()) return ""
-            return raw.lowercase()
-                .substringBefore(':')
-                .substringBefore(" - ")
-                .replace(NON_ALNUM_REGEX, " ")
-                .trim()
-                .replace(MULTI_SPACE_REGEX, " ")
-        }
-
-        fun titlesMatch(a: String?, b: String?): Boolean {
-            val na = normalizeCompareKey(a)
-            val nb = normalizeCompareKey(b)
-            if (na.isEmpty() || nb.isEmpty()) return false
-            return na == nb
-        }
-
-        fun authorsCompatible(a: String?, b: String?): Boolean {
-            val na = normalizeCompareKey(a)
-            val nb = normalizeCompareKey(b)
-            if (na.isEmpty() || nb.isEmpty()) return true
-            return na == nb || na.contains(nb) || nb.contains(na)
-        }
     }
 }

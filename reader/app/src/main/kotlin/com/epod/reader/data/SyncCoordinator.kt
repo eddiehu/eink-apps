@@ -1,28 +1,37 @@
 package com.epod.reader.data
 
 import com.epod.eink.system.NetworkMonitor
-import com.epod.reader.api.BooksMcpApi
-import com.epod.reader.api.ReaderApi
-import com.epod.reader.api.ReaderApiDocument
-import com.epod.reader.api.ReaderPageBatch
-import com.epod.reader.api.ReadwiseApiException
-import com.epod.reader.api.ReadwiseBook
-import com.epod.reader.api.ReadwiseJson
-import com.epod.reader.api.ReadwiseTags
-import com.epod.reader.api.ReadwiseTimestamps
-import com.epod.reader.api.RemoteDocumentDeletedException
-import com.epod.reader.api.TokenStorage
-import com.epod.reader.engine.resolveExternalHttpUrl
+import com.epod.reader.backends.api.BackendRegistry
+import com.epod.reader.backends.api.capabilitiesFor
+import com.epod.reader.backends.auth.AccountStore
+import com.epod.reader.backends.auth.TabSyncStateStore
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.resolveExternalHttpUrl
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
+import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
 import java.io.IOException
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,10 +51,21 @@ data class SyncProgress(
         }
 }
 
+data class TabSyncStatus(
+    val tab: TabSlot,
+    val providerDisplayName: String = "",
+    val isSyncing: Boolean = false,
+    val syncProgress: SyncProgress = SyncProgress(),
+    val errorMessage: String? = null,
+    val needsReauth: Boolean = false,
+    val canLoadMoreHistory: Boolean = false,
+    val isLoadingMoreHistory: Boolean = false,
+)
+
 class SyncCoordinator(
-    private val authStore: TokenStorage,
-    private val readerApi: ReaderApi,
-    private val booksMcpApi: BooksMcpApi,
+    private val accountStore: AccountStore,
+    private val backendRegistry: BackendRegistry,
+    private val tabSyncStateStore: TabSyncStateStore,
     private val documentDao: ReaderDocumentDao,
     private val outboxDao: OutboxDao,
     private val downloadManager: ContentDownloadManager,
@@ -55,44 +75,64 @@ class SyncCoordinator(
     private val sessionTracker: ReadingSessionTracker,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val onSignOutCallback: (() -> Unit)? = null,
+    private val onFeedDisconnected: (() -> Unit)? = null,
+    private val onAllTabsDisconnected: (() -> Unit)? = null,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
 ) {
-    private val syncMutex = Mutex()
-    private val archiveLoadMutex = Mutex()
-    private val feedLoadMutex = Mutex()
-    private val outboxMutex = Mutex()
-    private val flushMutex = Mutex()
-    private val authSessionEpoch = AtomicLong(0L)
+    private val tabSyncMutexes = TabSlot.entries.associateWith { Mutex() }
+    private val tabLoadMoreMutexes = TabSlot.entries.associateWith { Mutex() }
+    private val tabFlushMutexes = TabSlot.entries.associateWith { Mutex() }
+    private val outboxDbMutex = Mutex()
+    private val integrityMutex = Mutex()
+    private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
+    private val activeTabJobs = ConcurrentHashMap<TabSlot, Job>()
 
-    private fun isSessionValid(callerEpoch: Long): Boolean {
-        if (!authStore.isLoggedIn || authSessionEpoch.get() != callerEpoch) return false
-        val ownerHash = preferences.sessionOwnerTokenHash
-        if (ownerHash != null) {
-            val currentHash = hashSessionToken(authStore.currentToken)
-            if (currentHash != ownerHash) return false
-        }
-        return true
+    private fun isTabValid(
+        tab: TabSlot,
+        callerEpoch: Long,
+        expectedAccountId: AccountId,
+    ): Boolean {
+        if (tabEpochs.getValue(tab).get() != callerEpoch) return false
+        if (accountStore.bindingFor(tab) != expectedAccountId) return false
+        val account = accountStore.accountFor(expectedAccountId) ?: return false
+        return !account.needsReauth
+    }
+
+    private fun isTabBoundToAccount(
+        tab: TabSlot,
+        callerEpoch: Long,
+        expectedAccountId: AccountId,
+    ): Boolean {
+        if (tabEpochs.getValue(tab).get() != callerEpoch) return false
+        return accountStore.bindingFor(tab) == expectedAccountId &&
+            accountStore.accountFor(expectedAccountId) != null
     }
 
     private val reconciler = CatalogReconciler(
         downloadManager = downloadManager,
         nowMs = nowMs,
     )
+
     private val outboxProcessor = SyncOutboxProcessor(
-        readerApi = readerApi,
-        booksMcpApi = booksMcpApi,
+        accountStore = accountStore,
+        backendRegistry = backendRegistry,
+        tabSyncStateStore = tabSyncStateStore,
         documentDao = documentDao,
         outboxDao = outboxDao,
         preferences = preferences,
         sessionTracker = sessionTracker,
-        outboxMutex = outboxMutex,
-        flushMutex = flushMutex,
-        currentSessionEpoch = authSessionEpoch::get,
-        isSessionValid = ::isSessionValid,
+        outboxDbMutex = outboxDbMutex,
+        tabFlushMutexes = tabFlushMutexes,
+        currentTabEpoch = { tab -> tabEpochs.getValue(tab).get() },
+        isTabValid = ::isTabValid,
         nowMs = nowMs,
         onDocumentSavedToLater = ::reconcileNewlySavedLaterDocument,
     )
+
+    private val _tabStatusFlow = MutableStateFlow(
+        TabSlot.entries.associateWith { TabSyncStatus(tab = it) },
+    )
+    val tabStatusFlow: StateFlow<Map<TabSlot, TabSyncStatus>> = _tabStatusFlow.asStateFlow()
 
     private val _isSyncingFlow = MutableStateFlow(false)
     val isSyncingFlow: StateFlow<Boolean> = _isSyncingFlow.asStateFlow()
@@ -109,1165 +149,779 @@ class SyncCoordinator(
     val canLoadMoreFeedFlow: StateFlow<Boolean>
         get() = preferences.canLoadMoreFeedFlow
 
-    suspend fun ensureSessionOwnerIntegrity(): Boolean = withContext(ioDispatcher) {
-        syncMutex.withLock {
-            archiveLoadMutex.withLock {
-                feedLoadMutex.withLock {
-                    ensureSessionOwnerIntegrityUnderSyncLocks()
-                }
-            }
+    private fun updateTabStatus(tab: TabSlot, transform: (TabSyncStatus) -> TabSyncStatus) {
+        _tabStatusFlow.update { current ->
+            val prev = current[tab] ?: TabSyncStatus(tab = tab)
+            val next = transform(prev)
+            current + (tab to next)
         }
+        val snapshot = _tabStatusFlow.value
+        _isSyncingFlow.value = snapshot.values.any { it.isSyncing }
+        val activeProgress = snapshot.values.firstOrNull { it.syncProgress.active }?.syncProgress
+            ?: SyncProgress()
+        _syncProgressFlow.value = activeProgress
+        _lastSyncErrorFlow.value = snapshot.values.firstNotNullOfOrNull { it.errorMessage }
     }
 
-    private suspend fun ensureSessionOwnerIntegrityUnderSyncLocks(): Boolean {
-        val currentHash = hashSessionToken(authStore.currentToken)
-        val storedHash = preferences.sessionOwnerTokenHash
-        if (currentHash == null) {
-            val hasResidual = storedHash != null ||
-                preferences.persistedBookSessionJson != null ||
-                documentDao.hasAnyDocuments() ||
-                outboxDao.getAllOrdered().isNotEmpty()
-            if (hasResidual) {
-                flushMutex.withLock {
-                    wipeLocalUserDataUnderFlushLock()
+    suspend fun ensureIntegrity(): Boolean = withContext(ioDispatcher) {
+        integrityMutex.withLock {
+            if (accountStore.hasPendingLegacyResidualWipe()) {
+                val validNonLegacyIds = accountStore.accountsFlow.value
+                    .map { it.id.value }
+                    .filterNot { it == LEGACY_READWISE_ACCOUNT_ID }
+                    .toSet()
+                val legacyIds = documentDao.getAll()
+                    .filter { it.accountId == LEGACY_READWISE_ACCOUNT_ID }
+                    .map { it.id }
+                outboxDbMutex.withLock {
+                    documentDao.deleteOrphanedAccountRows(validNonLegacyIds)
+                    outboxDao.deleteOrphanedAccountMutations(validNonLegacyIds)
+                    tabSyncStateStore.clearAll()
+                    sessionTracker.clearAndDiscard()
+                    preferences.persistedBookSessionJson = null
+                    preferences.setLastReadBookId(null)
                 }
-            }
-            return false
-        }
-        if (storedHash != null && storedHash != currentHash) {
-            flushMutex.withLock {
-                val latestHash = hashSessionToken(authStore.currentToken)
-                val latestStored = preferences.sessionOwnerTokenHash
-                if (latestHash == null) {
-                    wipeLocalUserDataUnderFlushLock()
-                    return false
-                }
-                if (latestStored != null && latestStored != latestHash) {
-                    wipeLocalUserDataUnderFlushLock()
-                    outboxMutex.withLock {
-                        preferences.sessionOwnerTokenHash = latestHash
+                for (id in legacyIds) {
+                    if (documentDao.getById(id) == null) {
+                        downloadManager.pruneDocumentContent(id, clearCover = true)
                     }
                 }
+                artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                accountStore.clearPendingLegacyResidualWipe()
+                return@withLock false
             }
-            return authStore.isLoggedIn
-        }
-        if (storedHash == null) {
-            outboxMutex.withLock {
-                if (preferences.sessionOwnerTokenHash == null) {
-                    hashSessionToken(authStore.currentToken)?.let { h ->
-                        preferences.sessionOwnerTokenHash = h
+
+            val snapshot = accountStore.stateFlow.value
+            val validAccountIds = snapshot.accounts.mapTo(HashSet()) { it.id.value }
+            val idsToPrune = HashSet<String>()
+
+            outboxDbMutex.withLock {
+                val allDocs = documentDao.getAll()
+                for (doc in allDocs) {
+                    val tabBoundAccount = accountStore.bindingFor(doc.resolvedTabSlot)?.value
+                    val accountMissing = doc.accountId !in validAccountIds
+                    val tabMismatch = tabBoundAccount == null || tabBoundAccount != doc.accountId
+                    if (accountMissing || tabMismatch) {
+                        idsToPrune.add(doc.id)
                     }
                 }
-            }
-        }
-        return true
-    }
 
-    private suspend fun wipeLocalUserDataUnderFlushLock() {
-        authSessionEpoch.incrementAndGet()
-        downloadManager.invalidateActiveDownloads()
-        sessionTracker.clearAndDiscard()
-        booksMcpApi.clearSession()
-        outboxMutex.withLock {
-            preferences.resetSyncState()
-            outboxDao.clearAll()
-            documentDao.clearAll()
-        }
-        downloadManager.clearAllLocalFiles()
-        _syncProgressFlow.value = SyncProgress()
-        _lastSyncErrorFlow.value = null
-    }
+                documentDao.deleteOrphanedAccountRows(validAccountIds)
+                outboxDao.deleteOrphanedAccountMutations(validAccountIds)
 
-    suspend fun completeSignIn(rawToken: String) {
-        val cleaned = TokenStorage.sanitizeToken(rawToken)
-        if (cleaned.isBlank()) return
-        val newHash = hashSessionToken(cleaned) ?: return
-        withContext(ioDispatcher) {
-            syncMutex.withLock {
-                archiveLoadMutex.withLock {
-                    feedLoadMutex.withLock {
-                        flushMutex.withLock {
-                            val prevOwnerHash = preferences.sessionOwnerTokenHash
-                            val prevTokenHash = hashSessionToken(authStore.currentToken)
-                            val wasLoggedOut = prevTokenHash == null
-                            val hasOrphanedLocalData = wasLoggedOut && (
-                                prevOwnerHash != null ||
-                                    preferences.persistedBookSessionJson != null ||
-                                    documentDao.hasAnyDocuments() ||
-                                    outboxDao.getAllOrdered().isNotEmpty()
-                                )
-                            val ownerChanged = (prevOwnerHash != null && prevOwnerHash != newHash) ||
-                                (prevTokenHash != null && prevTokenHash != newHash)
-                            authSessionEpoch.incrementAndGet()
-                            booksMcpApi.clearSession()
-                            if (ownerChanged || hasOrphanedLocalData) {
-                                wipeLocalUserDataUnderFlushLock()
-                            }
-                            outboxMutex.withLock {
-                                authStore.saveToken(cleaned)
-                                preferences.sessionOwnerTokenHash = newHash
-                            }
+                for (tab in TabSlot.entries) {
+                    val boundId = accountStore.bindingFor(tab)
+                    if (boundId == null) {
+                        documentDao.deleteByTab(tab.name)
+                        outboxDao.deleteByTab(tab.name)
+                        tabSyncStateStore.clear(tab)
+                        if (tab == TabSlot.BOOKS) {
+                            sessionTracker.clearAndDiscard()
+                            preferences.persistedBookSessionJson = null
+                            preferences.setLastReadBookId(null)
                         }
                     }
                 }
             }
-        }
-    }
 
-    private suspend fun ensureTokenOwnerAlignedBeforeSubOperation(): Boolean {
-        val currentHash = hashSessionToken(authStore.currentToken)
-        val storedHash = preferences.sessionOwnerTokenHash
-        if (currentHash == null) {
-            if (!syncMutex.isLocked && (storedHash != null || preferences.persistedBookSessionJson != null)) {
-                ensureSessionOwnerIntegrity()
-            }
-            return false
-        }
-        if (storedHash != null && storedHash != currentHash) {
-            if (!syncMutex.isLocked) {
-                ensureSessionOwnerIntegrity()
-            }
-            return false
-        }
-        if (storedHash == null) {
-            outboxMutex.withLock {
-                if (preferences.sessionOwnerTokenHash == null) {
-                    hashSessionToken(authStore.currentToken)?.let { h ->
-                        preferences.sessionOwnerTokenHash = h
-                    }
+            for (id in idsToPrune) {
+                if (documentDao.getById(id) == null) {
+                    downloadManager.pruneDocumentContent(id, clearCover = true)
                 }
             }
+            if (idsToPrune.isNotEmpty()) {
+                artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+            }
+            true
         }
-        return true
     }
 
     suspend fun syncAll(
         forceFullSync: Boolean = false,
         reconcileBooksCatalog: Boolean = false,
-    ): Boolean {
-        val startEpoch = authSessionEpoch.get()
-        return withContext(ioDispatcher) {
-            if (!authStore.isLoggedIn || authSessionEpoch.get() != startEpoch || !networkMonitor.isOnline) {
-                if (!authStore.isLoggedIn && !syncMutex.isLocked) {
-                    ensureSessionOwnerIntegrity()
-                }
-                return@withContext false
-            }
+    ): Boolean = withContext(ioDispatcher) {
+        if (!accountStore.hasAnyConfiguredTab()) {
+            ensureIntegrity()
+            return@withContext false
+        }
+        if (!networkMonitor.isOnline) {
+            return@withContext false
+        }
 
-            syncMutex.withLock {
-                if (authSessionEpoch.get() != startEpoch) {
-                    return@withLock false
-                }
-                val sessionOk = archiveLoadMutex.withLock {
-                    feedLoadMutex.withLock {
-                        ensureSessionOwnerIntegrityUnderSyncLocks()
-                    }
-                }
-                if (!sessionOk) {
-                    return@withLock false
-                }
-                val callerEpoch = authSessionEpoch.get()
-                if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
-                    return@withLock false
-                }
-                _isSyncingFlow.value = true
-                try {
-                    val isInitialBootstrap = !documentDao.hasAnyDocuments()
-                    _syncProgressFlow.value = SyncProgress(
-                        active = true,
-                        isInitialSync = isInitialBootstrap,
-                        message = "Syncing with Readwise…",
+        val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) != null }
+        if (boundTabs.isEmpty()) return@withContext false
+
+        val syncCycleId = UUID.randomUUID().toString()
+        val (sharedReadwiseWatermarks, includeRawBookUrlsInDelta) = computeReadwiseCycleHints(
+            boundTabs = boundTabs,
+            forceFullSync = forceFullSync,
+        )
+
+        val results = coroutineScope {
+            boundTabs.map { tab ->
+                val accountId = accountStore.bindingFor(tab)
+                val sharedWatermark = accountId?.let { sharedReadwiseWatermarks[it] }
+                async {
+                    syncTab(
+                        tab = tab,
+                        forceFullSync = forceFullSync,
+                        syncCycleId = syncCycleId,
+                        sharedMinWatermark = sharedWatermark,
+                        includeRawBookUrlsInDelta = includeRawBookUrlsInDelta || reconcileBooksCatalog,
                     )
+                }
+            }.map { it.await() }
+        }
+        results.all { it }
+    }
 
-                    // 1. Flush pending local mutations in FIFO order first
-                    val preSyncOutbox = outboxProcessor.flushOutbox()
-                    if (!isSessionValid(callerEpoch)) {
+    suspend fun syncTab(
+        tab: TabSlot,
+        forceFullSync: Boolean = false,
+        syncCycleId: String? = null,
+        sharedMinWatermark: String? = null,
+        includeRawBookUrlsInDelta: Boolean = true,
+    ): Boolean = withContext(ioDispatcher) {
+        val currentJob = currentCoroutineContext()[Job]
+        val startEpoch = tabEpochs.getValue(tab).get()
+        val initialAccountId = accountStore.bindingFor(tab) ?: return@withContext false
+        val initialAccount = accountStore.accountFor(initialAccountId) ?: return@withContext false
+
+        if (initialAccount.needsReauth) {
+            updateTabStatus(tab) {
+                it.copy(
+                    providerDisplayName = initialAccount.provider.displayName,
+                    needsReauth = true,
+                    errorMessage = "${initialAccount.provider.displayName} sign-in required",
+                )
+            }
+            return@withContext false
+        }
+        if (!networkMonitor.isOnline) return@withContext false
+
+        if (currentJob != null) {
+            activeTabJobs[tab] = currentJob
+        }
+        try {
+            tabSyncMutexes.getValue(tab).withLock {
+                if (!isTabValid(tab, startEpoch, initialAccountId) || !networkMonitor.isOnline) {
+                    return@withLock false
+                }
+                val account = accountStore.accountFor(initialAccountId) ?: return@withLock false
+                val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+                    ?: return@withLock false
+
+                val providerLabel = provider.descriptor.displayName
+                val isInitialBootstrap = !documentDao.hasAnyDocumentsInTab(tab.name)
+                updateTabStatus(tab) {
+                    it.copy(
+                        providerDisplayName = providerLabel,
+                        isSyncing = true,
+                        needsReauth = false,
+                        errorMessage = null,
+                        syncProgress = SyncProgress(
+                            active = true,
+                            isInitialSync = isInitialBootstrap,
+                            message = "Syncing $providerLabel ${tab.label.lowercase()}…",
+                        ),
+                    )
+                }
+
+                try {
+                    // 1. Flush pending local outbox mutations for this tab first
+                    val preSyncOutbox = outboxProcessor.flushPendingOutboxForTab(tab)
+                    if (preSyncOutbox.unauthorized) {
+                        updateTabStatus(tab) {
+                            it.copy(
+                                isSyncing = false,
+                                needsReauth = true,
+                                errorMessage = preSyncOutbox.lastErrorMessage ?: "$providerLabel sign-in required",
+                                syncProgress = SyncProgress(),
+                            )
+                        }
+                        return@withLock false
+                    }
+                    if (!isTabValid(tab, startEpoch, account.id)) {
                         return@withLock false
                     }
 
                     val syncStartedMs = nowMs()
                     val feedWindowCutoffMs = (syncStartedMs - FEED_SYNC_WINDOW_MS).coerceAtLeast(0L)
-                    val lastSyncIso = preferences.lastReaderSyncIso
-                    val lastSyncMs = ReadwiseTimestamps.parseEpochMs(lastSyncIso)
-                    val lastFullSyncMs = preferences.lastFullSyncEpochMs
-                    val isFullSync = forceFullSync ||
-                        !preferences.hasCompletedFeedBackfill ||
-                        !preferences.hasCompletedTagsBackfill ||
-                        lastSyncIso == null ||
-                        lastSyncMs <= 0L ||
-                        isInitialBootstrap ||
-                        lastFullSyncMs <= 0L ||
-                        (syncStartedMs - lastFullSyncMs >= FULL_SYNC_INTERVAL_MS)
-                    val sweepFeedAndArchiveFull = forceFullSync ||
-                        !preferences.hasCompletedFeedBackfill ||
-                        !preferences.hasCompletedTagsBackfill ||
-                        lastSyncIso == null ||
-                        lastSyncMs <= 0L ||
-                        isInitialBootstrap
-                    val feedAndArchiveIncrementalOnly = isFullSync && !sweepFeedAndArchiveFull
-
+                    val previousSyncState = tabSyncStateStore.get(tab)
                     val canAutoDownload = networkMonitor.canDownload(
                         wifiOnly = preferences.wifiOnlyDownloadsFlow.value,
                     )
 
-                    val preloadedHtmlById = HashMap<String, String>()
-                    val preloadedRawUrlById = HashMap<String, String>()
-                    val mergedRemoteArticles = LinkedHashMap<String, ReaderApiDocument>()
-                    val mergedRemoteEpubs = LinkedHashMap<String, ReaderApiDocument>()
-                    val movedOutArticleIds = HashSet<String>()
-                    val mcpBooks: List<ReadwiseBook>?
-                    var archiveBatch: ReaderPageBatch? = null
-                    var reconcileAllBooks = isFullSync
-                    var booksCatalogTruncated = false
-
-                    if (isFullSync) {
-                        val needLaterHtmlInList = canAutoDownload && (
-                            isInitialBootstrap ||
-                                documentDao.getPendingAutoDownloadCandidates().any { it.isArticle }
-                            )
-
-                        // 2a. Full sweep of Later, EPUBs/Books, and (on bootstrap/force-full) Feed + Archive head
-                        val feedDocs = if (sweepFeedAndArchiveFull) {
-                            listWithSyncProgress(
-                                message = "Syncing Feed…",
-                                isInitialSync = isInitialBootstrap,
-                                location = DocumentLocations.FEED,
-                                updatedAfter = ReadwiseTimestamps.formatEpochMs(feedWindowCutoffMs),
-                                withHtmlContent = false,
-                            )
-                        } else {
-                            emptyList()
-                        }
-
-                        val laterDocs = listWithSyncProgress(
-                            message = "Syncing Later articles…",
-                            isInitialSync = isInitialBootstrap,
-                            location = DocumentLocations.LATER,
-                            withHtmlContent = needLaterHtmlInList,
-                        )
-
-                        val epubBatch = listBatchWithSyncProgress(
-                            message = "Syncing Readwise books…",
-                            isInitialSync = isInitialBootstrap,
-                            category = "epub",
-                            withRawSourceUrl = true,
-                            maxPages = DEFAULT_MAX_LIST_PAGES,
-                        )
-                        booksCatalogTruncated = epubBatch.nextPageCursor != null
-                        val epubDocs = epubBatch.documents
-
-                        // 3a. Full Readwise Books catalog via HTTP MCP (gracefully degrade if MCP fails)
-                        mcpBooks = runCatching {
-                            booksMcpApi.listBooks()
-                        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-
-                        for (doc in laterDocs) {
-                            if (reconciler.isArticleCandidate(doc)) {
-                                mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.LATER)
-                                doc.htmlContent?.takeIf { it.isNotBlank() }?.let { preloadedHtmlById[doc.id] = it }
-                            } else if (reconciler.isEpubCandidate(doc)) {
-                                doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
-                            }
-                        }
-                        for (doc in epubDocs) {
-                            if (doc.id.isNotBlank()) {
-                                mergedRemoteEpubs[doc.id] = doc
-                                doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
-                            }
-                        }
-                        for (doc in laterDocs) {
-                            if (reconciler.isEpubCandidate(doc) && doc.id !in mergedRemoteEpubs) {
-                                mergedRemoteEpubs[doc.id] = doc
-                            }
-                        }
-
-                        if (sweepFeedAndArchiveFull) {
-                            for (doc in feedDocs) {
-                                if (reconciler.isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
-                                    mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.FEED)
-                                }
-                            }
-
-                            // On first login, populate Feed, Later articles & Books immediately before paging Archive history
-                            if (isInitialBootstrap && isSessionValid(callerEpoch)) {
-                                outboxMutex.withLock {
-                                    if (isSessionValid(callerEpoch)) {
-                                        val earlyBatch = reconciler.reconcileCatalogBatch(
-                                            remoteArticles = mergedRemoteArticles.values,
-                                            remoteEpubs = mergedRemoteEpubs.values,
-                                            mcpBooks = mcpBooks,
-                                            existingById = emptyMap(),
-                                            pendingMutationsByDoc = emptyMap(),
-                                            feedCutoffMs = feedWindowCutoffMs,
-                                        )
-                                        if (earlyBatch.upserts.isNotEmpty()) {
-                                            documentDao.upsertAll(earlyBatch.upserts)
-                                        }
-                                    }
-                                }
-                            }
-
-                            val fetchedArchiveBatch = listBatchWithSyncProgress(
-                                message = "Syncing Archive…",
-                                isInitialSync = isInitialBootstrap,
-                                location = DocumentLocations.ARCHIVE,
-                                withHtmlContent = false,
-                                maxPages = INITIAL_ARCHIVE_SYNC_PAGES,
-                            )
-                            archiveBatch = fetchedArchiveBatch
-
-                            for (doc in fetchedArchiveBatch.documents) {
-                                if (reconciler.isArticleCandidate(doc) && doc.id !in mergedRemoteArticles) {
-                                    mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
-                                }
-                            }
-                        } else {
-                            // Routine 24h full sync: keep Feed & Archive incremental via updatedAfter delta call
-                            val updatedAfter = ReadwiseTimestamps.formatEpochMs(
-                                (lastSyncMs - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L),
-                            )
-                            val deltaDocs = listWithSyncProgress(
-                                message = "Syncing Readwise updates…",
-                                isInitialSync = false,
-                                updatedAfter = updatedAfter,
-                                withHtmlContent = false,
-                            )
-                            for (doc in deltaDocs) {
-                                if (reconciler.isArticleCandidate(doc)) {
-                                    when (doc.location?.trim()?.lowercase()) {
-                                        DocumentLocations.LATER -> {
-                                            // Full Later sweep above is authoritative
-                                        }
-                                        DocumentLocations.FEED -> {
-                                            if (doc.id !in mergedRemoteArticles) {
-                                                mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.FEED)
-                                            }
-                                        }
-                                        DocumentLocations.ARCHIVE -> {
-                                            if (doc.id !in mergedRemoteArticles) {
-                                                mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
-                                            }
-                                        }
-                                        else -> {
-                                            movedOutArticleIds.add(doc.id)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        // 2b. Incremental metadata-only delta sync with 2-minute clock-skew overlap
-                        val updatedAfter = ReadwiseTimestamps.formatEpochMs(
-                            (lastSyncMs - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L),
-                        )
-                        val deltaDocs = listWithSyncProgress(
-                            message = "Syncing Readwise updates…",
-                            isInitialSync = false,
-                            updatedAfter = updatedAfter,
-                            withHtmlContent = false,
-                            withRawSourceUrl = true,
-                        )
-
-                        for (doc in deltaDocs) {
-                            if (reconciler.isEpubCandidate(doc)) {
-                                mergedRemoteEpubs[doc.id] = doc
-                                doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
-                            } else if (reconciler.isArticleCandidate(doc)) {
-                                when (doc.location?.trim()?.lowercase()) {
-                                    DocumentLocations.LATER -> {
-                                        mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.LATER)
-                                        doc.htmlContent?.takeIf { it.isNotBlank() }?.let { preloadedHtmlById[doc.id] = it }
-                                    }
-                                    DocumentLocations.ARCHIVE -> {
-                                        mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
-                                    }
-                                    DocumentLocations.FEED -> {
-                                        mergedRemoteArticles[doc.id] = doc.copy(location = DocumentLocations.FEED)
-                                    }
-                                    else -> {
-                                        movedOutArticleIds.add(doc.id)
-                                    }
-                                }
-                            }
-                        }
-
-                        val existingBookIds = documentDao.getAllBookIds().toHashSet()
-                        val hasNewRemoteEpub = existingBookIds.isNotEmpty() &&
-                            mergedRemoteEpubs.keys.any { it !in existingBookIds }
-                        if (reconcileBooksCatalog || hasNewRemoteEpub) {
-                            val epubBatch = listBatchWithSyncProgress(
-                                message = "Syncing Readwise books…",
-                                isInitialSync = false,
-                                category = "epub",
-                                withRawSourceUrl = true,
-                                maxPages = DEFAULT_MAX_LIST_PAGES,
-                            )
-                            booksCatalogTruncated = epubBatch.nextPageCursor != null
-                            reconcileAllBooks = true
-                            for (doc in epubBatch.documents) {
-                                if (doc.id.isNotBlank()) {
-                                    mergedRemoteEpubs[doc.id] = doc
-                                    doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { preloadedRawUrlById[doc.id] = it }
-                                }
-                            }
-                            mcpBooks = runCatching {
-                                booksMcpApi.listBooks()
-                            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                        } else {
-                            mcpBooks = runCatching {
-                                booksMcpApi.listBooks(updatedAfter = updatedAfter)
-                            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                        }
-                    }
-
-                    if (!isSessionValid(callerEpoch)) {
-                        return@withLock false
-                    }
-
-                    // 4. Atomically snapshot & reconcile into Room under outboxMutex so mid-sync local mutations never race
-                    val reconcileOutcome = outboxMutex.withLock {
-                        if (!isSessionValid(callerEpoch)) return@withLock null
-                        val feedPaginationInit = preferences.feedPaginationInitialized
-                        val oldestFeedHorizonMs = preferences.oldestLoadedFeedCutoffMs
-                        val effectiveFeedCutoffMs = when {
-                            !feedPaginationInit -> feedWindowCutoffMs
-                            oldestFeedHorizonMs > 0L -> minOf(feedWindowCutoffMs, oldestFeedHorizonMs)
-                            else -> 0L
-                        }
-                        val fullSyncFeedQueryCutoffMs = if (isFullSync && feedPaginationInit) {
-                            feedWindowCutoffMs
-                        } else {
-                            null
-                        }
-                        val outcome = reconciler.reconcileIntoDatabase(
-                            documentDao = documentDao,
-                            outboxDao = outboxDao,
-                            isFullSync = isFullSync,
-                            feedCutoffMs = effectiveFeedCutoffMs,
-                            mergedRemoteArticles = mergedRemoteArticles,
-                            mergedRemoteEpubs = mergedRemoteEpubs,
-                            movedOutArticleIds = movedOutArticleIds,
-                            mcpBooks = mcpBooks,
-                            archiveHeadTruncated = archiveBatch?.nextPageCursor != null,
-                            fullSyncFeedQueryCutoffMs = fullSyncFeedQueryCutoffMs,
-                            feedAndArchiveIncrementalOnly = feedAndArchiveIncrementalOnly,
-                            reconcileAllBooks = reconcileAllBooks,
-                            booksCatalogTruncated = booksCatalogTruncated,
-                        )
-                        val syncCompletedMs = nowMs()
-                        preferences.setLastSyncEpochMs(syncCompletedMs)
-                        preferences.lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(syncStartedMs)
-                        if (preferences.feedHistoryExhausted && (
-                            outcome.hasExpiredFeedItems ||
-                                (isFullSync && lastSyncMs > 0L && syncStartedMs - lastSyncMs > FEED_SYNC_WINDOW_MS)
-                            )
-                        ) {
-                            preferences.updateFeedPaginationState(
-                                nextPageCursor = null,
-                                initialized = false,
-                                exhausted = false,
-                            )
-                        }
-                        if (isFullSync) {
-                            preferences.lastFullSyncEpochMs = syncStartedMs
-                            preferences.hasCompletedFeedBackfill = true
-                            preferences.hasCompletedTagsBackfill = true
-                            val fetchedArchive = archiveBatch
-                            if (fetchedArchive != null) {
-                                if (fetchedArchive.nextPageCursor == null) {
-                                    preferences.updateArchivePaginationState(
-                                        nextPageCursor = null,
-                                        initialized = true,
-                                        exhausted = true,
-                                    )
-                                } else if (!preferences.archivePaginationInitialized) {
-                                    val preservedOlderLocalArchive = outcome.existingById.values.any { local ->
-                                        local.isArticle &&
-                                            local.location == DocumentLocations.ARCHIVE &&
-                                            local.id !in mergedRemoteArticles &&
-                                            local.id !in outcome.removedIds
-                                    }
-                                    if (!preservedOlderLocalArchive) {
-                                        preferences.updateArchivePaginationState(
-                                            nextPageCursor = fetchedArchive.nextPageCursor,
-                                            initialized = true,
-                                            exhausted = false,
-                                        )
-                                    }
-                                } else if (preferences.archiveHistoryExhausted || preferences.archiveNextPageCursor == null) {
-                                    preferences.updateArchivePaginationState(
-                                        nextPageCursor = fetchedArchive.nextPageCursor,
-                                        initialized = true,
-                                        exhausted = false,
-                                    )
-                                }
-                            }
-                        }
-                        outcome
-                    } ?: return@withLock false
-
-                    if (!isSessionValid(callerEpoch)) {
-                        return@withLock false
-                    }
-
-                    // 5. Enforce immediate prune on removed, newly-archived, or newly-finished items & run Auto-Downloads
-                    for (removedId in reconcileOutcome.removedIds) {
-                        downloadManager.pruneDocumentContent(removedId, clearCover = true)
-                    }
-                    for (entity in reconcileOutcome.upserts) {
-                        val existingLocal = reconcileOutcome.existingById[entity.id]
-                        val existingHadLocalContent = existingLocal != null && (
-                            existingLocal.isDownloaded ||
-                                !existingLocal.localContentPath.isNullOrBlank()
-                            )
-                        val isNewlyDoneBook = entity.isDoneBook &&
-                            existingLocal != null &&
-                            !existingLocal.isDoneBook
-                        val isNewlyArchivedArticle = entity.isArticle &&
-                            existingLocal != null &&
-                            existingLocal.location != DocumentLocations.ARCHIVE &&
-                            entity.location == DocumentLocations.ARCHIVE
-                        if ((isNewlyDoneBook || isNewlyArchivedArticle) && existingHadLocalContent) {
-                            downloadManager.pruneDocumentContent(entity.id, clearCover = false)
-                        }
-                    }
-
-                    if (isFullSync || reconcileOutcome.removedIds.isNotEmpty()) {
-                        val allBookIds = documentDao.getAllBookIds().toHashSet()
-                        artworkRepository.pruneOrphanedCovers(allBookIds)
-                    }
-
-                    val baseCandidates = if (isFullSync) {
-                        reconcileOutcome.upserts
-                    } else {
-                        // Include any previously uncached local rows alongside delta upserts when Wi-Fi is available
-                        val deltaIds = reconcileOutcome.upserts.mapTo(HashSet()) { it.id }
-                        val extraUncached = documentDao.getPendingAutoDownloadCandidates().filter { it.id !in deltaIds }
-                        reconcileOutcome.upserts + extraUncached
-                    }
-                    val seenCandidateIds = baseCandidates.mapTo(HashSet()) { it.id }
-                    val unscannedBooks = documentDao.getUnscannedBookCandidates().filter { it.id !in seenCandidateIds }
-                    val autoDownloadCandidates = baseCandidates + unscannedBooks
-
-                    if (isSessionValid(callerEpoch) && networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
-                        val missingRawUrlSniffCount = autoDownloadCandidates.count { candidate ->
-                            candidate.isBook &&
-                                !candidate.seriesMetadataScanned &&
-                                candidate.resolvedBookStatus != BookStatus.READING &&
-                                !downloadManager.hasValidLocalContent(candidate) &&
-                                preloadedRawUrlById[candidate.id].isNullOrBlank()
-                        }
-                        if (!isFullSync && !reconcileAllBooks && missingRawUrlSniffCount > 1 && isSessionValid(callerEpoch)) {
-                            val epubDocs = runCatching {
-                                readerApi.listAllDocuments(
-                                    category = "epub",
-                                    withRawSourceUrl = true,
+                    val onProgress: (Int, Int) -> Unit = { loaded, total ->
+                        if (isTabValid(tab, startEpoch, account.id)) {
+                            updateTabStatus(tab) { st ->
+                                st.copy(
+                                    syncProgress = SyncProgress(
+                                        active = true,
+                                        isInitialSync = isInitialBootstrap,
+                                        message = "Syncing $providerLabel ${tab.label.lowercase()}…",
+                                        completed = loaded,
+                                        total = total,
+                                    ),
                                 )
-                            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                            epubDocs?.forEach { doc ->
-                                doc.rawSourceUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                                    preloadedRawUrlById.putIfAbsent(doc.id, url)
+                            }
+                        }
+                    }
+
+                    var preloadedHtmlById: Map<String, String> = emptyMap()
+                    var preloadedInlineFlagsById: Map<String, Boolean> = emptyMap()
+                    var preloadedRawUrlsById: Map<String, String> = emptyMap()
+                    var nextSyncState: TabSyncState
+                    val reconcileOutcome: CatalogReconciler.ReconcileOutcome
+
+                    when (tab) {
+                        TabSlot.FEED -> {
+                            val feedBackend = provider.feedBackend() ?: return@withLock false
+                            val result = feedBackend.syncFeed(
+                                account = account,
+                                syncState = previousSyncState,
+                                forceFullSync = forceFullSync,
+                                feedWindowCutoffMs = feedWindowCutoffMs,
+                                syncCycleId = syncCycleId,
+                                sharedMinWatermark = sharedMinWatermark,
+                                includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
+                                onProgress = onProgress,
+                            )
+                            if (!isTabValid(tab, startEpoch, account.id)) return@withLock false
+
+                            val htmlMap = HashMap<String, String>()
+                            val fullTextMap = HashMap<String, Boolean>()
+                            for (item in result.items) {
+                                val html = item.htmlContent?.takeIf { it.isNotBlank() } ?: continue
+                                val localId = com.epod.reader.backends.model.buildLocalDocId(account, item.remoteId)
+                                htmlMap[localId] = html
+                                fullTextMap[localId] = item.isFullTextContent
+                            }
+                            preloadedHtmlById = htmlMap
+                            preloadedInlineFlagsById = fullTextMap
+
+                            reconcileOutcome = outboxDbMutex.withLock {
+                                if (!isTabValid(tab, startEpoch, account.id)) return@withLock null
+                                val paginationInit = previousSyncState?.historyPaginationInitialized == true
+                                val oldestHorizon = previousSyncState?.oldestFeedCutoffMs ?: 0L
+                                val effectiveCutoff = when {
+                                    !paginationInit -> feedWindowCutoffMs
+                                    oldestHorizon > 0L -> minOf(feedWindowCutoffMs, oldestHorizon)
+                                    else -> 0L
                                 }
-                            }
-                        }
-                        runAutoDownloads(
-                            entities = autoDownloadCandidates,
-                            preloadedHtmlById = preloadedHtmlById,
-                            preloadedRawUrlById = preloadedRawUrlById,
-                            isInitialSync = isInitialBootstrap,
-                            callerEpoch = callerEpoch,
-                        )
-                    } else if (isSessionValid(callerEpoch)) {
-                        for (candidate in autoDownloadCandidates) {
-                            if (!isSessionValid(callerEpoch)) break
-                            if (
-                                candidate.isBook &&
-                                !candidate.seriesMetadataScanned &&
-                                downloadManager.hasValidLocalContent(candidate)
-                            ) {
-                                runCatching {
-                                    downloadManager.scanLocalBookSeriesMetadata(candidate)
-                                }.onFailure { if (it is CancellationException) throw it }
-                            }
-                        }
-                    }
+                                val isAuthoritativeFeed =
+                                    NormalizedArticleLocation.FEED in result.authoritativeLocations
+                                val fullSyncQueryCutoff = if (isAuthoritativeFeed && paginationInit) {
+                                    feedWindowCutoffMs
+                                } else {
+                                    null
+                                }
+                                reconciler.reconcileArticlesForTab(
+                                    documentDao = documentDao,
+                                    outboxDao = outboxDao,
+                                    tabSlot = TabSlot.FEED,
+                                    account = account,
+                                    syncResult = result,
+                                    feedCutoffMs = effectiveCutoff,
+                                    fullSyncFeedQueryCutoffMs = fullSyncQueryCutoff,
+                                )
+                            } ?: return@withLock false
 
-                    evictStaleOrExcessUnpinnedCache(
-                        syncStartedMs = syncStartedMs,
-                        callerEpoch = callerEpoch,
-                    )
-
-                    var postSyncOutbox: OutboxFlushOutcome? = null
-                    if (isSessionValid(callerEpoch) && networkMonitor.isOnline) {
-                        postSyncOutbox = outboxProcessor.flushOutbox()
-                    }
-                    _lastSyncErrorFlow.value = when {
-                        postSyncOutbox != null && !postSyncOutbox.allSucceeded -> postSyncOutbox.lastErrorMessage
-                        postSyncOutbox == null && !preSyncOutbox.allSucceeded -> preSyncOutbox.lastErrorMessage
-                        preSyncOutbox.hadDroppedFailure -> preSyncOutbox.lastErrorMessage
-                        else -> null
-                    }
-
-                    true
-                } catch (err: Exception) {
-                    if (err is CancellationException) throw err
-                    _lastSyncErrorFlow.value = err.message ?: "Sync failed"
-                    false
-                } finally {
-                    _syncProgressFlow.value = SyncProgress()
-                    _isSyncingFlow.value = false
-                }
-            }
-        }
-    }
-
-    private suspend fun listBatchWithSyncProgress(
-        message: String,
-        isInitialSync: Boolean,
-        location: String? = null,
-        category: String? = null,
-        updatedAfter: String? = null,
-        withHtmlContent: Boolean = false,
-        withRawSourceUrl: Boolean = false,
-        startCursor: String? = null,
-        maxPages: Int = DEFAULT_MAX_LIST_PAGES,
-    ): ReaderPageBatch {
-        _syncProgressFlow.value = SyncProgress(
-            active = true,
-            isInitialSync = isInitialSync,
-            message = message,
-        )
-        return readerApi.listDocumentsBatch(
-            location = location,
-            category = category,
-            updatedAfter = updatedAfter,
-            withHtmlContent = withHtmlContent,
-            withRawSourceUrl = withRawSourceUrl,
-            startCursor = startCursor,
-            maxPages = maxPages,
-            onProgress = { loaded, total ->
-                _syncProgressFlow.value = SyncProgress(
-                    active = true,
-                    isInitialSync = isInitialSync,
-                    message = message,
-                    completed = loaded,
-                    total = total,
-                )
-            },
-        )
-    }
-
-    private suspend fun listWithSyncProgress(
-        message: String,
-        isInitialSync: Boolean,
-        location: String? = null,
-        category: String? = null,
-        updatedAfter: String? = null,
-        withHtmlContent: Boolean = false,
-        withRawSourceUrl: Boolean = false,
-    ): List<ReaderApiDocument> {
-        _syncProgressFlow.value = SyncProgress(
-            active = true,
-            isInitialSync = isInitialSync,
-            message = message,
-        )
-        return readerApi.listAllDocuments(
-            location = location,
-            category = category,
-            updatedAfter = updatedAfter,
-            withHtmlContent = withHtmlContent,
-            withRawSourceUrl = withRawSourceUrl,
-            onProgress = { loaded, total ->
-                _syncProgressFlow.value = SyncProgress(
-                    active = true,
-                    isInitialSync = isInitialSync,
-                    message = message,
-                    completed = loaded,
-                    total = total,
-                )
-            },
-        )
-    }
-
-    suspend fun loadMoreArchivePage(): Int {
-        val callerEpoch = authSessionEpoch.get()
-        return withContext(ioDispatcher) {
-            if (!ensureTokenOwnerAlignedBeforeSubOperation() ||
-                !isSessionValid(callerEpoch) ||
-                !networkMonitor.isOnline
-            ) {
-                return@withContext 0
-            }
-
-            archiveLoadMutex.withLock {
-                if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
-                    return@withLock 0
-                }
-
-                val (wasInitialized, startCursor, alreadyExhausted) = outboxMutex.withLock {
-                    if (!isSessionValid(callerEpoch)) return@withLock Triple(false, null, true)
-                    val init = preferences.archivePaginationInitialized
-                    val cursor = preferences.archiveNextPageCursor
-                    val exhausted = init && (preferences.archiveHistoryExhausted || cursor == null)
-                    if (init && cursor == null && !preferences.archiveHistoryExhausted) {
-                        preferences.updateArchivePaginationState(
-                            nextPageCursor = null,
-                            initialized = true,
-                            exhausted = true,
-                        )
-                    }
-                    Triple(init, cursor, exhausted)
-                }
-                if (alreadyExhausted || !isSessionValid(callerEpoch)) {
-                    return@withLock 0
-                }
-
-                try {
-                    val batch = if (!wasInitialized) {
-                        rewalkStaleCursorBatch(
-                            location = DocumentLocations.ARCHIVE,
-                            callerEpoch = callerEpoch,
-                            minInitialPages = INITIAL_ARCHIVE_SYNC_PAGES,
-                        ) ?: return@withLock 0
-                    } else {
-                        try {
-                            readerApi.listDocumentsBatch(
-                                location = DocumentLocations.ARCHIVE,
-                                withHtmlContent = false,
-                                startCursor = startCursor,
-                                maxPages = LOAD_MORE_ARCHIVE_PAGES,
-                            )
-                        } catch (err: ReadwiseApiException) {
-                            if (err.statusCode != 400 && err.statusCode != 404) throw err
-                            if (!isSessionValid(callerEpoch)) return@withLock 0
-                            rewalkStaleCursorBatch(
-                                location = DocumentLocations.ARCHIVE,
-                                callerEpoch = callerEpoch,
-                            ) ?: return@withLock 0
-                        }
-                    }
-
-                    if (!isSessionValid(callerEpoch)) {
-                        return@withLock 0
-                    }
-
-                    val archiveDocsById = LinkedHashMap<String, ReaderApiDocument>()
-                    for (doc in batch.documents) {
-                        if (reconciler.isArticleCandidate(doc)) {
-                            archiveDocsById[doc.id] = doc.copy(location = DocumentLocations.ARCHIVE)
-                        }
-                    }
-
-                    val (newlyAddedArchiveCount, newlyArchivedIds) = outboxMutex.withLock {
-                        if (!isSessionValid(callerEpoch)) return@withLock null
-                        val existingById = documentDao.getAll().associateBy { it.id }
-                        val pendingByDoc = outboxDao.getAllOrdered().groupBy { it.docId }
-                        val filteredRemote = archiveDocsById.values.filter { remoteDoc ->
-                            shouldApplyLazyLocationBatchDoc(
-                                remoteDoc = remoteDoc,
-                                targetLocation = DocumentLocations.ARCHIVE,
-                                local = existingById[remoteDoc.id],
-                                pending = pendingByDoc[remoteDoc.id].orEmpty(),
+                            val wasFullSweep = NormalizedArticleLocation.FEED in result.authoritativeLocations
+                            nextSyncState = (previousSyncState ?: TabSyncState(accountId = account.id.value)).copy(
+                                accountId = account.id.value,
+                                lastSyncEpochMs = syncStartedMs,
+                                lastFullSyncEpochMs = if (wasFullSweep || forceFullSync) {
+                                    syncStartedMs
+                                } else {
+                                    previousSyncState?.lastFullSyncEpochMs ?: syncStartedMs
+                                },
+                                lastSyncWatermark = result.syncWatermarkIsoOrMs ?: previousSyncState?.lastSyncWatermark,
+                                backfillCompleted = true,
+                                historyCursor = if (result.historyInitialized) {
+                                    result.nextHistoryCursor
+                                } else {
+                                    previousSyncState?.historyCursor
+                                },
+                                historyPaginationInitialized = result.historyInitialized ||
+                                    (previousSyncState?.historyPaginationInitialized == true),
+                                historyExhausted = if (result.historyInitialized) {
+                                    result.historyExhausted
+                                } else {
+                                    previousSyncState?.historyExhausted == true
+                                },
+                                providerExtrasJson = result.updatedExtrasJson
+                                    ?: previousSyncState?.providerExtrasJson
+                                    ?: "{}",
                             )
                         }
-                        val reconciled = reconciler.reconcileCatalogBatch(
-                            remoteArticles = filteredRemote,
-                            remoteEpubs = emptyList(),
-                            mcpBooks = null,
-                            existingById = existingById,
-                            pendingMutationsByDoc = pendingByDoc,
-                            feedCutoffMs = 0L,
-                        )
-                        val changedUpserts = reconciled.upserts.filter { existingById[it.id] != it }
-                        if (changedUpserts.isNotEmpty()) {
-                            documentDao.upsertAll(changedUpserts)
+
+                        TabSlot.LATER -> {
+                            val laterBackend = provider.laterBackend() ?: return@withLock false
+                            val includeHtmlInSync = canAutoDownload && (
+                                isInitialBootstrap ||
+                                    documentDao.getPendingAutoDownloadCandidatesForTab(TabSlot.LATER.name)
+                                        .any { it.isArticle }
+                                )
+                            val result = laterBackend.syncLaterAndArchive(
+                                account = account,
+                                syncState = previousSyncState,
+                                forceFullSync = forceFullSync,
+                                includeHtmlContent = includeHtmlInSync,
+                                syncCycleId = syncCycleId,
+                                sharedMinWatermark = sharedMinWatermark,
+                                includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
+                                onProgress = onProgress,
+                            )
+                            if (!isTabValid(tab, startEpoch, account.id)) return@withLock false
+
+                            val htmlMap = HashMap<String, String>()
+                            val fullTextMap = HashMap<String, Boolean>()
+                            for (item in result.items) {
+                                val html = item.htmlContent?.takeIf { it.isNotBlank() } ?: continue
+                                val localId = com.epod.reader.backends.model.buildLocalDocId(account, item.remoteId)
+                                htmlMap[localId] = html
+                                fullTextMap[localId] = item.isFullTextContent
+                            }
+                            preloadedHtmlById = htmlMap
+                            preloadedInlineFlagsById = fullTextMap
+
+                            reconcileOutcome = outboxDbMutex.withLock {
+                                if (!isTabValid(tab, startEpoch, account.id)) return@withLock null
+                                reconciler.reconcileArticlesForTab(
+                                    documentDao = documentDao,
+                                    outboxDao = outboxDao,
+                                    tabSlot = TabSlot.LATER,
+                                    account = account,
+                                    syncResult = result,
+                                    feedCutoffMs = 0L,
+                                )
+                            } ?: return@withLock false
+
+                            val wasFullSweep =
+                                NormalizedArticleLocation.LATER in result.authoritativeLocations
+                            nextSyncState = (previousSyncState ?: TabSyncState(accountId = account.id.value)).copy(
+                                accountId = account.id.value,
+                                lastSyncEpochMs = syncStartedMs,
+                                lastFullSyncEpochMs = if (wasFullSweep || forceFullSync) {
+                                    syncStartedMs
+                                } else {
+                                    previousSyncState?.lastFullSyncEpochMs ?: syncStartedMs
+                                },
+                                lastSyncWatermark = result.syncWatermarkIsoOrMs ?: previousSyncState?.lastSyncWatermark,
+                                backfillCompleted = true,
+                                historyCursor = if (result.historyInitialized) {
+                                    result.nextHistoryCursor
+                                } else {
+                                    previousSyncState?.historyCursor
+                                },
+                                historyPaginationInitialized = result.historyInitialized ||
+                                    (previousSyncState?.historyPaginationInitialized == true),
+                                historyExhausted = if (result.historyInitialized) {
+                                    result.historyExhausted
+                                } else {
+                                    previousSyncState?.historyExhausted == true
+                                },
+                                providerExtrasJson = result.updatedExtrasJson
+                                    ?: previousSyncState?.providerExtrasJson
+                                    ?: "{}",
+                            )
                         }
-                        val addedCount = reconciled.upserts.count { entity ->
-                            entity.location == DocumentLocations.ARCHIVE &&
-                                existingById[entity.id]?.location != DocumentLocations.ARCHIVE
+
+                        TabSlot.BOOKS -> {
+                            val booksBackend = provider.booksBackend() ?: return@withLock false
+                            val result = booksBackend.syncBooks(
+                                account = account,
+                                syncState = previousSyncState,
+                                forceFullSync = forceFullSync,
+                                syncCycleId = syncCycleId,
+                                sharedMinWatermark = sharedMinWatermark,
+                                includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
+                                onProgress = onProgress,
+                            )
+                            if (!isTabValid(tab, startEpoch, account.id)) return@withLock false
+
+                            val rawUrls = HashMap<String, String>()
+                            for (book in result.items) {
+                                val rawUrl = book.rawDownloadUrl?.takeIf { it.isNotBlank() } ?: continue
+                                val localId = com.epod.reader.backends.model.buildLocalDocId(
+                                    account,
+                                    book.remoteDocId,
+                                )
+                                rawUrls[localId] = rawUrl
+                            }
+                            preloadedRawUrlsById = rawUrls
+
+                            reconcileOutcome = outboxDbMutex.withLock {
+                                if (!isTabValid(tab, startEpoch, account.id)) return@withLock null
+                                reconciler.reconcileBooks(
+                                    documentDao = documentDao,
+                                    outboxDao = outboxDao,
+                                    account = account,
+                                    syncResult = result,
+                                )
+                            } ?: return@withLock false
+
+                            nextSyncState = (previousSyncState ?: TabSyncState(accountId = account.id.value)).copy(
+                                accountId = account.id.value,
+                                lastSyncEpochMs = syncStartedMs,
+                                lastFullSyncEpochMs = if (result.isAuthoritativeBookSnapshot || forceFullSync) {
+                                    syncStartedMs
+                                } else {
+                                    previousSyncState?.lastFullSyncEpochMs ?: syncStartedMs
+                                },
+                                lastSyncWatermark = result.syncWatermarkIsoOrMs ?: previousSyncState?.lastSyncWatermark,
+                                backfillCompleted = true,
+                                providerExtrasJson = result.updatedExtrasJson
+                                    ?: previousSyncState?.providerExtrasJson
+                                    ?: "{}",
+                            )
                         }
-                        val transitionedToArchiveIds = reconciled.upserts.mapNotNull { entity ->
-                            val prev = existingById[entity.id]
-                            if (prev != null &&
-                                prev.location != DocumentLocations.ARCHIVE &&
-                                entity.location == DocumentLocations.ARCHIVE &&
-                                (prev.isDownloaded || !prev.localContentPath.isNullOrBlank())
-                            ) {
-                                entity.id
+                    }
+
+                    // Shared-file prune safety: only delete local files if no row remains for docId in Room
+                    for (removedId in reconcileOutcome.removedIds) {
+                        if (documentDao.getById(removedId) == null) {
+                            downloadManager.pruneDocumentContent(removedId, clearCover = true)
+                        }
+                    }
+                    if (tab == TabSlot.BOOKS && reconcileOutcome.removedIds.isNotEmpty()) {
+                        artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                    }
+
+                    if (!isTabValid(tab, startEpoch, account.id)) {
+                        return@withLock false
+                    }
+
+                    tabSyncStateStore.save(tab, nextSyncState)
+                    preferences.setLastSyncEpochMs(syncStartedMs)
+
+                    // Persist inline RSS/excerpt HTML immediately with preserve-full-text check
+                    val inlinePersistedIds = HashSet<String>()
+                    if (preloadedHtmlById.isNotEmpty()) {
+                        for (entity in reconcileOutcome.upserts) {
+                            if (!isTabValid(tab, startEpoch, account.id)) break
+                            val rawHtml = preloadedHtmlById[entity.id] ?: continue
+                            val existingLocal = reconcileOutcome.existingById[entity.id]
+                            val isFullText = preloadedInlineFlagsById[entity.id] == true
+                            if (existingLocal?.isFullTextFetched == true && !isFullText) {
+                                continue
+                            }
+                            runCatching {
+                                downloadManager.persistInlineArticleHtml(
+                                    doc = entity,
+                                    rawHtmlContent = rawHtml,
+                                    isFullText = isFullText,
+                                    downloadInlineImages = (tab == TabSlot.LATER && canAutoDownload),
+                                )
+                                inlinePersistedIds.add(entity.id)
+                            }.onFailure { if (it is CancellationException) throw it }
+                        }
+                    }
+
+                    // Run partitioned eviction
+                    evictStaleOrExcessUnpinnedCache(syncStartedMs = syncStartedMs)
+
+                    // Auto-downloads and book series sniffing
+                    if (canAutoDownload && isTabValid(tab, startEpoch, account.id)) {
+                        val dbPending = documentDao.getPendingAutoDownloadCandidatesForTab(tab.name)
+                        val candidates = (reconcileOutcome.upserts + dbPending)
+                            .distinctBy { it.id }
+                            .filterNot { it.id in inlinePersistedIds }
+
+                        val extraRawUrls = if (tab == TabSlot.BOOKS) {
+                            val unscanned = documentDao.getUnscannedBookCandidates()
+                            val missingUrls = unscanned.any { it.id !in preloadedRawUrlsById && !it.isDownloaded }
+                            if (missingUrls && provider.booksBackend() != null) {
+                                val remoteMap = runCatching {
+                                    provider.booksBackend()!!.preloadRawBookUrls(account)
+                                }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
+                                val localMap = HashMap<String, String>(preloadedRawUrlsById)
+                                for ((remoteId, rawUrl) in remoteMap) {
+                                    val localId = com.epod.reader.backends.model.buildLocalDocId(account, remoteId)
+                                    localMap.putIfAbsent(localId, rawUrl)
+                                }
+                                localMap
                             } else {
-                                null
+                                preloadedRawUrlsById
                             }
+                        } else {
+                            emptyMap()
                         }
-                        preferences.updateArchivePaginationState(
-                            nextPageCursor = batch.nextPageCursor,
-                            initialized = true,
-                            exhausted = batch.nextPageCursor == null,
-                        )
-                        addedCount to transitionedToArchiveIds
-                    } ?: return@withLock 0
 
-                    if (isSessionValid(callerEpoch)) {
-                        for (docId in newlyArchivedIds) {
-                            downloadManager.pruneDocumentContent(docId, clearCover = false)
-                        }
+                        runTabAutoDownloads(
+                            tab = tab,
+                            providerDisplayName = providerLabel,
+                            accountId = account.id,
+                            entities = candidates,
+                            preloadedHtmlById = preloadedHtmlById,
+                            preloadedRawUrlById = extraRawUrls,
+                            isInitialSync = isInitialBootstrap,
+                            callerEpoch = startEpoch,
+                        )
                     }
-                    newlyAddedArchiveCount
+
+                    val canLoadMore = computeCanLoadMore(tab, nextSyncState)
+                    val outboxErr = preSyncOutbox.lastErrorMessage
+                    updateTabStatus(tab) {
+                        it.copy(
+                            providerDisplayName = providerLabel,
+                            isSyncing = false,
+                            needsReauth = false,
+                            errorMessage = outboxErr,
+                            canLoadMoreHistory = canLoadMore,
+                            syncProgress = SyncProgress(),
+                        )
+                    }
+                    preSyncOutbox.allSucceeded
                 } catch (err: Exception) {
                     if (err is CancellationException) throw err
-                    if (isSessionValid(callerEpoch)) {
-                        _lastSyncErrorFlow.value = err.message ?: "Failed to load Archive history"
+                    if (err is BackendException.Unauthorized) {
+                        accountStore.markNeedsReauth(account.id, true)
+                        updateTabStatus(tab) {
+                            it.copy(
+                                providerDisplayName = providerLabel,
+                                isSyncing = false,
+                                needsReauth = true,
+                                errorMessage = err.message,
+                                syncProgress = SyncProgress(),
+                            )
+                        }
+                    } else if (isTabBoundToAccount(tab, startEpoch, account.id)) {
+                        updateTabStatus(tab) {
+                            it.copy(
+                                providerDisplayName = providerLabel,
+                                isSyncing = false,
+                                errorMessage = err.message ?: "$providerLabel sync failed",
+                                syncProgress = SyncProgress(),
+                            )
+                        }
                     }
-                    0
+                    false
                 }
+            }
+        } finally {
+            if (currentJob != null) {
+                activeTabJobs.remove(tab, currentJob)
             }
         }
     }
 
-    suspend fun loadMoreFeedPage(): Int {
-        val callerEpoch = authSessionEpoch.get()
-        return withContext(ioDispatcher) {
-            if (!ensureTokenOwnerAlignedBeforeSubOperation() ||
-                !isSessionValid(callerEpoch) ||
-                !networkMonitor.isOnline
-            ) {
-                return@withContext 0
+    suspend fun loadMoreArchivePage(): Int = loadMoreHistoryForTab(TabSlot.LATER)
+
+    suspend fun loadMoreFeedPage(): Int = loadMoreHistoryForTab(TabSlot.FEED)
+
+    private suspend fun loadMoreHistoryForTab(tab: TabSlot): Int = withContext(ioDispatcher) {
+        val callerEpoch = tabEpochs.getValue(tab).get()
+        val accountId = accountStore.bindingFor(tab) ?: return@withContext 0
+        val account = accountStore.accountFor(accountId) ?: return@withContext 0
+        if (!isTabValid(tab, callerEpoch, accountId) || !networkMonitor.isOnline) {
+            return@withContext 0
+        }
+        val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+            ?: return@withContext 0
+        val caps = provider.descriptor.capabilitiesByTab[tab] ?: return@withContext 0
+        if (!caps.supportsLoadMoreHistory) return@withContext 0
+
+        tabLoadMoreMutexes.getValue(tab).withLock {
+            if (!isTabValid(tab, callerEpoch, accountId) || !networkMonitor.isOnline) {
+                return@withLock 0
             }
 
-            feedLoadMutex.withLock {
-                if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) {
-                    return@withLock 0
+            val currentState = tabSyncStateStore.get(tab) ?: TabSyncState(accountId = account.id.value)
+            if (currentState.historyPaginationInitialized &&
+                (currentState.historyExhausted || currentState.historyCursor == null)
+            ) {
+                if (!currentState.historyExhausted) {
+                    tabSyncStateStore.save(tab, currentState.copy(historyExhausted = true))
                 }
+                return@withLock 0
+            }
 
-                val snapshot = outboxMutex.withLock {
-                    if (!isSessionValid(callerEpoch)) return@withLock null
-                    val init = preferences.feedPaginationInitialized
-                    val cursor = preferences.feedNextPageCursor
-                    val exhausted = init && (preferences.feedHistoryExhausted || cursor == null)
-                    if (init && cursor == null && !preferences.feedHistoryExhausted) {
-                        preferences.updateFeedPaginationState(
-                            nextPageCursor = null,
-                            initialized = true,
-                            exhausted = true,
-                        )
-                    }
-                    val allLocal = if (!init && !exhausted) {
-                        documentDao.getAll()
-                    } else {
-                        emptyList()
-                    }
-                    val knownIds = allLocal.mapTo(HashSet()) { it.id }
-                    val localFeedArticleCount = allLocal.count {
-                        it.isArticle && it.location == DocumentLocations.FEED
-                    }
-                    val excludedOutboxIds = if (!init && !exhausted) {
-                        outboxDao.getAllOrdered()
-                            .asSequence()
+            updateTabStatus(tab) { it.copy(isLoadingMoreHistory = true) }
+            try {
+                val (localFeedDocs, knownRemoteIds) = if (tab == TabSlot.FEED) {
+                    outboxDbMutex.withLock {
+                        val docs = documentDao.getByTab(TabSlot.FEED.name)
+                        val feedDocs = docs.filter { it.isArticle && it.location == DocumentLocations.FEED }
+                        val excludedPending = outboxDao.getOrderedForTab(TabSlot.LATER.name)
                             .filter {
                                 it.mutationType == MutationTypes.MOVE_TO_LATER ||
                                     it.mutationType == MutationTypes.ARCHIVE_ARTICLE
                             }
                             .mapTo(HashSet()) { it.docId }
-                    } else {
-                        emptySet()
+                        val knownIds = docs.mapNotNull { doc ->
+                            doc.remoteId.takeIf { doc.id !in excludedPending }
+                        }.toHashSet()
+                        feedDocs.size to knownIds
                     }
-                    FeedPaginationSnapshot(
-                        wasInitialized = init,
-                        startCursor = cursor,
-                        alreadyExhausted = exhausted,
-                        knownDocIds = knownIds + excludedOutboxIds,
-                        localFeedArticleCount = localFeedArticleCount,
-                    )
-                } ?: return@withLock 0
-
-                if (snapshot.alreadyExhausted || !isSessionValid(callerEpoch)) {
-                    return@withLock 0
+                } else {
+                    0 to emptySet()
                 }
 
-                try {
-                    val (collectedDocs, resolvedNextCursor) = if (!snapshot.wasInitialized) {
-                        val catchupPageCap = maxOf(
-                            MAX_FEED_CATCHUP_PAGES,
-                            ((snapshot.localFeedArticleCount / ReaderApi.READWISE_PAGE_SIZE) + 2)
-                                .coerceAtMost(MAX_CURSOR_REWALK_PAGES),
-                        )
-                        val collected = ArrayList<ReaderApiDocument>()
-                        val seenCursors = HashSet<String>()
-                        var cursor: String? = null
-                        var pagesFetched = 0
-                        while (pagesFetched < catchupPageCap) {
-                            if (!isSessionValid(callerEpoch)) return@withLock 0
-                            val pageBatch = readerApi.listDocumentsBatch(
-                                location = DocumentLocations.FEED,
-                                updatedAfter = null,
-                                withHtmlContent = false,
-                                startCursor = cursor,
-                                maxPages = 1,
-                            )
-                            pagesFetched++
-                            collected.addAll(pageBatch.documents)
-                            val next = pageBatch.nextPageCursor
-                                ?.trim()
-                                ?.takeIf { it.isNotEmpty() }
-                                ?.takeIf { seenCursors.add(it) }
-                            cursor = next
-                            val yieldedNewCandidate = pageBatch.documents.any { doc ->
-                                reconciler.isArticleCandidate(doc) && doc.id !in snapshot.knownDocIds
-                            }
-                            if (yieldedNewCandidate || cursor == null) {
-                                break
-                            }
-                        }
-                        collected to cursor
+                val batch = when (tab) {
+                    TabSlot.FEED -> provider.feedBackend()?.loadMoreFeedHistory(
+                        account = account,
+                        syncState = currentState,
+                        knownRemoteIds = knownRemoteIds,
+                        localFeedCount = localFeedDocs,
+                    )
+                    TabSlot.LATER -> provider.laterBackend()?.loadMoreArchive(
+                        account = account,
+                        syncState = currentState,
+                    )
+                    TabSlot.BOOKS -> null
+                } ?: return@withLock 0
+
+                if (!isTabValid(tab, callerEpoch, accountId)) return@withLock 0
+
+                val targetLocation = if (tab == TabSlot.FEED) {
+                    NormalizedArticleLocation.FEED
+                } else {
+                    NormalizedArticleLocation.ARCHIVE
+                }
+                val targetDbLocation = targetLocation.toDbLocation()
+
+                val appliedCount = outboxDbMutex.withLock {
+                    if (!isTabValid(tab, callerEpoch, accountId)) return@withLock 0
+                    val existingTab = documentDao.getByTab(tab.name).associateBy { it.id }
+                    val pendingByDoc = outboxDao.getOrderedForTab(tab.name).groupBy { it.docId }
+                    val candidateIds = batch.items.map {
+                        com.epod.reader.backends.model.buildLocalDocId(account, it.remoteId)
+                    }
+                    val existingAnyTab = if (tab == TabSlot.FEED) {
+                        documentDao.getByIds(candidateIds).associateBy { it.id }
                     } else {
-                        val batch = try {
-                            readerApi.listDocumentsBatch(
-                                location = DocumentLocations.FEED,
-                                updatedAfter = null,
-                                withHtmlContent = false,
-                                startCursor = snapshot.startCursor,
-                                maxPages = LOAD_MORE_FEED_PAGES,
+                        emptyMap()
+                    }
+                    val pendingAnyTab = if (tab == TabSlot.FEED) {
+                        outboxDao.getByDocIds(candidateIds).groupBy { it.docId }
+                    } else {
+                        emptyMap()
+                    }
+
+                    val filtered = batch.items.filter { remoteDoc ->
+                        val localId = com.epod.reader.backends.model.buildLocalDocId(account, remoteDoc.remoteId)
+                        if (tab == TabSlot.FEED) {
+                            val crossTabMoved = existingAnyTab[localId]?.tabSlot == TabSlot.LATER.name ||
+                                pendingAnyTab[localId]?.any { it.mutationType == MutationTypes.MOVE_TO_LATER } == true
+                            if (crossTabMoved) return@filter false
+                        }
+                        val local = existingTab[localId]
+                        val pending = pendingByDoc[localId].orEmpty()
+                        val hasPendingLoc = pending.any {
+                            it.mutationType == MutationTypes.ARCHIVE_ARTICLE ||
+                                it.mutationType == MutationTypes.MOVE_TO_LATER
+                        }
+                        if (local == null || local.location == targetDbLocation || hasPendingLoc) {
+                            true
+                        } else {
+                            val localBaseline = maxOf(
+                                local.remoteUpdatedAtMs,
+                                local.lastReadAtMs,
+                                local.sortTimestampMs,
                             )
-                        } catch (err: ReadwiseApiException) {
-                            if (err.statusCode != 400 && err.statusCode != 404) throw err
-                            if (!isSessionValid(callerEpoch)) return@withLock 0
-                            rewalkStaleCursorBatch(
-                                location = DocumentLocations.FEED,
-                                callerEpoch = callerEpoch,
-                            ) ?: return@withLock 0
-                        }
-                        batch.documents to batch.nextPageCursor
-                    }
-
-                    if (!isSessionValid(callerEpoch)) {
-                        return@withLock 0
-                    }
-
-                    val feedDocsById = LinkedHashMap<String, ReaderApiDocument>()
-                    for (doc in collectedDocs) {
-                        if (reconciler.isArticleCandidate(doc)) {
-                            feedDocsById[doc.id] = doc.copy(location = DocumentLocations.FEED)
+                            if (localBaseline <= 0L) remoteDoc.remoteUpdatedAtMs > 0L else remoteDoc.remoteUpdatedAtMs > localBaseline
                         }
                     }
 
-                    outboxMutex.withLock {
-                        if (!isSessionValid(callerEpoch)) return@withLock 0
-                        val existingById = documentDao.getAll().associateBy { it.id }
-                        val pendingByDoc = outboxDao.getAllOrdered().groupBy { it.docId }
-                        val filteredRemote = feedDocsById.values.filter { remoteDoc ->
-                            shouldApplyLazyLocationBatchDoc(
-                                remoteDoc = remoteDoc,
-                                targetLocation = DocumentLocations.FEED,
-                                local = existingById[remoteDoc.id],
-                                pending = pendingByDoc[remoteDoc.id].orEmpty(),
-                            )
-                        }
-                        val reconciled = reconciler.reconcileCatalogBatch(
-                            remoteArticles = filteredRemote,
-                            remoteEpubs = emptyList(),
-                            mcpBooks = null,
-                            existingById = existingById,
-                            pendingMutationsByDoc = pendingByDoc,
-                            feedCutoffMs = 0L,
-                        )
-                        val changedUpserts = reconciled.upserts.filter { existingById[it.id] != it }
-                        if (changedUpserts.isNotEmpty()) {
-                            documentDao.upsertAll(changedUpserts)
-                        }
-                        var minFeedHorizonMs = Long.MAX_VALUE
-                        for (entity in reconciled.upserts) {
-                            if (entity.location == DocumentLocations.FEED) {
-                                val ts = minPositiveTimestamp(entity.feedPublishedAtMs, entity.addedAtMs)
-                                if (ts < minFeedHorizonMs) minFeedHorizonMs = ts
-                            }
-                        }
-                        for (local in existingById.values) {
-                            if (local.isArticle && local.location == DocumentLocations.FEED) {
-                                val ts = minPositiveTimestamp(local.feedPublishedAtMs, local.addedAtMs)
-                                if (ts < minFeedHorizonMs) minFeedHorizonMs = ts
+                    val filteredResult = com.epod.reader.backends.model.BackendSyncResult(
+                        items = filtered,
+                        authoritativeLocations = emptySet(),
+                    )
+                    val reconciled = reconciler.reconcileArticlesForTab(
+                        documentDao = documentDao,
+                        outboxDao = outboxDao,
+                        tabSlot = tab,
+                        account = account,
+                        syncResult = filteredResult,
+                        feedCutoffMs = 0L,
+                    )
+
+                    var nextHorizon = currentState.oldestFeedCutoffMs
+                    if (tab == TabSlot.FEED) {
+                        var minHorizon = Long.MAX_VALUE
+                        for (e in reconciled.upserts + existingTab.values) {
+                            if (e.isArticle && e.location == DocumentLocations.FEED) {
+                                val ts = minPositiveTimestamp(e.feedPublishedAtMs, e.addedAtMs)
+                                if (ts < minHorizon) minHorizon = ts
                             }
                         }
                         val fallbackCutoff = (nowMs() - FEED_SYNC_WINDOW_MS).coerceAtLeast(1L)
-                        val candidateHorizon = if (minFeedHorizonMs < Long.MAX_VALUE) {
-                            minFeedHorizonMs
-                        } else {
-                            fallbackCutoff
-                        }
-                        val prevHorizon = preferences.oldestLoadedFeedCutoffMs
-                        preferences.oldestLoadedFeedCutoffMs = if (prevHorizon > 0L) {
-                            minOf(prevHorizon, candidateHorizon)
-                        } else {
-                            candidateHorizon
-                        }
-                        preferences.updateFeedPaginationState(
-                            nextPageCursor = resolvedNextCursor,
-                            initialized = true,
-                            exhausted = resolvedNextCursor == null,
+                        val candidate = if (minHorizon < Long.MAX_VALUE) minHorizon else fallbackCutoff
+                        nextHorizon = if (nextHorizon > 0L) minOf(nextHorizon, candidate) else candidate
+                    }
+
+                    val nextState = currentState.copy(
+                        historyCursor = batch.nextCursor,
+                        historyPaginationInitialized = true,
+                        historyExhausted = batch.nextCursor == null,
+                        oldestFeedCutoffMs = nextHorizon,
+                    )
+                    tabSyncStateStore.save(tab, nextState)
+
+                    reconciled.upserts.count { entity ->
+                        entity.location == targetDbLocation &&
+                            existingTab[entity.id]?.location != targetDbLocation
+                    }
+                }
+                val updatedState = tabSyncStateStore.get(tab)
+                updateTabStatus(tab) {
+                    it.copy(
+                        isLoadingMoreHistory = false,
+                        canLoadMoreHistory = computeCanLoadMore(tab, updatedState),
+                    )
+                }
+                appliedCount
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
+                if (err is BackendException.Unauthorized) {
+                    accountStore.markNeedsReauth(account.id, true)
+                }
+                if (isTabBoundToAccount(tab, callerEpoch, accountId)) {
+                    updateTabStatus(tab) {
+                        it.copy(
+                            isLoadingMoreHistory = false,
+                            needsReauth = err is BackendException.Unauthorized || it.needsReauth,
+                            errorMessage = err.message ?: "Failed to load ${tab.label} history",
                         )
-                        reconciled.upserts.count { entity ->
-                            entity.location == DocumentLocations.FEED &&
-                                existingById[entity.id]?.location != DocumentLocations.FEED
-                        }
                     }
-                } catch (err: Exception) {
-                    if (err is CancellationException) throw err
-                    if (isSessionValid(callerEpoch)) {
-                        _lastSyncErrorFlow.value = err.message ?: "Failed to load Feed history"
-                    }
-                    0
+                }
+                0
+            }
+        }
+    }
+
+    suspend fun flushOutboxForTab(tab: TabSlot): Boolean = withContext(ioDispatcher) {
+        val callerEpoch = tabEpochs.getValue(tab).get()
+        val accountId = accountStore.bindingFor(tab) ?: return@withContext false
+        if (!isTabValid(tab, callerEpoch, accountId) || !networkMonitor.isOnline) {
+            return@withContext false
+        }
+        val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
+        if (outcome.unauthorized) {
+            updateTabStatus(tab) {
+                it.copy(needsReauth = true, errorMessage = outcome.lastErrorMessage)
+            }
+        } else if (!outcome.allSucceeded && outcome.lastErrorMessage != null &&
+            isTabBoundToAccount(tab, callerEpoch, accountId)
+        ) {
+            updateTabStatus(tab) { it.copy(errorMessage = outcome.lastErrorMessage) }
+        }
+        outcome.allSucceeded
+    }
+
+    suspend fun flushOutbox(): Boolean = withContext(ioDispatcher) {
+        if (!networkMonitor.isOnline) return@withContext false
+        var allOk = true
+        for (tab in TabSlot.entries) {
+            if (accountStore.bindingFor(tab) != null) {
+                if (!flushOutboxForTab(tab)) {
+                    allOk = false
                 }
             }
         }
-    }
-
-    private suspend fun rewalkStaleCursorBatch(
-        location: String,
-        callerEpoch: Long,
-        minInitialPages: Int = 1,
-    ): ReaderPageBatch? {
-        val (existingById, pendingByDoc) = outboxMutex.withLock {
-            if (!isSessionValid(callerEpoch)) return@withLock null
-            documentDao.getAll().associateBy { it.id } to outboxDao.getAllOrdered().groupBy { it.docId }
-        } ?: return null
-
-        val localTargetCount = existingById.values.count { it.isArticle && it.location == location }
-        val initialPages = maxOf(
-            minInitialPages,
-            (localTargetCount / ReaderApi.READWISE_PAGE_SIZE) + 1,
-        ).coerceIn(1, MAX_CURSOR_REWALK_PAGES)
-
-        fun wouldYieldNewTargetArticle(doc: ReaderApiDocument): Boolean {
-            if (!reconciler.isArticleCandidate(doc)) return false
-            val local = existingById[doc.id]
-            if (local?.location == location) return false
-            val pending = pendingByDoc[doc.id].orEmpty()
-            val normalizedRemote = doc.copy(location = location)
-            if (!shouldApplyLazyLocationBatchDoc(normalizedRemote, location, local, pending)) {
-                return false
-            }
-            val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
-            val resolvedLocation = when {
-                MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> DocumentLocations.ARCHIVE
-                MutationTypes.MOVE_TO_LATER in pendingTypes -> DocumentLocations.LATER
-                else -> location
-            }
-            return resolvedLocation == location
-        }
-
-        val firstPass = readerApi.listDocumentsBatch(
-            location = location,
-            updatedAfter = null,
-            withHtmlContent = false,
-            startCursor = null,
-            maxPages = initialPages,
-        )
-        val combined = ArrayList<ReaderApiDocument>(firstPass.documents)
-        var nextCursor = firstPass.nextPageCursor
-        var totalPagesFetched = initialPages
-        val seenCursors = HashSet<String>()
-        if (nextCursor != null) {
-            seenCursors.add(nextCursor)
-        }
-
-        // If non-article items (e.g. finished EPUBs in archive) or locally relocated items diluted
-        // the page count so 0 new target articles were reached yet, advance up to MAX_STALE_CURSOR_EXTRA_PAGES.
-        var extraPages = 0
-        while (nextCursor != null &&
-            totalPagesFetched < MAX_CURSOR_REWALK_PAGES &&
-            extraPages < MAX_STALE_CURSOR_EXTRA_PAGES &&
-            combined.none(::wouldYieldNewTargetArticle)
-        ) {
-            if (!isSessionValid(callerEpoch)) return null
-            val extra = readerApi.listDocumentsBatch(
-                location = location,
-                updatedAfter = null,
-                withHtmlContent = false,
-                startCursor = nextCursor,
-                maxPages = 1,
-            )
-            combined.addAll(extra.documents)
-            val candidateNext = extra.nextPageCursor
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.takeIf { seenCursors.add(it) }
-            nextCursor = candidateNext
-            totalPagesFetched++
-            extraPages++
-        }
-
-        return ReaderPageBatch(
-            documents = combined,
-            nextPageCursor = nextCursor,
-            reportedTotal = firstPass.reportedTotal,
-        )
-    }
-
-    private fun shouldApplyLazyLocationBatchDoc(
-        remoteDoc: ReaderApiDocument,
-        targetLocation: String,
-        local: ReaderDocumentEntity?,
-        pending: List<OutboxMutationEntity>,
-    ): Boolean {
-        val hasPendingLocation = pending.any {
-            it.mutationType == MutationTypes.ARCHIVE_ARTICLE ||
-                it.mutationType == MutationTypes.MOVE_TO_LATER
-        }
-        if (local == null || local.location == targetLocation || hasPendingLocation) {
-            return true
-        }
-        val remoteUpdatedMs = ReadwiseTimestamps.parseEpochMs(remoteDoc.updatedAt)
-        val localBaselineMs = maxOf(local.remoteUpdatedAtMs, local.lastReadAtMs, local.sortTimestampMs)
-        return if (localBaselineMs <= 0L) remoteUpdatedMs > 0L else remoteUpdatedMs > localBaselineMs
-    }
-
-    private fun minPositiveTimestamp(a: Long, b: Long): Long = when {
-        a > 0L && b > 0L -> minOf(a, b)
-        a > 0L -> a
-        b > 0L -> b
-        else -> Long.MAX_VALUE
-    }
-
-    private data class FeedPaginationSnapshot(
-        val wasInitialized: Boolean,
-        val startCursor: String?,
-        val alreadyExhausted: Boolean,
-        val knownDocIds: Set<String>,
-        val localFeedArticleCount: Int,
-    )
-
-    suspend fun flushOutbox(): Boolean {
-        val callerEpoch = authSessionEpoch.get()
-        return withContext(ioDispatcher) {
-            if (syncMutex.isLocked || !networkMonitor.isOnline) {
-                return@withContext false
-            }
-            if (!ensureTokenOwnerAlignedBeforeSubOperation() || !isSessionValid(callerEpoch)) {
-                return@withContext false
-            }
-            val outcome = outboxProcessor.flushOutbox()
-            if (isSessionValid(callerEpoch)) {
-                _lastSyncErrorFlow.value = if (outcome.allSucceeded) null else outcome.lastErrorMessage
-            }
-            outcome.allSucceeded
-        }
-    }
-
-    private suspend fun flushOutboxIfIdle(callerEpoch: Long) {
-        if (!syncMutex.isLocked &&
-            networkMonitor.isOnline &&
-            ensureTokenOwnerAlignedBeforeSubOperation() &&
-            isSessionValid(callerEpoch)
-        ) {
-            runCatching {
-                val outcome = outboxProcessor.flushOutbox()
-                if (isSessionValid(callerEpoch)) {
-                    if (!outcome.allSucceeded) {
-                        _lastSyncErrorFlow.value = outcome.lastErrorMessage
-                    } else if (_lastSyncErrorFlow.value != null) {
-                        _lastSyncErrorFlow.value = null
-                    }
-                }
-            }.onFailure { if (it is CancellationException) throw it }
-        }
+        allOk
     }
 
     suspend fun recordReadingProgress(
@@ -1275,14 +929,20 @@ class SyncCoordinator(
         progress: Float,
         enqueueSync: Boolean = true,
     ) {
-        val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
         val clamped = progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: return
-        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
+        if (cleanId.isEmpty()) return
         withContext(ioDispatcher) {
-            outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock
+            outboxDbMutex.withLock {
                 val existing = documentDao.getById(cleanId) ?: return@withLock
+                val tab = existing.resolvedTabSlot
+                val accountId = AccountId(existing.accountId)
+                val callerEpoch = tabEpochs.getValue(tab).get()
+                if (!isTabBoundToAccount(tab, callerEpoch, accountId)) return@withLock
+                val account = accountStore.accountFor(accountId) ?: return@withLock
+                val supportsProgress = backendRegistry.capabilitiesFor(account, tab)
+                    .supportsRemoteProgressSync
+
                 val now = nowMs()
                 val persistedProgress = if (existing.isDnfBook) existing.readingProgress else clamped
                 documentDao.updateLocalProgress(
@@ -1290,12 +950,14 @@ class SyncCoordinator(
                     readingProgress = persistedProgress,
                     lastReadAtMs = now,
                 )
-                if (enqueueSync && !existing.isDoneBook) {
+                if (enqueueSync && supportsProgress && !existing.isDoneBook) {
                     outboxProcessor.enqueueMutationLocked(
+                        tabSlot = tab,
+                        accountId = accountId,
                         docId = cleanId,
                         replaceTypes = listOf(MutationTypes.UPDATE_PROGRESS),
                         mutationType = MutationTypes.UPDATE_PROGRESS,
-                        payloadJson = ReadwiseJson.encodeToString(
+                        payloadJson = SharedJson.json.encodeToString(
                             ProgressMutationPayload.serializer(),
                             ProgressMutationPayload(clamped),
                         ),
@@ -1307,21 +969,27 @@ class SyncCoordinator(
     }
 
     suspend fun recordCompletedSession(session: CompletedBookSession) {
-        val callerEpoch = authSessionEpoch.get()
-        if (!isSessionValid(callerEpoch)) return
+        val callerEpoch = tabEpochs.getValue(TabSlot.BOOKS).get()
+        val accountId = accountStore.bindingFor(TabSlot.BOOKS) ?: return
+        val account = accountStore.accountFor(accountId) ?: return
+        if (!backendRegistry.capabilitiesFor(account, TabSlot.BOOKS).supportsReadingSessions) {
+            return
+        }
         withContext(ioDispatcher) {
-            val enqueued = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock false
+            val enqueued = outboxDbMutex.withLock {
+                if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) return@withLock false
                 outboxProcessor.enqueueMutationLocked(
+                    tabSlot = TabSlot.BOOKS,
+                    accountId = accountId,
                     docId = session.docId,
                     replaceTypes = emptyList(),
                     mutationType = MutationTypes.CREATE_BOOK_SESSION,
-                    payloadJson = ReadwiseJson.encodeToString(CompletedBookSession.serializer(), session),
+                    payloadJson = SharedJson.json.encodeToString(CompletedBookSession.serializer(), session),
                 )
                 true
             }
             if (enqueued) {
-                flushOutboxIfIdle(callerEpoch)
+                flushOutboxIfIdleForTab(TabSlot.BOOKS, callerEpoch, accountId)
             }
         }
     }
@@ -1330,8 +998,8 @@ class SyncCoordinator(
         docIds: Collection<String>,
         flushImmediately: Boolean = true,
     ) {
-        val callerEpoch = authSessionEpoch.get()
-        if (!isSessionValid(callerEpoch)) return
+        val callerEpoch = tabEpochs.getValue(TabSlot.FEED).get()
+        val accountId = accountStore.bindingFor(TabSlot.FEED) ?: return
         val candidateIds = docIds.asSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -1340,14 +1008,16 @@ class SyncCoordinator(
         if (candidateIds.isEmpty() && !flushImmediately) return
 
         withContext(ioDispatcher) {
-            val shouldFlush = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock false
+            val shouldFlush = outboxDbMutex.withLock {
+                if (!isTabBoundToAccount(TabSlot.FEED, callerEpoch, accountId)) return@withLock false
                 var flushNeeded = false
                 runInTransaction {
-                    val allOutbox = outboxDao.getAllOrdered()
-                    val pendingByDoc = allOutbox.groupBy { it.docId }
+                    val tabOutbox = outboxDao.getOrderedForTab(TabSlot.FEED.name)
+                    val pendingByDoc = tabOutbox.groupBy { it.docId }
                     val existingById = if (candidateIds.isNotEmpty()) {
-                        documentDao.getByIds(candidateIds).associateBy { it.id }
+                        documentDao.getByIds(candidateIds)
+                            .filter { it.tabSlot == TabSlot.FEED.name }
+                            .associateBy { it.id }
                     } else {
                         emptyMap()
                     }
@@ -1364,13 +1034,16 @@ class SyncCoordinator(
                     if (idsToMark.isNotEmpty()) {
                         val now = nowMs()
                         documentDao.updateSeenState(idsToMark, isSeen = true)
-                        outboxDao.deleteByDocsAndTypes(
+                        outboxDao.deleteByDocsAndTypesForTab(
+                            tabSlot = TabSlot.FEED.name,
                             docIds = idsToMark,
                             types = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
                         )
                         outboxDao.insertAll(
                             idsToMark.map { id ->
                                 OutboxMutationEntity(
+                                    tabSlot = TabSlot.FEED.name,
+                                    accountId = accountId.value,
                                     docId = id,
                                     mutationType = MutationTypes.MARK_SEEN,
                                     payloadJson = "{}",
@@ -1380,25 +1053,27 @@ class SyncCoordinator(
                         )
                         flushNeeded = true
                     } else {
-                        flushNeeded = allOutbox.isNotEmpty()
+                        flushNeeded = tabOutbox.isNotEmpty()
                     }
                 }
                 flushNeeded
             }
             if (flushImmediately && shouldFlush) {
-                flushOutboxIfIdle(callerEpoch)
+                flushOutboxIfIdleForTab(TabSlot.FEED, callerEpoch, accountId)
             }
         }
     }
 
     suspend fun markArticleUnseen(docId: String) {
-        val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
-        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
+        if (cleanId.isEmpty()) return
+        val callerEpoch = tabEpochs.getValue(TabSlot.FEED).get()
+        val accountId = accountStore.bindingFor(TabSlot.FEED) ?: return
         withContext(ioDispatcher) {
-            val updated = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock false
+            val updated = outboxDbMutex.withLock {
+                if (!isTabBoundToAccount(TabSlot.FEED, callerEpoch, accountId)) return@withLock false
                 val existing = documentDao.getById(cleanId) ?: return@withLock false
+                if (existing.tabSlot != TabSlot.FEED.name) return@withLock false
                 val now = nowMs()
                 documentDao.upsert(
                     existing.copy(
@@ -1407,6 +1082,8 @@ class SyncCoordinator(
                     ),
                 )
                 outboxProcessor.enqueueMutationLocked(
+                    tabSlot = TabSlot.FEED,
+                    accountId = accountId,
                     docId = cleanId,
                     replaceTypes = listOf(
                         MutationTypes.MARK_SEEN,
@@ -1419,19 +1096,23 @@ class SyncCoordinator(
                 true
             }
             if (updated) {
-                flushOutboxIfIdle(callerEpoch)
+                flushOutboxIfIdleForTab(TabSlot.FEED, callerEpoch, accountId)
             }
         }
     }
 
     suspend fun archiveArticle(docId: String) {
-        val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
-        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
+        if (cleanId.isEmpty()) return
         withContext(ioDispatcher) {
-            val hadDoc = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock false
-                val existing = documentDao.getById(cleanId) ?: return@withLock false
+            val target = outboxDbMutex.withLock {
+                val existing = documentDao.getById(cleanId) ?: return@withLock null
+                val tab = existing.resolvedTabSlot
+                val accountId = AccountId(existing.accountId)
+                val callerEpoch = tabEpochs.getValue(tab).get()
+                if (!isTabBoundToAccount(tab, callerEpoch, accountId)) return@withLock null
+                val account = accountStore.accountFor(accountId) ?: return@withLock null
+                if (!backendRegistry.capabilitiesFor(account, tab).supportsArchive) return@withLock null
                 val now = nowMs()
                 documentDao.upsert(
                     existing.copy(
@@ -1445,6 +1126,8 @@ class SyncCoordinator(
                     ),
                 )
                 outboxProcessor.enqueueMutationLocked(
+                    tabSlot = tab,
+                    accountId = accountId,
                     docId = cleanId,
                     replaceTypes = listOf(
                         MutationTypes.UPDATE_PROGRESS,
@@ -1454,26 +1137,33 @@ class SyncCoordinator(
                     mutationType = MutationTypes.ARCHIVE_ARTICLE,
                     createdAtMs = now,
                 )
-                true
-            }
-            if (!hadDoc || !isSessionValid(callerEpoch)) return@withContext
+                Triple(tab, callerEpoch, accountId)
+            } ?: return@withContext
+            val (tab, callerEpoch, accountId) = target
+            if (!isTabBoundToAccount(tab, callerEpoch, accountId)) return@withContext
             downloadManager.pruneDocumentContent(cleanId, clearCover = false)
-            flushOutboxIfIdle(callerEpoch)
+            flushOutboxIfIdleForTab(tab, callerEpoch, accountId)
         }
     }
 
     suspend fun moveArticleToLater(docId: String) {
-        val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
-        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
+        if (cleanId.isEmpty()) return
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER) ?: return
+        val laterAccount = accountStore.accountFor(laterAccountId) ?: return
+        val laterEpoch = tabEpochs.getValue(TabSlot.LATER).get()
+
         withContext(ioDispatcher) {
-            val updated = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock null
+            val updated = outboxDbMutex.withLock {
+                if (!isTabBoundToAccount(TabSlot.LATER, laterEpoch, laterAccountId)) return@withLock null
                 val existing = documentDao.getById(cleanId) ?: return@withLock null
                 val now = nowMs()
                 val hasValidLocal = downloadManager.hasValidLocalContent(existing)
                 val wasFeed = existing.location == DocumentLocations.FEED
                 val next = existing.copy(
+                    tabSlot = TabSlot.LATER.name,
+                    providerId = laterAccount.provider.id,
+                    accountId = laterAccount.id.value,
                     location = DocumentLocations.LATER,
                     isSeen = if (wasFeed) true else existing.isSeen,
                     isDownloaded = hasValidLocal,
@@ -1481,8 +1171,13 @@ class SyncCoordinator(
                     sortTimestampMs = maxOf(now, existing.addedAtMs),
                 )
                 documentDao.upsert(next)
+                if (wasFeed) {
+                    outboxDao.deleteByDocId(cleanId)
+                }
                 if (wasFeed && !existing.isSeen) {
                     outboxProcessor.enqueueMutationLocked(
+                        tabSlot = TabSlot.LATER,
+                        accountId = laterAccountId,
                         docId = cleanId,
                         replaceTypes = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
                         mutationType = MutationTypes.MARK_SEEN,
@@ -1490,6 +1185,8 @@ class SyncCoordinator(
                     )
                 }
                 outboxProcessor.enqueueMutationLocked(
+                    tabSlot = TabSlot.LATER,
+                    accountId = laterAccountId,
                     docId = cleanId,
                     replaceTypes = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
                     mutationType = MutationTypes.MOVE_TO_LATER,
@@ -1498,7 +1195,7 @@ class SyncCoordinator(
                 next
             } ?: return@withContext
 
-            if (isSessionValid(callerEpoch) &&
+            if (isTabValid(TabSlot.LATER, laterEpoch, laterAccountId) &&
                 !downloadManager.hasValidLocalContent(updated) &&
                 networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
             ) {
@@ -1506,62 +1203,73 @@ class SyncCoordinator(
                     downloadManager.downloadArticle(updated)
                 }.onFailure { if (it is CancellationException) throw it }
             }
-            flushOutboxIfIdle(callerEpoch)
+            flushOutboxIfIdleForTab(TabSlot.LATER, laterEpoch, laterAccountId)
         }
     }
 
     suspend fun saveExternalUrlToLater(rawUrl: String): Boolean {
         val normalizedUrl = resolveExternalHttpUrl(rawUrl) ?: return false
-        val callerEpoch = authSessionEpoch.get()
-        if (!isSessionValid(callerEpoch)) return false
-        val syntheticDocId = buildSaveUrlOutboxDocId(normalizedUrl)
-        val payloadJson = ReadwiseJson.encodeToString(
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER) ?: return false
+        val laterAccount = accountStore.accountFor(laterAccountId) ?: return false
+        val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
+        if (!laterCaps.supportsSaveUrl) return false
+
+        val callerEpoch = tabEpochs.getValue(TabSlot.LATER).get()
+        if (!isTabBoundToAccount(TabSlot.LATER, callerEpoch, laterAccountId)) return false
+
+        val syntheticDocId = buildSaveUrlOutboxDocId(laterAccountId, normalizedUrl)
+        val payloadJson = SharedJson.json.encodeToString(
             SaveUrlMutationPayload.serializer(),
             SaveUrlMutationPayload(url = normalizedUrl),
         )
         return withContext(ioDispatcher) {
-            val updatedArticles = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock null
+            val updatedArticles = outboxDbMutex.withLock {
+                if (!isTabBoundToAccount(TabSlot.LATER, callerEpoch, laterAccountId)) return@withLock null
                 val now = nowMs()
-                val matchingArticles = documentDao.getAll().filter {
+                // Match strictly within LATER tab for the active laterAccountId
+                val matchingLaterArticles = documentDao.getByTabAndAccount(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = laterAccount.id.value,
+                ).filter {
                     it.isArticle && resolveExternalHttpUrl(it.sourceUrl) == normalizedUrl
                 }
-                if (matchingArticles.isNotEmpty()) {
-                    outboxDao.deleteByDocAndTypes(
-                        docId = syntheticDocId,
+                if (matchingLaterArticles.isNotEmpty()) {
+                    outboxDao.deleteByDocsAndTypesForTab(
+                        tabSlot = TabSlot.LATER.name,
+                        docIds = listOf(syntheticDocId),
                         types = listOf(MutationTypes.SAVE_URL_TO_LATER),
                     )
-                    val updatedList = ArrayList<ReaderDocumentEntity>(matchingArticles.size)
-                    for (existing in matchingArticles) {
-                        val hasValidLocal = downloadManager.hasValidLocalContent(existing)
-                        val wasFeed = existing.location == DocumentLocations.FEED
-                        val updated = existing.copy(
-                            location = DocumentLocations.LATER,
-                            isSeen = if (wasFeed) true else existing.isSeen,
-                            isDownloaded = hasValidLocal,
-                            localContentPath = if (hasValidLocal) existing.localContentPath else null,
-                            sortTimestampMs = maxOf(now, existing.sortTimestampMs, existing.addedAtMs),
-                        )
-                        documentDao.upsert(updated)
-                        if (wasFeed && !existing.isSeen) {
+                    val updatedList = ArrayList<ReaderDocumentEntity>(matchingLaterArticles.size)
+                    for (existing in matchingLaterArticles) {
+                        if (existing.location == DocumentLocations.LATER) {
+                            updatedList.add(existing)
+                            continue
+                        }
+                        if (existing.location == DocumentLocations.ARCHIVE && laterCaps.supportsArchive) {
+                            val hasValidLocal = downloadManager.hasValidLocalContent(existing)
+                            val updated = existing.copy(
+                                location = DocumentLocations.LATER,
+                                isDownloaded = hasValidLocal,
+                                localContentPath = if (hasValidLocal) existing.localContentPath else null,
+                                sortTimestampMs = maxOf(now, existing.sortTimestampMs, existing.addedAtMs),
+                            )
+                            documentDao.upsert(updated)
                             outboxProcessor.enqueueMutationLocked(
+                                tabSlot = TabSlot.LATER,
+                                accountId = laterAccountId,
                                 docId = existing.id,
-                                replaceTypes = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
-                                mutationType = MutationTypes.MARK_SEEN,
+                                replaceTypes = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
+                                mutationType = MutationTypes.MOVE_TO_LATER,
                                 createdAtMs = now,
                             )
+                            updatedList.add(updated)
                         }
-                        outboxProcessor.enqueueMutationLocked(
-                            docId = existing.id,
-                            replaceTypes = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
-                            mutationType = MutationTypes.MOVE_TO_LATER,
-                            createdAtMs = now,
-                        )
-                        updatedList.add(updated)
                     }
                     updatedList
                 } else {
                     outboxProcessor.enqueueMutationLocked(
+                        tabSlot = TabSlot.LATER,
+                        accountId = laterAccountId,
                         docId = syntheticDocId,
                         replaceTypes = listOf(MutationTypes.SAVE_URL_TO_LATER),
                         mutationType = MutationTypes.SAVE_URL_TO_LATER,
@@ -1574,7 +1282,7 @@ class SyncCoordinator(
 
             if (updatedArticles.isNotEmpty()) {
                 for (updated in updatedArticles) {
-                    if (isSessionValid(callerEpoch) &&
+                    if (isTabValid(TabSlot.LATER, callerEpoch, laterAccountId) &&
                         !downloadManager.hasValidLocalContent(updated) &&
                         networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
                     ) {
@@ -1584,57 +1292,98 @@ class SyncCoordinator(
                     }
                 }
             }
-            flushOutboxIfIdle(callerEpoch)
+            flushOutboxIfIdleForTab(TabSlot.LATER, callerEpoch, laterAccountId)
             true
         }
     }
 
-    private suspend fun reconcileNewlySavedLaterDocument(docId: String, callerEpoch: Long) {
-        if (!isSessionValid(callerEpoch) || !networkMonitor.isOnline) return
-        val canDownload = networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
-        val remoteDoc = readerApi.fetchDocumentById(
-            docId = docId,
-            withHtmlContent = canDownload,
-        ) ?: return
-        if (!reconciler.isArticleCandidate(remoteDoc) || !isSessionValid(callerEpoch)) return
-
-        val reconciled = outboxMutex.withLock {
-            if (!isSessionValid(callerEpoch)) return@withLock null
-            val existing = documentDao.getById(docId)
-            val pending = outboxDao.getAllOrdered().filter { it.docId == docId }
-            val batch = reconciler.reconcileCatalogBatch(
-                remoteArticles = listOf(remoteDoc.copy(location = DocumentLocations.LATER)),
-                remoteEpubs = emptyList(),
-                mcpBooks = null,
-                existingById = if (existing != null) mapOf(docId to existing) else emptyMap(),
-                pendingMutationsByDoc = if (pending.isEmpty()) emptyMap() else mapOf(docId to pending),
-                feedCutoffMs = 0L,
-            )
-            val entity = batch.upserts.singleOrNull() ?: return@withLock null
-            val adjusted = if (existing != null && existing.sortTimestampMs > entity.sortTimestampMs) {
-                entity.copy(sortTimestampMs = existing.sortTimestampMs)
-            } else {
-                entity
-            }
-            if (existing != adjusted) {
-                documentDao.upsert(adjusted)
-            }
-            adjusted
+    private suspend fun reconcileNewlySavedLaterDocument(
+        savedRemoteId: String,
+        savedDoc: NormalizedDocument?,
+        account: AccountRecord,
+        callerEpoch: Long,
+    ) {
+        if (!isTabValid(TabSlot.LATER, callerEpoch, account.id)) return
+        val normalized = savedDoc ?: run {
+            val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+                ?: return
+            provider.laterBackend()?.fetchArticleHtml(account, savedRemoteId)
         } ?: return
 
-        val preloadedHtml = remoteDoc.htmlContent?.takeIf { it.isNotBlank() }
-        if (isSessionValid(callerEpoch) &&
-            canDownload &&
-            reconciled.location == DocumentLocations.LATER &&
-            preloadedHtml != null &&
-            !downloadManager.hasValidLocalContent(reconciled)
-        ) {
-            runCatching {
-                downloadManager.downloadArticle(
-                    doc = reconciled,
-                    preloadedHtml = preloadedHtml,
+        if (!isTabValid(TabSlot.LATER, callerEpoch, account.id)) return
+
+        val entity = outboxDbMutex.withLock {
+            if (!isTabValid(TabSlot.LATER, callerEpoch, account.id)) return@withLock null
+            val localId = com.epod.reader.backends.model.buildLocalDocId(account, normalized.remoteId)
+            val existing = documentDao.getById(localId)
+            val pending = outboxDao.getByDocIds(listOf(localId))
+            val next = reconciler.reconcileSingleArticle(
+                account = account,
+                tabSlot = TabSlot.LATER,
+                remote = normalized.copy(location = NormalizedArticleLocation.LATER),
+                local = existing,
+                pending = pending,
+            )
+            documentDao.upsert(next)
+            next
+        } ?: return
+
+        val canDownload = networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+        if (canDownload && isTabValid(TabSlot.LATER, callerEpoch, account.id)) {
+            val inlineHtml = normalized.htmlContent?.takeIf { it.isNotBlank() }
+            if (inlineHtml != null) {
+                downloadManager.persistInlineArticleHtml(
+                    doc = entity,
+                    rawHtmlContent = inlineHtml,
+                    isFullText = normalized.isFullTextContent,
+                    downloadInlineImages = true,
                 )
-            }.onFailure { if (it is CancellationException) throw it }
+            } else if (!downloadManager.hasValidLocalContent(entity)) {
+                downloadManager.downloadArticle(entity)
+            }
+        }
+    }
+
+    suspend fun fetchAndStoreFullArticle(docId: String): ReaderDocumentEntity? {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty() || !networkMonitor.isOnline) return null
+        return withContext(ioDispatcher) {
+            val existing = documentDao.getById(cleanId) ?: return@withContext null
+            val tabSlot = existing.resolvedTabSlot
+            val accountId = AccountId(existing.accountId)
+            val callerEpoch = tabEpochs.getValue(tabSlot).get()
+            if (!isTabValid(tabSlot, callerEpoch, accountId)) return@withContext null
+            val account = accountStore.accountFor(accountId) ?: return@withContext null
+            val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+                ?: return@withContext null
+            val caps = provider.descriptor.capabilitiesByTab[tabSlot] ?: return@withContext null
+            if (!caps.supportsManualFullTextFetch) return@withContext null
+
+            val extracted = try {
+                when (tabSlot) {
+                    TabSlot.FEED -> provider.feedBackend()?.fetchFullArticleHtml(
+                        account = account,
+                        remoteId = existing.remoteId,
+                        cachedExtractedUrl = existing.extractedContentUrl,
+                    )
+                    TabSlot.LATER -> provider.laterBackend()?.fetchFullArticleHtml(
+                        account = account,
+                        remoteId = existing.remoteId,
+                        cachedExtractedUrl = existing.extractedContentUrl,
+                    )
+                    TabSlot.BOOKS -> null
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: Throwable) {
+                null
+            } ?: return@withContext null
+
+            if (extracted.htmlContent.isBlank() || !isTabValid(tabSlot, callerEpoch, accountId)) {
+                return@withContext null
+            }
+
+            downloadManager.writeFullTextArticle(existing, extracted)
         }
     }
 
@@ -1643,11 +1392,17 @@ class SyncCoordinator(
         status: BookStatus,
         preserveProgressOverride: Boolean? = null,
     ): ReaderDocumentEntity? {
-        val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
-        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return null
+        if (cleanId.isEmpty()) return null
+        val accountId = accountStore.bindingFor(TabSlot.BOOKS) ?: return null
+        val callerEpoch = tabEpochs.getValue(TabSlot.BOOKS).get()
+        if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) return null
+        val account = accountStore.accountFor(accountId) ?: return null
+        val supportsSessions = backendRegistry.capabilitiesFor(account, TabSlot.BOOKS).supportsReadingSessions
+
         return withContext(ioDispatcher) {
             val closedSession = if (
+                supportsSessions &&
                 (status == BookStatus.FINISHED ||
                     status == BookStatus.DID_NOT_FINISH ||
                     status == BookStatus.WANT_TO_READ) &&
@@ -1662,14 +1417,19 @@ class SyncCoordinator(
                 null
             }
 
-            val updatedEntity = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock null
+            val updatedEntity = outboxDbMutex.withLock {
+                if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) return@withLock null
                 if (closedSession != null) {
                     outboxProcessor.enqueueMutationLocked(
+                        tabSlot = TabSlot.BOOKS,
+                        accountId = accountId,
                         docId = closedSession.docId,
                         replaceTypes = emptyList(),
                         mutationType = MutationTypes.CREATE_BOOK_SESSION,
-                        payloadJson = ReadwiseJson.encodeToString(CompletedBookSession.serializer(), closedSession),
+                        payloadJson = SharedJson.json.encodeToString(
+                            CompletedBookSession.serializer(),
+                            closedSession,
+                        ),
                     )
                 }
                 val existing = documentDao.getById(cleanId) ?: return@withLock null
@@ -1720,22 +1480,24 @@ class SyncCoordinator(
                     status = status,
                     targetProgress = targetProgress,
                     resetProgress = shouldResetProgress,
-                    readwiseBookId = existing.readwiseBookId,
+                    remoteBookId = existing.remoteBookId,
                     title = existing.title,
                     author = existing.author,
                     pageCount = existing.pageCount,
                 )
                 outboxProcessor.enqueueMutationLocked(
+                    tabSlot = TabSlot.BOOKS,
+                    accountId = accountId,
                     docId = cleanId,
                     replaceTypes = replaceTypes,
                     mutationType = MutationTypes.SET_BOOK_STATUS,
-                    payloadJson = ReadwiseJson.encodeToString(SetBookStatusMutationPayload.serializer(), payload),
+                    payloadJson = SharedJson.json.encodeToString(SetBookStatusMutationPayload.serializer(), payload),
                     createdAtMs = now,
                 )
                 next
             } ?: return@withContext null
 
-            if (!isSessionValid(callerEpoch)) return@withContext updatedEntity
+            if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) return@withContext updatedEntity
 
             if (status == BookStatus.FINISHED || status == BookStatus.DID_NOT_FINISH) {
                 downloadManager.pruneDocumentContent(cleanId, clearCover = false)
@@ -1748,7 +1510,7 @@ class SyncCoordinator(
                 }.onFailure { if (it is CancellationException) throw it }
             }
 
-            flushOutboxIfIdle(callerEpoch)
+            flushOutboxIfIdleForTab(TabSlot.BOOKS, callerEpoch, accountId)
             documentDao.getById(cleanId) ?: updatedEntity
         }
     }
@@ -1762,81 +1524,71 @@ class SyncCoordinator(
     }
 
     suspend fun removeBookDownload(docId: String) {
-        val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
-        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
+        if (cleanId.isEmpty()) return
+        val callerEpoch = tabEpochs.getValue(TabSlot.BOOKS).get()
+        val accountId = accountStore.bindingFor(TabSlot.BOOKS) ?: return
         withContext(ioDispatcher) {
-            if (!isSessionValid(callerEpoch)) return@withContext
+            if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) return@withContext
             downloadManager.pruneDocumentContent(cleanId, clearCover = false)
         }
     }
 
     suspend fun setDocumentFavorite(docId: String, isFavorite: Boolean) {
-        val callerEpoch = authSessionEpoch.get()
         val cleanId = docId.trim()
-        if (cleanId.isEmpty() || !isSessionValid(callerEpoch)) return
+        if (cleanId.isEmpty()) return
         withContext(ioDispatcher) {
-            val updated = outboxMutex.withLock {
-                if (!isSessionValid(callerEpoch)) return@withLock false
-                val existing = documentDao.getById(cleanId) ?: return@withLock false
-                val updatedTags = ReadwiseTags.withFavoriteTag(
-                    ReadwiseTags.decodeTagsJson(existing.tagsJson),
-                    isFavorite,
-                )
+            val target = outboxDbMutex.withLock {
+                val existing = documentDao.getById(cleanId) ?: return@withLock null
+                val tab = existing.resolvedTabSlot
+                val accountId = AccountId(existing.accountId)
+                val callerEpoch = tabEpochs.getValue(tab).get()
+                if (!isTabBoundToAccount(tab, callerEpoch, accountId)) return@withLock null
+                val account = accountStore.accountFor(accountId) ?: return@withLock null
+                if (!backendRegistry.capabilitiesFor(account, tab).supportsFavorites) return@withLock null
+
                 val now = nowMs()
                 documentDao.updateFavoriteState(
                     id = cleanId,
                     isFavorite = isFavorite,
-                    tagsJson = ReadwiseTags.encodeTagsJson(updatedTags),
+                    tagsJson = existing.tagsJson,
                 )
                 outboxProcessor.enqueueMutationLocked(
+                    tabSlot = tab,
+                    accountId = accountId,
                     docId = cleanId,
                     replaceTypes = listOf(MutationTypes.SET_FAVORITE),
                     mutationType = MutationTypes.SET_FAVORITE,
-                    payloadJson = ReadwiseJson.encodeToString(
+                    payloadJson = SharedJson.json.encodeToString(
                         SetFavoriteMutationPayload.serializer(),
                         SetFavoriteMutationPayload(
                             isFavorite = isFavorite,
-                            fallbackTags = updatedTags,
+                            opaqueTagsJson = existing.tagsJson,
                         ),
                     ),
                     createdAtMs = now,
                 )
-                true
-            }
-            if (updated) {
-                flushOutboxIfIdle(callerEpoch)
-            }
+                Triple(tab, callerEpoch, accountId)
+            } ?: return@withContext
+            flushOutboxIfIdleForTab(target.first, target.second, target.third)
         }
-    }
-
-    private suspend fun purgeRemoteDeletedDocument(docId: String, callerEpoch: Long) {
-        val purged = outboxMutex.withLock {
-            if (!isSessionValid(callerEpoch)) return@withLock false
-            outboxDao.deleteByDocId(docId)
-            documentDao.deleteByIds(listOf(docId))
-            true
-        }
-        if (!purged || !isSessionValid(callerEpoch)) return
-        downloadManager.pruneDocumentContent(docId, clearCover = true)
-        val allBookIds = documentDao.getAllBookIds().toHashSet()
-        artworkRepository.pruneOrphanedCovers(allBookIds)
     }
 
     suspend fun downloadDocumentNow(docId: String): ReaderDocumentEntity? {
-        val callerEpoch = authSessionEpoch.get()
-        if (!isSessionValid(callerEpoch)) return null
         return withContext(ioDispatcher) {
-            if (!isSessionValid(callerEpoch)) return@withContext null
             val doc = documentDao.getById(docId) ?: return@withContext null
+            val tab = doc.resolvedTabSlot
+            val accountId = AccountId(doc.accountId)
+            val callerEpoch = tabEpochs.getValue(tab).get()
+            if (!isTabBoundToAccount(tab, callerEpoch, accountId)) return@withContext null
             if (downloadManager.hasValidLocalContent(doc)) return@withContext doc
             if (!networkMonitor.isOnline) {
                 throw IOException("No network connection")
             }
             try {
                 downloadManager.downloadDocument(doc)
-            } catch (err: RemoteDocumentDeletedException) {
-                purgeRemoteDeletedDocument(docId, callerEpoch)
+            } catch (err: BackendException.Deleted) {
+                purgeRemoteDeletedDocument(docId, tab, callerEpoch, accountId)
                 throw err
             }
         }
@@ -1848,66 +1600,160 @@ class SyncCoordinator(
         downloadManager.clearUnpinnedCache(pinnedIds)
     }
 
+    suspend fun disconnectTab(tab: TabSlot) {
+        disconnectTabInternal(tab = tab, unbindInAccountStore = true)
+    }
+
+    suspend fun signOutAccount(accountId: AccountId) {
+        val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == accountId }
+        for (tab in boundTabs) {
+            disconnectTabInternal(tab = tab, unbindInAccountStore = false)
+        }
+        val removedProvider = accountStore.accountFor(accountId)?.provider
+        if (removedProvider != null) {
+            runCatching { backendRegistry.providerFor(removedProvider).booksBackend()?.clearSessionCache(accountId) }
+        }
+        accountStore.removeAccount(accountId)
+        if (!accountStore.hasAnyConfiguredTab()) {
+            onAllTabsDisconnected?.invoke()
+        }
+    }
+
+    private suspend fun disconnectTabInternal(
+        tab: TabSlot,
+        unbindInAccountStore: Boolean,
+    ) {
+        val prevAccountId = accountStore.bindingFor(tab)
+        tabEpochs.getValue(tab).incrementAndGet()
+        downloadManager.invalidateTabDownloads(tab)
+        activeTabJobs.remove(tab)?.cancel()
+
+        withContext(ioDispatcher) {
+            tabSyncMutexes.getValue(tab).withLock {
+                tabLoadMoreMutexes.getValue(tab).withLock {
+                    tabFlushMutexes.getValue(tab).withLock {
+                        val idsToDelete = outboxDbMutex.withLock {
+                            val ids = documentDao.getIdsByTab(tab.name)
+                            documentDao.deleteByTab(tab.name)
+                            outboxDao.deleteByTab(tab.name)
+                            tabSyncStateStore.clear(tab)
+                            if (tab == TabSlot.BOOKS) {
+                                sessionTracker.clearAndDiscard()
+                                preferences.persistedBookSessionJson = null
+                                preferences.setLastReadBookId(null)
+                                if (prevAccountId != null) {
+                                    val prov = accountStore.accountFor(prevAccountId)?.provider
+                                    if (prov != null) {
+                                        runCatching {
+                                            backendRegistry.providerFor(prov).booksBackend()?.clearSessionCache(prevAccountId)
+                                        }
+                                    }
+                                }
+                            }
+                            if (unbindInAccountStore) {
+                                accountStore.unbindTab(tab)
+                            }
+                            ids
+                        }
+
+                        if (tab == TabSlot.FEED) {
+                            runCatching { onFeedDisconnected?.invoke() }
+                        }
+
+                        for (id in idsToDelete) {
+                            if (documentDao.getById(id) == null) {
+                                downloadManager.pruneDocumentContent(id, clearCover = true)
+                            }
+                        }
+                        if (tab == TabSlot.BOOKS) {
+                            artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                        }
+
+                        updateTabStatus(tab) {
+                            TabSyncStatus(tab = tab)
+                        }
+                    }
+                }
+            }
+            if (unbindInAccountStore && !accountStore.hasAnyConfiguredTab()) {
+                onAllTabsDisconnected?.invoke()
+            }
+        }
+    }
+
+    private suspend fun purgeRemoteDeletedDocument(
+        docId: String,
+        tab: TabSlot,
+        callerEpoch: Long,
+        accountId: AccountId,
+    ) {
+        val purged = outboxDbMutex.withLock {
+            if (!isTabBoundToAccount(tab, callerEpoch, accountId)) return@withLock false
+            outboxDao.deleteByDocId(docId)
+            documentDao.deleteByIdsForTab(tab.name, listOf(docId))
+            true
+        }
+        if (!purged || !isTabBoundToAccount(tab, callerEpoch, accountId)) return
+        if (documentDao.getById(docId) == null) {
+            downloadManager.pruneDocumentContent(docId, clearCover = true)
+        }
+        if (tab == TabSlot.BOOKS) {
+            artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+        }
+    }
+
     private fun isPinnedDocument(doc: ReaderDocumentEntity): Boolean = when (doc.kind) {
         DocumentKinds.ARTICLE -> doc.location == DocumentLocations.LATER
         DocumentKinds.BOOK -> doc.resolvedBookStatus == BookStatus.READING
         else -> false
     }
 
-    private suspend fun evictStaleOrExcessUnpinnedCache(
-        syncStartedMs: Long,
-        callerEpoch: Long,
-    ) {
-        if (!isSessionValid(callerEpoch)) return
-        val ttlCutoffMs = syncStartedMs - UNPINNED_CACHE_TTL_MS
-        val unpinnedCached = documentDao.getAll()
-            .filter { doc ->
-                !isPinnedDocument(doc) && (doc.isDownloaded || !doc.localContentPath.isNullOrBlank())
+    private fun isRssFeedHtmlBudgetDoc(doc: ReaderDocumentEntity): Boolean =
+        doc.tabSlot == TabSlot.FEED.name &&
+            doc.providerId != ProviderType.READWISE.id &&
+            !doc.isFullTextFetched
+
+    private suspend fun evictStaleOrExcessUnpinnedCache(syncStartedMs: Long) {
+        val allDocs = documentDao.getAll()
+        val unpinned = allDocs.filter { doc ->
+            !isPinnedDocument(doc) && (doc.isDownloaded || !doc.localContentPath.isNullOrBlank())
+        }
+        if (unpinned.isEmpty()) return
+
+        // Partition 1: RSS-inline FEED excerpts (Feedbin / GReader) -> 500 docs / 14d TTL
+        val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
+        val rssDocs = unpinned.filter(::isRssFeedHtmlBudgetDoc)
+            .sortedWith(
+                compareBy<ReaderDocumentEntity> { it.isSeen }
+                    .thenByDescending { maxOf(it.lastReadAtMs, it.addedAtMs) }
+                    .thenBy { it.id },
+            )
+        for ((index, doc) in rssDocs.withIndex()) {
+            val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
+            if (index >= MAX_CACHED_RSS_FEED_HTML_DOCS || activityMs < rssTtlCutoffMs) {
+                downloadManager.pruneDocumentContent(doc.id, clearCover = false)
             }
+        }
+
+        // Partition 2: LATER (ARCHIVE) + BOOKS (!READING) + Readwise FEED -> 25 docs / 7d TTL
+        val standardTtlCutoffMs = syncStartedMs - UNPINNED_CACHE_TTL_MS
+        val standardDocs = unpinned.filterNot(::isRssFeedHtmlBudgetDoc)
             .sortedWith(
                 compareByDescending<ReaderDocumentEntity> { maxOf(it.lastReadAtMs, it.addedAtMs) }
                     .thenBy { it.id },
             )
-        if (unpinnedCached.isEmpty()) return
-        for ((index, doc) in unpinnedCached.withIndex()) {
-            if (!isSessionValid(callerEpoch)) return
+        for ((index, doc) in standardDocs.withIndex()) {
             val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
-            if (index >= MAX_UNPINNED_CACHED_DOCS || activityMs < ttlCutoffMs) {
+            if (index >= MAX_UNPINNED_CACHED_DOCS || activityMs < standardTtlCutoffMs) {
                 downloadManager.pruneDocumentContent(doc.id, clearCover = false)
             }
         }
     }
 
-    suspend fun signOutAndClearLocalData() {
-        authSessionEpoch.incrementAndGet()
-        downloadManager.invalidateActiveDownloads()
-        sessionTracker.clearAndDiscard()
-        booksMcpApi.clearSession()
-        withContext(ioDispatcher) {
-            syncMutex.withLock {
-                archiveLoadMutex.withLock {
-                    feedLoadMutex.withLock {
-                        flushMutex.withLock {
-                            outboxMutex.withLock {
-                                authStore.clear()
-                                runCatching { onSignOutCallback?.invoke() }
-                                booksMcpApi.clearSession()
-                                sessionTracker.clearAndDiscard()
-                                preferences.resetSyncState()
-                                outboxDao.clearAll()
-                                documentDao.clearAll()
-                            }
-                            downloadManager.clearAllLocalFiles()
-                            _syncProgressFlow.value = SyncProgress()
-                            _lastSyncErrorFlow.value = null
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private suspend fun runAutoDownloads(
+    private suspend fun runTabAutoDownloads(
+        tab: TabSlot,
+        providerDisplayName: String,
+        accountId: AccountId,
         entities: List<ReaderDocumentEntity>,
         preloadedHtmlById: Map<String, String>,
         preloadedRawUrlById: Map<String, String>,
@@ -1921,11 +1767,12 @@ class SyncCoordinator(
         for (entity in uniqueEntities) {
             when (entity.kind) {
                 DocumentKinds.ARTICLE -> {
-                    if (entity.location == DocumentLocations.LATER && !downloadManager.hasValidLocalContent(entity)) {
+                    if (entity.location == DocumentLocations.LATER &&
+                        !downloadManager.hasValidLocalContent(entity)
+                    ) {
                         pendingArticles.add(entity)
                     }
                 }
-
                 DocumentKinds.BOOK -> {
                     val needsCover = entity.localCoverPath == null && !entity.coverUrl.isNullOrBlank()
                     val needsEpub = entity.resolvedBookStatus == BookStatus.READING &&
@@ -1942,22 +1789,28 @@ class SyncCoordinator(
         val totalDownloadWork = pendingArticles.size + pendingBookDownloads.size
         if (totalDownloadWork > 0) {
             var completedWork = 0
-            val downloadLabel = when {
-                pendingArticles.isNotEmpty() && pendingBookDownloads.isNotEmpty() -> "Downloading articles & books…"
-                pendingArticles.isNotEmpty() -> "Downloading Later articles…"
-                else -> "Downloading Readwise books…"
+            val downloadLabel = if (tab == TabSlot.BOOKS) {
+                "Downloading $providerDisplayName books…"
+            } else {
+                "Downloading ${tab.label} articles…"
             }
 
-            _syncProgressFlow.value = SyncProgress(
-                active = true,
-                isInitialSync = isInitialSync,
-                message = downloadLabel,
-                completed = 0,
-                total = totalDownloadWork,
-            )
+            updateTabStatus(tab) {
+                it.copy(
+                    syncProgress = SyncProgress(
+                        active = true,
+                        isInitialSync = isInitialSync,
+                        message = downloadLabel,
+                        completed = 0,
+                        total = totalDownloadWork,
+                    ),
+                )
+            }
 
             for (article in pendingArticles) {
-                if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                if (!isTabValid(tab, callerEpoch, accountId) ||
+                    !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+                ) {
                     return
                 }
                 runCatching {
@@ -1967,17 +1820,23 @@ class SyncCoordinator(
                     )
                 }.onFailure { if (it is CancellationException) throw it }
                 completedWork++
-                _syncProgressFlow.value = SyncProgress(
-                    active = true,
-                    isInitialSync = isInitialSync,
-                    message = downloadLabel,
-                    completed = completedWork,
-                    total = totalDownloadWork,
-                )
+                updateTabStatus(tab) {
+                    it.copy(
+                        syncProgress = SyncProgress(
+                            active = true,
+                            isInitialSync = isInitialSync,
+                            message = downloadLabel,
+                            completed = completedWork,
+                            total = totalDownloadWork,
+                        ),
+                    )
+                }
             }
 
             for (book in pendingBookDownloads) {
-                if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
+                if (!isTabValid(tab, callerEpoch, accountId) ||
+                    !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+                ) {
                     return
                 }
                 var bookPurged = false
@@ -1987,12 +1846,14 @@ class SyncCoordinator(
                             cacheKey = book.id,
                             remoteUrl = book.coverUrl,
                         )
-                        if (coverFile != null && isSessionValid(callerEpoch)) {
+                        if (coverFile != null && isTabValid(tab, callerEpoch, accountId)) {
                             documentDao.updateLocalCoverPath(book.id, coverFile.absolutePath)
                         }
                     }.onFailure { if (it is CancellationException) throw it }
                 }
-                if (book.resolvedBookStatus == BookStatus.READING && !downloadManager.hasValidLocalContent(book)) {
+                if (book.resolvedBookStatus == BookStatus.READING &&
+                    !downloadManager.hasValidLocalContent(book)
+                ) {
                     val downloaded = try {
                         downloadManager.downloadDocument(
                             doc = book,
@@ -2000,8 +1861,8 @@ class SyncCoordinator(
                         )
                     } catch (err: CancellationException) {
                         throw err
-                    } catch (_: RemoteDocumentDeletedException) {
-                        purgeRemoteDeletedDocument(book.id, callerEpoch)
+                    } catch (_: BackendException.Deleted) {
+                        purgeRemoteDeletedDocument(book.id, TabSlot.BOOKS, callerEpoch, accountId)
                         purgedBookIds.add(book.id)
                         bookPurged = true
                         null
@@ -2013,99 +1874,160 @@ class SyncCoordinator(
                     }
                 }
                 completedWork++
-                _syncProgressFlow.value = SyncProgress(
-                    active = true,
-                    isInitialSync = isInitialSync,
-                    message = downloadLabel,
-                    completed = completedWork,
-                    total = totalDownloadWork,
-                )
+                updateTabStatus(tab) {
+                    it.copy(
+                        syncProgress = SyncProgress(
+                            active = true,
+                            isInitialSync = isInitialSync,
+                            message = downloadLabel,
+                            completed = completedWork,
+                            total = totalDownloadWork,
+                        ),
+                    )
+                }
             }
         }
 
-        val pendingSeriesScans = uniqueEntities.filter { entity ->
-            entity.isBook &&
-                !entity.seriesMetadataScanned &&
-                entity.id !in downloadedBookIds &&
-                entity.id !in purgedBookIds
-        }
-        if (pendingSeriesScans.isNotEmpty()) {
-            var scannedWork = 0
-            val totalScanWork = pendingSeriesScans.size
-            val seriesLabel = "Scanning book series…"
-            _syncProgressFlow.value = SyncProgress(
-                active = true,
-                isInitialSync = isInitialSync,
-                message = seriesLabel,
-                completed = 0,
-                total = totalScanWork,
-            )
-
-            for (book in pendingSeriesScans) {
-                if (!isSessionValid(callerEpoch) || !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)) {
-                    return
+        if (tab == TabSlot.BOOKS) {
+            val pendingSeriesScans = (uniqueEntities + documentDao.getUnscannedBookCandidates())
+                .distinctBy { it.id }
+                .filter { entity ->
+                    entity.isBook &&
+                        !entity.seriesMetadataScanned &&
+                        entity.id !in downloadedBookIds &&
+                        entity.id !in purgedBookIds
                 }
-                val current = documentDao.getById(book.id) ?: continue
-                if (!current.seriesMetadataScanned) {
-                    if (downloadManager.hasValidLocalContent(current)) {
-                        runCatching {
-                            downloadManager.scanLocalBookSeriesMetadata(current)
-                        }.onFailure { if (it is CancellationException) throw it }
-                    } else {
-                        runCatching {
-                            downloadManager.sniffRemoteBookSeriesMetadata(
-                                doc = current,
-                                preloadedRawSourceUrl = preloadedRawUrlById[book.id],
-                            )
-                        }.onFailure { if (it is CancellationException) throw it }
+            if (pendingSeriesScans.isNotEmpty()) {
+                var scannedWork = 0
+                val totalScanWork = pendingSeriesScans.size
+                val seriesLabel = "Scanning book series…"
+                updateTabStatus(tab) {
+                    it.copy(
+                        syncProgress = SyncProgress(
+                            active = true,
+                            isInitialSync = isInitialSync,
+                            message = seriesLabel,
+                            completed = 0,
+                            total = totalScanWork,
+                        ),
+                    )
+                }
+                for (book in pendingSeriesScans) {
+                    if (!isTabValid(tab, callerEpoch, accountId) ||
+                        !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+                    ) {
+                        return
+                    }
+                    val current = documentDao.getById(book.id) ?: continue
+                    if (!current.seriesMetadataScanned) {
+                        if (downloadManager.hasValidLocalContent(current)) {
+                            runCatching {
+                                downloadManager.scanLocalBookSeriesMetadata(current)
+                            }.onFailure { if (it is CancellationException) throw it }
+                        } else {
+                            runCatching {
+                                downloadManager.sniffRemoteBookSeriesMetadata(
+                                    doc = current,
+                                    preloadedRawSourceUrl = preloadedRawUrlById[book.id],
+                                )
+                            }.onFailure { if (it is CancellationException) throw it }
+                        }
+                    }
+                    scannedWork++
+                    updateTabStatus(tab) {
+                        it.copy(
+                            syncProgress = SyncProgress(
+                                active = true,
+                                isInitialSync = isInitialSync,
+                                message = seriesLabel,
+                                completed = scannedWork,
+                                total = totalScanWork,
+                            ),
+                        )
                     }
                 }
-                scannedWork++
-                _syncProgressFlow.value = SyncProgress(
-                    active = true,
-                    isInitialSync = isInitialSync,
-                    message = seriesLabel,
-                    completed = scannedWork,
-                    total = totalScanWork,
-                )
             }
         }
     }
 
-    companion object {
-        const val FEED_SYNC_WINDOW_MS = 30L * 24L * 3_600_000L
-        const val INITIAL_ARCHIVE_SYNC_PAGES = 2
-        const val LOAD_MORE_ARCHIVE_PAGES = 1
-        const val LOAD_MORE_FEED_PAGES = 1
-        const val MAX_FEED_CATCHUP_PAGES = 5
-        const val UNPINNED_CACHE_TTL_MS = 7L * 24L * 3_600_000L
-        const val MAX_UNPINNED_CACHED_DOCS = 25
-        private const val DEFAULT_MAX_LIST_PAGES = 50
-        private const val MAX_CURSOR_REWALK_PAGES = 50
-        private const val MAX_STALE_CURSOR_EXTRA_PAGES = 3
-        private const val FULL_SYNC_INTERVAL_MS = 24L * 3_600_000L
-        private const val INCREMENTAL_OVERLAP_MS = 120_000L
-        private const val HEX_CHARS = "0123456789abcdef"
-
-        internal fun hashSessionToken(rawToken: String?): String? {
-            val cleaned = rawToken?.let(TokenStorage::sanitizeToken)?.takeIf { it.isNotBlank() }
-                ?: return null
-            return sha256Hex(cleaned)
+    private suspend fun flushOutboxIfIdleForTab(
+        tab: TabSlot,
+        callerEpoch: Long,
+        accountId: AccountId,
+    ) {
+        if (!isTabValid(tab, callerEpoch, accountId) || !networkMonitor.isOnline) return
+        if (tabSyncMutexes.getValue(tab).isLocked) return
+        val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
+        if (outcome.unauthorized) {
+            updateTabStatus(tab) {
+                it.copy(needsReauth = true, errorMessage = outcome.lastErrorMessage)
+            }
         }
+    }
 
-        internal fun buildSaveUrlOutboxDocId(normalizedUrl: String): String =
-            "save_url:${sha256Hex(normalizedUrl)}"
+    private suspend fun computeReadwiseCycleHints(
+        boundTabs: List<TabSlot>,
+        forceFullSync: Boolean,
+    ): Pair<Map<AccountId, String>, Boolean> {
+        val watermarksByAccount = HashMap<AccountId, Pair<Long, String>>()
+        val readwiseTabsByAccount = HashMap<AccountId, MutableList<TabSlot>>()
 
-        private fun sha256Hex(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(input.toByteArray(StandardCharsets.UTF_8))
-            return buildString(digest.size * 2) {
-                for (b in digest) {
-                    val v = b.toInt() and 0xFF
-                    append(HEX_CHARS[v ushr 4])
-                    append(HEX_CHARS[v and 0x0F])
+        for (tab in boundTabs) {
+            val accId = accountStore.bindingFor(tab) ?: continue
+            val acc = accountStore.accountFor(accId) ?: continue
+            if (acc.provider != ProviderType.READWISE || acc.needsReauth) continue
+            readwiseTabsByAccount.getOrPut(accId) { ArrayList() }.add(tab)
+
+            if (!forceFullSync) {
+                val st = tabSyncStateStore.get(tab) ?: continue
+                val wm = st.lastSyncWatermark?.takeIf { it.isNotBlank() } ?: continue
+                val parsedMs = IsoTimestamps.parseEpochMs(wm)
+                val existing = watermarksByAccount[accId]
+                if (existing == null || (parsedMs > 0L && (existing.first <= 0L || parsedMs < existing.first))) {
+                    watermarksByAccount[accId] = parsedMs to wm
                 }
             }
         }
+
+        val hasUnscannedBooks = if (TabSlot.BOOKS in boundTabs) {
+            documentDao.getUnscannedBookCandidates().isNotEmpty()
+        } else {
+            false
+        }
+        return watermarksByAccount.mapValues { it.value.second } to hasUnscannedBooks
+    }
+
+    private fun computeCanLoadMore(tab: TabSlot, state: TabSyncState?): Boolean {
+        val accId = accountStore.bindingFor(tab) ?: return false
+        val acc = accountStore.accountFor(accId) ?: return false
+        val supports = backendRegistry.capabilitiesFor(acc, tab).supportsLoadMoreHistory
+        if (!supports) return false
+        return when (tab) {
+            TabSlot.FEED -> !(state?.historyExhausted ?: false)
+            TabSlot.LATER -> state != null &&
+                (
+                    state.historyPaginationInitialized ||
+                        !state.lastSyncWatermark.isNullOrBlank() ||
+                        state.lastFullSyncEpochMs > 0L
+                    ) &&
+                !state.historyExhausted
+            TabSlot.BOOKS -> false
+        }
+    }
+
+    private fun minPositiveTimestamp(a: Long, b: Long): Long = when {
+        a > 0L && b > 0L -> minOf(a, b)
+        a > 0L -> a
+        b > 0L -> b
+        else -> Long.MAX_VALUE
+    }
+
+    companion object {
+        const val LEGACY_READWISE_ACCOUNT_ID = "readwise_legacy"
+        const val FEED_SYNC_WINDOW_MS = 30L * 24L * 3_600_000L
+        const val UNPINNED_CACHE_TTL_MS = 7L * 24L * 3_600_000L
+        const val MAX_UNPINNED_CACHED_DOCS = 25
+        const val RSS_FEED_CACHE_TTL_MS = 14L * 24L * 3_600_000L
+        const val MAX_CACHED_RSS_FEED_HTML_DOCS = 500
     }
 }

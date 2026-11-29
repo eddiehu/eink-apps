@@ -1,0 +1,253 @@
+package com.epod.reader.backends.api
+
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.BackendSyncResult
+import com.epod.reader.backends.model.BookSessionRecord
+import com.epod.reader.backends.model.BulkMutationOutcome
+import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.GReaderPreset
+import com.epod.reader.backends.model.NormalizedBook
+import com.epod.reader.backends.model.NormalizedBookShelf
+import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.RemotePageBatch
+import com.epod.reader.backends.model.SavedRemoteDoc
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
+
+fun interface AccountCredentialsUpdater {
+    suspend fun updateRefreshedCredentials(accountId: AccountId, newCredentials: AuthCredentials)
+}
+
+interface FeedBackend {
+    val capabilities: BackendCapabilities
+
+    suspend fun syncFeed(
+        account: AccountRecord,
+        syncState: TabSyncState?,
+        forceFullSync: Boolean,
+        feedWindowCutoffMs: Long,
+        syncCycleId: String? = null,
+        sharedMinWatermark: String? = null,
+        includeRawBookUrlsInDelta: Boolean = false,
+        onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
+    ): BackendSyncResult<NormalizedDocument>
+
+    suspend fun loadMoreFeedHistory(
+        account: AccountRecord,
+        syncState: TabSyncState,
+        knownRemoteIds: Set<String>,
+        localFeedCount: Int,
+    ): RemotePageBatch<NormalizedDocument>
+
+    suspend fun bulkSetSeen(
+        account: AccountRecord,
+        remoteIds: List<String>,
+        seen: Boolean,
+    ): BulkMutationOutcome
+
+    suspend fun setFavorite(
+        account: AccountRecord,
+        remoteId: String,
+        isFavorite: Boolean,
+        knownOpaqueTagsJson: String = "[]",
+    ): String? = null
+
+    suspend fun updateProgress(
+        account: AccountRecord,
+        remoteId: String,
+        progress: Float,
+    ) = Unit
+
+    suspend fun fetchArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+    ): NormalizedDocument?
+
+    suspend fun fetchFullArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+        cachedExtractedUrl: String?,
+    ): ExtractedArticleContent? = null
+}
+
+interface LaterBackend {
+    val capabilities: BackendCapabilities
+
+    suspend fun syncLaterAndArchive(
+        account: AccountRecord,
+        syncState: TabSyncState?,
+        forceFullSync: Boolean,
+        includeHtmlContent: Boolean,
+        syncCycleId: String? = null,
+        sharedMinWatermark: String? = null,
+        includeRawBookUrlsInDelta: Boolean = false,
+        onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
+    ): BackendSyncResult<NormalizedDocument>
+
+    suspend fun loadMoreArchive(
+        account: AccountRecord,
+        syncState: TabSyncState,
+    ): RemotePageBatch<NormalizedDocument>
+
+    suspend fun saveUrl(
+        account: AccountRecord,
+        url: String,
+        syncState: TabSyncState?,
+    ): SavedRemoteDoc
+
+    suspend fun moveToLater(
+        account: AccountRecord,
+        remoteId: String,
+        fromFeedInPlace: Boolean,
+    )
+
+    suspend fun archiveArticle(
+        account: AccountRecord,
+        remoteId: String,
+    )
+
+    suspend fun bulkSetSeen(
+        account: AccountRecord,
+        remoteIds: List<String>,
+        seen: Boolean,
+    ): BulkMutationOutcome = BulkMutationOutcome(succeededRemoteIds = remoteIds.toSet())
+
+    suspend fun setFavorite(
+        account: AccountRecord,
+        remoteId: String,
+        isFavorite: Boolean,
+        knownOpaqueTagsJson: String = "[]",
+    ): String? = null
+
+    suspend fun updateProgress(
+        account: AccountRecord,
+        remoteId: String,
+        progress: Float,
+    ) = Unit
+
+    suspend fun fetchArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+    ): NormalizedDocument?
+
+    suspend fun fetchFullArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+        cachedExtractedUrl: String?,
+    ): ExtractedArticleContent? = null
+}
+
+interface BooksBackend {
+    val capabilities: BackendCapabilities
+
+    suspend fun syncBooks(
+        account: AccountRecord,
+        syncState: TabSyncState?,
+        forceFullSync: Boolean,
+        syncCycleId: String? = null,
+        sharedMinWatermark: String? = null,
+        includeRawBookUrlsInDelta: Boolean = true,
+        onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
+    ): BackendSyncResult<NormalizedBook>
+
+    suspend fun fetchBookMetadata(
+        account: AccountRecord,
+        remoteDocId: String,
+    ): NormalizedBook?
+
+    /**
+     * Fetches a fresh download URL for [remoteDocId].
+     * MUST throw `BackendException.Deleted` when the book no longer exists remotely;
+     * returns `null` ONLY when the book exists remotely without a downloadable URL.
+     */
+    suspend fun refreshBookDownloadUrl(
+        account: AccountRecord,
+        remoteDocId: String,
+    ): String?
+
+    suspend fun preloadRawBookUrls(
+        account: AccountRecord,
+    ): Map<String, String> = emptyMap()
+
+    suspend fun setBookStatus(
+        account: AccountRecord,
+        remoteDocId: String,
+        remoteBookId: String?,
+        title: String,
+        author: String?,
+        shelf: NormalizedBookShelf,
+        targetProgress: Float?,
+        finishedAtIso: String?,
+    ): String?
+
+    suspend fun updateBookProgress(
+        account: AccountRecord,
+        remoteDocId: String,
+        progress: Float,
+    )
+
+    suspend fun setFavorite(
+        account: AccountRecord,
+        remoteDocId: String,
+        isFavorite: Boolean,
+        knownOpaqueTagsJson: String = "[]",
+    ): String? = null
+
+    suspend fun recordReadingSession(
+        account: AccountRecord,
+        session: BookSessionRecord,
+    ): String?
+
+    fun clearSessionCache(accountId: AccountId) = Unit
+}
+
+interface ReaderBackendProvider {
+    val descriptor: BackendDescriptor
+
+    suspend fun authenticate(input: AuthSubmission): AuthVerificationResult
+    fun feedBackend(): FeedBackend? = null
+    fun laterBackend(): LaterBackend? = null
+    fun booksBackend(): BooksBackend? = null
+}
+
+sealed interface AuthSubmission {
+    data class Token(val rawToken: String) : AuthSubmission
+    data class Basic(val email: String, val password: String) : AuthSubmission
+    data class GReader(
+        val preset: GReaderPreset,
+        val serverUrl: String,
+        val username: String,
+        val password: String,
+    ) : AuthSubmission
+}
+
+sealed interface AuthVerificationResult {
+    data class Success(
+        val displayLabel: String,
+        val serverHost: String?,
+        val credentials: AuthCredentials,
+    ) : AuthVerificationResult
+
+    data class Failure(
+        val message: String,
+        val isUnauthorized: Boolean = false,
+    ) : AuthVerificationResult
+}
+
+interface BackendRegistry {
+    fun allDescriptors(): List<BackendDescriptor>
+    fun descriptorsForTab(tab: TabSlot): List<BackendDescriptor>
+    fun providerFor(type: ProviderType): ReaderBackendProvider
+}
+
+fun BackendRegistry.capabilitiesFor(account: AccountRecord?, tab: TabSlot): BackendCapabilities {
+    if (account == null) return BackendCapabilities()
+    return runCatching { providerFor(account.provider).descriptor.capabilitiesByTab[tab] }
+        .getOrNull()
+        ?: BackendCapabilities()
+}

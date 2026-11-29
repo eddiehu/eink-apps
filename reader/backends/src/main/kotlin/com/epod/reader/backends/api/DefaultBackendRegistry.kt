@@ -1,0 +1,48 @@
+package com.epod.reader.backends.api
+
+import com.epod.reader.backends.auth.AccountExtrasReader
+import com.epod.reader.backends.common.RateLimitExecutor
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.readwise.createReadwiseProviderInternal
+import okhttp3.Call
+
+class DefaultBackendRegistry(
+    callFactory: Call.Factory,
+    @Suppress("unused") credentialsUpdater: AccountCredentialsUpdater,
+    @Suppress("unused") accountExtrasStore: AccountExtrasReader,
+    deviceModel: String? = null,
+    deviceVendor: String? = null,
+    readwiseBaseUrl: String = "https://readwise.io",
+    readwiseMcpUrl: String = "https://mcp2.readwise.io/mcp",
+    @Suppress("unused") feedbinBaseUrl: String = "https://api.feedbin.com",
+) : BackendRegistry {
+    private val sharedRateLimitExecutor = RateLimitExecutor()
+
+    private val providers: Map<ProviderType, ReaderBackendProvider> = buildMap {
+        put(
+            ProviderType.READWISE,
+            createReadwiseProviderInternal(
+                callFactory = callFactory,
+                rateLimitExecutor = sharedRateLimitExecutor,
+                deviceModel = deviceModel,
+                deviceVendor = deviceVendor,
+                baseUrl = readwiseBaseUrl,
+                mcpUrl = readwiseMcpUrl,
+            ),
+        )
+    }
+
+    override fun allDescriptors(): List<BackendDescriptor> =
+        providers.values.map { it.descriptor }
+
+    override fun descriptorsForTab(tab: TabSlot): List<BackendDescriptor> =
+        providers.values
+            .map { it.descriptor }
+            .filter { tab in it.supportedTabs }
+
+    override fun providerFor(type: ProviderType): ReaderBackendProvider =
+        providers[type]
+            ?: throw IllegalArgumentException("Provider ${type.displayName} is not registered")
+}

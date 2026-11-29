@@ -1,8 +1,22 @@
-package com.epod.reader.api
+package com.epod.reader.backends.readwise
 
-import java.io.ByteArrayOutputStream
+import com.epod.reader.backends.common.BoundedResponseReader
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.RateLimitExecutor
+import com.epod.reader.backends.common.RateLimitKey
+import com.epod.reader.backends.common.ResponseTooLargeException
+import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.formatReadwiseAuthHeader
+import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.BookSessionRecord
+import com.epod.reader.backends.model.ProviderType
 import java.io.IOException
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -23,60 +37,41 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.ResponseBody
 
-interface BooksMcpApi {
-    suspend fun listBooks(
-        shelf: String? = null,
-        updatedAfter: String? = null,
-    ): List<ReadwiseBook>
-
-    suspend fun createBook(
-        title: String,
-        author: String?,
-        isbn: String? = null,
-    ): ReadwiseBook
-
-    suspend fun updateBook(
-        bookId: String,
-        shelf: String? = null,
-        pageCount: Int? = null,
-        finishedReadingAt: String? = null,
-    ): ReadwiseBook?
-
-    suspend fun createSession(session: BookSessionPayload)
-
-    fun clearSession() {}
-}
-
-class ReadwiseMcpClient(
+internal class ReadwiseMcpClient(
     private val callFactory: Call.Factory,
-    private val authStore: TokenStorage,
     private val endpointUrl: String = DEFAULT_MCP_ENDPOINT,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val deviceModel: String? = defaultDeviceModel(),
-    private val deviceVendor: String? = defaultDeviceVendor(),
-) : BooksMcpApi {
-
-    private val sessionMutex = Mutex()
+    private val rateLimitExecutor: RateLimitExecutor = RateLimitExecutor(),
+    private val deviceModel: String? = null,
+    private val deviceVendor: String? = null,
+) {
+    private val endpointHost = endpointUrl.trimEnd('/').toHttpUrl().host
     private val nextRequestId = AtomicLong(1L)
+    private val sessionsByAccount = ConcurrentHashMap<AccountId, AccountSessionState>()
 
-    @Volatile
-    private var sessionId: String? = null
-
-    @Volatile
-    private var initializedForToken: String? = null
-
-    override fun clearSession() {
-        sessionId = null
-        initializedForToken = null
+    private class AccountSessionState {
+        val mutex = Mutex()
+        @Volatile
+        var sessionId: String? = null
+        @Volatile
+        var initializedForToken: String? = null
     }
 
-    override suspend fun listBooks(
-        shelf: String?,
-        updatedAfter: String?,
+    fun clearSession(accountId: AccountId) {
+        sessionsByAccount[accountId]?.let { state ->
+            state.sessionId = null
+            state.initializedForToken = null
+        }
+    }
+
+    suspend fun listBooks(
+        account: AccountRecord,
+        shelf: String? = null,
+        updatedAfter: String? = null,
     ): List<ReadwiseBook> = withContext(ioDispatcher) {
         val normalizedStatus = normalizeBookStatus(shelf, VALID_LIST_BOOK_STATUSES)
         val cleanUpdatedAfter = updatedAfter?.trim()?.takeIf { it.isNotEmpty() }
@@ -91,7 +86,7 @@ class ReadwiseMcpClient(
                 put("limit", LIST_BOOKS_PAGE_LIMIT)
                 if (!cursor.isNullOrBlank()) put("cursor", cursor)
             }
-            val payload = callTool(TOOL_LIST_BOOKS, args)
+            val payload = callTool(account, TOOL_LIST_BOOKS, args)
             for (book in ReadwiseBook.listFromJsonElement(payload)) {
                 if (seenIds.add(book.id)) {
                     allBooks.add(book)
@@ -112,10 +107,11 @@ class ReadwiseMcpClient(
         allBooks
     }
 
-    override suspend fun createBook(
+    suspend fun createBook(
+        account: AccountRecord,
         title: String,
-        author: String?,
-        isbn: String?,
+        author: String? = null,
+        isbn: String? = null,
     ): ReadwiseBook = withContext(ioDispatcher) {
         val cleanTitle = title.trim().ifEmpty { "Untitled Book" }
         val cleanAuthor = author?.trim()?.takeIf { it.isNotEmpty() }
@@ -134,7 +130,7 @@ class ReadwiseMcpClient(
         val args = buildJsonObject {
             put("items", buildJsonArray { add(itemObj) })
         }
-        val payload = callTool(TOOL_CREATE_BOOKS, args)
+        val payload = callTool(account, TOOL_CREATE_BOOKS, args)
         val firstResult = firstResultItem(payload)
         if (firstResult != null) {
             throwIfItemResultError(TOOL_CREATE_BOOKS, firstResult)
@@ -150,18 +146,22 @@ class ReadwiseMcpClient(
             }
         }
         ReadwiseBook.listFromJsonElement(payload).firstOrNull()
-            ?: throw ReadwiseMcpException(ITEM_RESULT_ERROR_CODE, "books_create_books returned no book record")
+            ?: throw BackendException.PermanentProtocol(
+                422,
+                "books_create_books returned no book record",
+            )
     }
 
-    override suspend fun updateBook(
+    suspend fun updateBook(
+        account: AccountRecord,
         bookId: String,
-        shelf: String?,
-        pageCount: Int?,
-        finishedReadingAt: String?,
+        shelf: String? = null,
+        pageCount: Int? = null,
+        finishedReadingAt: String? = null,
     ): ReadwiseBook? = withContext(ioDispatcher) {
         val numericBookId = bookId.trim().toLongOrNull()
-            ?: throw ReadwiseMcpException(
-                INVALID_BOOK_ID_CODE,
+            ?: throw BackendException.PermanentProtocol(
+                422,
                 "books_update_books requires numeric book id, got '${bookId.trim()}'",
             )
         val normalizedStatus = normalizeBookStatus(shelf, VALID_UPDATE_BOOK_STATUSES)
@@ -185,7 +185,7 @@ class ReadwiseMcpClient(
         val args = buildJsonObject {
             put("items", buildJsonArray { add(itemObj) })
         }
-        val payload = callTool(TOOL_UPDATE_BOOKS, args)
+        val payload = callTool(account, TOOL_UPDATE_BOOKS, args)
         val firstResult = firstResultItem(payload)
         if (firstResult != null) {
             throwIfItemResultError(TOOL_UPDATE_BOOKS, firstResult)
@@ -211,15 +211,19 @@ class ReadwiseMcpClient(
             )
     }
 
-    override suspend fun createSession(session: BookSessionPayload) = withContext(ioDispatcher) {
-        val numericBookId = session.bookId.trim().toLongOrNull()
-            ?: throw ReadwiseMcpException(
-                INVALID_BOOK_ID_CODE,
-                "books_create_sessions requires numeric book_id, got '${session.bookId.trim()}'",
+    suspend fun createSession(
+        account: AccountRecord,
+        bookId: String,
+        session: BookSessionRecord,
+    ) = withContext(ioDispatcher) {
+        val numericBookId = bookId.trim().toLongOrNull()
+            ?: throw BackendException.PermanentProtocol(
+                422,
+                "books_create_sessions requires numeric book_id, got '${bookId.trim()}'",
             )
         val durationSec = session.durationSeconds.coerceIn(1, MAX_SESSION_SPAN_SECONDS)
-        val startMs = ReadwiseTimestamps.parseEpochMs(session.startTimeIso)
-        val rawEndMs = ReadwiseTimestamps.parseEpochMs(session.endTimeIso)
+        val startMs = IsoTimestamps.parseEpochMs(session.startTimeIso)
+        val rawEndMs = IsoTimestamps.parseEpochMs(session.endTimeIso)
         val (startedAtIso, endedAtIso, pausedSeconds) = if (startMs > 0L) {
             val minEndMs = startMs + durationSec * 1_000L
             val effectiveEndMs = maxOf(rawEndMs, minEndMs)
@@ -227,16 +231,15 @@ class ReadwiseMcpClient(
             val spanSeconds = ((effectiveEndMs - effectiveStartMs) / 1_000L).toInt().coerceAtLeast(durationSec)
             val paused = (spanSeconds - durationSec).coerceAtLeast(0)
             Triple(
-                ReadwiseTimestamps.formatEpochMs(effectiveStartMs),
-                ReadwiseTimestamps.formatEpochMs(effectiveEndMs),
+                IsoTimestamps.formatEpochMs(effectiveStartMs),
+                IsoTimestamps.formatEpochMs(effectiveEndMs),
                 paused,
             )
         } else {
             Triple(session.startTimeIso, session.endTimeIso, 0)
         }
 
-        val resolvedTimezone = session.timezone?.trim()?.takeIf { it.isNotEmpty() }
-            ?: TimeZone.getDefault().id?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedTimezone = TimeZone.getDefault().id?.trim()?.takeIf { it.isNotEmpty() }
         val cleanModel = deviceModel?.trim()?.takeIf { it.isNotEmpty() }
         val cleanVendor = deviceVendor?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -266,35 +269,41 @@ class ReadwiseMcpClient(
         val args = buildJsonObject {
             put("items", buildJsonArray { add(sessionObj) })
         }
-        val payload = callTool(TOOL_CREATE_SESSIONS, args)
+        val payload = callTool(account, TOOL_CREATE_SESSIONS, args)
         firstResultItem(payload)?.let { throwIfItemResultError(TOOL_CREATE_SESSIONS, it) }
         Unit
     }
 
     suspend fun callTool(
+        account: AccountRecord,
         toolName: String,
         arguments: JsonObject = JsonObject(emptyMap()),
     ): JsonElement? {
-        val token = authStore.requireToken()
-        ensureInitialized(token)
+        val token = requireToken(account)
+        val sessionState = sessionsByAccount.computeIfAbsent(account.id) { AccountSessionState() }
+        ensureInitialized(account, sessionState, token)
 
         return try {
-            executeToolCallOnce(token, toolName, arguments)
-        } catch (expired: McpSessionExpiredException) {
-            sessionMutex.withLock {
-                sessionId = null
-                initializedForToken = null
+            executeToolCallOnce(account, sessionState, token, toolName, arguments)
+        } catch (_: McpSessionExpiredException) {
+            sessionState.mutex.withLock {
+                sessionState.sessionId = null
+                sessionState.initializedForToken = null
             }
-            ensureInitialized(token)
-            executeToolCallOnce(token, toolName, arguments)
+            ensureInitialized(account, sessionState, token)
+            executeToolCallOnce(account, sessionState, token, toolName, arguments)
         }
     }
 
-    private suspend fun ensureInitialized(token: String) {
-        if (initializedForToken == token) return
-        sessionMutex.withLock {
-            if (initializedForToken == token) return
-            sessionId = null
+    private suspend fun ensureInitialized(
+        account: AccountRecord,
+        sessionState: AccountSessionState,
+        token: String,
+    ) {
+        if (sessionState.initializedForToken == token) return
+        sessionState.mutex.withLock {
+            if (sessionState.initializedForToken == token) return
+            sessionState.sessionId = null
 
             val initId = nextRequestId.getAndIncrement()
             val initBody = buildJsonObject {
@@ -318,6 +327,8 @@ class ReadwiseMcpClient(
             }
 
             sendJsonRpcRequest(
+                account = account,
+                sessionState = sessionState,
                 token = token,
                 payload = initBody,
                 expectedId = initId,
@@ -329,13 +340,15 @@ class ReadwiseMcpClient(
                 put("method", "notifications/initialized")
             }
             runCatching {
-                sendNotification(token, initializedNotification)
+                sendNotification(account, sessionState, token, initializedNotification)
             }
-            initializedForToken = token
+            sessionState.initializedForToken = token
         }
     }
 
-    private fun executeToolCallOnce(
+    private suspend fun executeToolCallOnce(
+        account: AccountRecord,
+        sessionState: AccountSessionState,
         token: String,
         toolName: String,
         arguments: JsonObject,
@@ -354,6 +367,8 @@ class ReadwiseMcpClient(
             )
         }
         val resultObj = sendJsonRpcRequest(
+            account = account,
+            sessionState = sessionState,
             token = token,
             payload = rpcRequest,
             expectedId = reqId,
@@ -362,42 +377,57 @@ class ReadwiseMcpClient(
         return extractToolContent(toolName, resultObj)
     }
 
-    private fun sendNotification(token: String, payload: JsonObject) {
-        val requestBuilder = Request.Builder()
-            .url(endpointUrl)
-            .post(payload.toString().toRequestBody(READWISE_JSON_MEDIA_TYPE))
-            .header("Authorization", TokenStorage.formatAuthHeader(token))
-            .header("Content-Type", "application/json")
-            .header("Accept", ACCEPT_STREAMABLE_HTTP)
-        sessionId?.let { requestBuilder.header(HEADER_MCP_SESSION_ID, it) }
-
-        callFactory.newCall(requestBuilder.build()).execute().use { response ->
+    private suspend fun sendNotification(
+        account: AccountRecord,
+        sessionState: AccountSessionState,
+        token: String,
+        payload: JsonObject,
+    ) {
+        executeMcpCall(
+            account = account,
+            buildRequest = {
+                val builder = Request.Builder()
+                    .url(endpointUrl)
+                    .post(payload.toString().toRequestBody(READWISE_JSON_MEDIA_TYPE))
+                    .header("Authorization", formatReadwiseAuthHeader(token))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", ACCEPT_STREAMABLE_HTTP)
+                sessionState.sessionId?.let { builder.header(HEADER_MCP_SESSION_ID, it) }
+                builder.build()
+            },
+        ) { response ->
             response.header(HEADER_MCP_SESSION_ID)?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                sessionId = it
+                sessionState.sessionId = it
             }
         }
     }
 
-    private fun sendJsonRpcRequest(
+    private suspend fun sendJsonRpcRequest(
+        account: AccountRecord,
+        sessionState: AccountSessionState,
         token: String,
         payload: JsonObject,
         expectedId: Long,
         isInitHandshake: Boolean,
     ): JsonObject {
-        val activeSession = sessionId
-        val requestBuilder = Request.Builder()
-            .url(endpointUrl)
-            .post(payload.toString().toRequestBody(READWISE_JSON_MEDIA_TYPE))
-            .header("Authorization", TokenStorage.formatAuthHeader(token))
-            .header("Content-Type", "application/json")
-            .header("Accept", ACCEPT_STREAMABLE_HTTP)
-        if (!isInitHandshake && !activeSession.isNullOrBlank()) {
-            requestBuilder.header(HEADER_MCP_SESSION_ID, activeSession)
-        }
-
-        callFactory.newCall(requestBuilder.build()).execute().use { response ->
+        val activeSession = sessionState.sessionId
+        return executeMcpCall(
+            account = account,
+            buildRequest = {
+                val builder = Request.Builder()
+                    .url(endpointUrl)
+                    .post(payload.toString().toRequestBody(READWISE_JSON_MEDIA_TYPE))
+                    .header("Authorization", formatReadwiseAuthHeader(token))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", ACCEPT_STREAMABLE_HTTP)
+                if (!isInitHandshake && !activeSession.isNullOrBlank()) {
+                    builder.header(HEADER_MCP_SESSION_ID, activeSession)
+                }
+                builder.build()
+            },
+        ) { response ->
             response.header(HEADER_MCP_SESSION_ID)?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                sessionId = it
+                sessionState.sessionId = it
             }
             if (!isInitHandshake && !activeSession.isNullOrBlank() &&
                 (response.code == 404 || response.code == 400)
@@ -405,65 +435,56 @@ class ReadwiseMcpClient(
                 throw McpSessionExpiredException("MCP session expired (HTTP ${response.code})")
             }
             if (!response.isSuccessful) {
-                val errorBody = readBoundedResponseUtf8(
-                    body = response.body,
-                    maxBytes = MAX_ERROR_BODY_BYTES,
-                    throwOnOverflow = false,
-                )
-                throw ReadwiseApiException(
+                val errorBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
+                throw mapHttpError(
                     statusCode = response.code,
                     message = "MCP HTTP ${response.code}: ${errorBody.take(200)}",
                 )
             }
 
-            val rawBody = readBoundedResponseUtf8(
+            val rawBody = BoundedResponseReader.readUtf8(
                 body = response.body,
                 maxBytes = MAX_MCP_RESPONSE_BYTES,
-                throwOnOverflow = true,
+                label = "MCP response",
             )
             val contentType = response.header("Content-Type").orEmpty().lowercase()
             val envelope = parseRpcEnvelope(rawBody, contentType, expectedId)
-                ?: throw ReadwiseMcpException(-32700, "Invalid or empty MCP JSON-RPC response")
+                ?: throw BackendException.PermanentProtocol(502, "Invalid or empty MCP JSON-RPC response")
 
             val errorObj = envelope["error"] as? JsonObject
             if (errorObj != null) {
                 val code = (errorObj["code"] as? JsonPrimitive)?.intOrNull ?: -32000
                 val msg = (errorObj["message"] as? JsonPrimitive)?.contentOrNull ?: "MCP RPC error"
-                throw ReadwiseMcpException(code, msg)
+                if (code == -32000 || code <= -32099) {
+                    throw BackendException.TransientServer(502, "MCP RPC error $code: $msg")
+                }
+                throw BackendException.PermanentProtocol(422, "MCP RPC error $code: $msg")
             }
 
-            return (envelope["result"] as? JsonObject) ?: JsonObject(emptyMap())
+            (envelope["result"] as? JsonObject) ?: JsonObject(emptyMap())
         }
     }
 
-    private fun readBoundedResponseUtf8(
-        body: ResponseBody?,
-        maxBytes: Int,
-        throwOnOverflow: Boolean,
-    ): String {
-        if (body == null) return ""
-        val declaredLength = body.contentLength()
-        if (declaredLength > maxBytes && throwOnOverflow) {
-            throw IOException("MCP response exceeds max size ($declaredLength > $maxBytes bytes)")
-        }
-        body.byteStream().use { input ->
-            val out = ByteArrayOutputStream()
-            val buffer = ByteArray(8_192)
-            var total = 0
-            while (true) {
-                val remaining = maxBytes - total
-                if (remaining <= 0) {
-                    if (throwOnOverflow && input.read() != -1) {
-                        throw IOException("MCP response stream exceeded max size ($maxBytes bytes)")
-                    }
-                    break
-                }
-                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
-                if (read < 0) break
-                out.write(buffer, 0, read)
-                total += read
-            }
-            return out.toString(Charsets.UTF_8.name())
+    private suspend fun <T> executeMcpCall(
+        account: AccountRecord,
+        buildRequest: () -> Request,
+        onResponse: (okhttp3.Response) -> T,
+    ): T {
+        return try {
+            rateLimitExecutor.execute(
+                key = RateLimitKey.of(ProviderType.READWISE, endpointHost, account.id),
+                buildRequest = buildRequest,
+                callFactory = callFactory,
+                onResponse = onResponse,
+            )
+        } catch (expired: McpSessionExpiredException) {
+            throw expired
+        } catch (err: BackendException) {
+            throw err
+        } catch (err: ResponseTooLargeException) {
+            throw BackendException.PermanentProtocol(413, err.message ?: "MCP response too large")
+        } catch (err: IOException) {
+            throw BackendException.Network(err.message ?: "Network error contacting Readwise MCP", err)
         }
     }
 
@@ -480,7 +501,7 @@ class ReadwiseMcpClient(
             trimmed.startsWith("data:")
 
         if (!isSse) {
-            return runCatching { ReadwiseJson.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+            return runCatching { SharedJson.json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
         }
 
         val events = ArrayList<JsonObject>()
@@ -491,7 +512,7 @@ class ReadwiseMcpClient(
             val joined = currentDataLines.joinToString("\n").trim()
             currentDataLines.clear()
             if (joined.isEmpty() || joined == "[DONE]") return
-            runCatching { ReadwiseJson.parseToJsonElement(joined).jsonObject }
+            runCatching { SharedJson.json.parseToJsonElement(joined).jsonObject }
                 .getOrNull()
                 ?.let(events::add)
         }
@@ -519,7 +540,7 @@ class ReadwiseMcpClient(
         val isError = (resultObj["isError"] as? JsonPrimitive)?.booleanOrNull == true
         if (isError) {
             val errText = extractFirstText(resultObj) ?: "MCP tool $toolName returned error"
-            throw ReadwiseMcpException(TOOL_RESULT_ERROR_CODE, errText)
+            throw BackendException.PermanentProtocol(422, errText)
         }
 
         val structured = resultObj["structuredContent"]
@@ -533,7 +554,7 @@ class ReadwiseMcpClient(
                 val entryObj = entry as? JsonObject ?: continue
                 val text = (entryObj["text"] as? JsonPrimitive)?.contentOrNull?.trim()
                 if (!text.isNullOrEmpty()) {
-                    val parsed = runCatching { ReadwiseJson.parseToJsonElement(text) }.getOrNull()
+                    val parsed = runCatching { SharedJson.json.parseToJsonElement(text) }.getOrNull()
                     if (parsed != null) return parsed
                 }
             }
@@ -609,7 +630,7 @@ class ReadwiseMcpClient(
                     append(" (").append(details).append(')')
                 }
             }
-            throw ReadwiseMcpException(ITEM_RESULT_ERROR_CODE, formatted)
+            throw BackendException.PermanentProtocol(422, formatted)
         }
     }
 
@@ -631,6 +652,22 @@ class ReadwiseMcpClient(
     private fun normalizeStatusToken(raw: String?): String? =
         raw?.trim()?.lowercase()?.replace('-', '_')?.replace(' ', '_')?.takeIf { it.isNotEmpty() }
 
+    private fun requireToken(account: AccountRecord): String {
+        val raw = (account.credentials as? AuthCredentials.ReadwiseToken)?.token
+            ?.let(::sanitizeReadwiseToken)
+            ?.takeIf { it.isNotBlank() }
+        return raw ?: throw BackendException.Unauthorized(401, "Missing Readwise access token")
+    }
+
+    private fun mapHttpError(statusCode: Int, message: String): BackendException =
+        when {
+            statusCode == 401 -> BackendException.Unauthorized(401, message)
+            statusCode == 429 -> BackendException.RateLimited(null, message)
+            statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
+            statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
+            else -> BackendException.PermanentProtocol(statusCode, message)
+        }
+
     private class McpSessionExpiredException(message: String) : Exception(message)
 
     companion object {
@@ -638,9 +675,6 @@ class ReadwiseMcpClient(
         const val HEADER_MCP_SESSION_ID = "Mcp-Session-Id"
         private const val ACCEPT_STREAMABLE_HTTP = "application/json, text/event-stream"
         private const val MCP_PROTOCOL_VERSION = "2025-03-26"
-        const val TOOL_RESULT_ERROR_CODE = -32001
-        const val ITEM_RESULT_ERROR_CODE = -32002
-        const val INVALID_BOOK_ID_CODE = -32602
         const val MAX_MCP_RESPONSE_BYTES = 16 * 1024 * 1024
         const val MAX_ERROR_BODY_BYTES = 8 * 1024
 
@@ -649,30 +683,22 @@ class ReadwiseMcpClient(
         private const val MAX_SESSION_SPAN_SECONDS = 86_400
 
         private val VALID_LIST_BOOK_STATUSES = setOf(
-            "unsorted",
             "want_to_read",
             "currently_reading",
             "finished",
             "did_not_finish",
-            "deleted",
         )
+
         private val VALID_UPDATE_BOOK_STATUSES = setOf(
             "want_to_read",
             "currently_reading",
             "finished",
             "did_not_finish",
-            "deleted",
         )
 
         const val TOOL_LIST_BOOKS = "books_list_books"
         const val TOOL_CREATE_BOOKS = "books_create_books"
         const val TOOL_UPDATE_BOOKS = "books_update_books"
         const val TOOL_CREATE_SESSIONS = "books_create_sessions"
-
-        private fun defaultDeviceModel(): String? =
-            runCatching { android.os.Build.MODEL }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-
-        private fun defaultDeviceVendor(): String? =
-            runCatching { android.os.Build.MANUFACTURER }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
     }
 }

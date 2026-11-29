@@ -1,0 +1,412 @@
+package com.epod.reader.data
+
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.AuthVerificationResult
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.GReaderPreset
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.SavedRemoteDoc
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.buildLocalDocId
+import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
+import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.testutil.FakeBackendProvider
+import com.epod.reader.testutil.FakeBackendRegistry
+import com.epod.reader.testutil.FakeBooksBackend
+import com.epod.reader.testutil.FakeFeedBackend
+import com.epod.reader.testutil.FakeLaterBackend
+import com.epod.reader.testutil.InMemoryAccountStore
+import com.epod.reader.testutil.InMemoryAppPreferences
+import com.epod.reader.testutil.InMemoryOutboxDao
+import com.epod.reader.testutil.InMemoryReaderDocumentDao
+import com.epod.reader.testutil.TestSyncHarness
+import com.epod.reader.testutil.testNormalizedDocument
+import com.epod.reader.ui.HomeTab
+import com.epod.reader.ui.ReaderViewModel
+import java.nio.file.Files
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SaveToLaterFlowTest {
+
+    private fun greaderAccount(id: String = "greader_feed"): AccountRecord = AccountRecord(
+        id = AccountId(id),
+        provider = ProviderType.GREADER,
+        displayLabel = "reader (FreshRSS)",
+        serverHost = "rss.example.com",
+        credentials = AuthCredentials.GReaderAuth(
+            preset = GReaderPreset.FRESHRSS,
+            serverBaseUrl = "https://rss.example.com",
+            username = "reader",
+            password = "pw",
+        ),
+        useBareLocalIds = false,
+    )
+
+    private fun createViewModel(
+        harness: TestSyncHarness,
+        ioDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        defaultDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+    ): ReaderViewModel = ReaderViewModel(
+        accountStore = harness.accountStore,
+        backendRegistry = harness.backendRegistry,
+        outboxDao = harness.outboxDao,
+        preferences = harness.preferences,
+        documentDao = harness.documentDao,
+        syncCoordinator = harness.syncCoordinator,
+        downloadManager = harness.downloadManager,
+        artworkRepository = harness.artworkRepository,
+        sessionTracker = harness.sessionTracker,
+        pageLayoutEngine = PageLayoutEngine(DeterministicTestMeasurer()),
+        ioDispatcher = ioDispatcher,
+        defaultDispatcher = defaultDispatcher,
+        nowMs = harness.nowMs,
+    )
+
+    @Test
+    fun unconfiguredLaterTab_showsToastAndDoesNotMutateActiveDocSessionSeenOrOutbox() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val tempDir = Files.createTempDirectory("save_later_unconfigured").toFile()
+        try {
+            val greaderAcc = greaderAccount()
+            val accountStore = InMemoryAccountStore.singleAccount(greaderAcc, TabSlot.FEED)
+            val feedDocId = buildLocalDocId(greaderAcc, "post_1")
+            val htmlFile = tempDir.resolve("post_1.html").apply {
+                writeText("<p>Hello <a href=\"https://example.org/linked\">Link</a></p>")
+            }
+            val feedEntity = ReaderDocumentEntity(
+                id = feedDocId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.GREADER.id,
+                accountId = greaderAcc.id.value,
+                remoteId = "post_1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Story",
+                sourceUrl = "https://blog.example.com/post-1",
+                isDownloaded = true,
+                localContentPath = htmlFile.absolutePath,
+                isSeen = false,
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(feedEntity))
+            val feedBackend = FakeFeedBackend()
+            val laterBackend = FakeLaterBackend()
+            val booksBackend = FakeBooksBackend()
+            val greaderProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    providerType = ProviderType.GREADER,
+                    displayName = ProviderType.GREADER.displayName,
+                    supportedTabs = ProviderType.GREADER.supportedTabs,
+                    authSpec = AuthSpec.GReaderLogin(),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                ),
+                feed = feedBackend,
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = dispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                feedBackend = feedBackend,
+                laterBackend = laterBackend,
+                booksBackend = booksBackend,
+                backendRegistry = FakeBackendRegistry(listOf(greaderProvider)),
+            )
+
+            // SyncCoordinator rejects external URL when Later is unbound
+            assertFalse(harness.syncCoordinator.saveExternalUrlToLater("https://example.org/linked"))
+            assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+
+            val vm = createViewModel(harness, dispatcher, dispatcher)
+            vm.openDocument(feedEntity)
+            advanceUntilIdle()
+
+            // Unconfigured Later toast via Save Active Feed Article
+            vm.toggleReaderOverlay()
+            vm.saveActiveFeedArticleToLater()
+            var state = vm.uiState.value
+            assertEquals(ReaderViewModel.UNCONFIGURED_LATER_TOAST, state.readerToastMessage)
+            assertFalse(state.showOverlay)
+            assertEquals(DocumentLocations.FEED, state.activeDoc?.location)
+            assertEquals(TabSlot.FEED.name, state.activeDoc?.tabSlot)
+            assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+
+            // Unconfigured Later toast via Link Action Sheet
+            vm.dismissReaderToast()
+            vm.openLinkActionSheet("https://example.org/linked")
+            vm.saveLinkUrlToLater("https://example.org/linked")
+            state = vm.uiState.value
+            assertEquals(ReaderViewModel.UNCONFIGURED_LATER_TOAST, state.readerToastMessage)
+            assertNull(state.selectedLinkUrl)
+            assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+
+            // Unconfigured tab hardware volume keys must no-op immediately and return false
+            vm.closeReaderToHome()
+            vm.selectHomeTab(HomeTab.LATER)
+            advanceUntilIdle()
+            assertFalse(vm.onVolumeUpPressed())
+            assertFalse(vm.onVolumeDownPressed())
+        } finally {
+            Dispatchers.resetMain()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crossBackendFeedToLater_preservesFeedDocSavesExternalUrlStrictlyScopedToLaterAccount() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val tempDir = Files.createTempDirectory("save_later_cross_backend").toFile()
+        try {
+            val greaderAcc = greaderAccount("greader_1")
+            val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord(
+                token = "rw_tok",
+                id = AccountId("rw_later"),
+                useBareLocalIds = false,
+            )
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(greaderAcc, readwiseAcc),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to greaderAcc.id,
+                        TabSlot.LATER to readwiseAcc.id,
+                        TabSlot.BOOKS to null,
+                    ),
+                ),
+            )
+            val feedDocId = buildLocalDocId(greaderAcc, "rss_1")
+            val htmlFile = tempDir.resolve("rss_1.html").apply {
+                writeText("<p>Summary snippet</p>")
+            }
+            val feedEntity = ReaderDocumentEntity(
+                id = feedDocId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.GREADER.id,
+                accountId = greaderAcc.id.value,
+                remoteId = "rss_1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Cross Backend Feed Story",
+                sourceUrl = "https://news.example.com/story-1",
+                isDownloaded = true,
+                localContentPath = htmlFile.absolutePath,
+                isSeen = false,
+            )
+            // Orphan/other account row matching same URL in LATER must be ignored by strict accountId scoping!
+            val foreignLaterRow = ReaderDocumentEntity(
+                id = "foreign_later_row",
+                tabSlot = TabSlot.LATER.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = "other_account",
+                remoteId = "x1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Old Account Match",
+                sourceUrl = "https://news.example.com/story-1",
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(feedEntity, foreignLaterRow))
+            val outboxDao = InMemoryOutboxDao()
+            val feedBackend = FakeFeedBackend(
+                capabilities = BackendCapabilities.READWISE_FEED.copy(
+                    supportsManualFullTextFetch = true,
+                ),
+                fullArticleById = mutableMapOf(
+                    "rss_1" to ExtractedArticleContent(
+                        htmlContent = "<p>Full extracted article body with more depth.</p>",
+                        wordCount = 8,
+                    ),
+                ),
+            )
+            val savedRemoteDoc = testNormalizedDocument(
+                remoteId = "rw_saved_1",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.LATER,
+                title = "Cross Backend Feed Story",
+                sourceUrl = "https://news.example.com/story-1",
+                htmlContent = "<p>Saved copy in Readwise</p>",
+            )
+            val laterBackend = FakeLaterBackend(
+                laterDocs = listOf(savedRemoteDoc),
+                docById = mutableMapOf("rw_saved_1" to savedRemoteDoc),
+                saveUrlHandler = { url ->
+                    SavedRemoteDoc(
+                        remoteId = "rw_saved_1",
+                        canonicalUrl = url,
+                    )
+                },
+            )
+            val booksBackend = FakeBooksBackend()
+            val readwiseDesc = FakeBackendRegistry.readwiseOnly(feedBackend, laterBackend, booksBackend)
+                .providerFor(ProviderType.READWISE).descriptor
+            val greaderProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    providerType = ProviderType.GREADER,
+                    displayName = ProviderType.GREADER.displayName,
+                    supportedTabs = ProviderType.GREADER.supportedTabs,
+                    authSpec = AuthSpec.GReaderLogin(),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                ),
+                feed = feedBackend,
+            )
+            val readwiseProvider = FakeBackendProvider(
+                descriptor = readwiseDesc,
+                feed = feedBackend,
+                later = laterBackend,
+                books = booksBackend,
+            )
+
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = dispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                feedBackend = feedBackend,
+                laterBackend = laterBackend,
+                booksBackend = booksBackend,
+                backendRegistry = FakeBackendRegistry(listOf(greaderProvider, readwiseProvider)),
+            )
+
+            val vm = createViewModel(harness, dispatcher, dispatcher)
+            vm.openDocument(feedEntity)
+            advanceUntilIdle()
+
+            // Cross-backend Save Active Feed Article keeps activeDoc on FEED and saves URL to Readwise LATER
+            vm.toggleReaderOverlay()
+            vm.saveActiveFeedArticleToLater()
+            advanceUntilIdle()
+
+            val activeAfterSave = vm.uiState.value.activeDoc!!
+            assertEquals(TabSlot.FEED.name, activeAfterSave.tabSlot)
+            assertEquals(DocumentLocations.FEED, activeAfterSave.location)
+            assertTrue(activeAfterSave.isSeen)
+            assertEquals(listOf("rss_1" to true), feedBackend.bulkSetSeenCalls.map { it.first.single() to it.second })
+            assertEquals(listOf("https://news.example.com/story-1"), laterBackend.savedUrls)
+            assertTrue(laterBackend.movedToLaterCalls.isEmpty())
+
+            val savedLocalId = buildLocalDocId(readwiseAcc, "rw_saved_1")
+            val reconciledLater = docDao.getById(savedLocalId)!!
+            assertEquals(TabSlot.LATER.name, reconciledLater.tabSlot)
+            assertEquals(readwiseAcc.id.value, reconciledLater.accountId)
+
+            // Manual Fetch Full Article replaces active Reader content & preserves local progress
+            vm.goToReaderPage(0)
+            vm.fetchFullArticleForActiveDoc()
+            advanceUntilIdle()
+            val afterFullText = docDao.getById(feedDocId)!!
+            assertTrue(afterFullText.isFullTextFetched)
+            assertEquals("Full article loaded", vm.uiState.value.readerToastMessage)
+        } finally {
+            Dispatchers.resetMain()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun readwiseRotatedTokenVsDifferentAccountPrompt_isolatesAccountsCorrectly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val tempDir = Files.createTempDirectory("readwise_reauth_mismatch").toFile()
+        try {
+            val expiredOld = InMemoryAccountStore.readwiseLegacyRecord(
+                token = "old_token_1111",
+                id = AccountId("rw_old"),
+                needsReauth = true,
+                useBareLocalIds = true,
+            )
+            val accountStore = InMemoryAccountStore.singleAccount(expiredOld, TabSlot.LATER, TabSlot.BOOKS)
+            val feedBackend = FakeFeedBackend()
+            val laterBackend = FakeLaterBackend()
+            val booksBackend = FakeBooksBackend()
+            val registry = FakeBackendRegistry.readwiseOnly(feedBackend, laterBackend, booksBackend) { sub ->
+                when (sub) {
+                    is AuthSubmission.Token -> AuthVerificationResult.Success(
+                        displayLabel = "Token ••••2222",
+                        serverHost = null,
+                        credentials = AuthCredentials.ReadwiseToken("new_token_2222", "hash_2222"),
+                    )
+                    else -> AuthVerificationResult.Failure("Unsupported")
+                }
+            }
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = dispatcher,
+                accountStore = accountStore,
+                feedBackend = feedBackend,
+                laterBackend = laterBackend,
+                booksBackend = booksBackend,
+                backendRegistry = registry,
+            )
+
+            val vm = createViewModel(harness, dispatcher, dispatcher)
+            vm.openConnectSource(
+                provider = ProviderType.READWISE,
+                targetTab = TabSlot.LATER,
+                reauthAccountId = expiredOld.id,
+                returnToAccounts = true,
+            )
+            vm.updateConnectSourceToken("new_token_2222")
+            vm.submitConnectSource()
+            advanceUntilIdle()
+
+            // Mismatch prompt pauses before saving credentials
+            val prompt = vm.uiState.value.connectSourceState?.readwiseMismatchPrompt
+            assertNotNull(prompt)
+            assertEquals(expiredOld.id, prompt!!.existingAccountId)
+            assertTrue(accountStore.accountFor(expiredOld.id)!!.needsReauth)
+
+            // Branch 1: Same Account (Rotated Token) updates rw_old in place & preserves bindings
+            vm.confirmReadwiseRotatedTokenReauth()
+            advanceUntilIdle()
+            val updatedOld = accountStore.accountFor(expiredOld.id)!!
+            assertFalse(updatedOld.needsReauth)
+            assertEquals("hash_2222", (updatedOld.credentials as AuthCredentials.ReadwiseToken).tokenSha256)
+            assertEquals(1, accountStore.stateFlow.value.accounts.size)
+
+            // Branch 2: Different Account creates new isolated account and rebinds LATER without wiping BOOKS
+            accountStore.markNeedsReauth(expiredOld.id, true)
+            vm.openConnectSource(
+                provider = ProviderType.READWISE,
+                targetTab = TabSlot.LATER,
+                reauthAccountId = expiredOld.id,
+                returnToAccounts = false,
+            )
+            vm.updateConnectSourceToken("brand_new_3333")
+            vm.submitConnectSource()
+            advanceUntilIdle()
+            vm.confirmReadwiseDifferentAccountReauth()
+            advanceUntilIdle()
+
+            assertEquals(2, accountStore.stateFlow.value.accounts.size)
+            val newLaterAccId = accountStore.bindingFor(TabSlot.LATER)!!
+            assertTrue(newLaterAccId != expiredOld.id)
+            assertEquals(expiredOld.id, accountStore.bindingFor(TabSlot.BOOKS))
+        } finally {
+            Dispatchers.resetMain()
+            tempDir.deleteRecursively()
+        }
+    }
+}

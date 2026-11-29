@@ -1,10 +1,18 @@
 package com.epod.reader.engine
 
 import com.epod.eink.artwork.ImageHeaderSniffer
-import com.epod.reader.api.RangeBytesResult
-import com.epod.reader.api.ReadwiseApiException
-import com.epod.reader.testutil.FakeReaderApi
+import com.epod.reader.backends.api.RangeBytesResult
+import com.epod.reader.backends.common.resolveExternalHttpUrl
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.ResolvedTabBackend
+import com.epod.reader.testutil.FakeAssetDownloader
+import com.epod.reader.testutil.FakeFeedBackend
+import com.epod.reader.testutil.FakeLaterBackend
+import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.ReaderTestFixtures
+import com.epod.reader.testutil.testNormalizedDocument
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -907,7 +915,7 @@ class HtmlAndEpubParserTest {
             // Transcoding via MonochromeArtworkRepository keeps animated siblings while deleting static source
             val repo = com.epod.reader.data.MonochromeArtworkRepository(
                 coversDir = File(tempDir, "covers"),
-                readerApi = com.epod.reader.testutil.FakeReaderApi(),
+                assetDownloader = FakeAssetDownloader(),
             )
             val rawLoopGifFile = File(imgs[0].localPath!!)
             val rawStaticGifFile = File(imgs[1].localPath!!)
@@ -967,13 +975,14 @@ class HtmlAndEpubParserTest {
 
         val tempDir = Files.createTempDirectory("cdm_bounds_test").toFile()
         try {
-            val api = com.epod.reader.testutil.FakeReaderApi()
+            val downloader = FakeAssetDownloader()
             val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
-            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
             val dm = com.epod.reader.data.ContentDownloadManager(
                 filesRootDir = File(tempDir, "files"),
                 cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
+                assetDownloader = downloader,
+                resolveBackend = { _, _ -> null },
                 documentDao = dao,
                 artworkRepository = artwork,
             )
@@ -1097,13 +1106,14 @@ class HtmlAndEpubParserTest {
     fun contentDownloadManager_loadParsedDocumentUsesParsedTotalCharsWhenDocCharCountIsZero() {
         val tempDir = Files.createTempDirectory("cdm_header_chars_test").toFile()
         try {
-            val api = com.epod.reader.testutil.FakeReaderApi()
+            val downloader = FakeAssetDownloader()
             val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
-            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
             val dm = com.epod.reader.data.ContentDownloadManager(
                 filesRootDir = File(tempDir, "files"),
                 cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
+                assetDownloader = downloader,
+                resolveBackend = { _, _ -> null },
                 documentDao = dao,
                 artworkRepository = artwork,
             )
@@ -1285,13 +1295,14 @@ class HtmlAndEpubParserTest {
         // End-to-end through ContentDownloadManager.loadParsedDocument
         val tempDir = Files.createTempDirectory("cdm_links_test").toFile()
         try {
-            val api = com.epod.reader.testutil.FakeReaderApi()
+            val downloader = FakeAssetDownloader()
             val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
-            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
             val dm = com.epod.reader.data.ContentDownloadManager(
                 filesRootDir = File(tempDir, "files"),
                 cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
+                assetDownloader = downloader,
+                resolveBackend = { _, _ -> null },
                 documentDao = dao,
                 artworkRepository = artwork,
             )
@@ -1632,8 +1643,7 @@ class HtmlAndEpubParserTest {
         val url3 = "https://s3.example.com/books/epub3.epub"
         val corruptUrl = "https://s3.example.com/books/corrupt.epub"
 
-        val api = FakeReaderApi(
-            validToken = "secret_token",
+        val downloader = FakeAssetDownloader(
             binaryAssets = mutableMapOf(
                 url2 to epub2WithComment,
                 url3 to epub3Bytes,
@@ -1641,7 +1651,7 @@ class HtmlAndEpubParserTest {
             ),
             serveRangeFromBinaryAssets = true,
         )
-        val sniffer = EpubRemoteOpfSniffer(api)
+        val sniffer = EpubRemoteOpfSniffer(downloader)
 
         val res2 = sniffer.sniffSeriesMetadata(url2)
         assertEquals(EpubSeriesMetadata("Stormlight Archive", 1f), res2)
@@ -1649,31 +1659,31 @@ class HtmlAndEpubParserTest {
         val res3 = sniffer.sniffSeriesMetadata(url3)
         assertEquals(EpubSeriesMetadata("Stormlight Archive", 2f), res3)
 
-        assertTrue("Expected multiple Range requests", api.rangeRequests.size >= 4)
-        assertTrue("Sniffer must NEVER include Readwise auth header on S3 range calls", api.rangeRequests.all { !it.third })
+        assertTrue("Expected multiple Range requests", downloader.rangeRequests.size >= 4)
+        assertTrue("Sniffer must NEVER include Readwise auth header on S3 range calls", downloader.rangeRequests.all { !it.third })
 
         // Corrupt zip returns null without crashing
         assertNull(sniffer.sniffSeriesMetadata(corruptUrl))
 
         // HTTP 200 small-file fallback (when server ignores Range and returns full body)
-        val ok200Api = FakeReaderApi(
-            fetchRangeHandler = { _, _, _, includeAuth ->
+        val ok200Downloader = FakeAssetDownloader(
+            fetchRangeHandler = { _, _, _, _, includeAuth ->
                 assertFalse(includeAuth)
                 RangeBytesResult(statusCode = 200, bytes = epub3Bytes, totalLength = epub3Bytes.size.toLong())
             },
         )
         assertEquals(
             EpubSeriesMetadata("Stormlight Archive", 2f),
-            EpubRemoteOpfSniffer(ok200Api).sniffSeriesMetadata(url3),
+            EpubRemoteOpfSniffer(ok200Downloader).sniffSeriesMetadata(url3),
         )
 
-        // HTTP 403 propagates ReadwiseApiException so ContentDownloadManager can refresh expired S3 URL once
-        val err403Api = FakeReaderApi(
-            fetchRangeHandler = { _, _, _, _ -> throw ReadwiseApiException(403, "Expired URL") },
+        // HTTP 403 propagates BackendException so ContentDownloadManager can refresh expired S3 URL once
+        val err403Downloader = FakeAssetDownloader(
+            fetchRangeHandler = { _, _, _, _, _ -> throw BackendException.PermanentProtocol(403, "Expired URL") },
         )
         val caught403 = runCatching {
-            EpubRemoteOpfSniffer(err403Api).sniffSeriesMetadata(url3)
-        }.exceptionOrNull() as? ReadwiseApiException
+            EpubRemoteOpfSniffer(err403Downloader).sniffSeriesMetadata(url3)
+        }.exceptionOrNull() as? BackendException.PermanentProtocol
         assertNotNull(caught403)
         assertEquals(403, caught403!!.statusCode)
     }
@@ -1763,17 +1773,17 @@ class HtmlAndEpubParserTest {
                 sourceUrl = null,
                 isDownloaded = true,
             )
-            val api = FakeReaderApi(
-                validToken = "tok",
+            val legacyAccount = InMemoryAccountStore.readwiseLegacyRecord()
+            val laterBackend = FakeLaterBackend(
                 docById = mutableMapOf(
-                    "art_legacy" to com.epod.reader.api.ReaderApiDocument(
-                        id = "art_legacy",
-                        url = "https://read.readwise.io/read/art_legacy",
+                    "art_legacy" to testNormalizedDocument(
+                        remoteId = "art_legacy",
+                        tabSlot = TabSlot.LATER,
                         sourceUrl = "https://example.org/original",
                     ),
-                    "art_populated" to com.epod.reader.api.ReaderApiDocument(
-                        id = "art_populated",
-                        url = "https://read.readwise.io/read/art_populated",
+                    "art_populated" to testNormalizedDocument(
+                        remoteId = "art_populated",
+                        tabSlot = TabSlot.LATER,
                         sourceUrl = "https://changed.example.com/post",
                     ),
                 ),
@@ -1781,11 +1791,18 @@ class HtmlAndEpubParserTest {
             val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao(
                 listOf(legacyDoc, populatedDoc, bookDoc),
             )
-            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val downloader = FakeAssetDownloader()
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
             val dm = com.epod.reader.data.ContentDownloadManager(
                 filesRootDir = File(tempDir, "files"),
                 cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
+                assetDownloader = downloader,
+                resolveBackend = { tab, _ ->
+                    ResolvedTabBackend(
+                        account = legacyAccount,
+                        laterBackend = if (tab == TabSlot.LATER) laterBackend else null,
+                    )
+                },
                 documentDao = dao,
                 artworkRepository = artwork,
             )
@@ -1819,14 +1836,14 @@ class HtmlAndEpubParserTest {
                 sourceUrl = null,
                 isDownloaded = true,
             )
+            val legacyAccount = InMemoryAccountStore.readwiseLegacyRecord()
             val fetchEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
             val fetchGate = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val api = FakeReaderApi(
-                validToken = "tok",
+            val laterBackend = FakeLaterBackend(
                 docById = mutableMapOf(
-                    "art_gen" to com.epod.reader.api.ReaderApiDocument(
-                        id = "art_gen",
-                        url = "https://read.readwise.io/read/art_gen",
+                    "art_gen" to testNormalizedDocument(
+                        remoteId = "art_gen",
+                        tabSlot = TabSlot.LATER,
                         sourceUrl = "https://example.org/should-not-write",
                     ),
                 ),
@@ -1838,11 +1855,18 @@ class HtmlAndEpubParserTest {
                 },
             )
             val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao(listOf(legacyDoc))
-            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), api)
+            val downloader = FakeAssetDownloader()
+            val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
             val dm = com.epod.reader.data.ContentDownloadManager(
                 filesRootDir = File(tempDir, "files"),
                 cacheRootDir = File(tempDir, "cache"),
-                readerApi = api,
+                assetDownloader = downloader,
+                resolveBackend = { tab, _ ->
+                    ResolvedTabBackend(
+                        account = legacyAccount,
+                        laterBackend = if (tab == TabSlot.LATER) laterBackend else null,
+                    )
+                },
                 documentDao = dao,
                 artworkRepository = artwork,
             )
@@ -1855,9 +1879,8 @@ class HtmlAndEpubParserTest {
             assertNull(genJob.await())
             assertNull(dao.getById("art_gen")?.sourceUrl)
 
-            // 2. CancellationException thrown during fetchDocumentById must propagate cleanly
-            val cancelApi = FakeReaderApi(
-                validToken = "tok",
+            // 2. CancellationException thrown during fetchArticleHtml must propagate cleanly
+            val cancelLaterBackend = FakeLaterBackend(
                 onFetchDocumentHook = {
                     throw kotlinx.coroutines.CancellationException("cancelled")
                 },
@@ -1865,7 +1888,13 @@ class HtmlAndEpubParserTest {
             val cancelDm = com.epod.reader.data.ContentDownloadManager(
                 filesRootDir = File(tempDir, "files2"),
                 cacheRootDir = File(tempDir, "cache2"),
-                readerApi = cancelApi,
+                assetDownloader = downloader,
+                resolveBackend = { tab, _ ->
+                    ResolvedTabBackend(
+                        account = legacyAccount,
+                        laterBackend = if (tab == TabSlot.LATER) cancelLaterBackend else null,
+                    )
+                },
                 documentDao = dao,
                 artworkRepository = artwork,
             )

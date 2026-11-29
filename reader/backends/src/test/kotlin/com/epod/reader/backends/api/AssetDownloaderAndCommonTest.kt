@@ -1,0 +1,173 @@
+package com.epod.reader.backends.api
+
+import com.epod.reader.backends.common.HtmlEntities
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.PlainTextSanitizer
+import com.epod.reader.backends.common.resolveExternalHttpUrl
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.GReaderPreset
+import com.epod.reader.backends.model.ProviderType
+import java.io.File
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class AssetDownloaderAndCommonTest {
+    private lateinit var sameOriginServer: MockWebServer
+    private lateinit var s3CdnServer: MockWebServer
+    private lateinit var okHttp: OkHttpClient
+
+    @Before
+    fun setUp() {
+        sameOriginServer = MockWebServer()
+        s3CdnServer = MockWebServer()
+        sameOriginServer.start()
+        s3CdnServer.start()
+        okHttp = OkHttpClient()
+    }
+
+    @After
+    fun tearDown() {
+        sameOriginServer.shutdown()
+        s3CdnServer.shutdown()
+    }
+
+    @Test
+    fun `OkHttpAssetDownloader attaches auth strictly same-origin and never to S3 or redirects`() = runTest {
+        val baseOrigin = sameOriginServer.url("").toString().trimEnd('/')
+        val downloader = OkHttpAssetDownloader(
+            callFactory = okHttp,
+            readwiseBaseUrl = baseOrigin,
+        )
+        val rwAccount = AccountRecord(
+            id = AccountId("rw_1"),
+            provider = ProviderType.READWISE,
+            displayLabel = "Token ••••abcd",
+            serverHost = sameOriginServer.hostName,
+            credentials = AuthCredentials.ReadwiseToken("secret_rw_abcd", "hash"),
+        )
+
+        // 1. Same-origin asset attaches Token auth
+        sameOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("ok-bytes"))
+        val sameBytes = downloader.fetchRawBytes(
+            url = "$baseOrigin/private/cover.jpg",
+            account = rwAccount,
+            includeAccountAuthIfSameOrigin = true,
+        )
+        assertArrayEquals("ok-bytes".toByteArray(), sameBytes)
+        assertEquals("Token secret_rw_abcd", sameOriginServer.takeRequest().getHeader("Authorization"))
+
+        // 2. Off-origin S3 URL NEVER gets Authorization header even if flag is true
+        s3CdnServer.enqueue(MockResponse().setResponseCode(200).setBody("epub-data"))
+        val s3Bytes = downloader.fetchRawBytes(
+            url = s3CdnServer.url("/presigned/book.epub?X-Amz-Signature=1").toString(),
+            account = rwAccount,
+            includeAccountAuthIfSameOrigin = true,
+        )
+        assertArrayEquals("epub-data".toByteArray(), s3Bytes)
+        assertNull(s3CdnServer.takeRequest().getHeader("Authorization"))
+
+        // 3. Same-origin 302 redirect to S3 strips Authorization on follow-up request
+        sameOriginServer.enqueue(
+            MockResponse().setResponseCode(302)
+                .addHeader("Location", s3CdnServer.url("/redirected/file.png").toString()),
+        )
+        s3CdnServer.enqueue(MockResponse().setResponseCode(200).setBody("img-data"))
+        downloader.fetchRawBytes(
+            url = "$baseOrigin/redirect/cover",
+            account = rwAccount,
+            includeAccountAuthIfSameOrigin = true,
+        )
+        assertEquals("Token secret_rw_abcd", sameOriginServer.takeRequest().getHeader("Authorization"))
+        assertNull(s3CdnServer.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun `OkHttpAssetDownloader exposes 400 and 403 as PermanentProtocol and handles range 416 and resume`() = runTest {
+        val downloader = OkHttpAssetDownloader(okHttp)
+
+        // S3 expired URL returns 403 -> PermanentProtocol(403), NOT Unauthorized/Deleted
+        s3CdnServer.enqueue(MockResponse().setResponseCode(403))
+        val err403 = runCatching {
+            downloader.fetchRangeBytes(
+                url = s3CdnServer.url("/book.epub").toString(),
+                rangeHeader = "bytes=0-1023",
+            )
+        }.exceptionOrNull()
+        assertTrue(err403 is BackendException.PermanentProtocol && err403.statusCode == 403)
+
+        // S3 404 -> PermanentProtocol(404), NOT Deleted
+        s3CdnServer.enqueue(MockResponse().setResponseCode(404))
+        val err404 = runCatching {
+            downloader.fetchRawBytes(url = s3CdnServer.url("/missing.jpg").toString())
+        }.exceptionOrNull()
+        assertTrue(err404 is BackendException.PermanentProtocol && err404.statusCode == 404)
+
+        // Range 206 returns Content-Range total
+        s3CdnServer.enqueue(
+            MockResponse().setResponseCode(206)
+                .addHeader("Content-Range", "bytes 0-3/100")
+                .setBody("PK\u0003\u0004"),
+        )
+        val range = downloader.fetchRangeBytes(
+            url = s3CdnServer.url("/book.epub").toString(),
+            rangeHeader = "bytes=0-3",
+        )
+        assertEquals(206, range?.statusCode)
+        assertEquals(100L, range?.totalLength)
+
+        // Range 416 returns null
+        s3CdnServer.enqueue(MockResponse().setResponseCode(416))
+        assertNull(
+            downloader.fetchRangeBytes(
+                url = s3CdnServer.url("/book.epub").toString(),
+                rangeHeader = "bytes=500-600",
+            ),
+        )
+
+        // downloadToFile 416 resets part file and succeeds on clean retry
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "epod_dl_test_${System.nanoTime()}")
+        tempDir.mkdirs()
+        try {
+            val dest = File(tempDir, "book.epub")
+            val part = File(tempDir, "book.epub.part")
+            part.writeBytes("stale-partial".toByteArray())
+            s3CdnServer.enqueue(MockResponse().setResponseCode(416))
+            s3CdnServer.enqueue(MockResponse().setResponseCode(200).setBody("fresh-full-epub"))
+            val saved = downloader.downloadToFile(
+                url = s3CdnServer.url("/book.epub").toString(),
+                destFile = dest,
+                resumePartFile = part,
+            )
+            assertEquals("fresh-full-epub", saved.readText())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `common utilities handle timestamps, entities, sanitizer, and external URL resolution`() {
+        assertEquals(1_704_067_200_000L, IsoTimestamps.parseEpochMs("2024-01-01T00:00:00Z"))
+        assertEquals(1_704_067_200_000L, IsoTimestamps.parseEpochMs("1704067200"))
+        assertEquals(0L, IsoTimestamps.parseEpochMs("null"))
+
+        assertEquals("A & B — “hi” 🚀", HtmlEntities.decode("A &amp; B &mdash; &ldquo;hi&rdquo; &#x1F680;"))
+        assertEquals("Hello world", PlainTextSanitizer.sanitizeTitle("<p>Hello<br>world\u200E</p>"))
+
+        assertEquals("https://example.com/a/b", resolveExternalHttpUrl("/a/b", "https://example.com/post"))
+        assertEquals("https://cdn.example.com/x", resolveExternalHttpUrl("//cdn.example.com/x"))
+        assertNull(resolveExternalHttpUrl("javascript:alert(1)"))
+        assertNull(resolveExternalHttpUrl("data:text/html,hi"))
+    }
+}

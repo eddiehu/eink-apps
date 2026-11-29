@@ -1,10 +1,12 @@
 package com.epod.reader.data
 
-import com.epod.reader.api.ReadwiseJson
-import com.epod.reader.api.ReadwiseTimestamps
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.SharedJson
 import kotlin.math.roundToInt
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonNames
 
 interface SessionCheckpointStore {
     fun load(): String?
@@ -21,10 +23,12 @@ interface SessionCheckpointStore {
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CompletedBookSession(
     val docId: String,
-    val readwiseBookId: String?,
+    @JsonNames("readwiseBookId")
+    val remoteBookId: String? = null,
     val startTimeIso: String,
     val endTimeIso: String,
     val durationSeconds: Int,
@@ -33,10 +37,12 @@ data class CompletedBookSession(
     val pageCount: Int? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 internal data class PersistedBookSession(
     val docId: String,
-    val readwiseBookId: String? = null,
+    @JsonNames("readwiseBookId")
+    val remoteBookId: String? = null,
     val pageCount: Int? = null,
     val sessionStartWallMs: Long,
     val lastActiveWallMs: Long,
@@ -68,7 +74,7 @@ class ReadingSessionTracker(
     @Synchronized
     fun onBookOpened(
         docId: String,
-        readwiseBookId: String?,
+        remoteBookId: String?,
         initialProgress: Float,
         pageCount: Int? = null,
         isScreenInteractive: Boolean = true,
@@ -78,7 +84,7 @@ class ReadingSessionTracker(
         val clamped = initialProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
         activeState = ActiveBookSession(
             docId = docId,
-            readwiseBookId = readwiseBookId,
+            remoteBookId = remoteBookId,
             pageCount = pageCount?.takeIf { it > 0 },
             sessionStartWallMs = now,
             lastActiveWallMs = now,
@@ -100,11 +106,11 @@ class ReadingSessionTracker(
     }
 
     @Synchronized
-    fun updateBookMetadata(readwiseBookId: String?, pageCount: Int?) {
+    fun updateBookMetadata(remoteBookId: String?, pageCount: Int?) {
         val st = activeState ?: return
         var changed = false
-        if (!readwiseBookId.isNullOrBlank() && st.readwiseBookId != readwiseBookId) {
-            st.readwiseBookId = readwiseBookId
+        if (!remoteBookId.isNullOrBlank() && st.remoteBookId != remoteBookId) {
+            st.remoteBookId = remoteBookId
             changed = true
         }
         if (pageCount != null && pageCount > 0 && st.pageCount != pageCount) {
@@ -135,7 +141,7 @@ class ReadingSessionTracker(
 
         if (st.restoredFromPreviousProcess) {
             val completed = buildAndResetState(st)
-            startFreshInPlace(now, st.docId, st.readwiseBookId, st.pageCount, st.currentProgress, clampedProgress)
+            startFreshInPlace(now, st.docId, st.remoteBookId, st.pageCount, st.currentProgress, clampedProgress)
             completed?.let { onSessionCompleted?.invoke(it) }
             return completed
         }
@@ -145,7 +151,7 @@ class ReadingSessionTracker(
             val pausedDuration = (now - (st.pausedAtMs ?: now)).coerceAtLeast(0L)
             if (pausedDuration > SESSION_SPLIT_GAP_MS) {
                 val completed = buildAndResetState(st)
-                startFreshInPlace(now, st.docId, st.readwiseBookId, st.pageCount, st.currentProgress, clampedProgress)
+                startFreshInPlace(now, st.docId, st.remoteBookId, st.pageCount, st.currentProgress, clampedProgress)
                 completed?.let { onSessionCompleted?.invoke(it) }
                 return completed
             }
@@ -165,7 +171,7 @@ class ReadingSessionTracker(
             st.accumulatedActiveMs += creditedBeforeIdle
             st.lastActiveWallMs = st.lastInteractionMs + creditedBeforeIdle
             val completed = buildAndResetState(st)
-            startFreshInPlace(now, st.docId, st.readwiseBookId, st.pageCount, st.currentProgress, clampedProgress)
+            startFreshInPlace(now, st.docId, st.remoteBookId, st.pageCount, st.currentProgress, clampedProgress)
             completed?.let { onSessionCompleted?.invoke(it) }
             return completed
         }
@@ -210,7 +216,7 @@ class ReadingSessionTracker(
             val inactiveDuration = (now - (st.pausedAtMs ?: now)).coerceAtLeast(0L)
             if (inactiveDuration > SESSION_SPLIT_GAP_MS) {
                 val completed = buildAndResetState(st)
-                startFreshInPlace(now, st.docId, st.readwiseBookId, st.pageCount, st.currentProgress, st.currentProgress)
+                startFreshInPlace(now, st.docId, st.remoteBookId, st.pageCount, st.currentProgress, st.currentProgress)
                 completed?.let { onSessionCompleted?.invoke(it) }
                 return completed
             }
@@ -228,7 +234,7 @@ class ReadingSessionTracker(
             st.accumulatedActiveMs += credited
             st.lastActiveWallMs = st.lastInteractionMs + credited
             val completed = buildAndResetState(st)
-            startFreshInPlace(now, st.docId, st.readwiseBookId, st.pageCount, st.currentProgress, st.currentProgress)
+            startFreshInPlace(now, st.docId, st.remoteBookId, st.pageCount, st.currentProgress, st.currentProgress)
             completed?.let { onSessionCompleted?.invoke(it) }
             return completed
         }
@@ -297,9 +303,9 @@ class ReadingSessionTracker(
         val endMs = maxOf(st.lastActiveWallMs, st.sessionStartWallMs + st.accumulatedActiveMs)
         return CompletedBookSession(
             docId = st.docId,
-            readwiseBookId = st.readwiseBookId,
-            startTimeIso = ReadwiseTimestamps.formatEpochMs(st.sessionStartWallMs),
-            endTimeIso = ReadwiseTimestamps.formatEpochMs(endMs),
+            remoteBookId = st.remoteBookId,
+            startTimeIso = IsoTimestamps.formatEpochMs(st.sessionStartWallMs),
+            endTimeIso = IsoTimestamps.formatEpochMs(endMs),
             durationSeconds = durationSec,
             startProgress = st.startProgress,
             endProgress = st.currentProgress,
@@ -310,14 +316,14 @@ class ReadingSessionTracker(
     private fun startFreshInPlace(
         now: Long,
         docId: String,
-        readwiseBookId: String?,
+        remoteBookId: String?,
         pageCount: Int?,
         startProgress: Float,
         currentProgress: Float,
     ) {
         activeState = ActiveBookSession(
             docId = docId,
-            readwiseBookId = readwiseBookId,
+            remoteBookId = remoteBookId,
             pageCount = pageCount,
             sessionStartWallMs = now,
             lastActiveWallMs = now,
@@ -336,7 +342,7 @@ class ReadingSessionTracker(
         val store = checkpointStore ?: return
         val raw = runCatching { store.load() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
         val persisted = runCatching {
-            ReadwiseJson.decodeFromString(PersistedBookSession.serializer(), raw)
+            SharedJson.json.decodeFromString(PersistedBookSession.serializer(), raw)
         }.getOrNull()
         if (persisted == null || persisted.docId.isBlank() || persisted.sessionStartWallMs <= 0L) {
             runCatching { store.save(null) }
@@ -348,7 +354,7 @@ class ReadingSessionTracker(
             ?: safeStartProgress
         activeState = ActiveBookSession(
             docId = persisted.docId,
-            readwiseBookId = persisted.readwiseBookId,
+            remoteBookId = persisted.remoteBookId,
             pageCount = persisted.pageCount?.takeIf { it > 0 },
             sessionStartWallMs = persisted.sessionStartWallMs,
             lastActiveWallMs = safeLastActiveMs,
@@ -371,7 +377,7 @@ class ReadingSessionTracker(
         }
         val snapshot = PersistedBookSession(
             docId = st.docId,
-            readwiseBookId = st.readwiseBookId,
+            remoteBookId = st.remoteBookId,
             pageCount = st.pageCount,
             sessionStartWallMs = st.sessionStartWallMs,
             lastActiveWallMs = st.lastActiveWallMs,
@@ -383,13 +389,13 @@ class ReadingSessionTracker(
             pausedAtMs = st.pausedAtMs,
         )
         runCatching {
-            store.save(ReadwiseJson.encodeToString(PersistedBookSession.serializer(), snapshot))
+            store.save(SharedJson.json.encodeToString(PersistedBookSession.serializer(), snapshot))
         }
     }
 
     private class ActiveBookSession(
         val docId: String,
-        var readwiseBookId: String?,
+        var remoteBookId: String?,
         var pageCount: Int?,
         val sessionStartWallMs: Long,
         var lastActiveWallMs: Long,

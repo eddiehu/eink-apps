@@ -1,5 +1,6 @@
 package com.epod.reader.engine
 
+import com.epod.reader.backends.common.resolveExternalHttpUrl
 import java.net.URI
 import java.util.Locale
 

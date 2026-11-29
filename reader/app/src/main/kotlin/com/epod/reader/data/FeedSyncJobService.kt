@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 internal data class PendingFeedJobSpec(
@@ -31,11 +32,11 @@ internal interface JobSchedulerOps {
 }
 
 internal suspend fun runFeedSyncJob(
-    hasToken: Boolean,
+    hasConfiguredTab: Boolean,
     cancelJob: () -> Unit,
     syncFn: suspend () -> Boolean,
 ) {
-    if (!hasToken) {
+    if (!hasConfiguredTab) {
         cancelJob()
     } else {
         syncFn()
@@ -133,7 +134,8 @@ class FeedSyncJobService : JobService() {
         launchSyncJob(
             scope = container.appScope,
             dispatcher = Dispatchers.IO,
-            hasToken = { container.authStore.hasToken },
+            awaitCoreReady = { container.isCoreReadyFlow.first { it } },
+            hasConfiguredTab = { container.accountStore.hasAnyConfiguredTab() },
             cancelJob = { FeedSyncScheduler.cancel(applicationContext) },
             syncFn = { container.syncCoordinator.syncAll(forceFullSync = false) },
             onFinished = { runCatching { jobFinished(jobParams, false) } },
@@ -144,7 +146,8 @@ class FeedSyncJobService : JobService() {
     internal fun launchSyncJob(
         scope: CoroutineScope,
         dispatcher: CoroutineDispatcher,
-        hasToken: () -> Boolean,
+        awaitCoreReady: suspend () -> Unit = {},
+        hasConfiguredTab: () -> Boolean,
         cancelJob: () -> Unit,
         syncFn: suspend () -> Boolean,
         onFinished: () -> Unit,
@@ -152,8 +155,9 @@ class FeedSyncJobService : JobService() {
         activeSyncJob?.cancel()
         val job = scope.launch(dispatcher) {
             try {
+                awaitCoreReady()
                 runFeedSyncJob(
-                    hasToken = hasToken(),
+                    hasConfiguredTab = hasConfiguredTab(),
                     cancelJob = cancelJob,
                     syncFn = syncFn,
                 )

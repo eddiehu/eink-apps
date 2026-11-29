@@ -1,6 +1,5 @@
 package com.epod.reader.ui
 
-import com.epod.reader.api.ReadwiseTags
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.SyncCoordinator
@@ -23,7 +22,6 @@ internal class FavoriteMutationQueue(
     private data class FavoriteOverride(
         val docId: String,
         val isFavorite: Boolean,
-        val tagsJson: String,
         val seq: Long,
         val writeCompleted: Boolean = false,
     )
@@ -38,20 +36,13 @@ internal class FavoriteMutationQueue(
     fun enqueueToggle(
         doc: ReaderDocumentEntity,
         onDrainedMatch: (docId: String, latestDoc: ReaderDocumentEntity) -> Unit,
-    ): Pair<Boolean, String> {
+    ): Boolean {
         val nextFavorite = !doc.isFavorite
-        val nextTagsJson = ReadwiseTags.encodeTagsJson(
-            ReadwiseTags.withFavoriteTag(
-                ReadwiseTags.decodeTagsJson(doc.tagsJson),
-                nextFavorite,
-            ),
-        )
         synchronized(favoriteWriteLock) {
             val seq = ++nextFavoriteSeq
             pendingFavoriteOverride = FavoriteOverride(
                 docId = doc.id,
                 isFavorite = nextFavorite,
-                tagsJson = nextTagsJson,
                 seq = seq,
             )
             pendingFavoriteWrites[doc.id] = nextFavorite to seq
@@ -61,7 +52,7 @@ internal class FavoriteMutationQueue(
                 }
             }
         }
-        return nextFavorite to nextTagsJson
+        return nextFavorite
     }
 
     fun applyOverrideIfActive(resolved: ReaderDocumentEntity): ReaderDocumentEntity {
@@ -80,14 +71,7 @@ internal class FavoriteMutationQueue(
         return if (favOverride.writeCompleted && resolved.isFavorite == favOverride.isFavorite) {
             resolved
         } else {
-            resolved.copy(
-                isFavorite = favOverride.isFavorite,
-                tagsJson = if (resolved.isFavorite == favOverride.isFavorite) {
-                    resolved.tagsJson
-                } else {
-                    favOverride.tagsJson
-                },
-            )
+            resolved.copy(isFavorite = favOverride.isFavorite)
         }
     }
 

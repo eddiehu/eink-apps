@@ -2,27 +2,54 @@ package com.epod.reader.testutil
 
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.NetworkMonitor
+import com.epod.eink.system.NetworkState
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.api.BookSessionPayload
-import com.epod.reader.api.BooksMcpApi
-import com.epod.reader.api.BulkUpdateOutcome
-import com.epod.reader.api.PlainTextSanitizer
-import com.epod.reader.api.RangeBytesResult
-import com.epod.reader.api.ReaderApi
-import com.epod.reader.api.ReaderApiDocument
-import com.epod.reader.api.ReaderBulkUpdateItem
-import com.epod.reader.api.ReaderListResponse
-import com.epod.reader.api.ReaderPageBatch
-import com.epod.reader.api.ReaderSaveUrlResponse
-import com.epod.reader.api.ReadwiseApiException
-import com.epod.reader.api.ReadwiseBook
-import com.epod.reader.api.ReadwiseTimestamps
-import com.epod.reader.api.TokenStorage
+import com.epod.reader.backends.api.AccountCredentialsUpdater
+import com.epod.reader.backends.api.AssetDownloader
+import com.epod.reader.backends.api.AuthSubmission
+import com.epod.reader.backends.api.AuthVerificationResult
+import com.epod.reader.backends.api.BackendRegistry
+import com.epod.reader.backends.api.BooksBackend
+import com.epod.reader.backends.api.FeedBackend
+import com.epod.reader.backends.api.LaterBackend
+import com.epod.reader.backends.api.RangeBytesResult
+import com.epod.reader.backends.api.ReaderBackendProvider
+import com.epod.reader.backends.auth.AccountStore
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.auth.CredentialKeyValueStore
+import com.epod.reader.backends.auth.LegacyReadwiseMigrationSource
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.PlainTextSanitizer
+import com.epod.reader.backends.common.isLocalOrPrivateHost
+import com.epod.reader.backends.common.maskReadwiseToken
+import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.common.sha256Hex
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.BackendSyncResult
+import com.epod.reader.backends.model.BookSessionRecord
+import com.epod.reader.backends.model.BulkMutationOutcome
+import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.NormalizedBook
+import com.epod.reader.backends.model.NormalizedBookShelf
+import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.RemotePageBatch
+import com.epod.reader.backends.model.SavedRemoteDoc
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
@@ -33,15 +60,15 @@ import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
-import com.epod.eink.system.NetworkMonitor
-import com.epod.eink.system.NetworkState
 import com.epod.reader.data.OutboxDao
 import com.epod.reader.data.OutboxMutationEntity
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.ResolvedTabBackend
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.TabOutboxCount
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.MeasureRequest
@@ -52,13 +79,13 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.ceil
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,25 +93,288 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-class InMemoryAuthStore(initialToken: String? = null) : TokenStorage {
-    private val _tokenFlow = MutableStateFlow(
-        initialToken?.let(TokenStorage::sanitizeToken)?.takeIf { it.isNotBlank() },
-    )
-    override val tokenFlow: StateFlow<String?> = _tokenFlow.asStateFlow()
-
-    override val currentToken: String?
-        get() = _tokenFlow.value
+class InMemoryCredentialKeyValueStore : CredentialKeyValueStore {
+    private val map = LinkedHashMap<String, String>()
 
     @Synchronized
-    override fun saveToken(token: String) {
-        val cleaned = TokenStorage.sanitizeToken(token)
-        _tokenFlow.value = cleaned.takeIf { it.isNotBlank() }
+    override fun getString(key: String): String? = map[key]
+
+    @Synchronized
+    override fun putString(key: String, value: String?) {
+        if (value == null) map.remove(key) else map[key] = value
+    }
+}
+
+class InMemoryAccountStore(
+    initialSnapshot: AccountStoreSnapshot = readwiseLegacySnapshot(),
+) : AccountStore {
+    private val mutex = Mutex()
+    private val _stateFlow = MutableStateFlow(normalizeTestSnapshot(initialSnapshot))
+    override val stateFlow: StateFlow<AccountStoreSnapshot> = _stateFlow.asStateFlow()
+
+    private val _accountsFlow = MutableStateFlow(_stateFlow.value.accounts)
+    override val accountsFlow: StateFlow<List<AccountRecord>> = _accountsFlow.asStateFlow()
+
+    private val _tabBindingsFlow = MutableStateFlow(_stateFlow.value.tabBindings)
+    override val tabBindingsFlow: StateFlow<Map<TabSlot, AccountId?>> = _tabBindingsFlow.asStateFlow()
+
+    val markNeedsReauthCalls = ArrayList<Pair<AccountId, Boolean>>()
+
+    override fun bindingFor(tab: TabSlot): AccountId? =
+        _stateFlow.value.tabBindings[tab]
+
+    override fun accountFor(accountId: AccountId): AccountRecord? =
+        _stateFlow.value.accounts.firstOrNull { it.id == accountId }
+
+    override fun accountsForProvider(provider: ProviderType): List<AccountRecord> =
+        _stateFlow.value.accounts.filter { it.provider == provider }
+
+    override fun hasAnyConfiguredTab(): Boolean =
+        _stateFlow.value.tabBindings.values.any { it != null }
+
+    override fun hasPendingLegacyResidualWipe(): Boolean =
+        _stateFlow.value.pendingLegacyResidualWipe
+
+    override fun isLocalCleartextOriginAllowed(scheme: String, host: String, port: Int): Boolean {
+        if (!scheme.equals("http", ignoreCase = true)) return false
+        val normalizedHost = host.trim().lowercase()
+        if (!isLocalOrPrivateHost(normalizedHost)) return false
+        return _stateFlow.value.accounts.any { record ->
+            val creds = record.credentials as? AuthCredentials.GReaderAuth ?: return@any false
+            val url = creds.serverBaseUrl.toHttpUrlOrNull() ?: return@any false
+            url.scheme.equals("http", ignoreCase = true) &&
+                url.host.equals(normalizedHost, ignoreCase = true) &&
+                url.port == port
+        }
     }
 
-    @Synchronized
-    override fun clear() {
-        _tokenFlow.value = null
+    override suspend fun initializeAndMigrate(legacySource: LegacyReadwiseMigrationSource?) {
+        mutex.withLock {
+            if (_stateFlow.value.legacyMigrationDone) return
+            publish(_stateFlow.value.copy(legacyMigrationDone = true))
+        }
+    }
+
+    override suspend fun clearPendingLegacyResidualWipe() {
+        mutex.withLock {
+            if (_stateFlow.value.pendingLegacyResidualWipe) {
+                publish(_stateFlow.value.copy(pendingLegacyResidualWipe = false))
+            }
+        }
+    }
+
+    override suspend fun upsertAndBindAccount(
+        account: AccountRecord,
+        bindToTab: TabSlot?,
+    ): AccountRecord = mutex.withLock {
+        val current = _stateFlow.value
+        val existing = current.accounts.firstOrNull { it.id == account.id }
+        val normalizedCreds = normalizeCredentials(account.credentials)
+        val saved = account.copy(
+            credentials = normalizedCreds,
+            useBareLocalIds = existing?.useBareLocalIds ?: account.useBareLocalIds,
+        )
+        val nextAccounts = if (existing != null) {
+            current.accounts.map { if (it.id == saved.id) saved else it }
+        } else {
+            current.accounts + saved
+        }
+        val nextBindings = LinkedHashMap(current.tabBindings)
+        if (bindToTab != null) {
+            nextBindings[bindToTab] = saved.id
+        }
+        publish(
+            current.copy(
+                legacyMigrationDone = true,
+                accounts = nextAccounts,
+                tabBindings = nextBindings,
+            ),
+        )
+        saved
+    }
+
+    override suspend fun bindTab(tab: TabSlot, accountId: AccountId) {
+        mutex.withLock {
+            val current = _stateFlow.value
+            val account = current.accounts.firstOrNull { it.id == accountId }
+                ?: throw IllegalArgumentException("Unknown account: ${accountId.value}")
+            require(tab in account.provider.supportedTabs)
+            val nextBindings = LinkedHashMap(current.tabBindings)
+            nextBindings[tab] = accountId
+            publish(current.copy(tabBindings = nextBindings))
+        }
+    }
+
+    override suspend fun unbindTab(tab: TabSlot) {
+        mutex.withLock {
+            val current = _stateFlow.value
+            if (current.tabBindings[tab] == null) return
+            val nextBindings = LinkedHashMap(current.tabBindings)
+            nextBindings[tab] = null
+            publish(current.copy(tabBindings = nextBindings))
+        }
+    }
+
+    override suspend fun removeAccount(accountId: AccountId): Set<TabSlot> = mutex.withLock {
+        val current = _stateFlow.value
+        val unbound = LinkedHashSet<TabSlot>()
+        val nextBindings = LinkedHashMap(current.tabBindings)
+        for ((tab, boundId) in current.tabBindings) {
+            if (boundId == accountId) {
+                nextBindings[tab] = null
+                unbound.add(tab)
+            }
+        }
+        val nextAccounts = current.accounts.filterNot { it.id == accountId }
+        val nextExtras = current.accountExtras - accountId.value
+        publish(
+            current.copy(
+                accounts = nextAccounts,
+                tabBindings = nextBindings,
+                accountExtras = nextExtras,
+            ),
+        )
+        unbound
+    }
+
+    override suspend fun updateCredentials(accountId: AccountId, newCredentials: AuthCredentials) {
+        mutex.withLock {
+            val current = _stateFlow.value
+            val normalized = normalizeCredentials(newCredentials)
+            val nextAccounts = current.accounts.map { acc ->
+                if (acc.id == accountId) {
+                    acc.copy(credentials = normalized, needsReauth = false)
+                } else {
+                    acc
+                }
+            }
+            publish(current.copy(accounts = nextAccounts))
+        }
+    }
+
+    override suspend fun markNeedsReauth(accountId: AccountId, needsReauth: Boolean) {
+        markNeedsReauthCalls.add(accountId to needsReauth)
+        mutex.withLock {
+            val current = _stateFlow.value
+            val nextAccounts = current.accounts.map { acc ->
+                if (acc.id == accountId) acc.copy(needsReauth = needsReauth) else acc
+            }
+            publish(current.copy(accounts = nextAccounts))
+        }
+    }
+
+    override fun getAccountExtrasJson(accountId: AccountId): String =
+        _stateFlow.value.accountExtras[accountId.value] ?: "{}"
+
+    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) {
+        mutex.withLock {
+            val current = _stateFlow.value
+            publish(current.copy(accountExtras = current.accountExtras + (accountId.value to extrasJson)))
+        }
+    }
+
+    private fun publish(next: AccountStoreSnapshot) {
+        val normalized = normalizeTestSnapshot(next)
+        _stateFlow.value = normalized
+        _accountsFlow.value = normalized.accounts
+        _tabBindingsFlow.value = normalized.tabBindings
+    }
+
+    companion object {
+        val LEGACY_ACCOUNT_ID = AccountId("readwise_legacy")
+
+        fun readwiseLegacyRecord(
+            token: String = "valid_token",
+            id: AccountId = LEGACY_ACCOUNT_ID,
+            needsReauth: Boolean = false,
+            useBareLocalIds: Boolean = true,
+        ): AccountRecord {
+            val clean = sanitizeReadwiseToken(token)
+            return AccountRecord(
+                id = id,
+                provider = ProviderType.READWISE,
+                displayLabel = maskReadwiseToken(clean),
+                credentials = AuthCredentials.ReadwiseToken(
+                    token = clean,
+                    tokenSha256 = sha256Hex(clean),
+                ),
+                needsReauth = needsReauth,
+                useBareLocalIds = useBareLocalIds,
+            )
+        }
+
+        fun readwiseLegacySnapshot(
+            token: String = "valid_token",
+            id: AccountId = LEGACY_ACCOUNT_ID,
+        ): AccountStoreSnapshot {
+            val record = readwiseLegacyRecord(token = token, id = id, useBareLocalIds = true)
+            return AccountStoreSnapshot(
+                version = 1,
+                legacyMigrationDone = true,
+                accounts = listOf(record),
+                tabBindings = mapOf(
+                    TabSlot.FEED to record.id,
+                    TabSlot.LATER to record.id,
+                    TabSlot.BOOKS to record.id,
+                ),
+            )
+        }
+
+        fun readwiseLegacy(
+            token: String = "valid_token",
+            id: AccountId = LEGACY_ACCOUNT_ID,
+        ): InMemoryAccountStore = InMemoryAccountStore(readwiseLegacySnapshot(token, id))
+
+        fun empty(): InMemoryAccountStore = InMemoryAccountStore(
+            AccountStoreSnapshot(
+                version = 1,
+                legacyMigrationDone = true,
+                accounts = emptyList(),
+                tabBindings = TabSlot.entries.associateWith { null },
+            ),
+        )
+
+        fun singleAccount(
+            account: AccountRecord,
+            vararg boundTabs: TabSlot,
+        ): InMemoryAccountStore = InMemoryAccountStore(
+            AccountStoreSnapshot(
+                version = 1,
+                legacyMigrationDone = true,
+                accounts = listOf(account),
+                tabBindings = TabSlot.entries.associateWith { tab ->
+                    if (tab in boundTabs) account.id else null
+                },
+            ),
+        )
+
+        private fun normalizeCredentials(creds: AuthCredentials): AuthCredentials = when (creds) {
+            is AuthCredentials.ReadwiseToken -> {
+                val clean = sanitizeReadwiseToken(creds.token)
+                creds.copy(
+                    token = clean,
+                    tokenSha256 = creds.tokenSha256.ifBlank { sha256Hex(clean) },
+                )
+            }
+            else -> creds
+        }
+
+        private fun normalizeTestSnapshot(snap: AccountStoreSnapshot): AccountStoreSnapshot {
+            val byId = snap.accounts.associateBy { it.id }
+            val normalizedBindings = TabSlot.entries.associateWith { tab ->
+                val candidate = snap.tabBindings[tab]
+                if (candidate != null && byId[candidate]?.let { tab in it.provider.supportedTabs } == true) {
+                    candidate
+                } else {
+                    null
+                }
+            }
+            return snap.copy(tabBindings = normalizedBindings)
+        }
     }
 }
 
@@ -127,19 +417,8 @@ class InMemoryAppPreferences(
     lastSyncEpochMs: Long? = null,
     readingCharsPerMinuteByTab: Map<HomeTabKey, Float> = emptyMap(),
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
-    lastReaderSyncIso: String? = null,
-    lastFullSyncEpochMs: Long = 0L,
-    override var hasCompletedFeedBackfill: Boolean = true,
-    override var hasCompletedTagsBackfill: Boolean = true,
     override var persistedBookSessionJson: String? = null,
-    archiveNextPageCursor: String? = null,
-    archivePaginationInitialized: Boolean = false,
-    archiveHistoryExhausted: Boolean = false,
-    feedNextPageCursor: String? = null,
-    feedPaginationInitialized: Boolean = false,
-    feedHistoryExhausted: Boolean = false,
-    oldestLoadedFeedCutoffMs: Long = 0L,
-    sessionOwnerTokenHash: String? = null,
+    tabSyncStates: Map<TabSlot, TabSyncState> = emptyMap(),
     bookShelfFilter: BookShelfFilter = BookShelfFilter.ACTIVE,
     bookSortOption: BookSortOption = BookSortOption.RECENT_ACTIVITY,
     bookViewMode: BookViewMode = BookViewMode.GRID,
@@ -148,16 +427,7 @@ class InMemoryAppPreferences(
     lastReadBookId: String? = null,
 ) : AppPreferences {
 
-    private var _lastReaderSyncIso: String? = lastReaderSyncIso?.takeIf { it.isNotBlank() }
-    private var _lastFullSyncEpochMs: Long = lastFullSyncEpochMs.coerceAtLeast(0L)
-    private var _archiveNextPageCursor: String? = archiveNextPageCursor?.trim()?.takeIf { it.isNotEmpty() }
-    private var _archivePaginationInitialized: Boolean = archivePaginationInitialized
-    private var _archiveHistoryExhausted: Boolean = archiveHistoryExhausted
-    private var _feedNextPageCursor: String? = feedNextPageCursor?.trim()?.takeIf { it.isNotEmpty() }
-    private var _feedPaginationInitialized: Boolean = feedPaginationInitialized
-    private var _feedHistoryExhausted: Boolean = feedHistoryExhausted
-    private var _oldestLoadedFeedCutoffMs: Long = oldestLoadedFeedCutoffMs.coerceAtLeast(0L)
-    private var _sessionOwnerTokenHash: String? = sessionOwnerTokenHash?.trim()?.takeIf { it.isNotEmpty() }
+    private val _tabSyncStates = LinkedHashMap<TabSlot, TabSyncState>(tabSyncStates)
 
     private val clampedSize = fontSizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
     private val clampedLineHeight = ReaderFormatting.normalizeLineHeight(lineHeightMultiplier)
@@ -222,14 +492,8 @@ class InMemoryAppPreferences(
             )
         },
     )
-    private val _canLoadMoreArchiveFlow = MutableStateFlow(
-        (
-            _archivePaginationInitialized ||
-                !_lastReaderSyncIso.isNullOrBlank() ||
-                _lastFullSyncEpochMs > 0L
-            ) && !_archiveHistoryExhausted,
-    )
-    private val _canLoadMoreFeedFlow = MutableStateFlow(!_feedHistoryExhausted)
+    private val _canLoadMoreArchiveFlow = MutableStateFlow(computeCanLoadMoreArchive())
+    private val _canLoadMoreFeedFlow = MutableStateFlow(computeCanLoadMoreFeed())
     private val _bookShelfFilterFlow = MutableStateFlow(bookShelfFilter)
     private val _bookSortOptionFlow = MutableStateFlow(bookSortOption)
     private val _bookViewModeFlow = MutableStateFlow(bookViewMode)
@@ -269,73 +533,26 @@ class InMemoryAppPreferences(
     override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
     override val lastReadBookIdFlow: StateFlow<String?> = _lastReadBookIdFlow.asStateFlow()
 
-    override var lastReaderSyncIso: String?
-        get() = _lastReaderSyncIso
-        set(value) {
-            _lastReaderSyncIso = value?.takeIf { it.isNotBlank() }
-            refreshPaginationFlows()
-        }
+    @Synchronized
+    override fun get(tab: TabSlot): TabSyncState? = _tabSyncStates[tab]
 
-    override var lastFullSyncEpochMs: Long
-        get() = _lastFullSyncEpochMs
-        set(value) {
-            _lastFullSyncEpochMs = value.coerceAtLeast(0L)
-            refreshPaginationFlows()
-        }
+    @Synchronized
+    override fun save(tab: TabSlot, state: TabSyncState) {
+        _tabSyncStates[tab] = state
+        refreshPaginationFlows()
+    }
 
-    override var archiveNextPageCursor: String?
-        get() = _archiveNextPageCursor
-        set(value) {
-            _archiveNextPageCursor = value?.trim()?.takeIf { it.isNotEmpty() }
-            refreshPaginationFlows()
-        }
+    @Synchronized
+    override fun clear(tab: TabSlot) {
+        _tabSyncStates.remove(tab)
+        refreshPaginationFlows()
+    }
 
-    override var archivePaginationInitialized: Boolean
-        get() = _archivePaginationInitialized
-        set(value) {
-            _archivePaginationInitialized = value
-            refreshPaginationFlows()
-        }
-
-    override var archiveHistoryExhausted: Boolean
-        get() = _archiveHistoryExhausted
-        set(value) {
-            _archiveHistoryExhausted = value
-            refreshPaginationFlows()
-        }
-
-    override var feedNextPageCursor: String?
-        get() = _feedNextPageCursor
-        set(value) {
-            _feedNextPageCursor = value?.trim()?.takeIf { it.isNotEmpty() }
-            refreshPaginationFlows()
-        }
-
-    override var feedPaginationInitialized: Boolean
-        get() = _feedPaginationInitialized
-        set(value) {
-            _feedPaginationInitialized = value
-            refreshPaginationFlows()
-        }
-
-    override var feedHistoryExhausted: Boolean
-        get() = _feedHistoryExhausted
-        set(value) {
-            _feedHistoryExhausted = value
-            refreshPaginationFlows()
-        }
-
-    override var oldestLoadedFeedCutoffMs: Long
-        get() = _oldestLoadedFeedCutoffMs
-        set(value) {
-            _oldestLoadedFeedCutoffMs = value.coerceAtLeast(0L)
-        }
-
-    override var sessionOwnerTokenHash: String?
-        get() = _sessionOwnerTokenHash
-        set(value) {
-            _sessionOwnerTokenHash = value?.trim()?.takeIf { it.isNotEmpty() }
-        }
+    @Synchronized
+    override fun clearAll() {
+        _tabSyncStates.clear()
+        refreshPaginationFlows()
+    }
 
     override fun setNightModeSetting(setting: NightModeSetting) {
         _nightModeSettingFlow.value = setting
@@ -476,33 +693,31 @@ class InMemoryAppPreferences(
         _lastReadBookIdFlow.value = docId?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    @Synchronized
     override fun resetSyncState() {
         _postSessionsToFeedFlow.value = false
-        _sessionOwnerTokenHash = null
-        _lastReaderSyncIso = null
-        _lastFullSyncEpochMs = 0L
-        hasCompletedFeedBackfill = false
-        hasCompletedTagsBackfill = false
         persistedBookSessionJson = null
-        _archiveNextPageCursor = null
-        _archivePaginationInitialized = false
-        _archiveHistoryExhausted = false
-        _feedNextPageCursor = null
-        _feedPaginationInitialized = false
-        _feedHistoryExhausted = false
-        _oldestLoadedFeedCutoffMs = 0L
+        _tabSyncStates.clear()
         _lastSyncEpochMsFlow.value = null
         _lastReadBookIdFlow.value = null
         refreshPaginationFlows()
     }
 
+    private fun computeCanLoadMoreArchive(): Boolean {
+        val state = _tabSyncStates[TabSlot.LATER] ?: return false
+        return (
+            state.historyPaginationInitialized ||
+                !state.lastSyncWatermark.isNullOrBlank() ||
+                state.lastFullSyncEpochMs > 0L
+            ) && !state.historyExhausted
+    }
+
+    private fun computeCanLoadMoreFeed(): Boolean =
+        _tabSyncStates[TabSlot.FEED]?.historyExhausted != true
+
     private fun refreshPaginationFlows() {
-        _canLoadMoreArchiveFlow.value = (
-            _archivePaginationInitialized ||
-                !_lastReaderSyncIso.isNullOrBlank() ||
-                _lastFullSyncEpochMs > 0L
-            ) && !_archiveHistoryExhausted
-        _canLoadMoreFeedFlow.value = !_feedHistoryExhausted
+        _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive()
+        _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed()
     }
 
     private fun updateBucket(
@@ -522,7 +737,11 @@ open class InMemoryReaderDocumentDao(
     override fun observeArticles(location: String): Flow<List<ReaderDocumentEntity>> =
         state.map { map ->
             map.values
-                .filter { it.kind == DocumentKinds.ARTICLE && it.location == location }
+                .filter {
+                    it.tabSlot == TabSlot.LATER.name &&
+                        it.kind == DocumentKinds.ARTICLE &&
+                        it.location == location
+                }
                 .sortedWith(
                     compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
                         .thenBy { it.id },
@@ -532,7 +751,11 @@ open class InMemoryReaderDocumentDao(
     override fun observeFeedArticles(): Flow<List<ReaderDocumentEntity>> =
         state.map { map ->
             map.values
-                .filter { it.kind == DocumentKinds.ARTICLE && it.location == DocumentLocations.FEED }
+                .filter {
+                    it.tabSlot == TabSlot.FEED.name &&
+                        it.kind == DocumentKinds.ARTICLE &&
+                        it.location == DocumentLocations.FEED
+                }
                 .sortedWith(
                     compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }
                         .thenBy { it.id },
@@ -542,7 +765,7 @@ open class InMemoryReaderDocumentDao(
     override fun observeBooks(): Flow<List<ReaderDocumentEntity>> =
         state.map { map ->
             map.values
-                .filter { it.kind == DocumentKinds.BOOK }
+                .filter { it.tabSlot == TabSlot.BOOKS.name && it.kind == DocumentKinds.BOOK }
                 .sortedWith(
                     compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
                         .thenBy { it.id },
@@ -560,32 +783,46 @@ open class InMemoryReaderDocumentDao(
 
     override suspend fun getAll(): List<ReaderDocumentEntity> = state.value.values.toList()
 
+    override suspend fun getByTab(tabSlot: String): List<ReaderDocumentEntity> =
+        state.value.values.filter { it.tabSlot == tabSlot }
+
+    override suspend fun getByTabAndAccount(tabSlot: String, accountId: String): List<ReaderDocumentEntity> =
+        state.value.values.filter { it.tabSlot == tabSlot && it.accountId == accountId }
+
+    override suspend fun getIdsByTab(tabSlot: String): List<String> =
+        state.value.values.filter { it.tabSlot == tabSlot }.map { it.id }
+
     override suspend fun hasAnyDocuments(): Boolean = state.value.isNotEmpty()
+
+    override suspend fun hasAnyDocumentsInTab(tabSlot: String): Boolean =
+        state.value.values.any { it.tabSlot == tabSlot }
 
     override suspend fun getAllBookIds(): List<String> =
         state.value.values
-            .filter { it.kind == DocumentKinds.BOOK }
+            .filter { it.tabSlot == TabSlot.BOOKS.name && it.kind == DocumentKinds.BOOK }
             .map { it.id }
 
-    override suspend fun getPendingAutoDownloadCandidates(): List<ReaderDocumentEntity> =
+    override suspend fun getPendingAutoDownloadCandidatesForTab(tabSlot: String): List<ReaderDocumentEntity> =
         state.value.values
-            .filter {
-                (it.kind == DocumentKinds.ARTICLE && it.location == DocumentLocations.LATER && !it.isDownloaded) ||
-                    (
-                        it.kind == DocumentKinds.BOOK && (
-                            (it.localCoverPath == null && !it.coverUrl.isNullOrEmpty()) ||
-                                (it.resolvedBookStatus == BookStatus.READING && !it.isDownloaded)
+            .filter { doc ->
+                doc.tabSlot == tabSlot && (
+                    (doc.kind == DocumentKinds.ARTICLE && doc.location == DocumentLocations.LATER && !doc.isDownloaded) ||
+                        (
+                            doc.kind == DocumentKinds.BOOK && (
+                                (doc.localCoverPath == null && !doc.coverUrl.isNullOrEmpty()) ||
+                                    (doc.resolvedBookStatus == BookStatus.READING && !doc.isDownloaded)
+                                )
                             )
-                        )
+                    )
             }
 
     override suspend fun getUnscannedBookCandidates(): List<ReaderDocumentEntity> =
         state.value.values
-            .filter { it.kind == DocumentKinds.BOOK && !it.seriesMetadataScanned }
+            .filter { it.tabSlot == TabSlot.BOOKS.name && it.kind == DocumentKinds.BOOK && !it.seriesMetadataScanned }
 
     override suspend fun getTopBookIds(limit: Int): List<String> =
         state.value.values
-            .filter { it.kind == DocumentKinds.BOOK }
+            .filter { it.tabSlot == TabSlot.BOOKS.name && it.kind == DocumentKinds.BOOK }
             .sortedWith(
                 compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
                     .thenBy { it.id },
@@ -624,6 +861,36 @@ open class InMemoryReaderDocumentDao(
         }
     }
 
+    override suspend fun deleteByIdsForTabBatch(tabSlot: String, ids: List<String>) {
+        require(ids.size + 1 <= 999) { "SQLite bind variable limit exceeded (${ids.size + 1} > 999)" }
+        if (ids.isEmpty()) return
+        val idSet = ids.toHashSet()
+        state.update { current ->
+            val next = LinkedHashMap(current)
+            val iter = next.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.value.tabSlot == tabSlot && entry.key in idSet) {
+                    iter.remove()
+                }
+            }
+            next
+        }
+    }
+
+    override suspend fun deleteByTab(tabSlot: String) {
+        state.update { current ->
+            current.filterValues { it.tabSlot != tabSlot }
+        }
+    }
+
+    override suspend fun deleteNotInAccountIds(validAccountIds: List<String>) {
+        val valid = validAccountIds.toHashSet()
+        state.update { current ->
+            current.filterValues { it.accountId in valid }
+        }
+    }
+
     override suspend fun clearAll() {
         state.value = emptyMap()
     }
@@ -644,6 +911,36 @@ open class InMemoryReaderDocumentDao(
                 localContentPath = localContentPath,
                 localCoverPath = if (clearCover) null else (localCoverPath ?: cur.localCoverPath),
                 charCount = if (charCount > 0) charCount else cur.charCount,
+            )
+            next
+        }
+    }
+
+    override suspend fun updateFullTextState(
+        id: String,
+        isFullTextFetched: Boolean,
+        isDownloaded: Boolean,
+        localContentPath: String?,
+        charCount: Int,
+        wordCount: Int,
+        readingMinutes: Int,
+        title: String?,
+        author: String?,
+        sourceUrl: String?,
+    ) {
+        state.update { current ->
+            val cur = current[id] ?: return@update current
+            val next = LinkedHashMap(current)
+            next[id] = cur.copy(
+                isFullTextFetched = isFullTextFetched,
+                isDownloaded = isDownloaded,
+                localContentPath = localContentPath,
+                charCount = if (charCount > 0) charCount else cur.charCount,
+                wordCount = if (wordCount > 0) wordCount else cur.wordCount,
+                readingMinutes = if (readingMinutes > 0) readingMinutes else cur.readingMinutes,
+                title = title ?: cur.title,
+                author = author ?: cur.author,
+                sourceUrl = sourceUrl ?: cur.sourceUrl,
             )
             next
         }
@@ -756,6 +1053,26 @@ class InMemoryOutboxDao : OutboxDao {
     override suspend fun getAllOrdered(): List<OutboxMutationEntity> =
         state.value.sortedWith(compareBy<OutboxMutationEntity> { it.createdAtMs }.thenBy { it.id })
 
+    override suspend fun getOrderedForTab(tabSlot: String): List<OutboxMutationEntity> =
+        state.value
+            .filter { it.tabSlot == tabSlot }
+            .sortedWith(compareBy<OutboxMutationEntity> { it.createdAtMs }.thenBy { it.id })
+
+    override suspend fun getByDocIdsBatch(docIds: List<String>): List<OutboxMutationEntity> {
+        require(docIds.size <= 999) { "SQLite bind variable limit exceeded (${docIds.size} > 999)" }
+        if (docIds.isEmpty()) return emptyList()
+        val set = docIds.toHashSet()
+        return state.value
+            .filter { it.docId in set }
+            .sortedWith(compareBy<OutboxMutationEntity> { it.createdAtMs }.thenBy { it.id })
+    }
+
+    override fun countByTab(): Flow<List<TabOutboxCount>> =
+        state.map { list ->
+            list.groupBy { it.tabSlot }
+                .map { (slot, rows) -> TabOutboxCount(tabSlot = slot, count = rows.size) }
+        }
+
     override suspend fun insert(mutation: OutboxMutationEntity): Long {
         val assignedId = if (mutation.id > 0L) mutation.id else nextId.getAndIncrement()
         val entry = mutation.copy(id = assignedId)
@@ -807,6 +1124,35 @@ class InMemoryOutboxDao : OutboxDao {
         val typeSet = types.toHashSet()
         state.update { current ->
             current.filterNot { it.docId in docSet && it.mutationType in typeSet }
+        }
+    }
+
+    override suspend fun deleteByDocsAndTypesForTabBatch(
+        tabSlot: String,
+        docIds: List<String>,
+        types: List<String>,
+    ) {
+        require(docIds.size + types.size + 1 <= 999) {
+            "SQLite bind variable limit exceeded (${docIds.size + types.size + 1} > 999)"
+        }
+        if (docIds.isEmpty() || types.isEmpty()) return
+        val docSet = docIds.toHashSet()
+        val typeSet = types.toHashSet()
+        state.update { current ->
+            current.filterNot { it.tabSlot == tabSlot && it.docId in docSet && it.mutationType in typeSet }
+        }
+    }
+
+    override suspend fun deleteByTab(tabSlot: String) {
+        state.update { current ->
+            current.filterNot { it.tabSlot == tabSlot }
+        }
+    }
+
+    override suspend fun deleteNotInAccountIds(validAccountIds: List<String>) {
+        val valid = validAccountIds.toHashSet()
+        state.update { current ->
+            current.filter { it.accountId in valid }
         }
     }
 
@@ -907,284 +1253,151 @@ class DeterministicTestMeasurer(
     }
 }
 
-class FakeReaderApi(
-    var validToken: String? = null,
-    var feedDocs: List<ReaderApiDocument> = emptyList(),
-    var laterDocs: List<ReaderApiDocument> = emptyList(),
-    var archiveDocs: List<ReaderApiDocument> = emptyList(),
-    var epubDocs: List<ReaderApiDocument> = emptyList(),
-    var otherDocs: List<ReaderApiDocument> = emptyList(),
-    val docById: MutableMap<String, ReaderApiDocument> = mutableMapOf(),
-    val binaryAssets: MutableMap<String, ByteArray> = mutableMapOf(),
-    val streamProviders: MutableMap<String, () -> java.io.InputStream> = mutableMapOf(),
-    val failFetchIds: MutableSet<String> = mutableSetOf(),
-    val failDownloadStatusByUrl: MutableMap<String, Int> = mutableMapOf(),
-    var failBulkUpdateException: Exception? = null,
-    var failUpdateException: Exception? = null,
-    var failSaveUrlException: Exception? = null,
-    var bulkUpdateHandler: (suspend (List<ReaderBulkUpdateItem>) -> BulkUpdateOutcome)? = null,
-    var saveDocumentUrlHandler: (suspend (url: String, location: String) -> ReaderSaveUrlResponse)? = null,
-    var onFetchDocumentHook: (suspend (docId: String) -> Unit)? = null,
-    var onListHook: (suspend (location: String?, category: String?, updatedAfter: String?) -> Unit)? = null,
-    var onListPageHook: (suspend (location: String?, pageCursor: String?) -> Unit)? = null,
-    var archivePageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
-    var feedPageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
-    var epubPageSize: Int = ReaderApi.READWISE_PAGE_SIZE,
-    val invalidCursors: MutableMap<String, Int> = mutableMapOf(),
-    var fetchRangeHandler: (suspend (url: String, rangeHeader: String, maxBytes: Int, includeAuth: Boolean) -> RangeBytesResult?)? = null,
-    var serveRangeFromBinaryAssets: Boolean = false,
-) : ReaderApi {
-    data class ListCall(
-        val location: String?,
-        val category: String?,
-        val updatedAfter: String?,
-        val withHtmlContent: Boolean,
-        val withRawSourceUrl: Boolean,
-        val pageCursor: String? = null,
-    )
+fun testNormalizedDocument(
+    remoteId: String,
+    tabSlot: TabSlot = TabSlot.LATER,
+    location: NormalizedArticleLocation = when (tabSlot) {
+        TabSlot.FEED -> NormalizedArticleLocation.FEED
+        else -> NormalizedArticleLocation.LATER
+    },
+    title: String = "Test Document $remoteId",
+    author: String = "",
+    sourceName: String = "",
+    summary: String = "",
+    wordCount: Int = 100,
+    readingMinutes: Int = 1,
+    coverUrl: String? = null,
+    sourceUrl: String? = "https://example.com/$remoteId",
+    htmlContent: String? = null,
+    isFullTextContent: Boolean = true,
+    extractedContentUrl: String? = null,
+    isSeen: Boolean = false,
+    readingProgress: Float = 0f,
+    isFavorite: Boolean = false,
+    remoteUpdatedAtMs: Long = 0L,
+    addedAtMs: Long = 0L,
+    publishedAtMs: Long = 0L,
+    lastMovedAtMs: Long = 0L,
+    opaqueTagsJson: String = "[]",
+    feedId: String? = null,
+    feedHomeUrl: String? = null,
+    sourceIconUrl: String? = null,
+): NormalizedDocument = NormalizedDocument(
+    remoteId = remoteId,
+    tabSlot = tabSlot,
+    location = location,
+    title = title,
+    author = author,
+    sourceName = sourceName,
+    summary = summary,
+    wordCount = wordCount,
+    readingMinutes = readingMinutes,
+    coverUrl = coverUrl,
+    sourceUrl = sourceUrl,
+    htmlContent = htmlContent,
+    isFullTextContent = isFullTextContent,
+    extractedContentUrl = extractedContentUrl,
+    isSeen = isSeen,
+    readingProgress = readingProgress,
+    isFavorite = isFavorite,
+    remoteUpdatedAtMs = remoteUpdatedAtMs,
+    addedAtMs = addedAtMs,
+    publishedAtMs = publishedAtMs,
+    lastMovedAtMs = lastMovedAtMs,
+    opaqueTagsJson = opaqueTagsJson,
+    feedId = feedId,
+    feedHomeUrl = feedHomeUrl,
+    sourceIconUrl = sourceIconUrl,
+)
 
-    val listCalls = ArrayList<ListCall>()
-    val updates = ArrayList<Triple<String, Float?, String?>>()
-    val bulkUpdateCalls = ArrayList<List<ReaderBulkUpdateItem>>()
-    val savedUrls: MutableList<Pair<String, String>> = ArrayList()
-    val updatedLocations = HashMap<String, String>()
-    val updatedProgress = HashMap<String, Float>()
-    val updatedSeen = HashMap<String, Boolean>()
-    val updatedTags = HashMap<String, List<String>>()
-    val tagUpdateCalls = ArrayList<Pair<String, List<String>>>()
+fun testNormalizedBook(
+    remoteDocId: String,
+    remoteBookId: String? = remoteDocId,
+    shelf: NormalizedBookShelf? = NormalizedBookShelf.WANT_TO_READ,
+    location: NormalizedArticleLocation = when (shelf) {
+        NormalizedBookShelf.FINISHED,
+        NormalizedBookShelf.DID_NOT_FINISH,
+        -> NormalizedArticleLocation.ARCHIVE
+        else -> NormalizedArticleLocation.LATER
+    },
+    title: String = "Book $remoteDocId",
+    author: String = "",
+    wordCount: Int = 10_000,
+    readingMinutes: Int = 40,
+    pageCount: Int = 100,
+    coverUrl: String? = null,
+    rawDownloadUrl: String? = null,
+    readingProgress: Float = 0f,
+    isFavorite: Boolean = false,
+    remoteUpdatedAtMs: Long = 0L,
+    addedAtMs: Long = 0L,
+    lastActivityAtMs: Long = 0L,
+    opaqueTagsJson: String = "[]",
+): NormalizedBook = NormalizedBook(
+    remoteDocId = remoteDocId,
+    remoteBookId = remoteBookId,
+    shelf = shelf,
+    location = location,
+    title = title,
+    author = author,
+    wordCount = wordCount,
+    readingMinutes = readingMinutes,
+    pageCount = pageCount,
+    coverUrl = coverUrl,
+    rawDownloadUrl = rawDownloadUrl,
+    readingProgress = readingProgress,
+    isFavorite = isFavorite,
+    remoteUpdatedAtMs = remoteUpdatedAtMs,
+    addedAtMs = addedAtMs,
+    lastActivityAtMs = lastActivityAtMs,
+    opaqueTagsJson = opaqueTagsJson,
+)
+
+class FakeAssetDownloader(
+    val binaryAssets: MutableMap<String, ByteArray> = mutableMapOf(),
+    val streamProviders: MutableMap<String, () -> InputStream> = mutableMapOf(),
+    val failDownloadStatusByUrl: MutableMap<String, Int> = mutableMapOf(),
+    var fetchRangeHandler: (suspend (url: String, rangeHeader: String, maxBytes: Int, account: AccountRecord?, includeAuth: Boolean) -> RangeBytesResult?)? = null,
+    var serveRangeFromBinaryAssets: Boolean = false,
+) : AssetDownloader {
     val lastFetchIncludeAuthByUrl = HashMap<String, Boolean>()
+    val lastFetchAccountByUrl = HashMap<String, AccountRecord?>()
     val lastFetchAcceptHeaderByUrl = HashMap<String, String?>()
     val streamedBytesReadByUrl = HashMap<String, Long>()
     val rangeRequests = ArrayList<Triple<String, String, Boolean>>()
 
-    override suspend fun verifyToken(token: String?): Boolean =
-        if (validToken == null) true else token == validToken
-
-    override suspend fun listDocuments(
-        location: String?,
-        category: String?,
-        updatedAfter: String?,
-        withHtmlContent: Boolean,
-        withRawSourceUrl: Boolean,
-        pageCursor: String?,
-    ): ReaderListResponse {
-        listCalls.add(ListCall(location, category, updatedAfter, withHtmlContent, withRawSourceUrl, pageCursor))
-        onListHook?.invoke(location, category, updatedAfter)
-        onListPageHook?.invoke(location, pageCursor)
-
-        val updatedCutoffMs = ReadwiseTimestamps.parseEpochMs(updatedAfter)
-        fun filterByUpdatedAfter(items: List<ReaderApiDocument>): List<ReaderApiDocument> {
-            if (updatedCutoffMs <= 0L) return items
-            return items.filter { doc ->
-                val docUpdatedMs = ReadwiseTimestamps.parseEpochMs(doc.updatedAt)
-                docUpdatedMs <= 0L || docUpdatedMs >= updatedCutoffMs
-            }
-        }
-
-        return when {
-            category == "epub" -> {
-                val filtered = filterByUpdatedAfter(epubDocs)
-                paginateFakeResults(filtered, epubPageSize, pageCursor)
-            }
-            location == "feed" -> {
-                val filtered = filterByUpdatedAfter(feedDocs)
-                paginateFakeResults(filtered, feedPageSize, pageCursor)
-            }
-            location == "later" -> {
-                val filtered = filterByUpdatedAfter(laterDocs)
-                ReaderListResponse(count = filtered.size, nextPageCursor = null, results = filtered)
-            }
-            location == "archive" -> {
-                val filtered = filterByUpdatedAfter(archiveDocs)
-                paginateFakeResults(filtered, archivePageSize, pageCursor)
-            }
-            location == null && category == null -> {
-                val combined = (laterDocs + archiveDocs + feedDocs + epubDocs + otherDocs).distinctBy { it.id }
-                val filtered = filterByUpdatedAfter(combined)
-                ReaderListResponse(count = filtered.size, nextPageCursor = null, results = filtered)
-            }
-            else -> ReaderListResponse(count = 0, nextPageCursor = null, results = emptyList())
-        }
+    private fun statusException(status: Int, url: String): BackendException = when (status) {
+        401 -> BackendException.Unauthorized(401, "Unauthorized ($status): $url")
+        429 -> BackendException.RateLimited(null, "Rate limited ($status): $url")
+        400, 403, 404, 413 -> BackendException.PermanentProtocol(status, "Protocol error ($status): $url")
+        else -> BackendException.TransientServer(status, "Server error ($status): $url")
     }
 
-    private fun paginateFakeResults(
-        items: List<ReaderApiDocument>,
-        pageSize: Int,
-        pageCursor: String?,
-    ): ReaderListResponse {
-        if (pageCursor != null) {
-            invalidCursors[pageCursor]?.let { status ->
-                throw ReadwiseApiException(status, "Invalid cursor: $pageCursor")
-            }
-        }
-        val effectivePageSize = pageSize.coerceAtLeast(1)
-        val startIndex = if (pageCursor.isNullOrBlank()) {
-            0
-        } else if (pageCursor.startsWith("cursor_after_")) {
-            val anchorId = pageCursor.removePrefix("cursor_after_")
-            val idx = items.indexOfFirst { it.id == anchorId }
-            if (idx < 0) {
-                throw ReadwiseApiException(400, "Stale cursor: $pageCursor")
-            }
-            idx + 1
-        } else {
-            throw ReadwiseApiException(400, "Malformed cursor: $pageCursor")
-        }
-        val slice = if (startIndex >= items.size) {
-            emptyList()
-        } else {
-            items.subList(startIndex, minOf(items.size, startIndex + effectivePageSize))
-        }
-        val nextCursor = if (startIndex + slice.size < items.size && slice.isNotEmpty()) {
-            "cursor_after_${slice.last().id}"
-        } else {
-            null
-        }
-        return ReaderListResponse(
-            count = items.size,
-            nextPageCursor = nextCursor,
-            results = slice,
-        )
-    }
-
-    override suspend fun listDocumentsBatch(
-        location: String?,
-        category: String?,
-        updatedAfter: String?,
-        withHtmlContent: Boolean,
-        withRawSourceUrl: Boolean,
-        startCursor: String?,
-        maxPages: Int,
-        onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
-    ): ReaderPageBatch = ReaderApi.paginateBatch(
-        startCursor = startCursor,
-        maxPages = maxPages,
-        onProgress = onProgress,
-    ) { cursor ->
-        listDocuments(
-            location = location,
-            category = category,
-            updatedAfter = updatedAfter,
-            withHtmlContent = withHtmlContent,
-            withRawSourceUrl = withRawSourceUrl,
-            pageCursor = cursor,
-        )
-    }
-
-    override suspend fun listAllDocuments(
-        location: String?,
-        category: String?,
-        updatedAfter: String?,
-        withHtmlContent: Boolean,
-        withRawSourceUrl: Boolean,
-        maxPages: Int,
-        onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
-    ): List<ReaderApiDocument> = listDocumentsBatch(
-        location = location,
-        category = category,
-        updatedAfter = updatedAfter,
-        withHtmlContent = withHtmlContent,
-        withRawSourceUrl = withRawSourceUrl,
-        startCursor = null,
-        maxPages = maxPages,
-        onProgress = onProgress,
-    ).documents
-
-    override suspend fun fetchDocumentById(
-        docId: String,
-        withHtmlContent: Boolean,
-        withRawSourceUrl: Boolean,
-    ): ReaderApiDocument? {
-        onFetchDocumentHook?.invoke(docId)
-        if (docId in failFetchIds) {
-            throw ReadwiseApiException(503, "Offline")
-        }
-        docById[docId]?.let { return it }
-        return (laterDocs + archiveDocs + feedDocs + epubDocs + otherDocs).firstOrNull { it.id == docId }
-    }
-
-    override suspend fun updateDocument(
-        docId: String,
-        readingProgress: Float?,
-        location: String?,
-        seen: Boolean?,
-        tags: List<String>?,
-    ) {
-        failUpdateException?.let { throw it }
-        updates.add(Triple(docId, readingProgress, location))
-        readingProgress?.let { updatedProgress[docId] = it }
-        location?.let { updatedLocations[docId] = it }
-        seen?.let { updatedSeen[docId] = it }
-        tags?.let {
-            updatedTags[docId] = it.toList()
-            tagUpdateCalls.add(docId to it.toList())
-        }
-    }
-
-    override suspend fun bulkUpdateDocuments(updates: List<ReaderBulkUpdateItem>): BulkUpdateOutcome {
-        failBulkUpdateException?.let { throw it }
-        if (updates.isEmpty()) return BulkUpdateOutcome()
-        bulkUpdateCalls.add(updates.toList())
-        bulkUpdateHandler?.let { handler ->
-            val outcome = handler(updates)
-            for (item in updates) {
-                if (item.id in outcome.succeededIds) {
-                    item.seen?.let { updatedSeen[item.id] = it }
-                    item.location?.let { updatedLocations[item.id] = it }
-                    item.readingProgress?.let { updatedProgress[item.id] = it }
-                }
-            }
-            return outcome
-        }
-        val succeeded = LinkedHashSet<String>(updates.size)
-        for (item in updates) {
-            succeeded.add(item.id)
-            item.seen?.let { updatedSeen[item.id] = it }
-            item.location?.let { updatedLocations[item.id] = it }
-            item.readingProgress?.let { updatedProgress[item.id] = it }
-        }
-        return BulkUpdateOutcome(succeededIds = succeeded)
-    }
-
-    override suspend fun saveDocumentUrl(
+    override suspend fun fetchRawBytes(
         url: String,
-        location: String,
-    ): ReaderSaveUrlResponse {
-        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(url)
-            ?.takeUnless {
-                it.startsWith("http:///", ignoreCase = true) ||
-                    it.startsWith("https:///", ignoreCase = true)
-            }
-            ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
-            ?: throw IllegalArgumentException("Invalid http(s) URL")
-        failSaveUrlException?.let { throw it }
-        savedUrls.add(cleanUrl to location)
-        saveDocumentUrlHandler?.let { return it(cleanUrl, location) }
-        val existing = (laterDocs + archiveDocs + feedDocs + otherDocs + docById.values)
-            .firstOrNull { it.sourceUrl == cleanUrl || it.url == cleanUrl }
-        val resolvedId = existing?.id ?: "saved_doc_${savedUrls.size}"
-        return ReaderSaveUrlResponse(
-            id = resolvedId,
-            url = existing?.url ?: "https://read.readwise.io/read/$resolvedId",
-        )
-    }
-
-    override suspend fun fetchRawBytes(url: String, maxBytes: Int, includeAuth: Boolean): ByteArray {
-        lastFetchIncludeAuthByUrl[url] = includeAuth
-        return binaryAssets[url] ?: throw ReadwiseApiException(404, "Not found: $url")
+        maxBytes: Int,
+        account: AccountRecord?,
+        includeAccountAuthIfSameOrigin: Boolean,
+    ): ByteArray {
+        lastFetchIncludeAuthByUrl[url] = includeAccountAuthIfSameOrigin
+        lastFetchAccountByUrl[url] = account
+        failDownloadStatusByUrl[url]?.let { status -> throw statusException(status, url) }
+        return binaryAssets[url] ?: throw BackendException.PermanentProtocol(404, "Not found: $url")
     }
 
     override suspend fun fetchRangeBytes(
         url: String,
         rangeHeader: String,
         maxBytes: Int,
-        includeAuth: Boolean,
+        account: AccountRecord?,
+        includeAccountAuthIfSameOrigin: Boolean,
     ): RangeBytesResult? {
-        rangeRequests.add(Triple(url, rangeHeader, includeAuth))
-        lastFetchIncludeAuthByUrl[url] = includeAuth
-        fetchRangeHandler?.let { return it(url, rangeHeader, maxBytes, includeAuth) }
+        rangeRequests.add(Triple(url, rangeHeader, includeAccountAuthIfSameOrigin))
+        lastFetchIncludeAuthByUrl[url] = includeAccountAuthIfSameOrigin
+        lastFetchAccountByUrl[url] = account
+        fetchRangeHandler?.let { return it(url, rangeHeader, maxBytes, account, includeAccountAuthIfSameOrigin) }
         if (!serveRangeFromBinaryAssets) return null
-        val bytes = binaryAssets[url] ?: throw ReadwiseApiException(404, "Not found: $url")
+        val bytes = binaryAssets[url] ?: throw BackendException.PermanentProtocol(404, "Not found: $url")
         val range = rangeHeader.removePrefix("bytes=").trim()
         val dash = range.indexOf('-')
         if (dash < 0) return null
@@ -1206,15 +1419,17 @@ class FakeReaderApi(
 
     override suspend fun <T> streamRemoteAsset(
         url: String,
-        includeAuth: Boolean,
+        account: AccountRecord?,
+        includeAccountAuthIfSameOrigin: Boolean,
         acceptHeader: String?,
-        block: (java.io.InputStream) -> T,
+        block: (InputStream) -> T,
     ): T {
-        lastFetchIncludeAuthByUrl[url] = includeAuth
+        lastFetchIncludeAuthByUrl[url] = includeAccountAuthIfSameOrigin
+        lastFetchAccountByUrl[url] = account
         lastFetchAcceptHeaderByUrl[url] = acceptHeader
         val rawStream = streamProviders[url]?.invoke()
             ?: binaryAssets[url]?.inputStream()
-            ?: throw ReadwiseApiException(404, "Not found: $url")
+            ?: throw BackendException.PermanentProtocol(404, "Not found: $url")
         val counting = CountingInputStream(rawStream)
         return try {
             counting.use(block)
@@ -1228,15 +1443,17 @@ class FakeReaderApi(
         destFile: File,
         resumePartFile: File,
         maxBytes: Long,
-        includeAuth: Boolean,
+        account: AccountRecord?,
+        includeAccountAuthIfSameOrigin: Boolean,
         acceptHeader: String?,
     ): File {
-        lastFetchIncludeAuthByUrl[url] = includeAuth
+        lastFetchIncludeAuthByUrl[url] = includeAccountAuthIfSameOrigin
+        lastFetchAccountByUrl[url] = account
         lastFetchAcceptHeaderByUrl[url] = acceptHeader
         failDownloadStatusByUrl[url]?.let { status ->
-            throw ReadwiseApiException(status, "Failed download ($status): $url")
+            throw statusException(status, url)
         }
-        val bytes = binaryAssets[url] ?: throw ReadwiseApiException(404, "Missing fixture: $url")
+        val bytes = binaryAssets[url] ?: throw BackendException.PermanentProtocol(404, "Missing fixture: $url")
         if (bytes.size.toLong() > maxBytes) {
             resumePartFile.delete()
             throw java.io.IOException("Download exceeds maxBytes")
@@ -1250,8 +1467,8 @@ class FakeReaderApi(
     }
 
     private class CountingInputStream(
-        private val delegate: java.io.InputStream,
-    ) : java.io.InputStream() {
+        private val delegate: InputStream,
+    ) : InputStream() {
         var bytesRead: Long = 0L
             private set
 
@@ -1273,66 +1490,696 @@ class FakeReaderApi(
     }
 }
 
-class FakeBooksMcpApi(
-    val initialBooks: MutableList<ReadwiseBook> = mutableListOf(),
-) : BooksMcpApi {
-    val createdBooks = ArrayList<ReadwiseBook>()
-    val updatedShelves = ArrayList<Pair<String, String?>>()
-    val updatedPageCounts = ArrayList<Pair<String, Int?>>()
-    val updatedShelvesByBookId = HashMap<String, String>()
-    val updatedFinishedReadingAtByBookId = HashMap<String, String>()
-    val recordedSessions = ArrayList<BookSessionPayload>()
-    var failListBooksException: Exception? = null
-    var failCreateBookException: Exception? = null
-    var failUpdateBookException: Exception? = null
-    var failCreateSessionException: Exception? = null
-    private var nextId = 500
-
-    override suspend fun listBooks(shelf: String?, updatedAfter: String?): List<ReadwiseBook> {
-        failListBooksException?.let { throw it }
-        return initialBooks.toList()
-    }
-
-    override suspend fun createBook(title: String, author: String?, isbn: String?): ReadwiseBook {
-        failCreateBookException?.let { throw it }
-        val created = ReadwiseBook(
-            id = "${nextId++}",
-            title = title,
-            author = author,
-            isbn = isbn,
-            shelf = "currently_reading",
-        )
-        createdBooks.add(created)
-        initialBooks.add(created)
-        return created
-    }
-
-    override suspend fun updateBook(
-        bookId: String,
-        shelf: String?,
-        pageCount: Int?,
-        finishedReadingAt: String?,
-    ): ReadwiseBook? {
-        failUpdateBookException?.let { throw it }
-        updatedShelves.add(bookId to shelf)
-        updatedPageCounts.add(bookId to pageCount)
-        if (shelf != null) updatedShelvesByBookId[bookId] = shelf
-        if (finishedReadingAt != null) updatedFinishedReadingAtByBookId[bookId] = finishedReadingAt
-        val idx = initialBooks.indexOfFirst { it.id == bookId }
-        if (idx >= 0) {
-            val updated = initialBooks[idx].copy(
-                shelf = shelf ?: initialBooks[idx].shelf,
-                pageCount = pageCount ?: initialBooks[idx].pageCount,
-            )
-            initialBooks[idx] = updated
-            return updated
+internal fun paginateFakeNormalized(
+    items: List<NormalizedDocument>,
+    pageSize: Int,
+    cursor: String?,
+    invalidCursors: Map<String, Int> = emptyMap(),
+): RemotePageBatch<NormalizedDocument> {
+    if (cursor != null) {
+        invalidCursors[cursor]?.let { status ->
+            throw BackendException.PermanentProtocol(status, "Invalid cursor: $cursor")
         }
-        return ReadwiseBook(id = bookId, title = "Book", shelf = shelf, pageCount = pageCount)
+    }
+    val effectivePageSize = pageSize.coerceAtLeast(1)
+    val startIndex = if (cursor.isNullOrBlank()) {
+        0
+    } else if (cursor.startsWith("cursor_after_")) {
+        val anchorId = cursor.removePrefix("cursor_after_")
+        val idx = items.indexOfFirst { it.remoteId == anchorId }
+        if (idx < 0) {
+            throw BackendException.PermanentProtocol(400, "Stale cursor: $cursor")
+        }
+        idx + 1
+    } else {
+        throw BackendException.PermanentProtocol(400, "Malformed cursor: $cursor")
+    }
+    val slice = if (startIndex >= items.size) {
+        emptyList()
+    } else {
+        items.subList(startIndex, minOf(items.size, startIndex + effectivePageSize))
+    }
+    val nextCursor = if (startIndex + slice.size < items.size && slice.isNotEmpty()) {
+        "cursor_after_${slice.last().remoteId}"
+    } else {
+        null
+    }
+    return RemotePageBatch(
+        items = slice,
+        nextCursor = nextCursor,
+        reportedTotal = items.size,
+    )
+}
+
+class FakeFeedBackend(
+    override val capabilities: BackendCapabilities = BackendCapabilities.READWISE_FEED,
+    var feedDocs: List<NormalizedDocument> = emptyList(),
+    val docById: MutableMap<String, NormalizedDocument> = mutableMapOf(),
+    val fullArticleById: MutableMap<String, ExtractedArticleContent> = mutableMapOf(),
+    val failFetchIds: MutableSet<String> = mutableSetOf(),
+    val deletedRemoteIds: MutableSet<String> = mutableSetOf(),
+    val invalidCursors: MutableMap<String, Int> = mutableMapOf(),
+    var feedPageSize: Int = 100,
+    var authoritativeFeedInResult: Boolean? = null,
+    var deletedOrMovedOutIds: Set<String> = emptySet(),
+    var nextSyncWatermark: String? = null,
+    var failSyncException: Exception? = null,
+    var failBulkException: Exception? = null,
+    var bulkSetSeenHandler: (suspend (List<String>, Boolean) -> BulkMutationOutcome)? = null,
+    var onSyncFeedHook: (suspend (AccountRecord, TabSyncState?, Boolean, Long) -> Unit)? = null,
+    var onLoadMoreFeedHook: (suspend (TabSyncState, Int) -> Unit)? = null,
+    var onFetchDocumentHook: (suspend (String) -> Unit)? = null,
+) : FeedBackend {
+    data class FeedSyncCall(
+        val accountId: AccountId,
+        val watermark: String?,
+        val forceFullSync: Boolean,
+        val feedWindowCutoffMs: Long,
+        val syncCycleId: String?,
+        val sharedMinWatermark: String?,
+    )
+
+    val syncCalls = ArrayList<FeedSyncCall>()
+    val bulkSetSeenCalls = ArrayList<Pair<List<String>, Boolean>>()
+    val favoriteCalls = ArrayList<Triple<String, Boolean, String>>()
+    val progressUpdates = ArrayList<Pair<String, Float>>()
+    val fetchFullArticleCalls = ArrayList<Pair<String, String?>>()
+
+    override suspend fun syncFeed(
+        account: AccountRecord,
+        syncState: TabSyncState?,
+        forceFullSync: Boolean,
+        feedWindowCutoffMs: Long,
+        syncCycleId: String?,
+        sharedMinWatermark: String?,
+        includeRawBookUrlsInDelta: Boolean,
+        onProgress: ((loaded: Int, total: Int) -> Unit)?,
+    ): BackendSyncResult<NormalizedDocument> {
+        syncCalls.add(
+            FeedSyncCall(
+                accountId = account.id,
+                watermark = syncState?.lastSyncWatermark,
+                forceFullSync = forceFullSync,
+                feedWindowCutoffMs = feedWindowCutoffMs,
+                syncCycleId = syncCycleId,
+                sharedMinWatermark = sharedMinWatermark,
+            ),
+        )
+        onSyncFeedHook?.invoke(account, syncState, forceFullSync, feedWindowCutoffMs)
+        failSyncException?.let { throw it }
+
+        val updatedAfterMs = syncState?.lastSyncWatermark
+            ?.takeIf { !forceFullSync }
+            ?.let(IsoTimestamps::parseEpochMs) ?: 0L
+        val filtered = if (updatedAfterMs <= 0L) {
+            feedDocs
+        } else {
+            feedDocs.filter { it.remoteUpdatedAtMs <= 0L || it.remoteUpdatedAtMs >= updatedAfterMs }
+        }
+        val batch = if (updatedAfterMs <= 0L) {
+            paginateFakeNormalized(filtered, feedPageSize, cursor = null, invalidCursors = invalidCursors)
+        } else {
+            RemotePageBatch(items = filtered, nextCursor = null, reportedTotal = filtered.size)
+        }
+        onProgress?.invoke(batch.items.size, batch.reportedTotal)
+        val isAuthoritative = authoritativeFeedInResult ?: forceFullSync
+        return BackendSyncResult(
+            items = batch.items,
+            deletedOrMovedOutRemoteIds = deletedOrMovedOutIds,
+            authoritativeLocations = if (isAuthoritative) setOf(NormalizedArticleLocation.FEED) else emptySet(),
+            nextHistoryCursor = batch.nextCursor,
+            historyInitialized = (updatedAfterMs <= 0L),
+            historyExhausted = (updatedAfterMs <= 0L && batch.nextCursor == null),
+            syncWatermarkIsoOrMs = nextSyncWatermark,
+        )
     }
 
-    override suspend fun createSession(session: BookSessionPayload) {
+    override suspend fun loadMoreFeedHistory(
+        account: AccountRecord,
+        syncState: TabSyncState,
+        knownRemoteIds: Set<String>,
+        localFeedCount: Int,
+    ): RemotePageBatch<NormalizedDocument> {
+        onLoadMoreFeedHook?.invoke(syncState, localFeedCount)
+        failSyncException?.let { throw it }
+        val filtered = feedDocs.filter { it.remoteId !in knownRemoteIds }
+        return paginateFakeNormalized(
+            items = filtered,
+            pageSize = feedPageSize,
+            cursor = syncState.historyCursor,
+            invalidCursors = invalidCursors,
+        )
+    }
+
+    override suspend fun bulkSetSeen(
+        account: AccountRecord,
+        remoteIds: List<String>,
+        seen: Boolean,
+    ): BulkMutationOutcome {
+        failBulkException?.let { throw it }
+        bulkSetSeenCalls.add(remoteIds.toList() to seen)
+        bulkSetSeenHandler?.let { return it(remoteIds, seen) }
+        return BulkMutationOutcome(succeededRemoteIds = remoteIds.toSet())
+    }
+
+    override suspend fun setFavorite(
+        account: AccountRecord,
+        remoteId: String,
+        isFavorite: Boolean,
+        knownOpaqueTagsJson: String,
+    ): String? {
+        failBulkException?.let { throw it }
+        favoriteCalls.add(Triple(remoteId, isFavorite, knownOpaqueTagsJson))
+        return knownOpaqueTagsJson
+    }
+
+    override suspend fun updateProgress(
+        account: AccountRecord,
+        remoteId: String,
+        progress: Float,
+    ) {
+        progressUpdates.add(remoteId to progress)
+    }
+
+    override suspend fun fetchArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+    ): NormalizedDocument? {
+        onFetchDocumentHook?.invoke(remoteId)
+        if (remoteId in deletedRemoteIds) {
+            throw BackendException.Deleted(remoteId, "Deleted: $remoteId")
+        }
+        if (remoteId in failFetchIds) {
+            throw BackendException.TransientServer(503, "Offline")
+        }
+        return docById[remoteId] ?: feedDocs.firstOrNull { it.remoteId == remoteId }
+    }
+
+    override suspend fun fetchFullArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+        cachedExtractedUrl: String?,
+    ): ExtractedArticleContent? {
+        fetchFullArticleCalls.add(remoteId to cachedExtractedUrl)
+        onFetchDocumentHook?.invoke(remoteId)
+        if (remoteId in failFetchIds) {
+            throw BackendException.TransientServer(503, "Failed full text fetch")
+        }
+        return fullArticleById[remoteId]
+    }
+}
+
+class FakeLaterBackend(
+    override val capabilities: BackendCapabilities = BackendCapabilities.READWISE_LATER,
+    var laterDocs: List<NormalizedDocument> = emptyList(),
+    var archiveDocs: List<NormalizedDocument> = emptyList(),
+    val docById: MutableMap<String, NormalizedDocument> = mutableMapOf(),
+    val fullArticleById: MutableMap<String, ExtractedArticleContent> = mutableMapOf(),
+    val failFetchIds: MutableSet<String> = mutableSetOf(),
+    val deletedRemoteIds: MutableSet<String> = mutableSetOf(),
+    val invalidCursors: MutableMap<String, Int> = mutableMapOf(),
+    var archivePageSize: Int = 100,
+    var authoritativeLocationsOverride: Set<NormalizedArticleLocation>? = null,
+    var nextSyncWatermark: String? = null,
+    var failSyncException: Exception? = null,
+    var failMoveOrArchiveException: Exception? = null,
+    var failSaveUrlException: Exception? = null,
+    var failBulkException: Exception? = null,
+    var saveUrlHandler: (suspend (String) -> SavedRemoteDoc)? = null,
+    var bulkSetSeenHandler: (suspend (List<String>, Boolean) -> BulkMutationOutcome)? = null,
+    var onSyncLaterHook: (suspend (AccountRecord, TabSyncState?, Boolean, Boolean) -> Unit)? = null,
+    var onLoadMoreArchiveHook: (suspend (TabSyncState) -> Unit)? = null,
+    var onFetchDocumentHook: (suspend (String) -> Unit)? = null,
+) : LaterBackend {
+    data class LaterSyncCall(
+        val accountId: AccountId,
+        val watermark: String?,
+        val forceFullSync: Boolean,
+        val includeHtmlContent: Boolean,
+        val syncCycleId: String?,
+        val sharedMinWatermark: String?,
+    )
+
+    val syncCalls = ArrayList<LaterSyncCall>()
+    val savedUrls = ArrayList<String>()
+    val movedToLaterCalls = ArrayList<Pair<String, Boolean>>()
+    val archivedCalls = ArrayList<String>()
+    val bulkSetSeenCalls = ArrayList<Pair<List<String>, Boolean>>()
+    val favoriteCalls = ArrayList<Triple<String, Boolean, String>>()
+    val progressUpdates = ArrayList<Pair<String, Float>>()
+    val fetchFullArticleCalls = ArrayList<Pair<String, String?>>()
+
+    override suspend fun syncLaterAndArchive(
+        account: AccountRecord,
+        syncState: TabSyncState?,
+        forceFullSync: Boolean,
+        includeHtmlContent: Boolean,
+        syncCycleId: String?,
+        sharedMinWatermark: String?,
+        includeRawBookUrlsInDelta: Boolean,
+        onProgress: ((loaded: Int, total: Int) -> Unit)?,
+    ): BackendSyncResult<NormalizedDocument> {
+        syncCalls.add(
+            LaterSyncCall(
+                accountId = account.id,
+                watermark = syncState?.lastSyncWatermark,
+                forceFullSync = forceFullSync,
+                includeHtmlContent = includeHtmlContent,
+                syncCycleId = syncCycleId,
+                sharedMinWatermark = sharedMinWatermark,
+            ),
+        )
+        onSyncLaterHook?.invoke(account, syncState, forceFullSync, includeHtmlContent)
+        failSyncException?.let { throw it }
+
+        val updatedAfterMs = syncState?.lastSyncWatermark
+            ?.takeIf { !forceFullSync }
+            ?.let(IsoTimestamps::parseEpochMs) ?: 0L
+        val combined = if (updatedAfterMs <= 0L) {
+            val archBatch = paginateFakeNormalized(
+                items = archiveDocs,
+                pageSize = archivePageSize,
+                cursor = null,
+                invalidCursors = invalidCursors,
+            )
+            val all = (laterDocs + archBatch.items).distinctBy { it.remoteId }
+            onProgress?.invoke(all.size, laterDocs.size + archBatch.reportedTotal)
+            return BackendSyncResult(
+                items = all,
+                authoritativeLocations = authoritativeLocationsOverride ?: setOf(
+                    NormalizedArticleLocation.LATER,
+                    NormalizedArticleLocation.ARCHIVE,
+                ),
+                nextHistoryCursor = archBatch.nextCursor,
+                historyInitialized = true,
+                historyExhausted = (archBatch.nextCursor == null),
+                syncWatermarkIsoOrMs = nextSyncWatermark,
+            )
+        } else {
+            (laterDocs + archiveDocs)
+                .distinctBy { it.remoteId }
+                .filter { it.remoteUpdatedAtMs <= 0L || it.remoteUpdatedAtMs >= updatedAfterMs }
+        }
+        onProgress?.invoke(combined.size, combined.size)
+        return BackendSyncResult(
+            items = combined,
+            authoritativeLocations = authoritativeLocationsOverride ?: emptySet(),
+            historyInitialized = false,
+            syncWatermarkIsoOrMs = nextSyncWatermark,
+        )
+    }
+
+    override suspend fun loadMoreArchive(
+        account: AccountRecord,
+        syncState: TabSyncState,
+    ): RemotePageBatch<NormalizedDocument> {
+        onLoadMoreArchiveHook?.invoke(syncState)
+        failSyncException?.let { throw it }
+        return paginateFakeNormalized(
+            items = archiveDocs,
+            pageSize = archivePageSize,
+            cursor = syncState.historyCursor,
+            invalidCursors = invalidCursors,
+        )
+    }
+
+    override suspend fun saveUrl(
+        account: AccountRecord,
+        url: String,
+        syncState: TabSyncState?,
+    ): SavedRemoteDoc {
+        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(url)
+            ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
+            ?: throw IllegalArgumentException("Invalid http(s) URL")
+        failSaveUrlException?.let { throw it }
+        savedUrls.add(cleanUrl)
+        saveUrlHandler?.let { return it(cleanUrl) }
+        val existing = (laterDocs + archiveDocs + docById.values)
+            .firstOrNull { it.sourceUrl == cleanUrl }
+        val resolvedId = existing?.remoteId ?: "saved_doc_${savedUrls.size}"
+        return SavedRemoteDoc(
+            remoteId = resolvedId,
+            canonicalUrl = "https://read.readwise.io/read/$resolvedId",
+            document = existing,
+        )
+    }
+
+    override suspend fun moveToLater(
+        account: AccountRecord,
+        remoteId: String,
+        fromFeedInPlace: Boolean,
+    ) {
+        failMoveOrArchiveException?.let { throw it }
+        movedToLaterCalls.add(remoteId to fromFeedInPlace)
+    }
+
+    override suspend fun archiveArticle(
+        account: AccountRecord,
+        remoteId: String,
+    ) {
+        failMoveOrArchiveException?.let { throw it }
+        archivedCalls.add(remoteId)
+    }
+
+    override suspend fun bulkSetSeen(
+        account: AccountRecord,
+        remoteIds: List<String>,
+        seen: Boolean,
+    ): BulkMutationOutcome {
+        failBulkException?.let { throw it }
+        bulkSetSeenCalls.add(remoteIds.toList() to seen)
+        bulkSetSeenHandler?.let { return it(remoteIds, seen) }
+        return BulkMutationOutcome(succeededRemoteIds = remoteIds.toSet())
+    }
+
+    override suspend fun setFavorite(
+        account: AccountRecord,
+        remoteId: String,
+        isFavorite: Boolean,
+        knownOpaqueTagsJson: String,
+    ): String? {
+        failBulkException?.let { throw it }
+        favoriteCalls.add(Triple(remoteId, isFavorite, knownOpaqueTagsJson))
+        return knownOpaqueTagsJson
+    }
+
+    override suspend fun updateProgress(
+        account: AccountRecord,
+        remoteId: String,
+        progress: Float,
+    ) {
+        failMoveOrArchiveException?.let { throw it }
+        progressUpdates.add(remoteId to progress)
+    }
+
+    override suspend fun fetchArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+    ): NormalizedDocument? {
+        onFetchDocumentHook?.invoke(remoteId)
+        if (remoteId in deletedRemoteIds) {
+            throw BackendException.Deleted(remoteId, "Deleted: $remoteId")
+        }
+        if (remoteId in failFetchIds) {
+            throw BackendException.TransientServer(503, "Offline")
+        }
+        return docById[remoteId] ?: (laterDocs + archiveDocs).firstOrNull { it.remoteId == remoteId }
+    }
+
+    override suspend fun fetchFullArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+        cachedExtractedUrl: String?,
+    ): ExtractedArticleContent? {
+        fetchFullArticleCalls.add(remoteId to cachedExtractedUrl)
+        onFetchDocumentHook?.invoke(remoteId)
+        if (remoteId in failFetchIds) {
+            throw BackendException.TransientServer(503, "Failed full text fetch")
+        }
+        return fullArticleById[remoteId]
+    }
+}
+
+class FakeBooksBackend(
+    override val capabilities: BackendCapabilities = BackendCapabilities.READWISE_BOOKS,
+    var books: List<NormalizedBook> = emptyList(),
+    val docById: MutableMap<String, NormalizedDocument> = mutableMapOf(),
+    val rawDownloadUrlByDocId: MutableMap<String, String?> = mutableMapOf(),
+    val preloadedRawBookUrls: MutableMap<String, String> = mutableMapOf(),
+    val failFetchIds: MutableSet<String> = mutableSetOf(),
+    val deletedRemoteIds: MutableSet<String> = mutableSetOf(),
+    var isAuthoritativeOverride: Boolean? = null,
+    var isTruncatedOverride: Boolean = false,
+    var deletedOrMovedOutIds: Set<String> = emptySet(),
+    var nextSyncWatermark: String? = null,
+    var failSyncException: Exception? = null,
+    var failSetStatusException: Exception? = null,
+    var failUpdateProgressException: Exception? = null,
+    var failCreateSessionException: Exception? = null,
+    var failSetFavoriteException: Exception? = null,
+    var onSyncBooksHook: (suspend (AccountRecord, TabSyncState?, Boolean) -> Unit)? = null,
+    var onFetchDocumentHook: (suspend (String) -> Unit)? = null,
+    var refreshUrlHandler: (suspend (String) -> String?)? = null,
+) : BooksBackend {
+    data class BookStatusCall(
+        val remoteDocId: String,
+        val remoteBookId: String?,
+        val title: String,
+        val author: String?,
+        val shelf: NormalizedBookShelf,
+        val targetProgress: Float?,
+        val finishedAtIso: String?,
+    )
+
+    val syncCalls = ArrayList<Triple<AccountId, String?, Boolean>>()
+    val setBookStatusCalls = ArrayList<BookStatusCall>()
+    val progressUpdates = ArrayList<Pair<String, Float>>()
+    val favoriteCalls = ArrayList<Triple<String, Boolean, String>>()
+    val recordedSessions = ArrayList<BookSessionRecord>()
+    val refreshedUrlDocIds = ArrayList<String>()
+    val preloadCalls = ArrayList<AccountId>()
+    val clearedSessionCacheAccounts = ArrayList<AccountId>()
+    private var nextBookId = 500
+
+    override suspend fun syncBooks(
+        account: AccountRecord,
+        syncState: TabSyncState?,
+        forceFullSync: Boolean,
+        syncCycleId: String?,
+        sharedMinWatermark: String?,
+        includeRawBookUrlsInDelta: Boolean,
+        onProgress: ((loaded: Int, total: Int) -> Unit)?,
+    ): BackendSyncResult<NormalizedBook> {
+        syncCalls.add(Triple(account.id, syncState?.lastSyncWatermark, forceFullSync))
+        onSyncBooksHook?.invoke(account, syncState, forceFullSync)
+        failSyncException?.let { throw it }
+
+        val updatedAfterMs = syncState?.lastSyncWatermark
+            ?.takeIf { !forceFullSync }
+            ?.let(IsoTimestamps::parseEpochMs) ?: 0L
+        val filtered = if (updatedAfterMs <= 0L) {
+            books
+        } else {
+            books.filter { it.remoteUpdatedAtMs <= 0L || it.remoteUpdatedAtMs >= updatedAfterMs }
+        }
+        onProgress?.invoke(filtered.size, filtered.size)
+        return BackendSyncResult(
+            items = filtered,
+            deletedOrMovedOutRemoteIds = deletedOrMovedOutIds,
+            isAuthoritativeBookSnapshot = isAuthoritativeOverride ?: forceFullSync,
+            isTruncatedBookSnapshot = isTruncatedOverride,
+            syncWatermarkIsoOrMs = nextSyncWatermark,
+        )
+    }
+
+    override suspend fun fetchBookMetadata(
+        account: AccountRecord,
+        remoteDocId: String,
+    ): NormalizedBook? {
+        onFetchDocumentHook?.invoke(remoteDocId)
+        if (remoteDocId in deletedRemoteIds) {
+            throw BackendException.Deleted(remoteDocId, "Deleted: $remoteDocId")
+        }
+        if (remoteDocId in failFetchIds) {
+            throw BackendException.TransientServer(503, "Offline")
+        }
+        books.firstOrNull { it.remoteDocId == remoteDocId }?.let { return it }
+        val doc = docById[remoteDocId] ?: return null
+        return NormalizedBook(
+            remoteDocId = doc.remoteId,
+            remoteBookId = doc.remoteId,
+            shelf = if (doc.location == NormalizedArticleLocation.ARCHIVE) {
+                NormalizedBookShelf.FINISHED
+            } else {
+                NormalizedBookShelf.WANT_TO_READ
+            },
+            location = doc.location,
+            title = doc.title,
+            author = doc.author,
+            wordCount = doc.wordCount,
+            readingMinutes = doc.readingMinutes,
+            coverUrl = doc.coverUrl,
+            rawDownloadUrl = rawDownloadUrlByDocId[remoteDocId] ?: doc.sourceUrl,
+            readingProgress = doc.readingProgress,
+            isFavorite = doc.isFavorite,
+            remoteUpdatedAtMs = doc.remoteUpdatedAtMs,
+            addedAtMs = doc.addedAtMs,
+            lastActivityAtMs = doc.lastMovedAtMs,
+            opaqueTagsJson = doc.opaqueTagsJson,
+        )
+    }
+
+    override suspend fun refreshBookDownloadUrl(
+        account: AccountRecord,
+        remoteDocId: String,
+    ): String? {
+        refreshedUrlDocIds.add(remoteDocId)
+        onFetchDocumentHook?.invoke(remoteDocId)
+        refreshUrlHandler?.let { return it(remoteDocId) }
+        if (remoteDocId in deletedRemoteIds) {
+            throw BackendException.Deleted(remoteDocId, "Deleted: $remoteDocId")
+        }
+        if (remoteDocId in failFetchIds) {
+            throw BackendException.TransientServer(503, "Offline")
+        }
+        if (remoteDocId in rawDownloadUrlByDocId) {
+            return rawDownloadUrlByDocId[remoteDocId]?.takeIf { it.isNotBlank() }
+        }
+        return (books.firstOrNull { it.remoteDocId == remoteDocId }?.rawDownloadUrl
+            ?: docById[remoteDocId]?.sourceUrl)?.takeIf { it.isNotBlank() }
+    }
+
+    override suspend fun preloadRawBookUrls(account: AccountRecord): Map<String, String> {
+        preloadCalls.add(account.id)
+        return preloadedRawBookUrls.toMap()
+    }
+
+    override suspend fun setBookStatus(
+        account: AccountRecord,
+        remoteDocId: String,
+        remoteBookId: String?,
+        title: String,
+        author: String?,
+        shelf: NormalizedBookShelf,
+        targetProgress: Float?,
+        finishedAtIso: String?,
+    ): String? {
+        failSetStatusException?.let { throw it }
+        setBookStatusCalls.add(
+            BookStatusCall(
+                remoteDocId = remoteDocId,
+                remoteBookId = remoteBookId,
+                title = title,
+                author = author,
+                shelf = shelf,
+                targetProgress = targetProgress,
+                finishedAtIso = finishedAtIso,
+            ),
+        )
+        return remoteBookId ?: "${nextBookId++}"
+    }
+
+    override suspend fun updateBookProgress(
+        account: AccountRecord,
+        remoteDocId: String,
+        progress: Float,
+    ) {
+        failUpdateProgressException?.let { throw it }
+        progressUpdates.add(remoteDocId to progress)
+    }
+
+    override suspend fun setFavorite(
+        account: AccountRecord,
+        remoteDocId: String,
+        isFavorite: Boolean,
+        knownOpaqueTagsJson: String,
+    ): String? {
+        failSetFavoriteException?.let { throw it }
+        favoriteCalls.add(Triple(remoteDocId, isFavorite, knownOpaqueTagsJson))
+        return knownOpaqueTagsJson
+    }
+
+    override suspend fun recordReadingSession(
+        account: AccountRecord,
+        session: BookSessionRecord,
+    ): String? {
         failCreateSessionException?.let { throw it }
         recordedSessions.add(session)
+        return session.remoteBookId ?: "${nextBookId++}"
+    }
+
+    override fun clearSessionCache(accountId: AccountId) {
+        clearedSessionCacheAccounts.add(accountId)
+    }
+}
+
+class FakeBackendProvider(
+    override val descriptor: BackendDescriptor,
+    private val feed: FeedBackend? = null,
+    private val later: LaterBackend? = null,
+    private val books: BooksBackend? = null,
+    var authHandler: suspend (AuthSubmission) -> AuthVerificationResult = { sub ->
+        when (sub) {
+            is AuthSubmission.Token -> {
+                val clean = sanitizeReadwiseToken(sub.rawToken)
+                AuthVerificationResult.Success(
+                    displayLabel = maskReadwiseToken(clean),
+                    serverHost = null,
+                    credentials = AuthCredentials.ReadwiseToken(clean, sha256Hex(clean)),
+                )
+            }
+            is AuthSubmission.Basic -> AuthVerificationResult.Success(
+                displayLabel = sub.email,
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.BasicAuth(sub.email, sub.password),
+            )
+            is AuthSubmission.GReader -> AuthVerificationResult.Success(
+                displayLabel = "${sub.username} (${sub.preset.displayName})",
+                serverHost = sub.serverUrl.toHttpUrlOrNull()?.host,
+                credentials = AuthCredentials.GReaderAuth(
+                    preset = sub.preset,
+                    serverBaseUrl = sub.serverUrl,
+                    username = sub.username,
+                    password = sub.password,
+                    authToken = "auth_tok",
+                ),
+            )
+        }
+    },
+) : ReaderBackendProvider {
+    override suspend fun authenticate(input: AuthSubmission): AuthVerificationResult = authHandler(input)
+    override fun feedBackend(): FeedBackend? = feed
+    override fun laterBackend(): LaterBackend? = later
+    override fun booksBackend(): BooksBackend? = books
+}
+
+class FakeBackendRegistry(
+    providers: List<ReaderBackendProvider>,
+) : BackendRegistry {
+    private val byType = providers.associateBy { it.descriptor.providerType }.toMutableMap()
+
+    fun register(provider: ReaderBackendProvider) {
+        byType[provider.descriptor.providerType] = provider
+    }
+
+    override fun allDescriptors(): List<BackendDescriptor> =
+        byType.values.map { it.descriptor }
+
+    override fun descriptorsForTab(tab: TabSlot): List<BackendDescriptor> =
+        allDescriptors().filter { tab in it.supportedTabs }
+
+    override fun providerFor(type: ProviderType): ReaderBackendProvider =
+        byType[type] ?: throw IllegalArgumentException("Unregistered provider: $type")
+
+    companion object {
+        fun readwiseOnly(
+            feedBackend: FeedBackend,
+            laterBackend: LaterBackend,
+            booksBackend: BooksBackend,
+            authHandler: (suspend (AuthSubmission) -> AuthVerificationResult)? = null,
+        ): FakeBackendRegistry {
+            val desc = BackendDescriptor(
+                providerType = ProviderType.READWISE,
+                displayName = ProviderType.READWISE.displayName,
+                supportedTabs = ProviderType.READWISE.supportedTabs,
+                authSpec = AuthSpec.TokenAuth(
+                    fieldLabel = "Access Token",
+                    hint = "Token",
+                    helpUrl = "https://readwise.io/access_token",
+                ),
+                capabilitiesByTab = mapOf(
+                    TabSlot.FEED to feedBackend.capabilities,
+                    TabSlot.LATER to laterBackend.capabilities,
+                    TabSlot.BOOKS to booksBackend.capabilities,
+                ),
+            )
+            val provider = if (authHandler != null) {
+                FakeBackendProvider(desc, feedBackend, laterBackend, booksBackend, authHandler)
+            } else {
+                FakeBackendProvider(desc, feedBackend, laterBackend, booksBackend)
+            }
+            return FakeBackendRegistry(listOf(provider))
+        }
     }
 }
 
@@ -1676,18 +2523,26 @@ val KOMPAKT_TEST_VIEWPORTS = listOf(
 class TestSyncHarness(
     tempDir: File,
     ioDispatcher: CoroutineDispatcher,
-    val authStore: InMemoryAuthStore = InMemoryAuthStore("valid_token"),
+    val accountStore: InMemoryAccountStore = InMemoryAccountStore.readwiseLegacy("valid_token"),
     val documentDao: InMemoryReaderDocumentDao = InMemoryReaderDocumentDao(),
     val outboxDao: InMemoryOutboxDao = InMemoryOutboxDao(),
     val preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
     val networkMonitor: FakeNetworkMonitor = FakeNetworkMonitor(
         NetworkState(isConnected = true, isUnmeteredWifi = true),
     ),
-    val readerApi: ReaderApi = FakeReaderApi(validToken = "tok"),
-    val mcpApi: FakeBooksMcpApi = FakeBooksMcpApi(),
+    val assetDownloader: FakeAssetDownloader = FakeAssetDownloader(),
+    val feedBackend: FakeFeedBackend = FakeFeedBackend(),
+    val laterBackend: FakeLaterBackend = FakeLaterBackend(docById = feedBackend.docById),
+    val booksBackend: FakeBooksBackend = FakeBooksBackend(docById = feedBackend.docById),
+    val backendRegistry: FakeBackendRegistry = FakeBackendRegistry.readwiseOnly(
+        feedBackend = feedBackend,
+        laterBackend = laterBackend,
+        booksBackend = booksBackend,
+    ),
     val nowMs: () -> Long = { DEFAULT_TEST_NOW_MS },
     val sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
-    onSignOutCallback: (() -> Unit)? = null,
+    onAllTabsDisconnected: (() -> Unit)? = null,
+    onFeedDisconnected: (() -> Unit)? = null,
 ) {
     val filesDir: File = File(tempDir, "files").apply { mkdirs() }
     val cacheDir: File = File(tempDir, "cache").apply { mkdirs() }
@@ -1695,23 +2550,34 @@ class TestSyncHarness(
 
     val artworkRepository = MonochromeArtworkRepository(
         coversDir = coversDir,
-        readerApi = readerApi,
+        assetDownloader = assetDownloader,
         ioDispatcher = ioDispatcher,
         colorModeProvider = { preferences.nonEInkModeFlow.value },
     )
     val downloadManager = ContentDownloadManager(
         filesRootDir = filesDir,
         cacheRootDir = cacheDir,
-        readerApi = readerApi,
+        assetDownloader = assetDownloader,
+        resolveBackend = { tab, accountId ->
+            val account = accountStore.accountFor(accountId) ?: return@ContentDownloadManager null
+            val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+                ?: return@ContentDownloadManager null
+            ResolvedTabBackend(
+                account = account,
+                feedBackend = if (tab == TabSlot.FEED) provider.feedBackend() else null,
+                laterBackend = if (tab == TabSlot.LATER) provider.laterBackend() else null,
+                booksBackend = if (tab == TabSlot.BOOKS) provider.booksBackend() else null,
+            )
+        },
         documentDao = documentDao,
         artworkRepository = artworkRepository,
         ioDispatcher = ioDispatcher,
         nowMs = nowMs,
     )
     val syncCoordinator = SyncCoordinator(
-        authStore = authStore,
-        readerApi = readerApi,
-        booksMcpApi = mcpApi,
+        accountStore = accountStore,
+        backendRegistry = backendRegistry,
+        tabSyncStateStore = preferences,
         documentDao = documentDao,
         outboxDao = outboxDao,
         downloadManager = downloadManager,
@@ -1721,6 +2587,7 @@ class TestSyncHarness(
         sessionTracker = sessionTracker,
         ioDispatcher = ioDispatcher,
         nowMs = nowMs,
-        onSignOutCallback = onSignOutCallback,
+        onAllTabsDisconnected = onAllTabsDisconnected,
+        onFeedDisconnected = onFeedDisconnected,
     )
 }

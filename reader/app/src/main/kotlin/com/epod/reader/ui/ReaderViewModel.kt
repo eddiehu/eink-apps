@@ -16,10 +16,23 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.AppContainer
-import com.epod.reader.api.ReaderApi
-import com.epod.reader.api.ReadwiseTags
-import com.epod.reader.api.RemoteDocumentDeletedException
-import com.epod.reader.api.TokenStorage
+import com.epod.reader.backends.api.AuthSubmission
+import com.epod.reader.backends.api.AuthVerificationResult
+import com.epod.reader.backends.api.BackendRegistry
+import com.epod.reader.backends.api.capabilitiesFor
+import com.epod.reader.backends.auth.AccountStore
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.common.resolveExternalHttpUrl
+import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.common.sha256Hex
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.GReaderPreset
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookLibraryOrganizer
@@ -31,6 +44,7 @@ import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
+import com.epod.reader.data.OutboxDao
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -38,6 +52,7 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.data.SyncProgress
+import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
@@ -47,8 +62,8 @@ import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
-import com.epod.reader.engine.resolveExternalHttpUrl
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +71,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,11 +86,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface AppRoute {
-    data object Login : AppRoute
     data object Home : AppRoute
     data class Reader(val docId: String) : AppRoute
     data class Toc(val docId: String) : AppRoute
     data object Settings : AppRoute
+    data object Accounts : AppRoute
+    data class ConnectSource(
+        val provider: ProviderType,
+        val targetTab: TabSlot? = null,
+        val reauthAccountId: AccountId? = null,
+        val returnToAccounts: Boolean = false,
+    ) : AppRoute
     data object UiFontPicker : AppRoute
     data object DevSettings : AppRoute
 }
@@ -83,6 +105,12 @@ enum class HomeTab {
     FEED,
     LATER,
     BOOKS,
+}
+
+fun HomeTab.toTabSlot(): TabSlot = when (this) {
+    HomeTab.FEED -> TabSlot.FEED
+    HomeTab.LATER -> TabSlot.LATER
+    HomeTab.BOOKS -> TabSlot.BOOKS
 }
 
 enum class FeedFilter {
@@ -103,15 +131,41 @@ enum class ConfirmAction {
     READ_BOOK_AGAIN,
 }
 
-data class LoginUiState(
+data class ReadwiseTokenMismatchPrompt(
+    val existingAccountId: AccountId,
+    val existingDisplayLabel: String,
+    val verifiedAccount: AccountRecord,
+)
+
+data class ConnectSourceUiState(
+    val provider: ProviderType = ProviderType.READWISE,
+    val targetTab: TabSlot? = null,
+    val reauthAccountId: AccountId? = null,
+    val returnToAccounts: Boolean = false,
+    val isIdentityLocked: Boolean = false,
+    val token: String = "",
+    val email: String = "",
+    val username: String = "",
+    val password: String = "",
+    val gReaderPreset: GReaderPreset = GReaderPreset.FRESHRSS,
+    val serverUrl: String = GReaderPreset.FRESHRSS.fixedBaseUrl.orEmpty(),
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null,
+    val readwiseMismatchPrompt: ReadwiseTokenMismatchPrompt? = null,
 )
 
 data class ReaderUiState(
-    val isLoggedIn: Boolean = false,
-    val route: AppRoute = AppRoute.Login,
-    val loginState: LoginUiState = LoginUiState(),
+    val route: AppRoute = AppRoute.Home,
+    val accountSnapshot: AccountStoreSnapshot = AccountStoreSnapshot(),
+    val tabStatusBySlot: Map<TabSlot, TabSyncStatus> = emptyMap(),
+    val feedCapabilities: BackendCapabilities = BackendCapabilities(),
+    val laterCapabilities: BackendCapabilities = BackendCapabilities(),
+    val booksCapabilities: BackendCapabilities = BackendCapabilities(),
+    val pendingOutboxCountByTab: Map<TabSlot, Int> = emptyMap(),
+    val accountsButtonLabel: String = "Accounts",
+    val readerToastMessage: String? = null,
+    val isFetchingFullArticle: Boolean = false,
+    val connectSourceState: ConnectSourceUiState? = null,
     val selectedTab: HomeTab = HomeTab.FEED,
     val feedFilter: FeedFilter = FeedFilter.UNSEEN,
     val articleFilter: ArticleFilter = ArticleFilter.LATER,
@@ -190,6 +244,23 @@ data class ReaderUiState(
     val tocPage: Int = 0,
     val tocTotalPages: Int = 1,
 ) {
+    val hasAnyConfiguredTab: Boolean
+        get() = accountSnapshot.tabBindings.values.any { it != null }
+
+    fun isTabConfigured(tab: TabSlot): Boolean =
+        accountSnapshot.tabBindings[tab] != null
+
+    fun boundAccountFor(tab: TabSlot): AccountRecord? {
+        val accountId = accountSnapshot.tabBindings[tab] ?: return null
+        return accountSnapshot.accounts.firstOrNull { it.id == accountId }
+    }
+
+    fun capabilitiesFor(tab: TabSlot): BackendCapabilities = when (tab) {
+        TabSlot.FEED -> feedCapabilities
+        TabSlot.LATER -> laterCapabilities
+        TabSlot.BOOKS -> booksCapabilities
+    }
+
     val isEffectiveReaderPaginated: Boolean
         get() = !nonEInkMode || readerPaginationEnabled
 
@@ -198,7 +269,7 @@ data class ReaderUiState(
 
     val isPaginatedScreen: Boolean
         get() = when (route) {
-            AppRoute.Home -> !nonEInkMode
+            AppRoute.Home -> !nonEInkMode && isTabConfigured(selectedTab.toTabSlot())
             is AppRoute.Reader -> isEffectiveReaderPaginated
             is AppRoute.Toc -> true
             else -> false
@@ -216,8 +287,9 @@ data class ReaderUiState(
 }
 
 class ReaderViewModel(
-    private val authStore: TokenStorage,
-    private val readerApi: ReaderApi,
+    private val accountStore: AccountStore,
+    private val backendRegistry: BackendRegistry,
+    private val outboxDao: OutboxDao,
     private val preferences: AppPreferences,
     private val documentDao: ReaderDocumentDao,
     private val syncCoordinator: SyncCoordinator,
@@ -232,6 +304,7 @@ class ReaderViewModel(
     private val readingPaceTracker: ReadingPaceTracker = ReadingPaceTracker(nowMs = nowMs),
     private val progressPersistDebounceMs: Long = PROGRESS_PERSIST_DEBOUNCE_MS,
     private val customFontStore: CustomFontStore? = null,
+    private val isCoreReadyFlow: StateFlow<Boolean> = MutableStateFlow(true),
 ) : ViewModel() {
 
     private val feedSeenController = FeedSeenController(
@@ -252,6 +325,10 @@ class ReaderViewModel(
         syncCoordinator = syncCoordinator,
         sessionTracker = sessionTracker,
         readingPaceTracker = readingPaceTracker,
+        supportsReadingSessions = {
+            val booksAccount = accountStore.bindingFor(TabSlot.BOOKS)?.let(accountStore::accountFor)
+            backendRegistry.capabilitiesFor(booksAccount, TabSlot.BOOKS).supportsReadingSessions
+        },
         progressPersistDebounceMs = progressPersistDebounceMs,
     )
     private val appearanceCoordinator = ReaderAppearanceCoordinator(
@@ -259,16 +336,17 @@ class ReaderViewModel(
         customFontStore = customFontStore,
     )
 
-    private val initialLoggedIn = authStore.isLoggedIn
+    private val initialSnapshot = accountStore.stateFlow.value
     private val initialTab = preferences.selectedHomeTabFlow.value.toHomeTab()
     private val initialCustomFontState = appearanceCoordinator.currentCustomFontState()
     private val initialReadingTabKey = initialTab.toPreferenceKey()
     private val initialLastReadBookId = preferences.lastReadBookIdFlow.value
     private val _uiState = MutableStateFlow(
-        ReaderUiState(
-            isLoggedIn = initialLoggedIn,
-            route = if (initialLoggedIn) AppRoute.Home else AppRoute.Login,
-            selectedTab = initialTab,
+        applyAccountSnapshotToState(
+            state = ReaderUiState(
+                route = AppRoute.Home,
+                tabStatusBySlot = syncCoordinator.tabStatusFlow.value,
+                selectedTab = initialTab,
             bookShelfFilter = preferences.bookShelfFilterFlow.value,
             bookSortOption = preferences.bookSortOptionFlow.value,
             bookViewMode = preferences.bookViewModeFlow.value,
@@ -316,6 +394,8 @@ class ReaderViewModel(
                 selectedTab = initialTab,
                 rates = preferences.readingCharsPerMinuteByTabFlow.value,
             ),
+            ),
+            snapshot = initialSnapshot,
         ),
     )
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
@@ -328,6 +408,8 @@ class ReaderViewModel(
     private var loadDocumentJob: Job? = null
     private var reloadImagesJob: Job? = null
     private var paginateJob: Job? = null
+    private var fetchFullArticleJob: Job? = null
+    private var readerToastJob: Job? = null
     private var archiveLoadMoreJob: Deferred<Int>? = null
     private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
@@ -370,26 +452,76 @@ class ReaderViewModel(
     }
 
     init {
-        observeAuthState()
+        observeAccountAndTabState()
         observeDocumentsAndSync()
         observePreferences()
-        sessionController.recoverStartupSessionIfLoggedIn(initialLoggedIn)
+        viewModelScope.launch {
+            isCoreReadyFlow.first { it }
+            sessionController.recoverStartupSessionIfLoggedIn(
+                accountStore.bindingFor(TabSlot.BOOKS) != null,
+            )
+        }
     }
 
-    private fun observeAuthState() {
+    private fun observeAccountAndTabState() {
         viewModelScope.launch {
-            authStore.tokenFlow.collect { token ->
-                val loggedIn = !token.isNullOrBlank()
+            accountStore.stateFlow.collect { snapshot ->
                 _uiState.update { cur ->
-                    val nextRoute = when {
-                        !loggedIn -> AppRoute.Login
-                        cur.route == AppRoute.Login -> AppRoute.Home
-                        else -> cur.route
-                    }
-                    cur.copy(isLoggedIn = loggedIn, route = nextRoute)
+                    applyAccountSnapshotToState(cur, snapshot)
                 }
             }
         }
+        viewModelScope.launch {
+            syncCoordinator.tabStatusFlow.collect { tabStatus ->
+                _uiState.update { cur ->
+                    cur.copy(tabStatusBySlot = tabStatus)
+                }
+            }
+        }
+        viewModelScope.launch {
+            outboxDao.countByTab().collect { rows ->
+                val mapped = buildMap {
+                    for (row in rows) {
+                        val slot = TabSlot.entries.firstOrNull { it.name == row.tabSlot } ?: continue
+                        put(slot, row.count)
+                    }
+                }
+                _uiState.update { cur ->
+                    cur.copy(pendingOutboxCountByTab = mapped)
+                }
+            }
+        }
+    }
+
+    private fun applyAccountSnapshotToState(
+        state: ReaderUiState,
+        snapshot: AccountStoreSnapshot,
+    ): ReaderUiState {
+        val accountsById = snapshot.accounts.associateBy { it.id }
+        val feedCaps = backendRegistry.capabilitiesFor(
+            account = snapshot.tabBindings[TabSlot.FEED]?.let(accountsById::get),
+            tab = TabSlot.FEED,
+        )
+        val laterCaps = backendRegistry.capabilitiesFor(
+            account = snapshot.tabBindings[TabSlot.LATER]?.let(accountsById::get),
+            tab = TabSlot.LATER,
+        )
+        val booksCaps = backendRegistry.capabilitiesFor(
+            account = snapshot.tabBindings[TabSlot.BOOKS]?.let(accountsById::get),
+            tab = TabSlot.BOOKS,
+        )
+        val label = if (snapshot.accounts.isEmpty()) {
+            "Accounts"
+        } else {
+            "Accounts (${snapshot.accounts.size})"
+        }
+        return state.copy(
+            accountSnapshot = snapshot,
+            feedCapabilities = feedCaps,
+            laterCapabilities = laterCaps,
+            booksCapabilities = booksCaps,
+            accountsButtonLabel = label,
+        )
     }
 
     private fun observeDocumentsAndSync() {
@@ -657,64 +789,535 @@ class ReaderViewModel(
         repaginateLastViewportIfOpen()
     }
 
-    fun clearLoginError() {
-        if (_uiState.value.loginState.errorMessage != null) {
-            _uiState.update { it.copy(loginState = it.loginState.copy(errorMessage = null)) }
+    fun openAccounts() {
+        _uiState.update {
+            it.copy(
+                route = AppRoute.Accounts,
+                connectSourceState = null,
+            )
         }
     }
 
-    fun signIn(rawToken: String) {
-        val cleaned = TokenStorage.sanitizeToken(rawToken)
-        if (cleaned.isBlank()) {
-            _uiState.update {
-                it.copy(loginState = LoginUiState(isSubmitting = false, errorMessage = "Enter a Readwise access token."))
-            }
-            return
-        }
-        if (_uiState.value.loginState.isSubmitting) return
-
+    fun openConnectSource(
+        provider: ProviderType,
+        targetTab: TabSlot? = null,
+        reauthAccountId: AccountId? = null,
+        returnToAccounts: Boolean = false,
+    ) {
+        val existing = reauthAccountId?.let(accountStore::accountFor)
+        val resolvedProvider = existing?.provider ?: provider
+        val existingBasic = existing?.credentials as? AuthCredentials.BasicAuth
+        val existingGReader = existing?.credentials as? AuthCredentials.GReaderAuth
+        val defaultPreset = existingGReader?.preset ?: GReaderPreset.FRESHRSS
+        val initialConnectState = ConnectSourceUiState(
+            provider = resolvedProvider,
+            targetTab = targetTab,
+            reauthAccountId = existing?.id ?: reauthAccountId,
+            returnToAccounts = returnToAccounts,
+            isIdentityLocked = existing != null,
+            token = "",
+            email = existingBasic?.email.orEmpty(),
+            username = existingGReader?.username.orEmpty(),
+            password = "",
+            gReaderPreset = defaultPreset,
+            serverUrl = existingGReader?.serverUrl ?: defaultPreset.fixedBaseUrl.orEmpty(),
+        )
         _uiState.update {
-            it.copy(loginState = LoginUiState(isSubmitting = true, errorMessage = null))
+            it.copy(
+                route = AppRoute.ConnectSource(
+                    provider = resolvedProvider,
+                    targetTab = targetTab,
+                    reauthAccountId = existing?.id ?: reauthAccountId,
+                    returnToAccounts = returnToAccounts,
+                ),
+                connectSourceState = initialConnectState,
+            )
+        }
+    }
+
+    fun clearConnectSourceError() {
+        val cur = _uiState.value.connectSourceState ?: return
+        if (cur.errorMessage != null || cur.readwiseMismatchPrompt != null) {
+            updateConnectSourceState {
+                it.copy(errorMessage = null, readwiseMismatchPrompt = null)
+            }
+        }
+    }
+
+    fun updateConnectSourceToken(token: String) {
+        updateConnectSourceState {
+            it.copy(token = token, errorMessage = null, readwiseMismatchPrompt = null)
+        }
+    }
+
+    fun updateConnectSourceEmail(email: String) {
+        updateConnectSourceState { cur ->
+            if (cur.isIdentityLocked) cur else cur.copy(
+                email = email,
+                errorMessage = null,
+                readwiseMismatchPrompt = null,
+            )
+        }
+    }
+
+    fun updateConnectSourceUsername(username: String) {
+        updateConnectSourceState { cur ->
+            if (cur.isIdentityLocked) cur else cur.copy(
+                username = username,
+                errorMessage = null,
+                readwiseMismatchPrompt = null,
+            )
+        }
+    }
+
+    fun updateConnectSourcePassword(password: String) {
+        updateConnectSourceState {
+            it.copy(password = password, errorMessage = null, readwiseMismatchPrompt = null)
+        }
+    }
+
+    fun selectConnectSourceGReaderPreset(preset: GReaderPreset) {
+        updateConnectSourceState { cur ->
+            if (cur.isIdentityLocked) {
+                cur
+            } else {
+                val nextUrl = preset.fixedBaseUrl ?: if (cur.gReaderPreset.fixedBaseUrl != null) {
+                    ""
+                } else {
+                    cur.serverUrl
+                }
+                cur.copy(
+                    gReaderPreset = preset,
+                    serverUrl = nextUrl,
+                    errorMessage = null,
+                    readwiseMismatchPrompt = null,
+                )
+            }
+        }
+    }
+
+    fun updateConnectSourceServerUrl(serverUrl: String) {
+        updateConnectSourceState { cur ->
+            if (cur.isIdentityLocked) cur else cur.copy(
+                serverUrl = serverUrl,
+                errorMessage = null,
+                readwiseMismatchPrompt = null,
+            )
+        }
+    }
+
+    private fun updateConnectSourceState(
+        transform: (ConnectSourceUiState) -> ConnectSourceUiState,
+    ) {
+        _uiState.update { state ->
+            val current = state.connectSourceState ?: return@update state
+            state.copy(connectSourceState = transform(current))
+        }
+    }
+
+    fun submitConnectSource() {
+        val connectState = _uiState.value.connectSourceState ?: return
+        if (connectState.isSubmitting) return
+
+        val submission = when (connectState.provider) {
+            ProviderType.READWISE -> {
+                val cleaned = sanitizeReadwiseToken(connectState.token)
+                if (cleaned.isBlank()) {
+                    updateConnectSourceState {
+                        it.copy(isSubmitting = false, errorMessage = "Enter a Readwise access token.")
+                    }
+                    return
+                }
+                AuthSubmission.Token(cleaned)
+            }
+            ProviderType.FEEDBIN -> {
+                val email = connectState.email.trim()
+                val password = connectState.password
+                if (email.isBlank() || password.isEmpty()) {
+                    updateConnectSourceState {
+                        it.copy(isSubmitting = false, errorMessage = "Enter your Feedbin email and password.")
+                    }
+                    return
+                }
+                AuthSubmission.Basic(email = email, password = password)
+            }
+            ProviderType.GREADER -> {
+                val serverUrl = (connectState.gReaderPreset.fixedBaseUrl ?: connectState.serverUrl).trim()
+                val username = connectState.username.trim()
+                val password = connectState.password
+                if (serverUrl.isBlank() || username.isBlank() || password.isEmpty()) {
+                    updateConnectSourceState {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = "Enter server URL, username, and password.",
+                        )
+                    }
+                    return
+                }
+                AuthSubmission.GReader(
+                    preset = connectState.gReaderPreset,
+                    serverUrl = serverUrl,
+                    username = username,
+                    password = password,
+                )
+            }
+        }
+
+        updateConnectSourceState {
+            it.copy(isSubmitting = true, errorMessage = null, readwiseMismatchPrompt = null)
         }
 
         viewModelScope.launch {
-            val result = runCatching { readerApi.verifyToken(cleaned) }
-            result.fold(
-                onSuccess = { valid ->
-                    if (valid) {
-                        syncCoordinator.completeSignIn(cleaned)
-                        _uiState.update {
-                            it.copy(
-                                isLoggedIn = true,
-                                route = AppRoute.Home,
-                                loginState = LoginUiState(isSubmitting = false, errorMessage = null),
-                            )
-                        }
-                        syncNow()
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                loginState = LoginUiState(
-                                    isSubmitting = false,
-                                    errorMessage = "Invalid Readwise token. Check readwise.io/access_token.",
-                                ),
-                            )
-                        }
+            val providerImpl = runCatching { backendRegistry.providerFor(connectState.provider) }.getOrNull()
+            if (providerImpl == null) {
+                updateConnectSourceState {
+                    it.copy(
+                        isSubmitting = false,
+                        errorMessage = "${connectState.provider.displayName} is not available yet.",
+                    )
+                }
+                return@launch
+            }
+            val result = try {
+                providerImpl.authenticate(submission)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                AuthVerificationResult.Failure(
+                    message = err.message ?: "Unable to verify credentials. Check connection.",
+                )
+            }
+
+            when (result) {
+                is AuthVerificationResult.Failure -> {
+                    updateConnectSourceState {
+                        it.copy(isSubmitting = false, errorMessage = result.message)
                     }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) throw err
-                    _uiState.update {
+                }
+                is AuthVerificationResult.Success -> {
+                    handleConnectSourceSuccess(connectState, result)
+                }
+            }
+        }
+    }
+
+    private suspend fun handleConnectSourceSuccess(
+        connectState: ConnectSourceUiState,
+        result: AuthVerificationResult.Success,
+    ) {
+        val reauthId = connectState.reauthAccountId
+        val existingForReauth = reauthId?.let(accountStore::accountFor)
+        if (existingForReauth != null) {
+            if (existingForReauth.provider == ProviderType.READWISE) {
+                val existingHash = (existingForReauth.credentials as? AuthCredentials.ReadwiseToken)
+                    ?.tokenSha256
+                    .orEmpty()
+                val newToken = result.credentials as? AuthCredentials.ReadwiseToken
+                val newHash = newToken?.tokenSha256?.takeIf { it.isNotEmpty() }
+                    ?: newToken?.token?.let(::sanitizeReadwiseToken)?.let(::sha256Hex).orEmpty()
+                if (existingHash.isNotEmpty() && newHash.isNotEmpty() && existingHash != newHash) {
+                    updateConnectSourceState {
                         it.copy(
-                            loginState = LoginUiState(
-                                isSubmitting = false,
-                                errorMessage = err.message ?: "Unable to verify token. Check connection.",
+                            isSubmitting = false,
+                            errorMessage = null,
+                            readwiseMismatchPrompt = ReadwiseTokenMismatchPrompt(
+                                existingAccountId = existingForReauth.id,
+                                existingDisplayLabel = existingForReauth.displayLabel,
+                                verifiedAccount = AccountRecord(
+                                    id = AccountId("pending"),
+                                    provider = ProviderType.READWISE,
+                                    displayLabel = result.displayLabel,
+                                    serverHost = result.serverHost,
+                                    credentials = result.credentials,
+                                    needsReauth = false,
+                                ),
                             ),
                         )
                     }
-                },
+                    return
+                }
+            }
+            completeAccountReauthInPlace(
+                existing = existingForReauth,
+                displayLabel = result.displayLabel,
+                serverHost = result.serverHost,
+                credentials = result.credentials,
+                connectState = connectState,
+            )
+            return
+        }
+
+        val matchingExisting = findMatchingExistingAccount(connectState.provider, result.credentials)
+        val savedAccount = if (matchingExisting != null) {
+            val prevBinding = connectState.targetTab?.let(accountStore::bindingFor)
+            if (connectState.targetTab != null && prevBinding != null && prevBinding != matchingExisting.id) {
+                syncCoordinator.disconnectTab(connectState.targetTab)
+            }
+            accountStore.upsertAndBindAccount(
+                account = matchingExisting.copy(
+                    displayLabel = result.displayLabel,
+                    serverHost = result.serverHost,
+                    credentials = result.credentials,
+                    needsReauth = false,
+                ),
+                bindToTab = connectState.targetTab,
+            )
+        } else {
+            val prevBinding = connectState.targetTab?.let(accountStore::bindingFor)
+            if (connectState.targetTab != null && prevBinding != null) {
+                syncCoordinator.disconnectTab(connectState.targetTab)
+            }
+            val newId = AccountId("${connectState.provider.id}_${UUID.randomUUID()}")
+            accountStore.upsertAndBindAccount(
+                account = AccountRecord(
+                    id = newId,
+                    provider = connectState.provider,
+                    displayLabel = result.displayLabel,
+                    serverHost = result.serverHost,
+                    credentials = result.credentials,
+                    needsReauth = false,
+                    useBareLocalIds = false,
+                    createdAtMs = nowMs(),
+                ),
+                bindToTab = connectState.targetTab,
             )
         }
+
+        finishConnectSourceNavigation(connectState)
+        if (connectState.targetTab != null) {
+            viewModelScope.launch {
+                syncCoordinator.syncTab(connectState.targetTab)
+            }
+        }
+    }
+
+    fun confirmReadwiseRotatedTokenReauth() {
+        val connectState = _uiState.value.connectSourceState ?: return
+        val prompt = connectState.readwiseMismatchPrompt ?: return
+        val existing = accountStore.accountFor(prompt.existingAccountId) ?: return
+        updateConnectSourceState { it.copy(isSubmitting = true, errorMessage = null) }
+        viewModelScope.launch {
+            completeAccountReauthInPlace(
+                existing = existing,
+                displayLabel = prompt.verifiedAccount.displayLabel,
+                serverHost = prompt.verifiedAccount.serverHost,
+                credentials = prompt.verifiedAccount.credentials,
+                connectState = connectState,
+            )
+        }
+    }
+
+    fun confirmReadwiseDifferentAccountReauth() {
+        val connectState = _uiState.value.connectSourceState ?: return
+        val prompt = connectState.readwiseMismatchPrompt ?: return
+        updateConnectSourceState { it.copy(isSubmitting = true, errorMessage = null) }
+        viewModelScope.launch {
+            val targetTab = connectState.targetTab
+            if (targetTab != null && accountStore.bindingFor(targetTab) != null) {
+                syncCoordinator.disconnectTab(targetTab)
+            }
+            val newId = AccountId("${ProviderType.READWISE.id}_${UUID.randomUUID()}")
+            accountStore.upsertAndBindAccount(
+                account = AccountRecord(
+                    id = newId,
+                    provider = ProviderType.READWISE,
+                    displayLabel = prompt.verifiedAccount.displayLabel,
+                    serverHost = prompt.verifiedAccount.serverHost,
+                    credentials = prompt.verifiedAccount.credentials,
+                    needsReauth = false,
+                    useBareLocalIds = false,
+                    createdAtMs = nowMs(),
+                ),
+                bindToTab = targetTab,
+            )
+            finishConnectSourceNavigation(connectState)
+            if (targetTab != null) {
+                syncCoordinator.syncTab(targetTab)
+            }
+        }
+    }
+
+    private suspend fun completeAccountReauthInPlace(
+        existing: AccountRecord,
+        displayLabel: String,
+        serverHost: String?,
+        credentials: AuthCredentials,
+        connectState: ConnectSourceUiState,
+    ) {
+        val updated = accountStore.upsertAndBindAccount(
+            account = existing.copy(
+                displayLabel = displayLabel,
+                serverHost = serverHost,
+                credentials = credentials,
+                needsReauth = false,
+            ),
+            bindToTab = null,
+        )
+        val targetTab = connectState.targetTab
+        if (targetTab != null && accountStore.bindingFor(targetTab) == null) {
+            accountStore.bindTab(targetTab, updated.id)
+        }
+        finishConnectSourceNavigation(connectState)
+        val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == updated.id }
+        viewModelScope.launch {
+            for (tab in boundTabs) {
+                syncCoordinator.syncTab(tab)
+            }
+        }
+    }
+
+    private fun finishConnectSourceNavigation(connectState: ConnectSourceUiState) {
+        val dest = if (connectState.returnToAccounts) AppRoute.Accounts else AppRoute.Home
+        _uiState.update {
+            it.copy(
+                route = dest,
+                connectSourceState = null,
+            )
+        }
+    }
+
+    private fun findMatchingExistingAccount(
+        provider: ProviderType,
+        credentials: AuthCredentials,
+    ): AccountRecord? = accountStore.accountsForProvider(provider).firstOrNull { existing ->
+        when (credentials) {
+            is AuthCredentials.ReadwiseToken -> {
+                val other = existing.credentials as? AuthCredentials.ReadwiseToken ?: return@firstOrNull false
+                other.tokenSha256.isNotEmpty() && other.tokenSha256 == credentials.tokenSha256
+            }
+            is AuthCredentials.BasicAuth -> {
+                val other = existing.credentials as? AuthCredentials.BasicAuth ?: return@firstOrNull false
+                other.email.equals(credentials.email, ignoreCase = true)
+            }
+            is AuthCredentials.GReaderAuth -> {
+                val other = existing.credentials as? AuthCredentials.GReaderAuth ?: return@firstOrNull false
+                other.serverUrl.trimEnd('/').equals(credentials.serverUrl.trimEnd('/'), ignoreCase = true) &&
+                    other.username == credentials.username
+            }
+        }
+    }
+
+    fun useAccountForTab(tab: TabSlot, accountId: AccountId) {
+        viewModelScope.launch {
+            val currentBound = accountStore.bindingFor(tab)
+            if (currentBound != null && currentBound != accountId) {
+                syncCoordinator.disconnectTab(tab)
+            }
+            accountStore.bindTab(tab, accountId)
+            resetTabUiStateAfterDisconnect(tab)
+            if (_uiState.value.route is AppRoute.ConnectSource) {
+                _uiState.update { it.copy(route = AppRoute.Home, connectSourceState = null) }
+            }
+            syncCoordinator.syncTab(tab)
+        }
+    }
+
+    fun disconnectTab(tab: TabSlot) {
+        viewModelScope.launch {
+            syncCoordinator.disconnectTab(tab)
+            resetTabUiStateAfterDisconnect(tab)
+        }
+    }
+
+    fun signOutAccount(accountId: AccountId) {
+        viewModelScope.launch {
+            val affectedTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == accountId }
+            syncCoordinator.signOutAccount(accountId)
+            for (tab in affectedTabs) {
+                resetTabUiStateAfterDisconnect(tab)
+            }
+        }
+    }
+
+    private fun resetTabUiStateAfterDisconnect(tab: TabSlot) {
+        if (tab == TabSlot.FEED) {
+            feedSeenController.cancelAndClearOnSignOut()
+            feedLoadMoreJob?.cancel()
+            feedLoadMoreJob = null
+            homeScrollPositions.remove(HomeSlice.FEED_UNSEEN)
+            homeScrollPositions.remove(HomeSlice.FEED_SEEN)
+            homeScrollGenerations[HomeSlice.FEED_UNSEEN] =
+                (homeScrollGenerations[HomeSlice.FEED_UNSEEN] ?: 0) + 1
+            homeScrollGenerations[HomeSlice.FEED_SEEN] =
+                (homeScrollGenerations[HomeSlice.FEED_SEEN] ?: 0) + 1
+        } else if (tab == TabSlot.LATER) {
+            archiveLoadMoreJob?.cancel()
+            archiveLoadMoreJob = null
+            homeScrollPositions.remove(HomeSlice.LATER)
+            homeScrollPositions.remove(HomeSlice.ARCHIVE)
+            homeScrollGenerations[HomeSlice.LATER] =
+                (homeScrollGenerations[HomeSlice.LATER] ?: 0) + 1
+            homeScrollGenerations[HomeSlice.ARCHIVE] =
+                (homeScrollGenerations[HomeSlice.ARCHIVE] ?: 0) + 1
+        } else {
+            homeScrollPositions.remove(HomeSlice.BOOKS)
+            homeScrollPositions.remove(HomeSlice.BOOKS_SERIES)
+            homeScrollGenerations[HomeSlice.BOOKS] =
+                (homeScrollGenerations[HomeSlice.BOOKS] ?: 0) + 1
+            homeScrollGenerations[HomeSlice.BOOKS_SERIES] =
+                (homeScrollGenerations[HomeSlice.BOOKS_SERIES] ?: 0) + 1
+        }
+
+        val currentState = _uiState.value
+        val activeDoc = currentState.activeDoc
+        val activeBelongsToTab = activeDoc != null && activeDoc.resolvedTabSlot == tab
+        if (activeBelongsToTab) {
+            cancelReaderJobsAndCaches()
+            deferredLibrarySnapshot = null
+            favoriteMutationQueue.cancelAndClear()
+            _uiState.update { cur ->
+                val targetRoute = if (cur.route is AppRoute.Reader || cur.route is AppRoute.Toc) {
+                    AppRoute.Home
+                } else {
+                    cur.route
+                }
+                clearTabFieldsFromUiState(
+                    cur.copy(
+                        route = targetRoute,
+                        activeDoc = null,
+                        parsedDocument = null,
+                        paginatedDocument = null,
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                        isLoadingDocument = false,
+                        isDownloadingDocument = false,
+                        isFetchingFullArticle = false,
+                        documentLoadError = null,
+                    ),
+                    tab = tab,
+                ).withResolvedReaderModes()
+            }
+        } else {
+            _uiState.update { cur -> clearTabFieldsFromUiState(cur, tab) }
+        }
+    }
+
+    private fun clearTabFieldsFromUiState(state: ReaderUiState, tab: TabSlot): ReaderUiState = when (tab) {
+        TabSlot.FEED -> state.copy(
+            feedUnseenPage = 0,
+            feedSeenPage = 0,
+            feedUnseenScrollResetGeneration = homeScrollGenerations[HomeSlice.FEED_UNSEEN] ?: 0,
+            sessionSeenIds = emptySet(),
+            isLoadingMoreFeed = false,
+        )
+        TabSlot.LATER -> state.copy(
+            laterPage = 0,
+            archivePage = 0,
+            isLoadingMoreArchive = false,
+        )
+        TabSlot.BOOKS -> state.copy(
+            booksPage = 0,
+            seriesBooksPage = 0,
+            booksScrollResetGeneration = homeScrollGenerations[HomeSlice.BOOKS] ?: 0,
+            seriesBooksScrollResetGeneration = homeScrollGenerations[HomeSlice.BOOKS_SERIES] ?: 0,
+            openedSeriesKey = null,
+            openedSeriesBooks = emptyList(),
+            selectedBookForDetails = null,
+            continueReadingBook = null,
+            lastReadBookId = null,
+        )
     }
 
     fun selectHomeTab(tab: HomeTab) {
@@ -1196,7 +1799,7 @@ class ReaderViewModel(
                 syncCoordinator.downloadDocumentNow(docId)
             } catch (err: CancellationException) {
                 throw err
-            } catch (_: RemoteDocumentDeletedException) {
+            } catch (_: BackendException.Deleted) {
                 evictDeletedBookFromUiState(docId)
             } catch (_: Exception) {
                 // Keep existing book entry cleanly without crashing viewModelScope
@@ -1215,19 +1818,13 @@ class ReaderViewModel(
             ?: _uiState.value.books.firstOrNull { it.id == docId }
             ?: return
         val nextFavorite = !book.isFavorite
-        val nextTagsJson = ReadwiseTags.encodeTagsJson(
-            ReadwiseTags.withFavoriteTag(
-                ReadwiseTags.decodeTagsJson(book.tagsJson),
-                nextFavorite,
-            ),
-        )
         _uiState.update { cur ->
             val updatedBooks = cur.books.map {
-                if (it.id == docId) it.copy(isFavorite = nextFavorite, tagsJson = nextTagsJson) else it
+                if (it.id == docId) it.copy(isFavorite = nextFavorite) else it
             }
             cur.copy(
                 selectedBookForDetails = cur.selectedBookForDetails?.let {
-                    if (it.id == docId) it.copy(isFavorite = nextFavorite, tagsJson = nextTagsJson) else it
+                    if (it.id == docId) it.copy(isFavorite = nextFavorite) else it
                 },
             ).withOrganizedBooks(updatedBooks)
         }
@@ -1279,7 +1876,7 @@ class ReaderViewModel(
             HomeSlice.ARCHIVE -> {
                 if (state.archiveArticles.isNotEmpty() &&
                     HomePaginationHelper.isAtFinalArchivePage(state) &&
-                    authStore.isLoggedIn &&
+                    accountStore.bindingFor(TabSlot.LATER) != null &&
                     syncCoordinator.canLoadMoreArchiveFlow.value
                 ) {
                     getOrLaunchArchiveLoadMoreJob()
@@ -1288,7 +1885,7 @@ class ReaderViewModel(
             HomeSlice.FEED_SEEN -> {
                 if (state.feedSeenArticles.isNotEmpty() &&
                     HomePaginationHelper.isAtFinalFeedSeenPage(state) &&
-                    authStore.isLoggedIn &&
+                    accountStore.bindingFor(TabSlot.FEED) != null &&
                     syncCoordinator.canLoadMoreFeedFlow.value
                 ) {
                     getOrLaunchFeedLoadMoreJob()
@@ -1301,7 +1898,7 @@ class ReaderViewModel(
     private fun getOrLaunchArchiveLoadMoreJob(): Deferred<Int>? {
         val existing = archiveLoadMoreJob
         if (existing != null && existing.isActive) return existing
-        if (!authStore.isLoggedIn || !syncCoordinator.canLoadMoreArchiveFlow.value) return null
+        if (accountStore.bindingFor(TabSlot.LATER) == null || !syncCoordinator.canLoadMoreArchiveFlow.value) return null
         _uiState.update { it.copy(isLoadingMoreArchive = true) }
         val deferred = viewModelScope.async { syncCoordinator.loadMoreArchivePage() }
         archiveLoadMoreJob = deferred
@@ -1317,7 +1914,7 @@ class ReaderViewModel(
     private fun getOrLaunchFeedLoadMoreJob(): Deferred<Int>? {
         val existing = feedLoadMoreJob
         if (existing != null && existing.isActive) return existing
-        if (!authStore.isLoggedIn || !syncCoordinator.canLoadMoreFeedFlow.value) return null
+        if (accountStore.bindingFor(TabSlot.FEED) == null || !syncCoordinator.canLoadMoreFeedFlow.value) return null
         _uiState.update { it.copy(isLoadingMoreFeed = true) }
         val deferred = viewModelScope.async { syncCoordinator.loadMoreFeedPage() }
         feedLoadMoreJob = deferred
@@ -1339,7 +1936,8 @@ class ReaderViewModel(
     ) {
         val state = _uiState.value
         val items = itemsSelector(state)
-        if (!authStore.isLoggedIn || !canLoadMore || items.isEmpty()) return
+        val requiredTab = if (slice == HomeSlice.ARCHIVE) TabSlot.LATER else TabSlot.FEED
+        if (accountStore.bindingFor(requiredTab) == null || !canLoadMore || items.isEmpty()) return
         val boundaryPage = HomePaginationHelper.currentPage(state, slice)
         val prevPageSize = HomePaginationHelper.pageSize(slice, state.articlesPerPage)
         val prevPageCount = HomePaginationHelper.homePageCount(items.size, prevPageSize)
@@ -1396,15 +1994,17 @@ class ReaderViewModel(
         forceFull: Boolean = false,
         reconcileBooksCatalog: Boolean = true,
     ) {
-        if (!authStore.isLoggedIn) return
-        feedSeenController.resetForSyncNow {
-            val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
-            _uiState.update {
-                it.copy(
-                    feedUnseenPage = 0,
-                    sessionSeenIds = emptySet(),
-                    feedUnseenScrollResetGeneration = nextGen,
-                )
+        if (!accountStore.hasAnyConfiguredTab()) return
+        if (accountStore.bindingFor(TabSlot.FEED) != null) {
+            feedSeenController.resetForSyncNow {
+                val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
+                _uiState.update {
+                    it.copy(
+                        feedUnseenPage = 0,
+                        sessionSeenIds = emptySet(),
+                        feedUnseenScrollResetGeneration = nextGen,
+                    )
+                }
             }
         }
         lastForegroundSyncAttemptMs = nowMs()
@@ -1412,6 +2012,36 @@ class ReaderViewModel(
             syncCoordinator.syncAll(
                 forceFullSync = forceFull,
                 reconcileBooksCatalog = reconcileBooksCatalog,
+            )
+            val currentRoute = _uiState.value.route
+            if (currentRoute == AppRoute.Settings || currentRoute == AppRoute.DevSettings) {
+                refreshStorageStats()
+            }
+        }
+    }
+
+    fun syncTab(
+        tab: TabSlot,
+        forceFull: Boolean = false,
+    ) {
+        if (accountStore.bindingFor(tab) == null) return
+        if (tab == TabSlot.FEED) {
+            feedSeenController.resetForSyncNow {
+                val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
+                _uiState.update {
+                    it.copy(
+                        feedUnseenPage = 0,
+                        sessionSeenIds = emptySet(),
+                        feedUnseenScrollResetGeneration = nextGen,
+                    )
+                }
+            }
+        }
+        lastForegroundSyncAttemptMs = nowMs()
+        viewModelScope.launch {
+            syncCoordinator.syncTab(
+                tab = tab,
+                forceFullSync = forceFull,
             )
             val currentRoute = _uiState.value.route
             if (currentRoute == AppRoute.Settings || currentRoute == AppRoute.DevSettings) {
@@ -1578,7 +2208,7 @@ class ReaderViewModel(
                         }
                     }
                 }
-            } catch (_: RemoteDocumentDeletedException) {
+            } catch (_: BackendException.Deleted) {
                 evictDeletedBookFromUiState(doc.id)
                 if (_uiState.value.activeDoc?.id == doc.id) {
                     if (sessionTracker.activeDocId == doc.id) {
@@ -1894,10 +2524,50 @@ class ReaderViewModel(
         sessionController.notifyReaderVisibilityChanged(_uiState.value)
     }
 
+    fun showReaderToast(message: String) {
+        readerToastJob?.cancel()
+        _uiState.update { it.copy(readerToastMessage = message) }
+        readerToastJob = viewModelScope.launch {
+            delay(READER_TOAST_DURATION_MS)
+            _uiState.update { cur ->
+                if (cur.readerToastMessage == message) cur.copy(readerToastMessage = null) else cur
+            }
+        }
+    }
+
+    fun dismissReaderToast() {
+        readerToastJob?.cancel()
+        readerToastJob = null
+        if (_uiState.value.readerToastMessage != null) {
+            _uiState.update { it.copy(readerToastMessage = null) }
+        }
+    }
+
     fun saveLinkUrlToLater(rawUrl: String) {
-        val normalized = resolveExternalHttpUrl(rawUrl) ?: return
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER)
+        val laterAccount = laterAccountId?.let(accountStore::accountFor)
+        if (laterAccount == null) {
+            _uiState.update { it.copy(selectedLinkUrl = null) }
+            sessionController.notifyReaderVisibilityChanged(_uiState.value)
+            showReaderToast(UNCONFIGURED_LATER_TOAST)
+            return
+        }
+        val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
+        if (!laterCaps.supportsSaveUrl) {
+            _uiState.update { it.copy(selectedLinkUrl = null) }
+            sessionController.notifyReaderVisibilityChanged(_uiState.value)
+            showReaderToast("${laterAccount.provider.displayName} does not support saving URLs.")
+            return
+        }
+        val normalized = resolveExternalHttpUrl(rawUrl)
+        if (normalized == null) {
+            _uiState.update { it.copy(selectedLinkUrl = null) }
+            sessionController.notifyReaderVisibilityChanged(_uiState.value)
+            return
+        }
         _uiState.update { it.copy(selectedLinkUrl = null) }
         sessionController.notifyReaderVisibilityChanged(_uiState.value)
+        showReaderToast("Saved to Later")
         (appScope ?: viewModelScope).launch {
             syncCoordinator.saveExternalUrlToLater(normalized)
         }
@@ -2035,7 +2705,7 @@ class ReaderViewModel(
 
     fun toggleActiveDocumentFavorite() {
         val doc = _uiState.value.activeDoc ?: return
-        val (nextFavorite, nextTagsJson) = favoriteMutationQueue.enqueueToggle(doc) { docId, latestDoc ->
+        val nextFavorite = favoriteMutationQueue.enqueueToggle(doc) { docId, latestDoc ->
             _uiState.update { cur ->
                 val active = cur.activeDoc
                 if (active == null || active.id != docId) {
@@ -2051,10 +2721,7 @@ class ReaderViewModel(
                 cur
             } else {
                 cur.copy(
-                    activeDoc = active.copy(
-                        isFavorite = nextFavorite,
-                        tagsJson = nextTagsJson,
-                    ),
+                    activeDoc = active.copy(isFavorite = nextFavorite),
                 )
             }
         }
@@ -2063,25 +2730,160 @@ class ReaderViewModel(
     fun saveActiveFeedArticleToLater() {
         val doc = _uiState.value.activeDoc ?: return
         if (!doc.isFeed) return
-        val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = false)
-        _uiState.update { cur ->
-            if (cur.activeDoc?.id != doc.id) {
-                cur.copy(sessionSeenIds = sessionSeen)
-            } else {
-                val updatedDoc = doc.copy(location = DocumentLocations.LATER, isSeen = true)
-                cur.copy(
-                    activeDoc = updatedDoc,
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER)
+        val laterAccount = laterAccountId?.let(accountStore::accountFor)
+        if (laterAccount == null) {
+            _uiState.update {
+                it.copy(
                     showOverlay = false,
                     showFormattingSheet = false,
                     confirmAction = ConfirmAction.NONE,
                     selectedLinkUrl = null,
-                    sessionSeenIds = sessionSeen,
-                ).withResolvedReaderModes()
+                )
+            }
+            sessionController.notifyReaderVisibilityChanged(_uiState.value)
+            showReaderToast(UNCONFIGURED_LATER_TOAST)
+            return
+        }
+
+        val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
+        val sameAccountInPlace = doc.accountId == laterAccount.id.value && laterCaps.canMoveFromFeedInPlace
+        if (sameAccountInPlace) {
+            val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = false)
+            _uiState.update { cur ->
+                if (cur.activeDoc?.id != doc.id) {
+                    cur.copy(sessionSeenIds = sessionSeen)
+                } else {
+                    val updatedDoc = doc.copy(
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = laterAccount.provider.id,
+                        accountId = laterAccount.id.value,
+                        location = DocumentLocations.LATER,
+                        isSeen = true,
+                    )
+                    cur.copy(
+                        activeDoc = updatedDoc,
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                        sessionSeenIds = sessionSeen,
+                    ).withResolvedReaderModes()
+                }
+            }
+            sessionController.notifyReaderVisibilityChanged(_uiState.value)
+            showReaderToast("Saved to Later")
+            (appScope ?: viewModelScope).launch {
+                syncCoordinator.moveArticleToLater(doc.id)
+            }
+        } else {
+            if (!laterCaps.supportsSaveUrl) {
+                _uiState.update {
+                    it.copy(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                    )
+                }
+                sessionController.notifyReaderVisibilityChanged(_uiState.value)
+                showReaderToast("${laterAccount.provider.displayName} does not support saving URLs.")
+                return
+            }
+            val targetUrl = resolveExternalHttpUrl(doc.sourceUrl)
+            if (targetUrl == null) {
+                _uiState.update {
+                    it.copy(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                    )
+                }
+                sessionController.notifyReaderVisibilityChanged(_uiState.value)
+                showReaderToast("No article URL available to save.")
+                return
+            }
+            val sessionSeen = if (!doc.isSeen) {
+                feedSeenController.markSingleArticleSeenOnOpen(doc.id)
+            } else {
+                feedSeenController.sessionSeenIdsFlow.value
+            }
+            _uiState.update { cur ->
+                if (cur.activeDoc?.id != doc.id) {
+                    cur.copy(sessionSeenIds = sessionSeen)
+                } else {
+                    val updatedDoc = if (!doc.isSeen) doc.copy(isSeen = true) else doc
+                    cur.copy(
+                        activeDoc = updatedDoc,
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                        sessionSeenIds = sessionSeen,
+                    )
+                }
+            }
+            sessionController.notifyReaderVisibilityChanged(_uiState.value)
+            showReaderToast("Saved to Later")
+            (appScope ?: viewModelScope).launch {
+                syncCoordinator.saveExternalUrlToLater(targetUrl)
             }
         }
-        sessionController.notifyReaderVisibilityChanged(_uiState.value)
-        viewModelScope.launch {
-            syncCoordinator.moveArticleToLater(doc.id)
+    }
+
+    fun fetchFullArticleForActiveDoc() {
+        val doc = _uiState.value.activeDoc ?: return
+        if (doc.isBook || _uiState.value.isFetchingFullArticle) return
+        val prevProgress = _uiState.value.anchoredProgress
+        fetchFullArticleJob?.cancel()
+        fetchFullArticleJob = viewModelScope.launch {
+            _uiState.update { it.copy(isFetchingFullArticle = true) }
+            showReaderToast("Fetching full article…")
+            try {
+                val updatedEntity = try {
+                    syncCoordinator.fetchAndStoreFullArticle(doc.id)
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (_: Throwable) {
+                    null
+                }
+                if (updatedEntity != null && _uiState.value.activeDoc?.id == doc.id) {
+                    val parsed = try {
+                        downloadManager.loadParsedDocument(
+                            doc = updatedEntity,
+                            readingCharsPerMinute = preferences.readingCharsPerMinute(updatedEntity.footerItemType()),
+                        )
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (parsed != null && _uiState.value.activeDoc?.id == doc.id) {
+                        anchoredCharOffset = null
+                        _uiState.update { cur ->
+                            if (cur.activeDoc?.id != doc.id) {
+                                cur
+                            } else {
+                                cur.copy(
+                                    activeDoc = mergeLoadedActiveDoc(cur.activeDoc, updatedEntity),
+                                    parsedDocument = parsed,
+                                    anchoredProgress = prevProgress,
+                                    isFetchingFullArticle = false,
+                                )
+                            }
+                        }
+                        repaginateLastViewportIfOpen()
+                        showReaderToast("Full article loaded")
+                    } else if (_uiState.value.activeDoc?.id == doc.id) {
+                        showReaderToast("Unable to load full article.")
+                    }
+                } else if (_uiState.value.activeDoc?.id == doc.id) {
+                    showReaderToast("Unable to fetch full article.")
+                }
+            } finally {
+                _uiState.update { it.copy(isFetchingFullArticle = false) }
+            }
         }
     }
 
@@ -2164,6 +2966,8 @@ class ReaderViewModel(
         loadDocumentJob?.cancel()
         reloadImagesJob?.cancel()
         paginateJob?.cancel()
+        fetchFullArticleJob?.cancel()
+        fetchFullArticleJob = null
         lastViewportSpec = null
         lastPaginationRequestKey = null
         anchoredCharOffset = null
@@ -2247,7 +3051,6 @@ class ReaderViewModel(
     fun navigateBack() {
         val state = _uiState.value
         when (val r = state.route) {
-            AppRoute.Login -> Unit
             AppRoute.Home -> when {
                 state.selectedBookForDetails != null -> closeBookDetails()
                 state.showBooksSortSheet -> setBooksSortSheetVisible(false)
@@ -2255,6 +3058,11 @@ class ReaderViewModel(
                 else -> Unit
             }
             AppRoute.Settings -> _uiState.update { it.copy(route = AppRoute.Home) }
+            AppRoute.Accounts -> _uiState.update { it.copy(route = AppRoute.Settings) }
+            is AppRoute.ConnectSource -> {
+                val dest = if (r.returnToAccounts) AppRoute.Accounts else AppRoute.Home
+                _uiState.update { it.copy(route = dest, connectSourceState = null) }
+            }
             AppRoute.UiFontPicker -> _uiState.update { it.copy(route = AppRoute.Settings) }
             AppRoute.DevSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
             is AppRoute.Toc -> {
@@ -2284,8 +3092,12 @@ class ReaderViewModel(
         val state = _uiState.value
         return when (state.route) {
             AppRoute.Home -> {
-                stepActiveHomePage(-1)
-                true
+                if (!state.isTabConfigured(state.selectedTab.toTabSlot())) {
+                    false
+                } else {
+                    stepActiveHomePage(-1)
+                    true
+                }
             }
             is AppRoute.Reader -> {
                 if (state.selectedLinkUrl != null) {
@@ -2307,8 +3119,12 @@ class ReaderViewModel(
         val state = _uiState.value
         return when (state.route) {
             AppRoute.Home -> {
-                stepActiveHomePage(+1)
-                true
+                if (!state.isTabConfigured(state.selectedTab.toTabSlot())) {
+                    false
+                } else {
+                    stepActiveHomePage(+1)
+                    true
+                }
             }
             is AppRoute.Reader -> {
                 if (state.selectedLinkUrl != null) {
@@ -2337,7 +3153,7 @@ class ReaderViewModel(
     }
 
     private fun syncIfCooldownElapsed(flushOutboxWhenSkipped: Boolean) {
-        if (!authStore.isLoggedIn) return
+        if (!accountStore.hasAnyConfiguredTab()) return
         val now = nowMs()
         if (lastForegroundSyncAttemptMs == 0L || now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS) {
             syncNow(
@@ -2451,69 +3267,6 @@ class ReaderViewModel(
         viewModelScope.launch {
             syncCoordinator.clearUnpinnedCache()
             refreshStorageStats()
-        }
-    }
-
-    fun signOut() {
-        sessionController.cancelTimersAndPace()
-        loadDocumentJob?.cancel()
-        reloadImagesJob?.cancel()
-        paginateJob?.cancel()
-        lastViewportSpec = null
-        lastPaginationRequestKey = null
-        anchoredCharOffset = null
-        autoPromotedDocId = null
-        deferredLibrarySnapshot = null
-        feedSeenController.cancelAndClearOnSignOut()
-        homeScrollPositions.clear()
-        HomeSlice.entries.forEach { slice ->
-            homeScrollGenerations[slice] = (homeScrollGenerations[slice] ?: 0) + 1
-        }
-        archiveLoadMoreJob?.cancel()
-        archiveLoadMoreJob = null
-        feedLoadMoreJob?.cancel()
-        feedLoadMoreJob = null
-        favoriteMutationQueue.cancelAndClear()
-        lastForegroundSyncAttemptMs = 0L
-        viewModelScope.launch {
-            syncCoordinator.signOutAndClearLocalData()
-            pageLayoutEngine.clearCache()
-            _uiState.update {
-                val tab = preferences.selectedHomeTabFlow.value.toHomeTab()
-                val fontState = appearanceCoordinator.currentCustomFontState()
-                ReaderUiState(
-                    isLoggedIn = false,
-                    route = AppRoute.Login,
-                    selectedTab = tab,
-                    bookShelfFilter = preferences.bookShelfFilterFlow.value,
-                    bookSortOption = preferences.bookSortOptionFlow.value,
-                    bookViewMode = preferences.bookViewModeFlow.value,
-                    bookPinReadingFirst = preferences.bookPinReadingFirstFlow.value,
-                    bookStackSeries = preferences.bookStackSeriesFlow.value,
-                    feedUnseenScrollResetGeneration = homeScrollGenerations[HomeSlice.FEED_UNSEEN] ?: 0,
-                    booksScrollResetGeneration = homeScrollGenerations[HomeSlice.BOOKS] ?: 0,
-                    seriesBooksScrollResetGeneration = homeScrollGenerations[HomeSlice.BOOKS_SERIES] ?: 0,
-                    nightModeSetting = preferences.nightModeSettingFlow.value,
-                    darkAppIcon = preferences.darkAppIconFlow.value,
-                    launcherIconStyle = preferences.launcherIconStyleFlow.value,
-                    wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
-                    postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
-                    nonEInkMode = preferences.nonEInkModeFlow.value,
-                    lightColorTheme = preferences.lightColorThemeFlow.value,
-                    darkColorTheme = preferences.darkColorThemeFlow.value,
-                    uiFontSelection = preferences.uiFontSelectionFlow.value,
-                    userFonts = fontState.userFonts,
-                    customFontGeneration = fontState.generation,
-                    customFontFolderName = fontState.folderName,
-                    isScanningCustomFonts = fontState.isScanning,
-                    isScreenInteractive = sessionController.isScreenInteractive,
-                    kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
-                    cutoutOverlayMode = preferences.cutoutOverlayModeFlow.value,
-                    activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
-                    formatting = preferences.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT),
-                    readingCharsPerMinuteByTab = preferences.readingCharsPerMinuteByTabFlow.value,
-                ).withOrganizedBooks(emptyList()).withResolvedReaderModes()
-            }
         }
     }
 
@@ -2756,8 +3509,9 @@ class ReaderViewModel(
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return ReaderViewModel(
-                authStore = container.authStore,
-                readerApi = container.readerApi,
+                accountStore = container.accountStore,
+                backendRegistry = container.backendRegistry,
+                outboxDao = container.outboxDao,
                 preferences = container.appPreferences,
                 documentDao = container.documentDao,
                 syncCoordinator = container.syncCoordinator,
@@ -2768,6 +3522,7 @@ class ReaderViewModel(
                 appScope = container.appScope,
                 readingPaceTracker = container.readingPaceTracker,
                 customFontStore = container.customFontStore,
+                isCoreReadyFlow = container.isCoreReadyFlow,
             ) as T
         }
 
@@ -2785,6 +3540,9 @@ class ReaderViewModel(
         private const val FEED_SEEN_FLUSH_DEBOUNCE_MS =
             FeedSeenController.DEFAULT_FLUSH_DEBOUNCE_MS
         private const val FOREGROUND_SYNC_COOLDOWN_MS = 5 * 60_000L
+        private const val READER_TOAST_DURATION_MS = 2_500L
+        internal const val UNCONFIGURED_LATER_TOAST =
+            "Connect a Later source in the Later tab to save articles."
 
         fun homePageCount(itemCount: Int, pageSize: Int): Int =
             HomePaginationHelper.homePageCount(itemCount, pageSize)

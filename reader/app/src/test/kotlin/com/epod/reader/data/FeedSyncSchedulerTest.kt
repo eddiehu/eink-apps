@@ -140,11 +140,11 @@ class FeedSyncSchedulerTest {
     }
 
     @Test
-    fun runFeedSyncJob_selfCancelsWhenSignedOutAndSyncsWhenSignedIn() = runTest {
+    fun runFeedSyncJob_selfCancelsWhenUnconfiguredAndSyncsWhenConfigured() = runTest {
         var cancelCount = 0
         var syncCount = 0
         runFeedSyncJob(
-            hasToken = false,
+            hasConfiguredTab = false,
             cancelJob = { cancelCount++ },
             syncFn = {
                 syncCount++
@@ -155,7 +155,7 @@ class FeedSyncSchedulerTest {
         assertEquals(0, syncCount)
 
         runFeedSyncJob(
-            hasToken = true,
+            hasConfiguredTab = true,
             cancelJob = { cancelCount++ },
             syncFn = {
                 syncCount++
@@ -164,6 +164,52 @@ class FeedSyncSchedulerTest {
         )
         assertEquals(1, cancelCount)
         assertEquals(1, syncCount)
+    }
+
+    @Test
+    fun launchSyncJob_awaitsCoreReadyBeforeCheckingConfiguredTab() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val service = FeedSyncJobService()
+        val coreReadyGate = CompletableDeferred<Unit>()
+        var hasConfiguredTabChecked = false
+        var configuredTabReadyAtCheck = false
+        var coreReadyCompleted = false
+        var syncCount = 0
+        var cancelCount = 0
+        var finishedCalls = 0
+
+        val job = service.launchSyncJob(
+            scope = this,
+            dispatcher = dispatcher,
+            awaitCoreReady = {
+                coreReadyGate.await()
+                coreReadyCompleted = true
+            },
+            hasConfiguredTab = {
+                hasConfiguredTabChecked = true
+                configuredTabReadyAtCheck = coreReadyCompleted
+                coreReadyCompleted
+            },
+            cancelJob = { cancelCount++ },
+            syncFn = {
+                syncCount++
+                true
+            },
+            onFinished = { finishedCalls++ },
+        )
+        runCurrent()
+        assertTrue(job.isActive)
+        assertFalse("hasConfiguredTab must NOT run before awaitCoreReady completes", hasConfiguredTabChecked)
+        assertEquals(0, cancelCount)
+        assertEquals(0, syncCount)
+
+        coreReadyGate.complete(Unit)
+        runCurrent()
+        assertTrue(hasConfiguredTabChecked)
+        assertTrue(configuredTabReadyAtCheck)
+        assertEquals(0, cancelCount)
+        assertEquals(1, syncCount)
+        assertEquals(1, finishedCalls)
     }
 
     @Test
@@ -177,7 +223,7 @@ class FeedSyncSchedulerTest {
         val job = service.launchSyncJob(
             scope = this,
             dispatcher = dispatcher,
-            hasToken = { true },
+            hasConfiguredTab = { true },
             cancelJob = {},
             syncFn = {
                 gate.await()

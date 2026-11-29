@@ -1,5 +1,7 @@
 package com.epod.reader.data
 
+import com.epod.reader.backends.model.NormalizedBookShelf
+
 enum class BookStatus(
     val label: String,
     val shortLabel: String,
@@ -15,6 +17,13 @@ enum class BookStatus(
             WANT_TO_READ, READING -> DocumentLocations.LATER
             FINISHED, DID_NOT_FINISH -> DocumentLocations.ARCHIVE
         }
+
+    fun toNormalizedShelf(): NormalizedBookShelf = when (this) {
+        WANT_TO_READ -> NormalizedBookShelf.WANT_TO_READ
+        READING -> NormalizedBookShelf.CURRENTLY_READING
+        FINISHED -> NormalizedBookShelf.FINISHED
+        DID_NOT_FINISH -> NormalizedBookShelf.DID_NOT_FINISH
+    }
 
     internal val sortRank: Int
         get() = when (this) {
@@ -36,7 +45,22 @@ enum class BookStatus(
                 else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
             }
         }
+
+        fun fromNormalizedShelf(shelf: NormalizedBookShelf?): BookStatus? = when (shelf) {
+            NormalizedBookShelf.WANT_TO_READ -> WANT_TO_READ
+            NormalizedBookShelf.CURRENTLY_READING -> READING
+            NormalizedBookShelf.FINISHED -> FINISHED
+            NormalizedBookShelf.DID_NOT_FINISH -> DID_NOT_FINISH
+            null -> null
+        }
     }
+}
+
+fun NormalizedBookShelf.toDbShelf(): String = when (this) {
+    NormalizedBookShelf.WANT_TO_READ -> BookStatus.WANT_TO_READ.mcpShelf
+    NormalizedBookShelf.CURRENTLY_READING -> BookStatus.READING.mcpShelf
+    NormalizedBookShelf.FINISHED -> BookStatus.FINISHED.mcpShelf
+    NormalizedBookShelf.DID_NOT_FINISH -> BookStatus.DID_NOT_FINISH.mcpShelf
 }
 
 enum class BookShelfFilter(val label: String) {
