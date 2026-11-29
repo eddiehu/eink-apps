@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -80,6 +82,12 @@ import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
@@ -91,6 +99,7 @@ import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.SyncProgress
+import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.ui.ArticleFilter
 import com.epod.reader.ui.FeedFilter
 import com.epod.reader.ui.HomePaginationHelper
@@ -101,14 +110,12 @@ import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.OpenBookGlyph
 import com.epod.reader.ui.components.SortArrowsGlyph
+import com.epod.reader.ui.toTabSlot
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 
 private const val SYNC_PROGRESS_POLL_INTERVAL_MS = 5_000L
-private val EMPTY_SYNC_PROGRESS_FLOW: StateFlow<SyncProgress> = MutableStateFlow(SyncProgress())
 
 @Composable
 fun HomeScreen(
@@ -150,12 +157,15 @@ fun HomeScreen(
     activeDownloads: Set<String>,
     readingCharsPerMinuteByTab: Map<HomeTabKey, Float> =
         HomeTabKey.entries.associateWith { ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE },
-    isSyncing: Boolean,
+    accountSnapshot: AccountStoreSnapshot = AccountStoreSnapshot(),
+    tabStatusBySlot: Map<TabSlot, TabSyncStatus> = emptyMap(),
+    allDescriptors: List<BackendDescriptor> = emptyList(),
     isLoadingMoreFeed: Boolean = false,
     isLoadingMoreArchive: Boolean = false,
-    syncProgressFlow: StateFlow<SyncProgress> = EMPTY_SYNC_PROGRESS_FLOW,
-    syncError: String?,
     onSelectTab: (HomeTab) -> Unit,
+    onUseAccountForTab: (TabSlot, AccountId) -> Unit = { _, _ -> },
+    onConnectProvider: (ProviderType, TabSlot) -> Unit = { _, _ -> },
+    onReauthAccount: (ProviderType, TabSlot, AccountId) -> Unit = { _, _, _ -> },
     onSelectFeedFilter: (FeedFilter) -> Unit = {},
     onSelectArticleFilter: (ArticleFilter) -> Unit,
     onFeedUnseenPageChange: (Int) -> Unit = {},
@@ -203,29 +213,49 @@ fun HomeScreen(
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
     var showRefreshingToast by remember { mutableStateOf(false) }
 
+    val activeTabSlot = selectedTab.toTabSlot()
+    val activeAccountId = accountSnapshot.tabBindings[activeTabSlot]
+    val activeAccount = activeAccountId?.let { id ->
+        accountSnapshot.accounts.firstOrNull { it.id == id }
+    }
+    val isTabConfigured = activeAccount != null
+    val activeTabStatus = tabStatusBySlot[activeTabSlot] ?: TabSyncStatus(tab = activeTabSlot)
+    val isTabSyncing = isTabConfigured && activeTabStatus.isSyncing
+    val activeSyncProgress = if (isTabConfigured) activeTabStatus.syncProgress else SyncProgress()
+    val tabSyncError = if (isTabConfigured) activeTabStatus.errorMessage else null
+    val tabNeedsReauth = isTabConfigured && (activeTabStatus.needsReauth || activeAccount?.needsReauth == true)
+    val activeProviderLabel = activeAccount?.provider?.displayName
+        ?: activeTabStatus.providerDisplayName.takeIf { it.isNotBlank() }
+    val activeSyncingMessage = if (activeProviderLabel != null) {
+        "Syncing $activeProviderLabel ${activeTabSlot.label.lowercase()}\u2026"
+    } else {
+        "Syncing ${activeTabSlot.label.lowercase()}\u2026"
+    }
+
     // Sync/download progress cadence: 5s in E-Ink mode, 1s in non-E-Ink mode (0 Hz when idle, screen-off, or off-RESUMED)
     val lifecycleOwner = LocalLifecycleOwner.current
-    var displayedSyncProgress by remember(syncProgressFlow) { mutableStateOf(syncProgressFlow.value) }
-    LaunchedEffect(isSyncing, isScreenInteractive, nonEInkMode, lifecycleOwner, syncProgressFlow) {
-        displayedSyncProgress = syncProgressFlow.value
-        if (!isSyncing || !isScreenInteractive) return@LaunchedEffect
+    val latestActiveSyncProgress by rememberUpdatedState(activeSyncProgress)
+    var displayedSyncProgress by remember(activeTabSlot) { mutableStateOf(activeSyncProgress) }
+    LaunchedEffect(activeTabSlot, isTabSyncing, isScreenInteractive, nonEInkMode, lifecycleOwner) {
+        displayedSyncProgress = latestActiveSyncProgress
+        if (!isTabSyncing || !isScreenInteractive) return@LaunchedEffect
         val pollIntervalMs = eInkPollIntervalMs(
             nonEInkMode = nonEInkMode,
             eInkIntervalMs = SYNC_PROGRESS_POLL_INTERVAL_MS,
         )
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            displayedSyncProgress = syncProgressFlow.value
+            displayedSyncProgress = latestActiveSyncProgress
             while (isActive) {
                 delay(pollIntervalMs)
-                displayedSyncProgress = syncProgressFlow.value
+                displayedSyncProgress = latestActiveSyncProgress
             }
         }
     }
 
-    val syncSessionActive = isSyncing || displayedSyncProgress.active
-    var routineDelayElapsed by remember { mutableStateOf(false) }
-    var routineBannerLatched by remember { mutableStateOf(false) }
-    LaunchedEffect(syncSessionActive, isScreenInteractive, lifecycleOwner, syncProgressFlow) {
+    val syncSessionActive = isTabSyncing || displayedSyncProgress.active
+    var routineDelayElapsed by remember(activeTabSlot) { mutableStateOf(false) }
+    var routineBannerLatched by remember(activeTabSlot) { mutableStateOf(false) }
+    LaunchedEffect(activeTabSlot, syncSessionActive, isScreenInteractive, lifecycleOwner) {
         if (!syncSessionActive) {
             routineDelayElapsed = false
             routineBannerLatched = false
@@ -235,7 +265,7 @@ fun HomeScreen(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (!routineDelayElapsed) {
                 delay(ROUTINE_SYNC_BANNER_DELAY_MS)
-                displayedSyncProgress = syncProgressFlow.value
+                displayedSyncProgress = latestActiveSyncProgress
                 routineDelayElapsed = true
             }
         }
@@ -332,7 +362,7 @@ fun HomeScreen(
                 HomeTab.BOOKS -> activeBookLibraryItems.size
             }
             val currentListIsEmpty = activeSliceItemCount == 0
-            val showTopSyncBanner = shouldShowHomeSyncBanner(
+            val showTopSyncBanner = isTabConfigured && shouldShowHomeSyncBanner(
                 isListEmpty = currentListIsEmpty,
                 progress = displayedSyncProgress,
                 routineDelayElapsed = routineDelayElapsed,
@@ -343,7 +373,7 @@ fun HomeScreen(
                     routineBannerLatched = true
                 }
             }
-            val isRefreshingIndicator = isSyncing && !showTopSyncBanner
+            val isRefreshingIndicator = isTabSyncing && !showTopSyncBanner
 
             val activeFeedSlice = when (feedFilter) {
                 FeedFilter.UNSEEN -> HomeSlice.FEED_UNSEEN
@@ -429,13 +459,14 @@ fun HomeScreen(
                 }
             }.value
             val barCollapseState = rememberEInkScrollBarCollapseState(
-                enabled = nonEInkMode,
-                lockExpanded = pickerState.activePicker != null ||
+                enabled = nonEInkMode && isTabConfigured,
+                lockExpanded = !isTabConfigured ||
+                    pickerState.activePicker != null ||
                     showTopSyncBanner ||
                     selectedBookForDetails != null ||
                     showBooksSortSheet,
                 canScroll = activeCanScroll,
-                resetKey = listOf(selectedTab, feedFilter, articleFilter, openedSeriesKey, activeSliceItemCount == 0),
+                resetKey = listOf(selectedTab, feedFilter, articleFilter, openedSeriesKey, activeSliceItemCount == 0, isTabConfigured),
             )
 
             Column(
@@ -450,7 +481,15 @@ fun HomeScreen(
                     EInkTopBar(
                     horizontalPadding = topBarHorizPadDp,
                     leftContent = {
-                        when (selectedTab) {
+                        if (!isTabConfigured) {
+                            BasicText(
+                                text = activeTabSlot.label,
+                                style = EInkTypography.headerTitle.copy(color = colors.ink),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            when (selectedTab) {
                             HomeTab.FEED -> {
                                 HomeTopSegmentedToggle(
                                     options = listOf("Unseen", "Seen"),
@@ -554,77 +593,80 @@ fun HomeScreen(
                                 }
                             }
                         }
+                        }
                     },
                     rightContent = {
-                        if (selectedTab == HomeTab.BOOKS && !isInsideSeriesStack) {
-                            EInkIconButton(
-                                contentDescription = "Sort and view options",
-                                onClick = { onSetBooksSortSheetVisible(!showBooksSortSheet) },
-                                filled = showBooksSortSheet,
-                                buttonSize = 32.dp,
-                                modifier = Modifier.size(32.dp),
-                            ) { fgColor ->
-                                SortArrowsGlyph(
-                                    color = fgColor,
-                                    modifier = Modifier.size(16.dp),
+                        if (isTabConfigured) {
+                            if (selectedTab == HomeTab.BOOKS && !isInsideSeriesStack) {
+                                EInkIconButton(
+                                    contentDescription = "Sort and view options",
+                                    onClick = { onSetBooksSortSheetVisible(!showBooksSortSheet) },
+                                    filled = showBooksSortSheet,
+                                    buttonSize = 32.dp,
+                                    modifier = Modifier.size(32.dp),
+                                ) { fgColor ->
+                                    SortArrowsGlyph(
+                                        color = fgColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            if (!nonEInkMode && activeTotalPages > 1) {
+                                EInkButton(
+                                    text = "${activePage + 1} / $activeTotalPages",
+                                    onClick = onResetPageToZero,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    minHeight = 32.dp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    contentDescription = "Page ${activePage + 1} of $activeTotalPages, tap to jump to page 1",
+                                    textStyle = EInkTypography.caption.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
                                 )
+                            } else if (nonEInkMode && selectedTab == HomeTab.FEED) {
+                                val (counterLabel, counterDescription) = EInkFormatters.formatFeedItemCounter(
+                                    feedFilter = feedFilter,
+                                    feedUnseenArticles = feedUnseenArticles,
+                                    feedSeenArticles = feedSeenArticles,
+                                    sessionSeenIds = sessionSeenIds,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 32.dp)
+                                        .background(colors.background, EInkButtonShape)
+                                        .border(style.controlBorderWidth, colors.border, EInkButtonShape)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = counterDescription
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    BasicText(
+                                        text = counterLabel,
+                                        style = EInkTypography.caption.copy(
+                                            color = colors.inkSecondary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
-                        if (!nonEInkMode && activeTotalPages > 1) {
-                            EInkButton(
-                                text = "${activePage + 1} / $activeTotalPages",
-                                onClick = onResetPageToZero,
-                                modifier = Modifier.weight(1f, fill = false),
-                                minHeight = 32.dp,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                contentDescription = "Page ${activePage + 1} of $activeTotalPages, tap to jump to page 1",
-                                textStyle = EInkTypography.caption.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                            )
-                    } else if (nonEInkMode && selectedTab == HomeTab.FEED) {
-                        val (counterLabel, counterDescription) = EInkFormatters.formatFeedItemCounter(
-                            feedFilter = feedFilter,
-                            feedUnseenArticles = feedUnseenArticles,
-                            feedSeenArticles = feedSeenArticles,
-                            sessionSeenIds = sessionSeenIds,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 32.dp)
-                                .background(colors.background, EInkButtonShape)
-                                .border(style.controlBorderWidth, colors.border, EInkButtonShape)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                .semantics(mergeDescendants = true) {
-                                    contentDescription = counterDescription
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicText(
-                                text = counterLabel,
-                                style = EInkTypography.caption.copy(
-                                    color = colors.inkSecondary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        EInkIconButton(
+                            contentDescription = "Settings",
+                            onClick = onOpenSettings,
+                            buttonSize = 32.dp,
+                            modifier = Modifier.size(32.dp),
+                        ) { fgColor ->
+                            SettingsGearGlyph(
+                                color = fgColor,
+                                modifier = Modifier.size(17.dp),
                             )
                         }
-                    }
-                    EInkIconButton(
-                        contentDescription = "Settings",
-                        onClick = onOpenSettings,
-                        buttonSize = 32.dp,
-                        modifier = Modifier.size(32.dp),
-                    ) { fgColor ->
-                        SettingsGearGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
-                },
+                    },
                     )
                 }
 
@@ -646,26 +688,54 @@ fun HomeScreen(
                     latestOnArticlesPerPageChange(measuredArticlesPerPage)
                 }
 
-                val useScrollableList = nonEInkMode && !currentListIsEmpty
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (useScrollableList) {
-                                Modifier
+                val useScrollableList = isTabConfigured && nonEInkMode && !currentListIsEmpty
+                val showErrorBanner = isTabConfigured &&
+                    (tabNeedsReauth || (!tabSyncError.isNullOrBlank() && !currentListIsEmpty))
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (showErrorBanner) {
+                        HomeTabErrorBanner(
+                            message = tabSyncError?.takeIf { it.isNotBlank() }
+                                ?: "${activeProviderLabel ?: activeTabSlot.label} sign-in required.",
+                            needsReauth = tabNeedsReauth,
+                            horizontalPadding = rowHorizPadDp,
+                            onReauth = if (tabNeedsReauth && activeAccount != null) {
+                                { onReauthAccount(activeAccount.provider, activeTabSlot, activeAccount.id) }
                             } else {
-                                Modifier.eInkVerticalSwipe(
-                                    threshold = 56.dp,
-                                    onSwipeDown = {
-                                        if (!nonEInkMode) {
-                                            refreshToastTrigger++
-                                        }
-                                        onSyncNow()
-                                    },
-                                )
+                                null
                             },
-                        ),
-                ) {
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .then(
+                                if (!isTabConfigured || useScrollableList) {
+                                    Modifier
+                                } else {
+                                    Modifier.eInkVerticalSwipe(
+                                        threshold = 56.dp,
+                                        onSwipeDown = {
+                                            if (!nonEInkMode) {
+                                                refreshToastTrigger++
+                                            }
+                                            onSyncNow()
+                                        },
+                                    )
+                                },
+                            ),
+                    ) {
+                        if (!isTabConfigured) {
+                            UnconfiguredTabOnboarding(
+                                tab = activeTabSlot,
+                                descriptors = allDescriptors.filter { activeTabSlot in it.supportedTabs },
+                                accounts = accountSnapshot.accounts,
+                                horizontalPadding = rowHorizPadDp,
+                                onUseAccountForTab = onUseAccountForTab,
+                                onConnectProvider = onConnectProvider,
+                                onReauthAccount = onReauthAccount,
+                            )
+                        } else {
                         when (selectedTab) {
                             HomeTab.FEED -> {
                                 val onPageChange = when (feedFilter) {
@@ -680,20 +750,20 @@ fun HomeScreen(
                                     else -> null
                                 }
                                 val emptyMessage = when {
-                                    !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                                    !tabSyncError.isNullOrBlank() -> "Sync failed: $tabSyncError\nPull down to retry."
                                     feedFilter == FeedFilter.UNSEEN -> "All caught up.\nPull down to refresh."
                                     else -> "No seen feed items.\nPull down to refresh."
                                 }
                                 if (nonEInkMode) {
                                     if (activeFeedItems.isEmpty()) {
                                         HomeTabEmptyBody(
-                                            isSyncing = isSyncing,
+                                            isSyncing = isTabSyncing,
                                             syncProgress = displayedSyncProgress,
-                                            syncingMessage = "Syncing Readwise feed…",
+                                            syncingMessage = activeSyncingMessage,
                                             emptyMessage = emptyMessage,
                                         )
                                     } else {
-                                        val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN && syncError == null) {
+                                        val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN && !tabNeedsReauth && tabSyncError == null) {
                                             onAdvancePastFinalFeedSeenPage
                                         } else {
                                             null
@@ -778,9 +848,9 @@ fun HomeScreen(
                                         items = activeFeedItems,
                                         currentPage = activePage,
                                         pageSize = effectiveArticlesPerPage,
-                                        isSyncing = isSyncing,
+                                        isSyncing = isTabSyncing,
                                         syncProgress = displayedSyncProgress,
-                                        syncingMessage = "Syncing Readwise feed…",
+                                        syncingMessage = activeSyncingMessage,
                                         emptyMessage = emptyMessage,
                                         onPageChange = onPageChange,
                                         onSwipePastEnd = swipePastEndHandler,
@@ -816,16 +886,16 @@ fun HomeScreen(
                                     null
                                 }
                                 val emptyMessage = when {
-                                    !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                                    !tabSyncError.isNullOrBlank() -> "Sync failed: $tabSyncError\nPull down to retry."
                                     articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
                                     else -> "Archive is empty.\nPull down to refresh."
                                 }
                                 if (nonEInkMode) {
                                     if (activeArticles.isEmpty()) {
                                         HomeTabEmptyBody(
-                                            isSyncing = isSyncing,
+                                            isSyncing = isTabSyncing,
                                             syncProgress = displayedSyncProgress,
-                                            syncingMessage = "Syncing Later articles…",
+                                            syncingMessage = activeSyncingMessage,
                                             emptyMessage = emptyMessage,
                                         )
                                     } else {
@@ -838,7 +908,7 @@ fun HomeScreen(
                                                     key = { _, doc -> doc.id },
                                                     onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
-                                                    onNearEnd = if (syncError == null) swipePastEndHandler else null,
+                                                    onNearEnd = if (!tabNeedsReauth && tabSyncError == null) swipePastEndHandler else null,
                                                     isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
@@ -867,9 +937,9 @@ fun HomeScreen(
                                         items = activeArticles,
                                         currentPage = activePage,
                                         pageSize = effectiveArticlesPerPage,
-                                        isSyncing = isSyncing,
+                                        isSyncing = isTabSyncing,
                                         syncProgress = displayedSyncProgress,
-                                        syncingMessage = "Syncing Later articles…",
+                                        syncingMessage = activeSyncingMessage,
                                         emptyMessage = emptyMessage,
                                         onPageChange = onPageChange,
                                         onSwipePastEnd = swipePastEndHandler,
@@ -892,7 +962,7 @@ fun HomeScreen(
 
                             HomeTab.BOOKS -> {
                                 val emptyMessage = when {
-                                    !syncError.isNullOrBlank() -> "Sync failed: $syncError\nPull down to retry."
+                                    !tabSyncError.isNullOrBlank() -> "Sync failed: $tabSyncError\nPull down to retry."
                                     books.isEmpty() || bookShelfFilter == BookShelfFilter.ALL -> "No EPUB books.\nPull down to refresh."
                                     bookShelfFilter == BookShelfFilter.DONE -> "No finished or DNF books."
                                     else -> "No active books.\nCheck All or Done shelf, or pull down to refresh."
@@ -905,9 +975,9 @@ fun HomeScreen(
                                 if (nonEInkMode) {
                                     if (activeBookLibraryItems.isEmpty()) {
                                         HomeTabEmptyBody(
-                                            isSyncing = isSyncing,
+                                            isSyncing = isTabSyncing,
                                             syncProgress = displayedSyncProgress,
-                                            syncingMessage = "Syncing Readwise books…",
+                                            syncingMessage = activeSyncingMessage,
                                             emptyMessage = emptyMessage,
                                         )
                                     } else if (bookViewMode == BookViewMode.LIST) {
@@ -977,9 +1047,9 @@ fun HomeScreen(
                                             items = activeBookLibraryItems,
                                             currentPage = activePage,
                                             pageSize = booksPageSize,
-                                            isSyncing = isSyncing,
+                                            isSyncing = isTabSyncing,
                                             syncProgress = displayedSyncProgress,
-                                            syncingMessage = "Syncing Readwise books…",
+                                            syncingMessage = activeSyncingMessage,
                                             emptyMessage = emptyMessage,
                                             onPageChange = onBooksTabPageChange,
                                         ) { pageItems ->
@@ -1027,6 +1097,7 @@ fun HomeScreen(
                                 }
                             }
                         }
+                        }
 
                         if (showTopSyncBanner) {
                             HomeSyncProgressBanner(
@@ -1045,6 +1116,7 @@ fun HomeScreen(
                             )
                         }
                     }
+                    }
                 }
 
             EInkCollapsibleBar(
@@ -1052,7 +1124,7 @@ fun HomeScreen(
                 collapseTowardTop = false,
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
+                    if (isTabConfigured && selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
                         EInkDivider(thickness = style.subtleBorderWidth)
                         HomeContinueReadingBar(
                             book = continueReadingBook,
@@ -1329,11 +1401,146 @@ private fun HomeContinueReadingBar(
     }
 }
 
+@Composable
+private fun HomeTabErrorBanner(
+    message: String,
+    needsReauth: Boolean,
+    horizontalPadding: Dp,
+    onReauth: (() -> Unit)?,
+) {
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .background(colors.surface, EInkButtonShape)
+                .border(width = style.controlBorderWidth, color = colors.danger, shape = EInkButtonShape)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BasicText(
+                text = message,
+                style = EInkTypography.caption.copy(color = colors.danger),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (needsReauth && onReauth != null) {
+                EInkButton(
+                    text = "Re-sign in",
+                    onClick = onReauth,
+                    filled = true,
+                    minHeight = 32.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnconfiguredTabOnboarding(
+    tab: TabSlot,
+    descriptors: List<BackendDescriptor>,
+    accounts: List<AccountRecord>,
+    horizontalPadding: Dp,
+    onUseAccountForTab: (TabSlot, AccountId) -> Unit,
+    onConnectProvider: (ProviderType, TabSlot) -> Unit,
+    onReauthAccount: (ProviderType, TabSlot, AccountId) -> Unit,
+) {
+    val colors = EInkTheme.colors
+    val options = remember(tab, descriptors, accounts) {
+        buildTabConnectOptions(
+            tab = tab,
+            descriptorsForTab = descriptors,
+            accounts = accounts,
+            includeLoginAnother = false,
+        )
+    }
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 600.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = horizontalPadding, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            BasicText(
+                text = "Connect a ${tab.label} Source",
+                style = EInkTypography.headerTitle.copy(
+                    color = colors.ink,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                ),
+            )
+            BasicText(
+                text = "Choose a service for your ${tab.label} tab.",
+                style = EInkTypography.body.copy(
+                    color = colors.inkSecondary,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                ),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            for (option in options) {
+                when (option) {
+                    is TabConnectOption.UseAccount -> {
+                        EInkButton(
+                            text = option.label,
+                            onClick = { onUseAccountForTab(tab, option.account.id) },
+                            filled = option.isPrimary,
+                            minHeight = 44.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    is TabConnectOption.ReauthAccount -> {
+                        EInkButton(
+                            text = option.label,
+                            onClick = { onReauthAccount(option.account.provider, tab, option.account.id) },
+                            filled = true,
+                            minHeight = 44.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    is TabConnectOption.LoginNew -> {
+                        EInkButton(
+                            text = option.label,
+                            onClick = { onConnectProvider(option.provider, tab) },
+                            filled = false,
+                            minHeight = 44.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
 private fun BooksContinueReadingHomeKompaktPreview() {
+    val rwAcc = AccountRecord(
+        id = AccountId("readwise_legacy"),
+        provider = ProviderType.READWISE,
+        displayLabel = "Token \u2022\u2022\u2022\u20224f9a",
+        credentials = com.epod.reader.backends.model.AuthCredentials.ReadwiseToken("tok", "sha"),
+    )
     val expanseBook = ReaderDocumentEntity(
         id = "b1",
+        tabSlot = TabSlot.BOOKS.name,
         kind = DocumentKinds.BOOK,
         location = DocumentLocations.LATER,
         shelf = "currently_reading",
@@ -1358,6 +1565,7 @@ private fun BooksContinueReadingHomeKompaktPreview() {
     )
     val singleBook = ReaderDocumentEntity(
         id = "b2",
+        tabSlot = TabSlot.BOOKS.name,
         kind = DocumentKinds.BOOK,
         location = DocumentLocations.LATER,
         shelf = "want_to_read",
@@ -1390,8 +1598,11 @@ private fun BooksContinueReadingHomeKompaktPreview() {
             archivePage = 0,
             booksPage = 0,
             activeDownloads = emptySet(),
-            isSyncing = false,
-            syncError = null,
+            accountSnapshot = AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(rwAcc),
+                tabBindings = mapOf(TabSlot.BOOKS to rwAcc.id),
+            ),
             onSelectTab = {},
             onSelectArticleFilter = {},
             onLaterPageChange = {},
@@ -1404,5 +1615,61 @@ private fun BooksContinueReadingHomeKompaktPreview() {
             peekCachedCover = { null },
             loadCoverBitmap = { null },
         )
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+private fun UnconfiguredFeedHomeKompaktPreview() {
+    val rwAcc = AccountRecord(
+        id = AccountId("readwise_1"),
+        provider = ProviderType.READWISE,
+        displayLabel = "Token \u2022\u2022\u2022\u20224f9a",
+        credentials = com.epod.reader.backends.model.AuthCredentials.ReadwiseToken("tok", "sha"),
+    )
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        com.epod.eink.ui.components.KompaktPreviewContainer(
+            mode = com.epod.eink.preview.KompaktPreviewMode.OFF,
+            onExitPreview = {},
+        ) {
+            HomeScreen(
+                selectedTab = HomeTab.FEED,
+                articleFilter = ArticleFilter.LATER,
+                laterArticles = emptyList(),
+                archiveArticles = emptyList(),
+                books = emptyList(),
+                laterPage = 0,
+                archivePage = 0,
+                booksPage = 0,
+                activeDownloads = emptySet(),
+                accountSnapshot = AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(rwAcc),
+                    tabBindings = mapOf(TabSlot.LATER to rwAcc.id),
+                ),
+                allDescriptors = listOf(
+                    BackendDescriptor(
+                        provider = ProviderType.READWISE,
+                        displayName = "Readwise",
+                        supportedTabs = ProviderType.READWISE.supportedTabs,
+                        authSpec = com.epod.reader.backends.model.AuthSpec.TokenAuth(
+                            helperText = "readwise.io/access_token",
+                        ),
+                        capabilitiesByTab = emptyMap(),
+                    ),
+                ),
+                onSelectTab = {},
+                onSelectArticleFilter = {},
+                onLaterPageChange = {},
+                onArchivePageChange = {},
+                onBooksPageChange = {},
+                onResetPageToZero = {},
+                onSyncNow = {},
+                onOpenSettings = {},
+                onOpenDocument = {},
+                peekCachedCover = { null },
+                loadCoverBitmap = { null },
+            )
+        }
     }
 }

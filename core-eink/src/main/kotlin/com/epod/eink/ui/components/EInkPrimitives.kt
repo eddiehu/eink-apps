@@ -544,6 +544,8 @@ fun rememberEInkSelectionRowColors(selected: Boolean): EInkSelectionRowColors =
 fun EInkToastBanner(
     text: String,
     modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+    textAlign: TextAlign = TextAlign.Center,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -568,8 +570,10 @@ fun EInkToastBanner(
             style = EInkTypography.caption.copy(
                 color = toastFg,
                 fontWeight = FontWeight.Bold,
+                textAlign = textAlign,
             ),
-            maxLines = 1,
+            maxLines = maxLines.coerceAtLeast(1),
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

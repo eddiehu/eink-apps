@@ -10,9 +10,28 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.OpenTypeTableSniffer
-import com.epod.reader.api.ReaderApiDocument
-import com.epod.reader.api.ReadwiseApiException
-import com.epod.reader.api.ReadwiseTimestamps
+import com.epod.eink.system.NetworkState
+import com.epod.reader.backends.api.AuthSubmission
+import com.epod.reader.backends.api.AuthVerificationResult
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.maskReadwiseToken
+import com.epod.reader.backends.common.sanitizeReadwiseToken
+import com.epod.reader.backends.common.sha256Hex
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.GReaderPreset
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.NormalizedBookShelf
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookShelfFilter
@@ -22,7 +41,6 @@ import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
-import com.epod.eink.system.NetworkState
 import com.epod.reader.data.MutationTypes
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -38,24 +56,39 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
+import com.epod.reader.ui.screens.TabConnectOption
 import com.epod.reader.ui.screens.VisiblePageItemBounds
+import com.epod.reader.ui.screens.buildTabConnectOptions
 import com.epod.reader.ui.screens.computeArticleItemsPerPage
 import com.epod.reader.ui.screens.computeArticleRowLayout
+import com.epod.reader.ui.screens.computeReaderSettingsEstimatedContentHeightDp
+import com.epod.reader.ui.screens.computeReaderSettingsGapCount
 import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
+import com.epod.reader.ui.screens.countReaderBottomBarActions
 import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
+import com.epod.reader.ui.screens.resolveReaderBottomBarButtonSpacingDp
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.DeterministicTestMeasurer
-import com.epod.reader.testutil.FakeBooksMcpApi
+import com.epod.reader.testutil.FakeAssetDownloader
+import com.epod.reader.testutil.FakeBackendProvider
+import com.epod.reader.testutil.FakeBackendRegistry
+import com.epod.reader.testutil.FakeBooksBackend
+import com.epod.reader.testutil.FakeFeedBackend
+import com.epod.reader.testutil.FakeLaterBackend
 import com.epod.reader.testutil.FakeNetworkMonitor
-import com.epod.reader.testutil.FakeReaderApi
+import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
-import com.epod.reader.testutil.InMemoryAuthStore
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.KOMPAKT_TEST_VIEWPORTS
 import com.epod.reader.testutil.ReaderTestFixtures
+import com.epod.reader.testutil.TEST_READWISE_BOOKS_CAPS
+import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
+import com.epod.reader.testutil.TEST_READWISE_LATER_CAPS
 import com.epod.reader.testutil.TestSyncHarness
+import com.epod.reader.testutil.testNormalizedBook
+import com.epod.reader.testutil.testNormalizedDocument
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
@@ -100,53 +133,98 @@ class ReaderViewModelTest {
     }
 
     @Test
-    fun signIn_validatesTokenSavesAndNavigatesHomeWithInitialSync() = runTest(testDispatcher) {
-        val authStore = InMemoryAuthStore()
-        val api = FakeReaderApi(
-            validToken = "good_tok",
+    fun startupOnHomeAndConnectSource_validatesTokenSavesBindsTabAndSyncs() = runTest(testDispatcher) {
+        val accountStore = InMemoryAccountStore.empty()
+        val feedBackend = FakeFeedBackend()
+        val laterBackend = FakeLaterBackend(
             laterDocs = listOf(
-                ReaderApiDocument(
-                    id = "art_1",
+                testNormalizedDocument(
+                    remoteId = "art_1",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
                     title = "First Essay",
                     author = "Ada",
-                    siteName = "Example",
-                    category = "article",
-                    location = "later",
+                    sourceName = "Example",
                     wordCount = 440,
                     htmlContent = "<p>Hello Readwise world.</p>",
-                    updatedAt = "2026-11-18T10:00:00Z",
+                    remoteUpdatedAtMs = DEFAULT_TEST_NOW_MS,
                 ),
             ),
         )
-        val harness = createHarness(authStore = authStore, readerApi = api)
+        val booksBackend = FakeBooksBackend()
+        val registry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            authHandler = { submission ->
+                val raw = (submission as AuthSubmission.Token).rawToken
+                if (sanitizeReadwiseToken(raw) == "good_tok") {
+                    AuthVerificationResult.Success(
+                        displayLabel = maskReadwiseToken("good_tok"),
+                        serverHost = "readwise.io",
+                        credentials = AuthCredentials.ReadwiseToken("good_tok", sha256Hex("good_tok")),
+                    )
+                } else {
+                    AuthVerificationResult.Failure("Invalid Readwise access token", isUnauthorized = true)
+                }
+            },
+        )
+        val harness = createHarness(
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            backendRegistry = registry,
+        )
+        advanceUntilIdle()
 
-        assertEquals(AppRoute.Login, harness.viewModel.uiState.value.route)
+        // Direct startup on Home even with 0 configured accounts; volume keys no-op on unconfigured tab
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertFalse(harness.viewModel.uiState.value.hasAnyConfiguredTab)
+        assertFalse(harness.viewModel.onVolumeDownPressed())
+        assertFalse(harness.viewModel.onVolumeUpPressed())
+
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.READWISE,
+            targetTab = TabSlot.LATER,
+            returnToAccounts = false,
+        )
+        assertTrue(harness.viewModel.uiState.value.route is AppRoute.ConnectSource)
 
         // Blank token
-        harness.viewModel.signIn("   ")
-        assertEquals("Enter a Readwise access token.", harness.viewModel.uiState.value.loginState.errorMessage)
-        assertEquals(AppRoute.Login, harness.viewModel.uiState.value.route)
+        harness.viewModel.updateConnectSourceToken("   ")
+        harness.viewModel.submitConnectSource()
+        assertEquals(
+            "Enter a Readwise access token.",
+            harness.viewModel.uiState.value.connectSourceState?.errorMessage,
+        )
+        assertTrue(harness.viewModel.uiState.value.route is AppRoute.ConnectSource)
 
         // Invalid token
-        harness.viewModel.signIn("bad_tok")
+        harness.viewModel.updateConnectSourceToken("bad_tok")
+        harness.viewModel.submitConnectSource()
         advanceUntilIdle()
-        assertNotNull(harness.viewModel.uiState.value.loginState.errorMessage)
-        assertFalse(authStore.isLoggedIn)
+        assertNotNull(harness.viewModel.uiState.value.connectSourceState?.errorMessage)
+        assertFalse(accountStore.hasAnyConfiguredTab())
 
-        // Valid token with prefix -> sanitized, saved, navigated to Home, synced
-        harness.viewModel.signIn("Token good_tok")
+        // Valid token with prefix -> sanitized, saved, bound to LATER, navigated Home, synced
+        harness.viewModel.updateConnectSourceToken("Token good_tok")
+        harness.viewModel.submitConnectSource()
         advanceUntilIdle()
-        assertTrue(authStore.isLoggedIn)
-        assertEquals("good_tok", authStore.currentToken)
+        assertTrue(accountStore.hasAnyConfiguredTab())
+        val boundAccountId = accountStore.bindingFor(TabSlot.LATER)
+        assertNotNull(boundAccountId)
+        val creds = accountStore.accountFor(boundAccountId!!)?.credentials as AuthCredentials.ReadwiseToken
+        assertEquals("good_tok", creds.token)
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
-        assertNull(harness.viewModel.uiState.value.loginState.errorMessage)
+        assertNull(harness.viewModel.uiState.value.connectSourceState)
         assertEquals(1, harness.viewModel.uiState.value.laterArticles.size)
-        assertEquals("art_1", harness.viewModel.uiState.value.laterArticles.first().id)
+        assertEquals("First Essay", harness.viewModel.uiState.value.laterArticles.first().title)
     }
 
     @Test
     fun homePagination_handlesTabSwitchingAndVolumeKeyPageTurns() = runTest(testDispatcher) {
-        val authStore = InMemoryAuthStore("tok")
+        val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
         val initialLater = (1..8).map { idx ->
             ReaderDocumentEntity(
                 id = "later_$idx",
@@ -175,7 +253,7 @@ class ReaderViewModelTest {
             )
         }
         val harness = createHarness(
-            authStore = authStore,
+            accountStore = accountStore,
             initialDocs = initialLater + initialArchive + initialBooks,
         )
         advanceUntilIdle()
@@ -214,15 +292,14 @@ class ReaderViewModelTest {
     fun openDocument_downloadsUncachedArchiveArticleOnTapAndPaginates() = runTest(testDispatcher) {
         val longParagraph = List(45) { "Sentence $it inside an archived Readwise article for reflow." }
             .joinToString(" ")
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val laterBackend = FakeLaterBackend(
             docById = mutableMapOf(
-                "arch_1" to ReaderApiDocument(
-                    id = "arch_1",
+                "arch_1" to testNormalizedDocument(
+                    remoteId = "arch_1",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.ARCHIVE,
                     title = "Deep Dive",
                     author = "Grace",
-                    location = "archive",
-                    category = "article",
                     htmlContent = "<h1>Heading</h1><p>$longParagraph</p>",
                 ),
             ),
@@ -237,8 +314,7 @@ class ReaderViewModelTest {
             readingProgress = 0.5f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            laterBackend = laterBackend,
             initialDocs = listOf(archEntity),
         )
         advanceUntilIdle()
@@ -299,7 +375,7 @@ class ReaderViewModelTest {
             id = "doc_book_1",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_book_99",
+            remoteBookId = "rw_book_99",
             title = "Clean Architecture",
             author = "Robert",
             localContentPath = epubFile.absolutePath,
@@ -307,7 +383,6 @@ class ReaderViewModelTest {
             readingProgress = 0f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(bookEntity),
             sessionTracker = sessionTracker,
             networkOnline = false, // keep outbox queued so we can inspect it
@@ -363,18 +438,17 @@ class ReaderViewModelTest {
             id = "book_fin",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_fin",
+            remoteBookId = "rw_fin",
             title = "Done Book",
             localContentPath = epubFile.absolutePath,
             isDownloaded = true,
         )
 
-        val api = FakeReaderApi(validToken = "tok")
-        val mcp = FakeBooksMcpApi()
+        val laterBackend = FakeLaterBackend()
+        val booksBackend = FakeBooksBackend()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
-            mcpApi = mcp,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
             initialDocs = listOf(article, book),
         )
         advanceUntilIdle()
@@ -393,7 +467,7 @@ class ReaderViewModelTest {
 
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(DocumentLocations.ARCHIVE, harness.documentDao.getById("art_fin")?.location)
-        assertEquals("archive", api.updatedLocations["art_fin"])
+        assertTrue("art_fin" in laterBackend.archivedCalls)
 
         // 2. Open book, request confirm & finish
         harness.viewModel.openDocument(book)
@@ -409,7 +483,7 @@ class ReaderViewModelTest {
         assertTrue(finishedBook.isFinishedBook)
         assertEquals(1f, finishedBook.bookListProgress, 0.001f)
         assertEquals(listOf("book_fin"), harness.viewModel.uiState.value.books.map { it.id })
-        assertEquals("finished", mcp.updatedShelvesByBookId["rw_fin"])
+        assertEquals(NormalizedBookShelf.FINISHED, booksBackend.setBookStatusCalls.single { it.remoteBookId == "rw_fin" }.shelf)
     }
 
     @Test
@@ -447,7 +521,7 @@ class ReaderViewModelTest {
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
             shelf = "currently_reading",
-            readwiseBookId = "rw_oldest",
+            remoteBookId = "rw_oldest",
             title = "Active Oldest",
             readingProgress = 0.20f,
             localContentPath = epubFile.absolutePath,
@@ -457,7 +531,6 @@ class ReaderViewModelTest {
         )
 
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(activeOldest, finishedOlder, activeNewer),
             nowMs = { now },
         )
@@ -508,7 +581,7 @@ class ReaderViewModelTest {
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.ARCHIVE,
             shelf = "finished",
-            readwiseBookId = "rw_fin_reopen",
+            remoteBookId = "rw_fin_reopen",
             title = "Reopen Finished Book",
             readingProgress = 1f,
             localContentPath = epubFile.absolutePath,
@@ -526,13 +599,12 @@ class ReaderViewModelTest {
             sortTimestampMs = 10_000L,
             addedAtMs = 10_000L,
         )
-        val api = FakeReaderApi(validToken = "tok")
-        val mcp = FakeBooksMcpApi()
+        val laterBackend = FakeLaterBackend()
+        val booksBackend = FakeBooksBackend()
         val sessionTracker = ReadingSessionTracker(nowMs = { now })
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
-            mcpApi = mcp,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
             initialDocs = listOf(finishedBook, activeOther),
             sessionTracker = sessionTracker,
             nowMs = { now },
@@ -572,9 +644,10 @@ class ReaderViewModelTest {
 
         // Remote progress and MCP sessions/shelves must never be overwritten when browsing a finished book
         assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
-        assertTrue(api.updatedProgress.isEmpty())
-        assertTrue(mcp.recordedSessions.isEmpty())
-        assertTrue(mcp.updatedShelves.isEmpty())
+        assertTrue(laterBackend.progressUpdates.isEmpty())
+        assertTrue(booksBackend.progressUpdates.isEmpty())
+        assertTrue(booksBackend.recordedSessions.isEmpty())
+        assertTrue(booksBackend.setBookStatusCalls.isEmpty())
 
         // Local activity promotes the browsed finished book to the top while keeping Books meter at 100%
         assertEquals(
@@ -603,7 +676,7 @@ class ReaderViewModelTest {
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.ARCHIVE,
             shelf = "finished",
-            readwiseBookId = "rw_fin_2step",
+            remoteBookId = "rw_fin_2step",
             title = "Restart Book 2-Step",
             readingProgress = 1f,
             localContentPath = epubFile.absolutePath,
@@ -613,7 +686,8 @@ class ReaderViewModelTest {
         )
         val finishedDirect = finishedTwoStep.copy(
             id = "book_fin_direct",
-            readwiseBookId = "rw_fin_direct",
+            remoteId = "book_fin_direct",
+            remoteBookId = "rw_fin_direct",
             title = "Restart Book Direct",
             sortTimestampMs = 15_000L,
             addedAtMs = 15_000L,
@@ -628,13 +702,10 @@ class ReaderViewModelTest {
             sortTimestampMs = 10_000L,
             addedAtMs = 10_000L,
         )
-        val api = FakeReaderApi(validToken = "tok")
-        val mcp = FakeBooksMcpApi()
+        val booksBackend = FakeBooksBackend()
         val sessionTracker = ReadingSessionTracker(nowMs = { now })
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
-            mcpApi = mcp,
+            booksBackend = booksBackend,
             initialDocs = listOf(finishedTwoStep, activeMiddle, finishedDirect),
             sessionTracker = sessionTracker,
             nowMs = { now },
@@ -665,9 +736,15 @@ class ReaderViewModelTest {
         assertEquals(DocumentLocations.LATER, stateAfter2Step.activeDoc!!.location)
         assertEquals("currently_reading", stateAfter2Step.activeDoc!!.shelf)
         assertTrue(epubFile.exists())
-        assertEquals("later", api.updatedLocations["book_fin_2step"])
-        assertEquals(0f, api.updatedProgress["book_fin_2step"]!!, 0.0001f)
-        assertEquals("currently_reading", mcp.updatedShelvesByBookId["rw_fin_2step"])
+        assertEquals(
+            NormalizedBookShelf.CURRENTLY_READING,
+            booksBackend.setBookStatusCalls.lastOrNull { it.remoteDocId == "book_fin_2step" }?.shelf,
+        )
+        assertEquals(
+            0f,
+            booksBackend.setBookStatusCalls.last { it.remoteDocId == "book_fin_2step" }.targetProgress!!,
+            0.0001f,
+        )
         assertEquals("book_fin_2step", stateAfter2Step.books.first().id)
         assertEquals(0f, stateAfter2Step.books.first().bookListProgress, 0.0001f)
 
@@ -679,10 +756,10 @@ class ReaderViewModelTest {
         advanceUntilIdle()
 
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
-        assertTrue(api.updatedProgress["book_fin_2step"]!! > 0f)
-        assertEquals(1, mcp.recordedSessions.size)
-        assertEquals("rw_fin_2step", mcp.recordedSessions[0].bookId)
-        assertEquals(75, mcp.recordedSessions[0].durationSeconds)
+        assertTrue(booksBackend.progressUpdates.last { it.first == "book_fin_2step" }.second > 0f)
+        assertEquals(1, booksBackend.recordedSessions.size)
+        assertEquals("rw_fin_2step", booksBackend.recordedSessions[0].remoteBookId)
+        assertEquals(75, booksBackend.recordedSessions[0].durationSeconds)
 
         // 2. 1-tap final-page Read Again button executes directly without prior requestConfirmAction()
         harness.viewModel.openDocument(finishedDirect)
@@ -700,9 +777,15 @@ class ReaderViewModelTest {
         assertEquals(AppRoute.Reader("book_fin_direct"), stateAfterDirect.route)
         assertEquals(0, stateAfterDirect.currentReaderPage)
         assertEquals(0f, stateAfterDirect.anchoredProgress, 0.0001f)
-        assertEquals("later", api.updatedLocations["book_fin_direct"])
-        assertEquals(0f, api.updatedProgress["book_fin_direct"]!!, 0.0001f)
-        assertEquals("currently_reading", mcp.updatedShelvesByBookId["rw_fin_direct"])
+        assertEquals(
+            NormalizedBookShelf.CURRENTLY_READING,
+            booksBackend.setBookStatusCalls.lastOrNull { it.remoteDocId == "book_fin_direct" }?.shelf,
+        )
+        assertEquals(
+            0f,
+            booksBackend.setBookStatusCalls.last { it.remoteDocId == "book_fin_direct" }.targetProgress!!,
+            0.0001f,
+        )
         assertEquals("book_fin_direct", stateAfterDirect.books.first().id)
         assertEquals(0f, stateAfterDirect.books.first().bookListProgress, 0.0001f)
 
@@ -715,7 +798,7 @@ class ReaderViewModelTest {
         // 4. Restarting while an initial paginateJob is in flight must stay on page 0 (0%) once pagination completes
         val finishedInFlight = finishedTwoStep.copy(
             id = "book_fin_inflight",
-            readwiseBookId = "rw_fin_inflight",
+            remoteBookId = "rw_fin_inflight",
             title = "Restart In-Flight",
             readingProgress = 1f,
         )
@@ -778,18 +861,17 @@ class ReaderViewModelTest {
             id = "book_direct_fin",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_direct_fin",
+            remoteBookId = "rw_direct_fin",
             title = "Direct Finish Book",
             localContentPath = epubFile.absolutePath,
             isDownloaded = true,
         )
 
-        val api = FakeReaderApi(validToken = "tok")
-        val mcp = FakeBooksMcpApi()
+        val laterBackend = FakeLaterBackend()
+        val booksBackend = FakeBooksBackend()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
-            mcpApi = mcp,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
             initialDocs = listOf(laterArticle, archivedArticle, book),
         )
         advanceUntilIdle()
@@ -802,7 +884,7 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(DocumentLocations.ARCHIVE, harness.documentDao.getById("art_direct_later")?.location)
-        assertEquals("archive", api.updatedLocations["art_direct_later"])
+        assertTrue("art_direct_later" in laterBackend.archivedCalls)
 
         // 2. Archived article moves to Later directly without requestConfirmAction()
         harness.viewModel.openDocument(archivedArticle)
@@ -812,7 +894,7 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(DocumentLocations.LATER, harness.documentDao.getById("art_direct_arch")?.location)
-        assertEquals("later", api.updatedLocations["art_direct_arch"])
+        assertTrue(laterBackend.movedToLaterCalls.any { it.first == "art_direct_arch" })
 
         // 3. Book finishes directly without requestConfirmAction()
         harness.viewModel.openDocument(book)
@@ -822,23 +904,24 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals("finished", harness.documentDao.getById("book_direct_fin")?.shelf)
-        assertEquals("finished", mcp.updatedShelvesByBookId["rw_direct_fin"])
+        assertEquals(NormalizedBookShelf.FINISHED, booksBackend.setBookStatusCalls.single { it.remoteBookId == "rw_direct_fin" }.shelf)
     }
 
     @Test
     fun openDocument_reportsErrorWhenOfflineAndSucceedsOnRetry() = runTest(testDispatcher) {
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val booksBackend = FakeBooksBackend(
             failFetchIds = mutableSetOf("offline_book"),
-            binaryAssets = mutableMapOf("https://example.com/book.epub" to buildMinimalEpubBytes()),
             docById = mutableMapOf(
-                "offline_book" to ReaderApiDocument(
-                    id = "offline_book",
+                "offline_book" to testNormalizedDocument(
+                    remoteId = "offline_book",
+                    tabSlot = TabSlot.BOOKS,
                     title = "Offline Book",
-                    category = "epub",
-                    rawSourceUrl = "https://example.com/book.epub",
+                    sourceUrl = "https://example.com/book.epub",
                 ),
             ),
+        )
+        val assetDownloader = FakeAssetDownloader(
+            binaryAssets = mutableMapOf("https://example.com/book.epub" to buildMinimalEpubBytes()),
         )
         val unstartedBook = ReaderDocumentEntity(
             id = "offline_book",
@@ -849,8 +932,8 @@ class ReaderViewModelTest {
             readingProgress = 0f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            booksBackend = booksBackend,
+            assetDownloader = assetDownloader,
             initialDocs = listOf(unstartedBook),
         )
         advanceUntilIdle()
@@ -862,7 +945,7 @@ class ReaderViewModelTest {
         assertNull(harness.viewModel.uiState.value.parsedDocument)
 
         // Allow fetch & retry
-        api.failFetchIds.remove("offline_book")
+        booksBackend.failFetchIds.remove("offline_book")
         harness.viewModel.retryOpenActiveDocument()
         advanceUntilIdle()
 
@@ -892,14 +975,13 @@ class ReaderViewModelTest {
             id = "book_multi",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_multi",
+            remoteBookId = "rw_multi",
             title = "Systems Book",
             localContentPath = epubFile.absolutePath,
             isDownloaded = true,
             readingProgress = 0f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(book),
             sessionTracker = sessionTracker,
             networkOnline = false,
@@ -1028,11 +1110,11 @@ class ReaderViewModelTest {
             isDownloaded = true,
         )
 
-        val authStore = InMemoryAuthStore("tok")
-        val api = FakeReaderApi(validToken = "tok")
+        val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
+        val laterBackend = FakeLaterBackend()
         val harness = createHarness(
-            authStore = authStore,
-            readerApi = api,
+            accountStore = accountStore,
+            laterBackend = laterBackend,
             initialDocs = listOf(laterDoc, archivedDoc, bookDoc),
         )
         advanceUntilIdle()
@@ -1113,14 +1195,15 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(DocumentLocations.LATER, harness.documentDao.getById("art_nav_arch")?.location)
-        assertEquals("later", api.updatedLocations["art_nav_arch"])
+        assertTrue(laterBackend.movedToLaterCalls.any { it.first == "art_nav_arch" })
 
-        // 5. signOut clears token, DB, and routes to Login
-        harness.viewModel.signOut()
+        // 5. signOutAccount clears account, DB, and stays on Home with unbound tabs
+        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
-        assertFalse(authStore.isLoggedIn)
+        assertFalse(accountStore.hasAnyConfiguredTab())
+        assertTrue(accountStore.accountsFlow.value.isEmpty())
         assertTrue(harness.documentDao.getAll().isEmpty())
-        assertEquals(AppRoute.Login, harness.viewModel.uiState.value.route)
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
     }
 
     @Test
@@ -1128,15 +1211,14 @@ class ReaderViewModelTest {
         var clockMs = 1_800_000_000_000L
         val bodyChunkA = List(40) { "AlphaSentence$it with enough words for realistic pace measurement." }.joinToString(" ")
         val bodyChunkB = List(40) { "BetaSentence$it continuing on page two for measurement." }.joinToString(" ")
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val laterBackend = FakeLaterBackend(
             docById = mutableMapOf(
-                "art_pace" to ReaderApiDocument(
-                    id = "art_pace",
+                "art_pace" to testNormalizedDocument(
+                    remoteId = "art_pace",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
                     title = "Pace Article",
                     author = "Ada",
-                    location = "later",
-                    category = "article",
                     htmlContent = "<p>$bodyChunkA</p><p>$bodyChunkB</p>",
                 ),
             ),
@@ -1165,15 +1247,14 @@ class ReaderViewModelTest {
             id = "book_pace",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_pace",
+            remoteBookId = "rw_pace",
             title = "Pace Book",
             localContentPath = epubFile.absolutePath,
             isDownloaded = true,
         )
 
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            laterBackend = laterBackend,
             initialDocs = listOf(article, book),
             sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
             nowMs = { clockMs },
@@ -1239,9 +1320,9 @@ class ReaderViewModelTest {
             assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
         }
 
-        // 3. signOut preserves learned Later (shared with Feed) & Books readingCharsPerMinute values
+        // 3. signOutAccount preserves learned Later (shared with Feed) & Books readingCharsPerMinute values
         val learnedBooksCpm = harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS)
-        harness.viewModel.signOut()
+        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
         assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.LATER), 0.01f)
         assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.FEED), 0.01f)
@@ -1303,7 +1384,7 @@ class ReaderViewModelTest {
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
             title = "Book Pace Doc",
-            readwiseBookId = "rw_book_indep",
+            remoteBookId = "rw_book_indep",
             isDownloaded = true,
             localContentPath = epubFile.absolutePath,
         )
@@ -1311,7 +1392,6 @@ class ReaderViewModelTest {
         var clockMs = DEFAULT_TEST_NOW_MS
         val prefs = InMemoryAppPreferences()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedDoc, laterDoc, archiveDoc, bookDoc),
             sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
             nowMs = { clockMs },
@@ -1483,64 +1563,71 @@ class ReaderViewModelTest {
 
     @Test
     fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
-        val estimatedRenderedItemsDp = 310f
+        for (showPostToFeed in listOf(true, false)) {
+            val expectedHeightDp = if (showPostToFeed) 310f else 274f
+            val expectedGapCount = if (showPostToFeed) 10 else 9
+            val actualHeightDp = computeReaderSettingsEstimatedContentHeightDp(showPostToFeed)
+            val actualGapCount = computeReaderSettingsGapCount(showPostToFeed)
+            assertEquals(expectedHeightDp, actualHeightDp, 0.001f)
+            assertEquals(expectedGapCount, actualGapCount)
 
-        val tallPhone = computeSettingsVerticalRhythm(
-            availableHeightDp = 820f,
-            estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
-            gapCount = READER_SETTINGS_GAP_COUNT,
-        )
-        assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
-        assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
+            val tallPhone = computeSettingsVerticalRhythm(
+                availableHeightDp = 820f,
+                estimatedContentHeightDp = actualHeightDp,
+                gapCount = actualGapCount,
+            )
+            assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
+            assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
 
-        val kompaktGestureNav = computeSettingsVerticalRhythm(
-            availableHeightDp = 461f,
-            estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
-            gapCount = READER_SETTINGS_GAP_COUNT,
-        )
-        assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
-        val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
-            kompaktGestureNav.sectionSpacingDp * READER_SETTINGS_GAP_COUNT.toFloat() +
-            estimatedRenderedItemsDp
-        assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f", gestureTotalDp <= 461.01f)
+            val kompaktGestureNav = computeSettingsVerticalRhythm(
+                availableHeightDp = 461f,
+                estimatedContentHeightDp = actualHeightDp,
+                gapCount = actualGapCount,
+            )
+            assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
+            val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
+                kompaktGestureNav.sectionSpacingDp * actualGapCount.toFloat() +
+                actualHeightDp
+            assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f (showPostToFeed=$showPostToFeed)", gestureTotalDp <= 461.01f)
 
-        val nonEInkHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP + 32f
-        val nonEInkGapCount = READER_SETTINGS_GAP_COUNT + 1
-        val kompaktNonEInkGestureNav = computeSettingsVerticalRhythm(
-            availableHeightDp = 461f,
-            estimatedContentHeightDp = nonEInkHeightDp,
-            gapCount = nonEInkGapCount,
-        )
-        val nonEInkGestureTotalDp = kompaktNonEInkGestureNav.verticalPaddingDp * 2f +
-            kompaktNonEInkGestureNav.sectionSpacingDp * nonEInkGapCount.toFloat() +
-            nonEInkHeightDp
-        assertTrue(
-            "Expected Non E-Ink 1-theme gesture nav total ($nonEInkGestureTotalDp) <= 461f",
-            nonEInkGestureTotalDp <= 461.01f,
-        )
+            val nonEInkHeightDp = actualHeightDp + 32f
+            val nonEInkGapCount = actualGapCount + 1
+            val kompaktNonEInkGestureNav = computeSettingsVerticalRhythm(
+                availableHeightDp = 461f,
+                estimatedContentHeightDp = nonEInkHeightDp,
+                gapCount = nonEInkGapCount,
+            )
+            val nonEInkGestureTotalDp = kompaktNonEInkGestureNav.verticalPaddingDp * 2f +
+                kompaktNonEInkGestureNav.sectionSpacingDp * nonEInkGapCount.toFloat() +
+                nonEInkHeightDp
+            assertTrue(
+                "Expected Non E-Ink 1-theme gesture nav total ($nonEInkGestureTotalDp) <= 461f (showPostToFeed=$showPostToFeed)",
+                nonEInkGestureTotalDp <= 461.01f,
+            )
 
-        val kompakt3ButtonNav = computeSettingsVerticalRhythm(
-            availableHeightDp = 413f,
-            estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
-            gapCount = READER_SETTINGS_GAP_COUNT,
-        )
-        assertEquals(8f, kompakt3ButtonNav.verticalPaddingDp, 0.001f)
-        assertTrue(
-            "Expected spacing (${kompakt3ButtonNav.sectionSpacingDp}) in 8..16 for 413f",
-            kompakt3ButtonNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
-        )
-        val total413Dp = kompakt3ButtonNav.verticalPaddingDp * 2f +
-            kompakt3ButtonNav.sectionSpacingDp * READER_SETTINGS_GAP_COUNT.toFloat() +
-            estimatedRenderedItemsDp
-        assertTrue("Expected total ($total413Dp) <= 413f", total413Dp <= 413.01f)
+            val kompakt3ButtonNav = computeSettingsVerticalRhythm(
+                availableHeightDp = 413f,
+                estimatedContentHeightDp = actualHeightDp,
+                gapCount = actualGapCount,
+            )
+            assertEquals(8f, kompakt3ButtonNav.verticalPaddingDp, 0.001f)
+            assertTrue(
+                "Expected spacing (${kompakt3ButtonNav.sectionSpacingDp}) in 8..16 for 413f (showPostToFeed=$showPostToFeed)",
+                kompakt3ButtonNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
+            )
+            val total413Dp = kompakt3ButtonNav.verticalPaddingDp * 2f +
+                kompakt3ButtonNav.sectionSpacingDp * actualGapCount.toFloat() +
+                actualHeightDp
+            assertTrue("Expected total ($total413Dp) <= 413f (showPostToFeed=$showPostToFeed)", total413Dp <= 413.01f)
 
-        val largeFont = computeSettingsVerticalRhythm(
-            availableHeightDp = 413f,
-            fontScale = 1.6f,
-            estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
-            gapCount = READER_SETTINGS_GAP_COUNT,
-        )
-        assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, largeFont.sectionSpacingDp, 0.001f)
+            val largeFont = computeSettingsVerticalRhythm(
+                availableHeightDp = 413f,
+                fontScale = 1.6f,
+                estimatedContentHeightDp = actualHeightDp,
+                gapCount = actualGapCount,
+            )
+            assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, largeFont.sectionSpacingDp, 0.001f)
+        }
     }
 
     @Test
@@ -1555,7 +1642,7 @@ class ReaderViewModelTest {
         assertTrue(harness.viewModel.uiState.value.darkAppIcon)
         assertTrue(harness.preferences.darkAppIconFlow.value)
 
-        harness.viewModel.signOut()
+        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.darkAppIcon)
         assertTrue(harness.preferences.darkAppIconFlow.value)
@@ -1572,7 +1659,7 @@ class ReaderViewModelTest {
         assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, harness.preferences.launcherIconStyleFlow.value)
         assertFalse(harness.viewModel.uiState.value.darkAppIcon)
 
-        harness.viewModel.signOut()
+        harness.viewModel.disconnectTab(TabSlot.FEED)
         advanceUntilIdle()
         assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, harness.viewModel.uiState.value.launcherIconStyle)
     }
@@ -1591,7 +1678,7 @@ class ReaderViewModelTest {
         val baseEpochMs = 1_763_530_000_000L
         val clock: () -> Long = { baseEpochMs + testScheduler.currentTime }
         val prefs = InMemoryAppPreferences(postSessionsToFeed = true)
-        val mcp = FakeBooksMcpApi()
+        val booksBackend = FakeBooksBackend()
         val tracker = ReadingSessionTracker(
             nowMs = clock,
             checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
@@ -1600,7 +1687,7 @@ class ReaderViewModelTest {
             id = "book_night",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "5518534",
+            remoteBookId = "5518534",
             title = "Night Book",
             pageCount = 0, // Ebook without physical page count: E-Ink paginated pageCount must NOT leak into session
             localContentPath = epubFile.absolutePath,
@@ -1608,8 +1695,7 @@ class ReaderViewModelTest {
             readingProgress = 0f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            mcpApi = mcp,
+            booksBackend = booksBackend,
             initialDocs = listOf(book),
             sessionTracker = tracker,
             preferences = prefs,
@@ -1633,17 +1719,16 @@ class ReaderViewModelTest {
 
         // Before 10m split threshold (at 5 minutes locked), session is still paused, not prematurely flushed
         advanceTimeBy(5 * 60_000L)
-        assertTrue("Session must remain paused at 5m lock", mcp.recordedSessions.isEmpty())
+        assertTrue("Session must remain paused at 5m lock", booksBackend.recordedSessions.isEmpty())
         assertTrue(tracker.hasPausedSession)
 
-        // Advance past 10m + 2s while still locked -> standby timer automatically finalizes & flushes to Readwise!
+        // Advance past 10m + 2s while still locked -> standby timer automatically finalizes & flushes!
         advanceTimeBy(5 * 60_000L + 2_000L)
         advanceUntilIdle()
-        assertEquals(1, mcp.recordedSessions.size)
-        assertEquals("5518534", mcp.recordedSessions[0].bookId)
-        assertEquals(360, mcp.recordedSessions[0].durationSeconds)
-        assertTrue(mcp.recordedSessions[0].postToFeed)
-        assertNull("E-Ink screen pageCount must never be sent on ebook session", mcp.recordedSessions[0].pageCount)
+        assertEquals(1, booksBackend.recordedSessions.size)
+        assertEquals("5518534", booksBackend.recordedSessions[0].remoteBookId)
+        assertEquals(360, booksBackend.recordedSessions[0].durationSeconds)
+        assertTrue(booksBackend.recordedSessions[0].postToFeed)
         assertFalse(tracker.hasPausedSession)
     }
 
@@ -1652,12 +1737,12 @@ class ReaderViewModelTest {
         val baseEpochMs = 1_763_540_000_000L
         var clockMs = baseEpochMs
         val prefs = InMemoryAppPreferences(postSessionsToFeed = true)
-        val mcp = FakeBooksMcpApi()
+        val booksBackend = FakeBooksBackend()
         val book = ReaderDocumentEntity(
             id = "book_kill_recover",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "5518534",
+            remoteBookId = "5518534",
             title = "Update Recovery Book",
             readingProgress = 0.25f,
         )
@@ -1669,17 +1754,17 @@ class ReaderViewModelTest {
         )
         trackerProcess1.onBookOpened(
             docId = book.id,
-            readwiseBookId = book.readwiseBookId,
+            remoteBookId = book.remoteBookId,
             initialProgress = 0.25f,
             pageCount = null,
             isScreenInteractive = true,
         )
-        clockMs += 300_000L // capped to 180s? Use realistic 2m page turns x 5 = 600s!
+        clockMs += 300_000L
         clockMs = baseEpochMs
         trackerProcess1.clearAndDiscard()
         trackerProcess1.onBookOpened(
             docId = book.id,
-            readwiseBookId = book.readwiseBookId,
+            remoteBookId = book.remoteBookId,
             initialProgress = 0.25f,
             pageCount = null,
             isScreenInteractive = true,
@@ -1700,8 +1785,7 @@ class ReaderViewModelTest {
             checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
         )
         val harness2 = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            mcpApi = mcp,
+            booksBackend = booksBackend,
             initialDocs = listOf(book),
             sessionTracker = trackerProcess2,
             preferences = prefs,
@@ -1713,12 +1797,12 @@ class ReaderViewModelTest {
         harness2.viewModel.onForegroundStart()
         advanceUntilIdle()
 
-        assertEquals("Recovered session must flush once on cold boot", 1, mcp.recordedSessions.size)
-        assertEquals("5518534", mcp.recordedSessions[0].bookId)
-        assertEquals(600, mcp.recordedSessions[0].durationSeconds)
-        assertEquals(0.25f, mcp.recordedSessions[0].startProgress, 0.0001f)
-        assertEquals(0.35f, mcp.recordedSessions[0].endProgress, 0.0001f)
-        assertTrue(mcp.recordedSessions[0].postToFeed)
+        assertEquals("Recovered session must flush once on cold boot", 1, booksBackend.recordedSessions.size)
+        assertEquals("5518534", booksBackend.recordedSessions[0].remoteBookId)
+        assertEquals(600, booksBackend.recordedSessions[0].durationSeconds)
+        assertEquals(0.25f, booksBackend.recordedSessions[0].startProgress, 0.0001f)
+        assertEquals(0.35f, booksBackend.recordedSessions[0].endProgress, 0.0001f)
+        assertTrue(booksBackend.recordedSessions[0].postToFeed)
         assertNull(prefs.persistedBookSessionJson)
     }
 
@@ -1820,11 +1904,10 @@ class ReaderViewModelTest {
         val baseEpochMs = 1_763_500_000_000L
         val clock: () -> Long = { baseEpochMs + testScheduler.currentTime }
         val prefs = InMemoryAppPreferences()
-        val api = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
 
         val harness1 = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             preferences = prefs,
             nowMs = clock,
         )
@@ -1839,19 +1922,18 @@ class ReaderViewModelTest {
         assertEquals(HomeTabKey.LATER, prefs.selectedHomeTabFlow.value)
 
         val harness2 = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             preferences = prefs,
             nowMs = clock,
         )
         advanceUntilIdle()
         assertEquals(HomeTab.LATER, harness2.viewModel.uiState.value.selectedTab)
 
-        // Transitioning back to FEED with no prior sync triggers syncNow
-        val callsBeforeFirstFeed = api.listCalls.size
+        // Transitioning back to FEED with no prior sync triggers syncTab(FEED)
+        val callsBeforeFirstFeed = feedBackend.syncCalls.size
         harness2.viewModel.selectHomeTab(HomeTab.FEED)
         advanceUntilIdle()
-        val callsAfterFirstFeed = api.listCalls.size
+        val callsAfterFirstFeed = feedBackend.syncCalls.size
         assertTrue("Expected switching to Feed to trigger sync", callsAfterFirstFeed > callsBeforeFirstFeed)
 
         // Immediate switch LATER -> FEED within 5-minute cooldown must NOT sync again
@@ -1859,14 +1941,14 @@ class ReaderViewModelTest {
         advanceTimeBy(60_000L)
         harness2.viewModel.selectHomeTab(HomeTab.FEED)
         advanceUntilIdle()
-        assertEquals(callsAfterFirstFeed, api.listCalls.size)
+        assertEquals(callsAfterFirstFeed, feedBackend.syncCalls.size)
 
         // After 5-minute cooldown elapses, switching LATER -> FEED triggers incremental sync
         harness2.viewModel.selectHomeTab(HomeTab.LATER)
         advanceTimeBy(4 * 60_000L + 1_000L)
         harness2.viewModel.selectHomeTab(HomeTab.FEED)
         advanceUntilIdle()
-        assertTrue("Expected sync after 5-min cooldown elapsed", api.listCalls.size > callsAfterFirstFeed)
+        assertTrue("Expected sync after 5-min cooldown elapsed", feedBackend.syncCalls.size > callsAfterFirstFeed)
     }
 
     @Test
@@ -1906,7 +1988,6 @@ class ReaderViewModelTest {
             ),
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = docs,
         )
         advanceUntilIdle()
@@ -1928,10 +2009,9 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = idx * 1_000L,
             )
         }
-        val api = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = feedDocs,
         )
         advanceUntilIdle()
@@ -1950,16 +2030,16 @@ class ReaderViewModelTest {
         for (i in 1..4) {
             assertTrue(harness.documentDao.getById("feed_$i")!!.isSeen)
         }
-        assertTrue("Debounce should coalesce before 1500ms", api.bulkUpdateCalls.isEmpty())
+        assertTrue("Debounce should coalesce before 1500ms", feedBackend.bulkSetSeenCalls.isEmpty())
 
         // Flip page 1 -> 2 before debounce fires: marks feed_5..feed_8 seen and coalesces into 1 HTTP bulk_update
         harness.viewModel.setFeedUnseenPage(2)
         advanceTimeBy(1_500L)
         advanceUntilIdle()
 
-        assertEquals(1, api.bulkUpdateCalls.size)
-        assertEquals(8, api.bulkUpdateCalls[0].size)
-        assertTrue(api.bulkUpdateCalls[0].all { it.seen == true })
+        assertEquals(1, feedBackend.bulkSetSeenCalls.size)
+        assertEquals(8, feedBackend.bulkSetSeenCalls[0].first.size)
+        assertTrue(feedBackend.bulkSetSeenCalls[0].second)
 
         // Flipping backward 2 -> 1 shows previously seen items in place
         harness.viewModel.setFeedUnseenPage(1)
@@ -1981,8 +2061,7 @@ class ReaderViewModelTest {
         assertEquals(10, harness.viewModel.uiState.value.feedSeenArticles.size)
         assertTrue(harness.documentDao.getById("feed_9")!!.isSeen)
         assertTrue(harness.documentDao.getById("feed_10")!!.isSeen)
-        assertEquals(true, api.updatedSeen["feed_9"])
-        assertEquals(true, api.updatedSeen["feed_10"])
+        assertTrue(feedBackend.bulkSetSeenCalls.any { it.second && "feed_9" in it.first && "feed_10" in it.first })
     }
 
     @Test
@@ -2003,28 +2082,28 @@ class ReaderViewModelTest {
             isSeen = false,
             feedPublishedAtMs = 2_000L,
         )
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val feedBackend = FakeFeedBackend(
             docById = mutableMapOf(
-                "feed_open_1" to ReaderApiDocument(
-                    id = "feed_open_1",
+                "feed_open_1" to testNormalizedDocument(
+                    remoteId = "feed_open_1",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
                     title = "Feed Article One",
-                    location = "feed",
-                    category = "article",
                     htmlContent = "<p>Body one for feed reading.</p>",
                 ),
-                "feed_open_2" to ReaderApiDocument(
-                    id = "feed_open_2",
+                "feed_open_2" to testNormalizedDocument(
+                    remoteId = "feed_open_2",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
                     title = "Feed Article Two",
-                    location = "feed",
-                    category = "article",
                     htmlContent = "<p>Body two for feed reading.</p>",
                 ),
             ),
         )
+        val laterBackend = FakeLaterBackend(docById = feedBackend.docById)
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
             initialDocs = listOf(feed1, feed2),
         )
         advanceUntilIdle()
@@ -2034,7 +2113,7 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(AppRoute.Reader("feed_open_1"), harness.viewModel.uiState.value.route)
         assertTrue(harness.documentDao.getById("feed_open_1")!!.isSeen)
-        assertEquals(true, api.updatedSeen["feed_open_1"])
+        assertTrue(feedBackend.bulkSetSeenCalls.any { it.second && "feed_open_1" in it.first })
         assertTrue("feed_open_1" in harness.viewModel.uiState.value.sessionSeenIds)
 
         harness.viewModel.closeReaderToHome()
@@ -2055,7 +2134,7 @@ class ReaderViewModelTest {
         assertFalse(afterSaveState.showOverlay)
         assertEquals(ConfirmAction.NONE, afterSaveState.confirmAction)
         assertEquals(DocumentLocations.LATER, harness.documentDao.getById("feed_open_1")!!.location)
-        assertEquals("later", api.updatedLocations["feed_open_1"])
+        assertTrue(laterBackend.movedToLaterCalls.any { it.first == "feed_open_1" })
         assertEquals(1, afterSaveState.laterArticles.size)
         assertEquals(listOf("feed_open_2"), afterSaveState.feedUnseenArticles.map { it.id })
 
@@ -2074,7 +2153,7 @@ class ReaderViewModelTest {
         assertNull(afterUnseenState.activeDoc)
         assertFalse("feed_open_2" in afterUnseenState.sessionSeenIds)
         assertFalse(harness.documentDao.getById("feed_open_2")!!.isSeen)
-        assertEquals(false, api.updatedSeen["feed_open_2"])
+        assertTrue(feedBackend.bulkSetSeenCalls.any { !it.second && "feed_open_2" in it.first })
         assertEquals(listOf("feed_open_2"), afterUnseenState.feedUnseenArticles.map { it.id })
     }
 
@@ -2237,10 +2316,7 @@ class ReaderViewModelTest {
                 sortTimestampMs = (400 - idx) * 1_000L,
             )
         }
-        val api = FakeReaderApi(validToken = "tok")
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
             initialDocs = unseenDocs + seenDocs + laterDocs + archiveDocs,
         )
         advanceUntilIdle()
@@ -2277,10 +2353,9 @@ class ReaderViewModelTest {
         assertEquals(1, harness.viewModel.uiState.value.archivePage)
 
         // Reset to fresh harness to verify exact 6-item mark-seen-on-flip and final-page flush
-        val markApi = FakeReaderApi(validToken = "tok")
+        val markFeedBackend = FakeFeedBackend()
         val markHarness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = markApi,
+            feedBackend = markFeedBackend,
             initialDocs = unseenDocs,
         )
         advanceUntilIdle()
@@ -2309,9 +2384,10 @@ class ReaderViewModelTest {
         markHarness.viewModel.advancePastFinalFeedUnseenPage()
         advanceUntilIdle()
         assertTrue(markHarness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
+        val allSeenIds = markFeedBackend.bulkSetSeenCalls.filter { it.second }.flatMap { it.first }.toSet()
         for (i in 1..15) {
             assertTrue(markHarness.documentDao.getById("feed_dyn_$i")!!.isSeen)
-            assertEquals(true, markApi.updatedSeen["feed_dyn_$i"])
+            assertTrue("feed_dyn_$i" in allSeenIds)
         }
     }
 
@@ -2357,31 +2433,68 @@ class ReaderViewModelTest {
         )
 
         val backfillGate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val baseApi = FakeReaderApi(
-            validToken = "tok",
+        val baseDownloader = FakeAssetDownloader(
             binaryAssets = mutableMapOf(
                 imgUrl to ReaderTestFixtures.makeValidPngHeader(width = 600, height = 200),
             ),
         )
-        val gatedApi = object : com.epod.reader.api.ReaderApi by baseApi {
+        val gatedDownloader = object : com.epod.reader.backends.api.AssetDownloader by baseDownloader {
             override suspend fun <T> streamRemoteAsset(
                 url: String,
-                includeAuth: Boolean,
+                account: AccountRecord?,
+                includeAccountAuthIfSameOrigin: Boolean,
                 acceptHeader: String?,
                 block: (java.io.InputStream) -> T,
             ): T {
                 if (url == imgUrl) {
                     backfillGate.await()
                 }
-                return baseApi.streamRemoteAsset(url, includeAuth, acceptHeader, block)
+                return baseDownloader.streamRemoteAsset(url, account, includeAccountAuthIfSameOrigin, acceptHeader, block)
             }
         }
 
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = gatedApi,
+            assetDownloader = baseDownloader,
             initialDocs = listOf(article),
-        )
+        ).let { base ->
+            val syncHarness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = testDispatcher,
+                accountStore = base.accountStore,
+                documentDao = InMemoryReaderDocumentDao(listOf(article)),
+                outboxDao = InMemoryOutboxDao(),
+                preferences = base.preferences,
+                assetDownloader = baseDownloader,
+            )
+            val dm = com.epod.reader.data.ContentDownloadManager(
+                filesRootDir = syncHarness.filesDir,
+                cacheRootDir = syncHarness.cacheDir,
+                assetDownloader = gatedDownloader,
+                resolveBackend = { _, accountId ->
+                    val acc = base.accountStore.accountFor(accountId) ?: return@ContentDownloadManager null
+                    val prov = base.feedBackend
+                    com.epod.reader.data.ResolvedTabBackend(acc, prov, syncHarness.laterBackend, syncHarness.booksBackend)
+                },
+                documentDao = syncHarness.documentDao,
+                artworkRepository = syncHarness.artworkRepository,
+                ioDispatcher = testDispatcher,
+            )
+            val vm = ReaderViewModel(
+                accountStore = base.accountStore,
+                backendRegistry = syncHarness.backendRegistry,
+                outboxDao = syncHarness.outboxDao,
+                preferences = base.preferences,
+                documentDao = syncHarness.documentDao,
+                syncCoordinator = syncHarness.syncCoordinator,
+                downloadManager = dm,
+                artworkRepository = syncHarness.artworkRepository,
+                sessionTracker = syncHarness.sessionTracker,
+                pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+            )
+            base.copy(viewModel = vm, documentDao = syncHarness.documentDao, outboxDao = syncHarness.outboxDao)
+        }
         testScheduler.runCurrent()
 
         harness.viewModel.openDocument(article)
@@ -2456,39 +2569,37 @@ class ReaderViewModelTest {
             feedPublishedAtMs = 3_000L,
         )
         val longBody = (1..25).joinToString("") { "<p>Paragraph $it with enough words to span multiple pages cleanly.</p>" }
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val feedBackend = FakeFeedBackend(
             docById = mutableMapOf(
-                "f_atomic_1" to ReaderApiDocument(
-                    id = "f_atomic_1",
+                "f_atomic_1" to testNormalizedDocument(
+                    remoteId = "f_atomic_1",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
                     title = "Atomic Feed 1",
-                    location = "feed",
-                    category = "article",
                     htmlContent = longBody,
                 ),
-                "f_already_seen" to ReaderApiDocument(
-                    id = "f_already_seen",
+                "f_already_seen" to testNormalizedDocument(
+                    remoteId = "f_already_seen",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
                     title = "Already Seen Feed",
-                    location = "feed",
-                    category = "article",
                     htmlContent = longBody,
                 ),
             ),
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = listOf(feed1, feed2, alreadySeen),
         )
         advanceUntilIdle()
 
-        // 1. #18 (C-07): Opening an already-seen Feed article does NOT add to sessionSeenIds or emit bulk_update!
+        // 1. #18 (C-07): Opening an already-seen Feed article does NOT add to sessionSeenIds or emit bulkSetSeen!
         harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
         harness.viewModel.openDocument(alreadySeen)
         advanceUntilIdle()
         assertFalse("Already-seen Feed article must not leak into sessionSeenIds", "f_already_seen" in harness.viewModel.uiState.value.sessionSeenIds)
         assertEquals(listOf("f_atomic_1", "f_atomic_2"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
-        assertTrue("Already-seen Feed article must not send redundant markArticlesSeen", api.bulkUpdateCalls.isEmpty())
+        assertTrue("Already-seen Feed article must not send redundant markArticlesSeen", feedBackend.bulkSetSeenCalls.isEmpty())
 
         // 2. #18 (C-09): Inline confirmAction (showOverlay == false) clears automatically on page turn
         harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
@@ -2501,7 +2612,7 @@ class ReaderViewModelTest {
         assertEquals("Page turn while overlay hidden must clear confirmAction", ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
-        api.updates.clear()
+        feedBackend.progressUpdates.clear()
 
         // 3. #10: advancePastFinalFeedUnseenPage emits ZERO intermediate non-empty feedUnseenArticles and flushes outbox ONCE
         harness.viewModel.selectFeedFilter(FeedFilter.UNSEEN)
@@ -2512,7 +2623,7 @@ class ReaderViewModelTest {
             }
         }
         assertEquals(listOf(2), observedUnseenSizes)
-        api.failBulkUpdateException = com.epod.reader.api.ReadwiseApiException(503, "Temp offline")
+        feedBackend.failBulkException = BackendException.TransientServer(503, "Temp offline")
         harness.viewModel.advancePastFinalFeedUnseenPage()
         advanceUntilIdle()
         collectJob.cancel()
@@ -2527,10 +2638,10 @@ class ReaderViewModelTest {
             "Outbox must be flushed ONCE (attemptCount == 1, not 2)",
             harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.MARK_SEEN }.all { it.attemptCount == 1 },
         )
-        api.failBulkUpdateException = null
+        feedBackend.failBulkException = null
 
         // 4. #11: Dwelling >400ms on final page of Feed article then tapping Mark Unseen resets readingProgress = 0f with zero UPDATE_PROGRESS sent
-        harness.documentDao.upsert(feed1.copy(isSeen = false, readingProgress = 0f))
+        harness.documentDao.upsert(feed1.copy(tabSlot = TabSlot.FEED.name, isSeen = false, readingProgress = 0f))
         advanceUntilIdle()
         harness.viewModel.openDocument(feed1)
         advanceUntilIdle()
@@ -2542,13 +2653,13 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertEquals(1f, harness.documentDao.getById("f_atomic_1")!!.readingProgress, 0.001f)
 
-        api.updates.clear()
+        feedBackend.progressUpdates.clear()
         harness.viewModel.markActiveFeedArticleUnseen()
         advanceUntilIdle()
         val unseenDoc = harness.documentDao.getById("f_atomic_1")!!
         assertFalse(unseenDoc.isSeen)
         assertEquals(0f, unseenDoc.readingProgress, 0.001f)
-        assertEquals(0, api.updates.count { it.first == "f_atomic_1" })
+        assertEquals(0, feedBackend.progressUpdates.count { it.first == "f_atomic_1" })
 
         // 5. #9 (ViewModel): Tapping Save to Later mid-load (before openDocument finishes downloading/parsing) preserves location = LATER
         val uncachedFeed = ReaderDocumentEntity(
@@ -2560,17 +2671,17 @@ class ReaderViewModelTest {
             isDownloaded = false,
             feedPublishedAtMs = 4_000L,
         )
-        api.docById["f_midload"] = ReaderApiDocument(
-            id = "f_midload",
+        feedBackend.docById["f_midload"] = testNormalizedDocument(
+            remoteId = "f_midload",
+            tabSlot = TabSlot.FEED,
+            location = NormalizedArticleLocation.FEED,
             title = "Mid-Load Save",
-            location = "feed",
-            category = "article",
             htmlContent = "<p>Loaded after save tap.</p>",
         )
-        harness.documentDao.upsert(uncachedFeed)
+        harness.documentDao.upsert(uncachedFeed.copy(tabSlot = TabSlot.FEED.name))
         advanceUntilIdle()
 
-        harness.viewModel.openDocument(uncachedFeed)
+        harness.viewModel.openDocument(uncachedFeed.copy(tabSlot = TabSlot.FEED.name))
         // Before advanceUntilIdle(), saveActiveFeedArticleToLater() runs while loadDocumentJob is still suspended!
         harness.viewModel.saveActiveFeedArticleToLater()
         advanceUntilIdle()
@@ -2594,10 +2705,9 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = idx * 1_000L,
             )
         }
-        val api = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = feedDocs,
         )
         advanceUntilIdle()
@@ -2605,20 +2715,20 @@ class ReaderViewModelTest {
         // 1. Flip 0 -> 1 starts 1,500ms debounce; onBackgroundStop() must flush immediately without waiting 1,500ms
         harness.viewModel.setFeedUnseenPage(1)
         advanceTimeBy(200L)
-        assertTrue(api.bulkUpdateCalls.isEmpty())
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
 
         harness.viewModel.onBackgroundStop()
         advanceUntilIdle()
-        assertEquals(1, api.bulkUpdateCalls.size)
-        assertEquals(listOf("feed_bg_1", "feed_bg_2", "feed_bg_3", "feed_bg_4"), api.bulkUpdateCalls[0].map { it.id })
+        assertEquals(1, feedBackend.bulkSetSeenCalls.size)
+        assertEquals(listOf("feed_bg_1", "feed_bg_2", "feed_bg_3", "feed_bg_4"), feedBackend.bulkSetSeenCalls[0].first)
 
         // 2. Flip 1 -> 2, wait for debounce flush, then Volume Up back (2 -> 1) and forward (1 -> 2):
-        //    page-2 items (9..10) must stay unseen and re-flipping 1 -> 2 must emit zero duplicate bulkUpdateCalls!
+        //    page-2 items (9..10) must stay unseen and re-flipping 1 -> 2 must emit zero duplicate bulkSetSeenCalls!
         harness.viewModel.setFeedUnseenPage(2)
         advanceTimeBy(1_500L)
         advanceUntilIdle()
-        assertEquals(2, api.bulkUpdateCalls.size)
-        assertEquals(listOf("feed_bg_5", "feed_bg_6", "feed_bg_7", "feed_bg_8"), api.bulkUpdateCalls[1].map { it.id })
+        assertEquals(2, feedBackend.bulkSetSeenCalls.size)
+        assertEquals(listOf("feed_bg_5", "feed_bg_6", "feed_bg_7", "feed_bg_8"), feedBackend.bulkSetSeenCalls[1].first)
         assertFalse(harness.documentDao.getById("feed_bg_9")!!.isSeen)
         assertFalse(harness.documentDao.getById("feed_bg_10")!!.isSeen)
 
@@ -2631,7 +2741,7 @@ class ReaderViewModelTest {
         harness.viewModel.setFeedUnseenPage(2)
         advanceTimeBy(2_000L)
         advanceUntilIdle()
-        assertEquals("Re-flipping already-seen page 1->2 must not duplicate bulkUpdateCalls", 2, api.bulkUpdateCalls.size)
+        assertEquals("Re-flipping already-seen page 1->2 must not duplicate bulkSetSeenCalls", 2, feedBackend.bulkSetSeenCalls.size)
         assertFalse(harness.documentDao.getById("feed_bg_9")!!.isSeen)
         assertFalse(harness.documentDao.getById("feed_bg_10")!!.isSeen)
     }
@@ -2656,10 +2766,9 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = (10 + idx) * 1_000L,
             )
         }
-        val api = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = listOf(unseenDoc) + seenDocs,
         )
         advanceUntilIdle()
@@ -2688,56 +2797,55 @@ class ReaderViewModelTest {
         assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
         harness.viewModel.resetCurrentHomePageToZero()
         assertEquals(0, harness.viewModel.uiState.value.feedSeenPage)
-        assertTrue(api.bulkUpdateCalls.isEmpty())
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
     }
 
     @Test
     fun archivePagination_prefetchesOnFinalPageSharesInFlightLoadAndAdvancesOnSwipePastEnd() = runTest(testDispatcher) {
         val now = DEFAULT_TEST_NOW_MS
-        val archiveApiDocs = (1..300).map { idx ->
-            val iso = ReadwiseTimestamps.formatEpochMs(now - idx * 60_000L)
-            ReaderApiDocument(
-                id = "arch_$idx",
+        val archiveApiDocs = (1..200).map { idx ->
+            val ts = now - idx * 60_000L
+            testNormalizedDocument(
+                remoteId = "arch_$idx",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.ARCHIVE,
                 title = "Archive $idx",
-                category = "article",
-                location = "archive",
-                savedAt = iso,
-                updatedAt = iso,
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
             )
         }
-        val api = FakeReaderApi(validToken = "tok", archiveDocs = archiveApiDocs)
+        var loadMoreCalls = 0
+        val laterBackend = FakeLaterBackend(archiveDocs = archiveApiDocs, archivePageSize = 100)
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            laterBackend = laterBackend,
             nowMs = { now },
         )
         advanceUntilIdle()
 
-        // Initial sync loads 2 Archive pages (200 items = 50 UI pages: 0..49)
-        harness.viewModel.syncNow()
-        advanceUntilIdle()
+        // Initial sync loads 1 Archive page (100 items = 25 UI pages: 0..24)
         harness.viewModel.selectHomeTab(HomeTab.LATER)
+        harness.viewModel.syncTab(TabSlot.LATER)
+        advanceUntilIdle()
         harness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
-        assertEquals(200, harness.viewModel.uiState.value.archiveArticles.size)
+        assertEquals(100, harness.viewModel.uiState.value.archiveArticles.size)
         assertEquals(0, harness.viewModel.uiState.value.archivePage)
         assertFalse(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
 
         // Non-final page flip must not prefetch
-        api.listCalls.clear()
-        harness.viewModel.setArchivePage(48)
+        laterBackend.onLoadMoreArchiveHook = { loadMoreCalls++ }
+        harness.viewModel.setArchivePage(23)
         advanceUntilIdle()
-        assertTrue(api.listCalls.isEmpty())
+        assertEquals(0, loadMoreCalls)
         assertFalse(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
 
-        // Flip to final loaded page (49) -> prefetches +100 items; concurrent Volume Down shares the in-flight job
+        // Flip to final loaded page (24) -> prefetches +100 items; concurrent Volume Down shares the in-flight job
         val gate = CompletableDeferred<Unit>()
-        api.onListPageHook = { location, _ ->
-            if (location == DocumentLocations.ARCHIVE) {
-                gate.await()
-            }
+        laterBackend.onLoadMoreArchiveHook = {
+            loadMoreCalls++
+            gate.await()
         }
-        harness.viewModel.setArchivePage(49)
-        assertEquals(49, harness.viewModel.uiState.value.archivePage)
+        harness.viewModel.setArchivePage(24)
+        assertEquals(24, harness.viewModel.uiState.value.archivePage)
         assertTrue(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
 
         // Immediate Volume Down while prefetch is still in-flight shares the single job (no 2nd API call)
@@ -2746,83 +2854,81 @@ class ReaderViewModelTest {
         gate.complete(Unit)
         advanceUntilIdle()
 
-        val archiveCalls = api.listCalls.filter { it.location == DocumentLocations.ARCHIVE }
-        assertEquals("Prefetch + concurrent advancePastFinalArchivePage must issue exactly 1 API call", 1, archiveCalls.size)
-        assertEquals(300, harness.viewModel.uiState.value.archiveArticles.size)
-        assertEquals("Advance past boundary page 49 must land on page 50", 50, harness.viewModel.uiState.value.archivePage)
+        assertEquals("Prefetch + concurrent advancePastFinalArchivePage must issue exactly 1 loadMore call", 1, loadMoreCalls)
+        assertEquals(200, harness.viewModel.uiState.value.archiveArticles.size)
+        assertEquals("Advance past boundary page 24 must land on page 25", 25, harness.viewModel.uiState.value.archivePage)
 
-        // Exhausted Archive: flipping to final page (74) marks exhausted; further swipe-past-end is a clean no-op
-        api.onListPageHook = null
-        api.listCalls.clear()
-        harness.viewModel.setArchivePage(74)
+        // Exhausted Archive: flipping to final page (49) -> no more history; further swipe-past-end is a clean no-op
+        laterBackend.onLoadMoreArchiveHook = { loadMoreCalls++ }
+        loadMoreCalls = 0
+        harness.viewModel.setArchivePage(49)
         advanceUntilIdle()
         assertFalse(harness.preferences.canLoadMoreArchiveFlow.value)
         assertTrue(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
 
-        api.listCalls.clear()
         harness.viewModel.advancePastFinalArchivePage()
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
-        assertTrue(api.listCalls.isEmpty())
-        assertEquals(74, harness.viewModel.uiState.value.archivePage)
+        assertEquals(0, loadMoreCalls)
+        assertEquals(49, harness.viewModel.uiState.value.archivePage)
     }
 
     @Test
     fun feedSeenPagination_prefetchesOlderItemsAndAdvancesWhileUnseenRemainsUnchanged() = runTest(testDispatcher) {
         val now = DEFAULT_TEST_NOW_MS
         val dayMs = 86_400_000L
-        // 20 recent seen + 4 recent unseen (<30d), plus 126 older seen (>30d) across 2 API pages (100 + 50)
+        // 20 recent seen + 4 recent unseen on page 1 (feedPageSize = 24), plus 24 older seen on page 2
         val recentSeen = (1..20).map { idx ->
-            val iso = ReadwiseTimestamps.formatEpochMs(now - idx * 3_600_000L)
-            ReaderApiDocument(
-                id = "fs_recent_$idx",
+            val ts = now - idx * 3_600_000L
+            testNormalizedDocument(
+                remoteId = "fs_recent_$idx",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
                 title = "Seen Recent $idx",
-                category = "rss",
-                location = "feed",
-                firstOpenedAt = iso,
-                publishedDate = JsonPrimitive(iso),
-                savedAt = iso,
-                updatedAt = iso,
+                isSeen = true,
+                publishedAtMs = ts,
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
             )
         }
         val recentUnseen = (1..4).map { idx ->
-            val iso = ReadwiseTimestamps.formatEpochMs(now - idx * 1_800_000L)
-            ReaderApiDocument(
-                id = "fu_recent_$idx",
+            val ts = now - idx * 1_800_000L
+            testNormalizedDocument(
+                remoteId = "fu_recent_$idx",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
                 title = "Unseen Recent $idx",
-                category = "rss",
-                location = "feed",
-                firstOpenedAt = null,
-                publishedDate = JsonPrimitive(iso),
-                savedAt = iso,
-                updatedAt = iso,
+                isSeen = false,
+                publishedAtMs = ts,
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
             )
         }
-        val olderSeen = (21..146).map { idx ->
-            val iso = ReadwiseTimestamps.formatEpochMs(now - (idx + 15) * dayMs)
-            ReaderApiDocument(
-                id = "fs_old_$idx",
+        val olderSeen = (21..44).map { idx ->
+            val ts = now - (idx + 15) * dayMs
+            testNormalizedDocument(
+                remoteId = "fs_old_$idx",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
                 title = "Seen Old $idx",
-                category = "rss",
-                location = "feed",
-                firstOpenedAt = iso,
-                publishedDate = JsonPrimitive(iso),
-                savedAt = iso,
-                updatedAt = iso,
+                isSeen = true,
+                publishedAtMs = ts,
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
             )
         }
-        val api = FakeReaderApi(
-            validToken = "tok",
+        var loadMoreFeedCalls = 0
+        val feedBackend = FakeFeedBackend(
             feedDocs = recentSeen + recentUnseen + olderSeen,
+            feedPageSize = 24,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             nowMs = { now },
         )
         advanceUntilIdle()
 
-        harness.viewModel.syncNow()
+        harness.viewModel.syncTab(TabSlot.FEED)
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.FEED)
         harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
@@ -2832,17 +2938,16 @@ class ReaderViewModelTest {
         assertEquals(4, harness.viewModel.uiState.value.feedUnseenArticles.size)
 
         // Flip to non-final page 3 -> no prefetch
-        api.listCalls.clear()
+        feedBackend.onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
         harness.viewModel.setFeedSeenPage(3)
         advanceUntilIdle()
-        assertTrue(api.listCalls.isEmpty())
+        assertEquals(0, loadMoreFeedCalls)
 
-        // Flip to final page 4 + swipe/volume-down past end -> shares single in-flight call, loads +76 older seen items, advances to page 5
+        // Flip to final page 4 + swipe/volume-down past end -> shares single in-flight call, loads +24 older seen items, advances to page 5
         val gate = CompletableDeferred<Unit>()
-        api.onListPageHook = { location, _ ->
-            if (location == DocumentLocations.FEED) {
-                gate.await()
-            }
+        feedBackend.onLoadMoreFeedHook = { _, _ ->
+            loadMoreFeedCalls++
+            gate.await()
         }
         harness.viewModel.setFeedSeenPage(4)
         assertEquals(4, harness.viewModel.uiState.value.feedSeenPage)
@@ -2852,24 +2957,22 @@ class ReaderViewModelTest {
         gate.complete(Unit)
         advanceUntilIdle()
 
-        val feedCalls = api.listCalls.filter { it.location == DocumentLocations.FEED }
-        assertEquals(1, feedCalls.size)
-        assertNull("Lazy Feed page load must omit updatedAfter", feedCalls[0].updatedAfter)
-        assertEquals(96, harness.viewModel.uiState.value.feedSeenArticles.size)
+        assertEquals(1, loadMoreFeedCalls)
+        assertEquals(44, harness.viewModel.uiState.value.feedSeenArticles.size)
         assertEquals(5, harness.viewModel.uiState.value.feedSeenPage)
-        assertTrue("Feed -> Seen paging must never enqueue mark-seen calls", api.bulkUpdateCalls.isEmpty())
+        assertTrue("Feed -> Seen paging must never enqueue mark-seen calls", feedBackend.bulkSetSeenCalls.isEmpty())
 
         // Feed -> Unseen advancePastFinalFeedUnseenPage still marks final Unseen page seen and clears Unseen
-        api.onListPageHook = null
-        api.listCalls.clear()
+        feedBackend.onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
+        loadMoreFeedCalls = 0
         harness.viewModel.selectFeedFilter(FeedFilter.UNSEEN)
         assertTrue(HomePaginationHelper.isAtFinalFeedUnseenPage(harness.viewModel.uiState.value))
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
-        assertTrue(api.listCalls.isEmpty())
-        assertEquals(1, api.bulkUpdateCalls.size)
-        assertEquals(4, api.bulkUpdateCalls[0].size)
+        assertEquals(0, loadMoreFeedCalls)
+        assertEquals(1, feedBackend.bulkSetSeenCalls.size)
+        assertEquals(4, feedBackend.bulkSetSeenCalls[0].first.size)
     }
 
     @Test
@@ -2877,43 +2980,43 @@ class ReaderViewModelTest {
         val now = DEFAULT_TEST_NOW_MS
         val dayMs = 86_400_000L
         val recentSeen = (1..20).map { idx ->
-            val iso = ReadwiseTimestamps.formatEpochMs(now - idx * 3_600_000L)
-            ReaderApiDocument(
-                id = "fs6_recent_$idx",
+            val ts = now - idx * 3_600_000L
+            testNormalizedDocument(
+                remoteId = "fs6_recent_$idx",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
                 title = "Seen 6-Row Recent $idx",
-                category = "rss",
-                location = "feed",
-                firstOpenedAt = iso,
-                publishedDate = JsonPrimitive(iso),
-                savedAt = iso,
-                updatedAt = iso,
+                isSeen = true,
+                publishedAtMs = ts,
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
             )
         }
-        val olderSeen = (21..146).map { idx ->
-            val iso = ReadwiseTimestamps.formatEpochMs(now - (idx + 15) * dayMs)
-            ReaderApiDocument(
-                id = "fs6_old_$idx",
+        val olderSeen = (21..40).map { idx ->
+            val ts = now - (idx + 15) * dayMs
+            testNormalizedDocument(
+                remoteId = "fs6_old_$idx",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
                 title = "Seen 6-Row Old $idx",
-                category = "rss",
-                location = "feed",
-                firstOpenedAt = iso,
-                publishedDate = JsonPrimitive(iso),
-                savedAt = iso,
-                updatedAt = iso,
+                isSeen = true,
+                publishedAtMs = ts,
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
             )
         }
-        val api = FakeReaderApi(
-            validToken = "tok",
+        var loadMoreFeedCalls = 0
+        val feedBackend = FakeFeedBackend(
             feedDocs = recentSeen + olderSeen,
+            feedPageSize = 20,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             nowMs = { now },
         )
         advanceUntilIdle()
 
-        harness.viewModel.syncNow()
+        harness.viewModel.syncTab(TabSlot.FEED)
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.FEED)
         harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
@@ -2924,19 +3027,18 @@ class ReaderViewModelTest {
         assertEquals(4, ReaderViewModel.homePageCount(20, harness.viewModel.uiState.value.articlesPerPage))
 
         // Flip to non-final page 2 -> no prefetch
-        api.listCalls.clear()
+        feedBackend.onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
         harness.viewModel.setFeedSeenPage(2)
         advanceUntilIdle()
         assertEquals(2, harness.viewModel.uiState.value.feedSeenPage)
         assertFalse(HomePaginationHelper.isAtFinalFeedSeenPage(harness.viewModel.uiState.value))
-        assertTrue(api.listCalls.isEmpty())
+        assertEquals(0, loadMoreFeedCalls)
 
         // Flip to dynamic final page 3 -> triggers prefetch, advancePastFinalFeedSeenPage advances to page 4
         val gate = CompletableDeferred<Unit>()
-        api.onListPageHook = { location, _ ->
-            if (location == DocumentLocations.FEED) {
-                gate.await()
-            }
+        feedBackend.onLoadMoreFeedHook = { _, _ ->
+            loadMoreFeedCalls++
+            gate.await()
         }
         harness.viewModel.setFeedSeenPage(3)
         assertEquals(3, harness.viewModel.uiState.value.feedSeenPage)
@@ -2946,11 +3048,10 @@ class ReaderViewModelTest {
         gate.complete(Unit)
         advanceUntilIdle()
 
-        val feedCalls = api.listCalls.filter { it.location == DocumentLocations.FEED }
-        assertEquals(1, feedCalls.size)
-        assertEquals(100, harness.viewModel.uiState.value.feedSeenArticles.size)
+        assertEquals(1, loadMoreFeedCalls)
+        assertEquals(40, harness.viewModel.uiState.value.feedSeenArticles.size)
         assertEquals(4, harness.viewModel.uiState.value.feedSeenPage)
-        assertTrue(api.bulkUpdateCalls.isEmpty())
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
     }
 
     @Test
@@ -2975,18 +3076,33 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = idx * 1_000L,
             )
         }
-        val api = FakeReaderApi(validToken = "tok")
+        var loadMoreFeedCalls = 0
+        var loadMoreArchiveCalls = 0
+        val feedBackend = FakeFeedBackend().apply {
+            onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
+        }
+        val laterBackend = FakeLaterBackend().apply {
+            onLoadMoreArchiveHook = { loadMoreArchiveCalls++ }
+        }
         val prefs = InMemoryAppPreferences(
-            archivePaginationInitialized = true,
-            archiveNextPageCursor = "cursor_1",
-            archiveHistoryExhausted = false,
-            feedPaginationInitialized = true,
-            feedNextPageCursor = "cursor_2",
-            feedHistoryExhausted = false,
+            tabSyncStates = mapOf(
+                TabSlot.LATER to TabSyncState(
+                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                    historyCursor = "cursor_1",
+                    historyPaginationInitialized = true,
+                    historyExhausted = false,
+                ),
+                TabSlot.FEED to TabSyncState(
+                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                    historyCursor = "cursor_2",
+                    historyPaginationInitialized = true,
+                    historyExhausted = false,
+                ),
+            ),
         )
         val offlineHarness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
             initialDocs = archiveDocs + feedSeenDocs,
             preferences = prefs,
             networkOnline = false,
@@ -3012,7 +3128,7 @@ class ReaderViewModelTest {
         assertTrue(offlineHarness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
         assertEquals(0, offlineHarness.viewModel.uiState.value.archivePage)
-        assertTrue(api.listCalls.isEmpty())
+        assertEquals(0, loadMoreArchiveCalls)
 
         offlineHarness.viewModel.selectHomeTab(HomeTab.FEED)
         offlineHarness.viewModel.selectFeedFilter(FeedFilter.SEEN)
@@ -3021,18 +3137,26 @@ class ReaderViewModelTest {
         assertTrue(offlineHarness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
         assertEquals(0, offlineHarness.viewModel.uiState.value.feedSeenPage)
-        assertTrue(api.listCalls.isEmpty())
+        assertEquals(0, loadMoreFeedCalls)
 
         // Online but exhausted -> clean no-ops
         val exhaustedPrefs = InMemoryAppPreferences(
-            archivePaginationInitialized = true,
-            archiveHistoryExhausted = true,
-            feedPaginationInitialized = true,
-            feedHistoryExhausted = true,
+            tabSyncStates = mapOf(
+                TabSlot.LATER to TabSyncState(
+                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                    historyPaginationInitialized = true,
+                    historyExhausted = true,
+                ),
+                TabSlot.FEED to TabSyncState(
+                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                    historyPaginationInitialized = true,
+                    historyExhausted = true,
+                ),
+            ),
         )
         val exhaustedHarness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
             initialDocs = archiveDocs + feedSeenDocs,
             preferences = exhaustedPrefs,
             networkOnline = true,
@@ -3043,15 +3167,14 @@ class ReaderViewModelTest {
         exhaustedHarness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
         exhaustedHarness.viewModel.advancePastFinalArchivePage()
         advanceUntilIdle()
-        assertTrue(api.listCalls.isEmpty())
+        assertEquals(0, loadMoreArchiveCalls)
 
         exhaustedHarness.viewModel.selectHomeTab(HomeTab.FEED)
         exhaustedHarness.viewModel.selectFeedFilter(FeedFilter.SEEN)
         advanceUntilIdle()
-        api.listCalls.clear()
         exhaustedHarness.viewModel.advancePastFinalFeedSeenPage()
         advanceUntilIdle()
-        assertTrue(api.listCalls.isEmpty())
+        assertEquals(0, loadMoreFeedCalls)
     }
 
     @Test
@@ -3095,7 +3218,6 @@ class ReaderViewModelTest {
         )
 
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(article, book),
             nowMs = { nov18_2026Ms + 86_400_000L },
         )
@@ -3200,7 +3322,6 @@ class ReaderViewModelTest {
 
         val sharedPrefs = InMemoryAppPreferences()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedDoc, laterDoc, archiveDoc, bookDoc),
             preferences = sharedPrefs,
         )
@@ -3251,7 +3372,6 @@ class ReaderViewModelTest {
 
         // Recreating ReaderViewModel with the same preferences restores all 3 item-type modes
         val recreatedHarness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedDoc, laterDoc, archiveDoc, bookDoc),
             preferences = sharedPrefs,
         )
@@ -3320,7 +3440,6 @@ class ReaderViewModelTest {
         )
 
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedDoc, laterDoc, bookDoc),
             preferences = prefs,
         )
@@ -3442,7 +3561,7 @@ class ReaderViewModelTest {
         assertEquals(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY, harness.preferences.lightColorThemeFlow.value)
         assertEquals(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY, harness.preferences.darkColorThemeFlow.value)
 
-        harness.viewModel.signOut()
+        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
 
         assertEquals(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY, harness.viewModel.uiState.value.lightColorTheme)
@@ -3481,10 +3600,11 @@ class ReaderViewModelTest {
             isFavorite = false,
             tagsJson = """["philosophy"]""",
         )
-        val api = FakeReaderApi(validToken = "tok")
+        val laterBackend = FakeLaterBackend()
+        val booksBackend = FakeBooksBackend()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
             initialDocs = listOf(favArticle, plainBook),
         )
         advanceUntilIdle()
@@ -3495,7 +3615,7 @@ class ReaderViewModelTest {
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.activeDoc?.isFavorite == true)
 
-        // 2. Toggling favorite removes "favorites" immediately without triggering confirmAction or changing showOverlay
+        // 2. Toggling favorite sets isFavorite = false immediately without confirmAction or changing showOverlay
         harness.viewModel.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         harness.viewModel.toggleActiveDocumentFavorite()
@@ -3505,18 +3625,18 @@ class ReaderViewModelTest {
         advanceUntilIdle()
 
         assertFalse(harness.documentDao.getById("art_fav")!!.isFavorite)
-        assertEquals(listOf("reading"), api.updatedTags["art_fav"])
+        assertEquals(Triple("art_fav", false, """["favorites","reading"]"""), laterBackend.favoriteCalls[0])
 
-        // 3. Toggling again re-adds "favorites" while preserving "reading"
+        // 3. Toggling again re-adds favorite
         harness.viewModel.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         advanceUntilIdle()
 
         assertTrue(harness.documentDao.getById("art_fav")!!.isFavorite)
-        assertEquals(listOf("reading", "favorites"), api.updatedTags["art_fav"])
+        assertEquals(true, laterBackend.favoriteCalls[1].second)
 
-        // 4. Works identically for books (preserving existing book tags)
+        // 4. Works identically for books
         harness.viewModel.openDocument(plainBook)
         assertFalse(harness.viewModel.uiState.value.activeDoc?.isFavorite == true)
         harness.viewModel.toggleActiveDocumentFavorite()
@@ -3525,7 +3645,7 @@ class ReaderViewModelTest {
         advanceUntilIdle()
 
         assertTrue(harness.documentDao.getById("book_plain")!!.isFavorite)
-        assertEquals(listOf("philosophy", "favorites"), api.updatedTags["book_plain"])
+        assertEquals(Triple("book_plain", true, """["philosophy"]"""), booksBackend.favoriteCalls.single())
     }
 
     @Test
@@ -3545,29 +3665,35 @@ class ReaderViewModelTest {
         )
         val firstFetchGate = CompletableDeferred<Unit>()
         var fetchCalls = 0
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val laterBackend = object : FakeLaterBackend(
             docById = mutableMapOf(
-                "art_rapid" to ReaderApiDocument(
-                    id = "art_rapid",
+                "art_rapid" to testNormalizedDocument(
+                    remoteId = "art_rapid",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
                     title = "Rapid Article",
-                    category = "article",
-                    location = "later",
-                    tags = com.epod.reader.api.ReadwiseJson.parseToJsonElement("""["reading","deep-work"]"""),
+                    opaqueTagsJson = """["reading","deep-work"]""",
                 ),
             ),
-            onFetchDocumentHook = { docId ->
-                if (docId == "art_rapid") {
+        ) {
+            override suspend fun setFavorite(
+                account: AccountRecord,
+                remoteId: String,
+                isFavorite: Boolean,
+                knownOpaqueTagsJson: String,
+            ): String {
+                if (remoteId == "art_rapid") {
                     fetchCalls++
                     if (fetchCalls == 1) {
                         firstFetchGate.await()
                     }
                 }
-            },
-        )
+                super.setFavorite(account, remoteId, isFavorite, knownOpaqueTagsJson)
+                return if (isFavorite) """["reading","deep-work","favorites"]""" else """["reading","deep-work"]"""
+            }
+        }
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            laterBackend = laterBackend,
             initialDocs = listOf(doc),
         )
         advanceUntilIdle()
@@ -3579,36 +3705,26 @@ class ReaderViewModelTest {
         // 1. Rapid double-toggle while first network flush is suspended: false -> true -> false
         harness.viewModel.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
-        // Run coroutine until first network fetch suspends at firstFetchGate
         testDispatcher.scheduler.runCurrent()
 
-        // Tap again while first write's network flush is suspended -> flips back to false
         harness.viewModel.toggleActiveDocumentFavorite()
         assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         testDispatcher.scheduler.runCurrent()
 
-        // Unblock first fetch and let serialized queue drain in tap order
         firstFetchGate.complete(Unit)
         advanceUntilIdle()
 
         // Final state must be false (matching tap 2) and include remote-merged "deep-work" tag
         assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         assertFalse(harness.documentDao.getById("art_rapid")!!.isFavorite)
-        assertEquals(listOf("reading", "deep-work"), api.updatedTags["art_rapid"])
-        assertEquals(
-            listOf("reading", "deep-work"),
-            com.epod.reader.api.ReadwiseTags.decodeTagsJson(harness.viewModel.uiState.value.activeDoc!!.tagsJson),
-        )
+        assertEquals("""["reading","deep-work"]""", harness.viewModel.uiState.value.activeDoc!!.tagsJson)
 
         // 2. Toggle ON -> remote merges "deep-work" + "favorites" -> override must clear so later remote updates take effect
         harness.viewModel.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
-        assertEquals(
-            listOf("reading", "deep-work", "favorites"),
-            com.epod.reader.api.ReadwiseTags.decodeTagsJson(harness.viewModel.uiState.value.activeDoc!!.tagsJson),
-        )
+        assertEquals("""["reading","deep-work","favorites"]""", harness.viewModel.uiState.value.activeDoc!!.tagsJson)
 
         // Simulate subsequent remote sync removing "favorites" -> activeDoc must update to false (not stuck on override!)
         harness.documentDao.updateFavoriteState(
@@ -3680,7 +3796,6 @@ class ReaderViewModelTest {
         )
 
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedDoc, laterDoc, bookDoc),
         )
         advanceUntilIdle()
@@ -3751,7 +3866,6 @@ class ReaderViewModelTest {
             isDownloaded = true,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(doc),
             preferences = InMemoryAppPreferences(nonEInkMode = true),
         )
@@ -3838,7 +3952,6 @@ class ReaderViewModelTest {
         )
         val prefs = InMemoryAppPreferences()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(doc),
             preferences = prefs,
         )
@@ -3948,7 +4061,6 @@ class ReaderViewModelTest {
             setNonEInkMode(true)
         }
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(doc),
             preferences = prefs,
         )
@@ -4018,7 +4130,6 @@ class ReaderViewModelTest {
             readingProgress = 0.55f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(doc),
         )
         advanceUntilIdle()
@@ -4087,7 +4198,6 @@ class ReaderViewModelTest {
         val prefs = InMemoryAppPreferences()
         val initialCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(doc),
             nowMs = { now },
             preferences = prefs,
@@ -4125,7 +4235,7 @@ class ReaderViewModelTest {
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
             title = "BG Wake Book",
-            readwiseBookId = "rw_book_bg_1",
+            remoteBookId = "rw_book_bg_1",
             isDownloaded = true,
             localContentPath = epubFile.absolutePath,
             readingProgress = 0.2f,
@@ -4133,7 +4243,6 @@ class ReaderViewModelTest {
         var now = DEFAULT_TEST_NOW_MS
         val tracker = ReadingSessionTracker(nowMs = { now })
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(book),
             nowMs = { now },
             sessionTracker = tracker,
@@ -4184,24 +4293,29 @@ class ReaderViewModelTest {
             localContentPath = htmlFile.absolutePath,
         )
         val recordingMeasurer = com.epod.reader.testutil.RecordingParagraphMeasurer()
-        val authStore = InMemoryAuthStore("tok")
+        val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
         val prefs = InMemoryAppPreferences()
-        val readerApi = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
+        val backendRegistry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = feedBackend,
+            laterBackend = FakeLaterBackend(),
+            booksBackend = FakeBooksBackend(),
+        )
         val syncHarness = TestSyncHarness(
             tempDir = tempDir,
             ioDispatcher = testDispatcher,
-            authStore = authStore,
-            documentDao = InMemoryReaderDocumentDao(listOf(doc)),
+            accountStore = accountStore,
+            documentDao = InMemoryReaderDocumentDao(listOf(doc.copy(tabSlot = TabSlot.LATER.name))),
             outboxDao = InMemoryOutboxDao(),
             preferences = prefs,
             networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-            readerApi = readerApi,
-            mcpApi = FakeBooksMcpApi(),
+            backendRegistry = backendRegistry,
             nowMs = { DEFAULT_TEST_NOW_MS },
         )
         val vm = ReaderViewModel(
-            authStore = authStore,
-            readerApi = readerApi,
+            accountStore = accountStore,
+            backendRegistry = backendRegistry,
+            outboxDao = syncHarness.outboxDao,
             preferences = prefs,
             documentDao = syncHarness.documentDao,
             syncCoordinator = syncHarness.syncCoordinator,
@@ -4251,7 +4365,6 @@ class ReaderViewModelTest {
         val prefs = InMemoryAppPreferences(nonEInkMode = true)
         val initialCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(doc),
             nowMs = { now },
             preferences = prefs,
@@ -4379,10 +4492,9 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = idx * 1_000L,
             )
         }
-        val api = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = feedDocs,
         )
         advanceUntilIdle()
@@ -4395,7 +4507,7 @@ class ReaderViewModelTest {
         assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
         assertFalse(harness.documentDao.getById("f_scroll_1")!!.isSeen)
         assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
-        assertTrue(api.bulkUpdateCalls.isEmpty())
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
 
         // Enable Non-E-Ink Mode
         harness.viewModel.setNonEInkMode(true)
@@ -4416,14 +4528,14 @@ class ReaderViewModelTest {
         assertTrue(harness.documentDao.getById("f_scroll_1")!!.isSeen)
         assertTrue(harness.documentDao.getById("f_scroll_2")!!.isSeen)
         assertFalse(harness.documentDao.getById("f_scroll_3")!!.isSeen)
-        assertTrue("Outbox flush should wait for 1500ms debounce", api.bulkUpdateCalls.isEmpty())
+        assertTrue("Outbox flush should wait for 1500ms debounce", feedBackend.bulkSetSeenCalls.isEmpty())
 
         // 4. Re-calling with already session-seen IDs is a no-op (does not reset debounce or duplicate outbox)
         harness.viewModel.markFeedArticlesSeenOnScroll(listOf("f_scroll_1", "f_scroll_2"))
         advanceTimeBy(1_300L)
         advanceUntilIdle()
-        assertEquals(1, api.bulkUpdateCalls.size)
-        assertEquals(listOf("f_scroll_1", "f_scroll_2"), api.bulkUpdateCalls[0].map { it.id })
+        assertEquals(1, feedBackend.bulkSetSeenCalls.size)
+        assertEquals(listOf("f_scroll_1", "f_scroll_2"), feedBackend.bulkSetSeenCalls[0].first)
         assertEquals(6, harness.viewModel.uiState.value.feedUnseenArticles.size)
 
         // 5. Switching tab or filter clears sessionSeenIds and removes seen items from feedUnseenArticles
@@ -4462,11 +4574,10 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = idx * 1_000L,
             )
         }
-        val api = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
         val prefs = InMemoryAppPreferences(nonEInkMode = true)
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = feedDocs,
             preferences = prefs,
         )
@@ -4476,7 +4587,7 @@ class ReaderViewModelTest {
         harness.viewModel.markFeedArticlesSeenOnScroll(listOf("f_all_1"))
         advanceTimeBy(200L)
         assertEquals(setOf("f_all_1"), harness.viewModel.uiState.value.sessionSeenIds)
-        assertTrue(api.bulkUpdateCalls.isEmpty())
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
 
         // Fail flush once to verify outbox is flushed exactly ONCE (attemptCount == 1)
         val observedUnseenSizes = ArrayList<Int>()
@@ -4485,7 +4596,7 @@ class ReaderViewModelTest {
                 observedUnseenSizes.add(state.feedUnseenArticles.size)
             }
         }
-        api.failBulkUpdateException = com.epod.reader.api.ReadwiseApiException(503, "Temp offline")
+        feedBackend.failBulkException = BackendException.TransientServer(503, "Temp offline")
         harness.viewModel.markAllFeedUnseenSeen()
         advanceUntilIdle()
         collectJob.cancel()
@@ -4508,11 +4619,11 @@ class ReaderViewModelTest {
         )
 
         // Calling markAllFeedUnseenSeen() when already empty is a clean no-op
-        api.failBulkUpdateException = null
-        api.bulkUpdateCalls.clear()
+        feedBackend.failBulkException = null
+        feedBackend.bulkSetSeenCalls.clear()
         harness.viewModel.markAllFeedUnseenSeen()
         advanceUntilIdle()
-        assertTrue(api.bulkUpdateCalls.isEmpty())
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
     }
 
     @Test
@@ -4527,11 +4638,10 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = idx * 1_000L,
             )
         }
-        val api = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
         val prefs = InMemoryAppPreferences(nonEInkMode = true)
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = feedDocs,
             preferences = prefs,
         )
@@ -4542,7 +4652,7 @@ class ReaderViewModelTest {
         advanceTimeBy(200L)
         assertEquals(setOf("f_ss_1", "f_ss_2", "f_ss_3"), harness.viewModel.uiState.value.sessionSeenIds)
         assertEquals(3, harness.viewModel.uiState.value.feedUnseenArticles.size)
-        assertTrue(api.bulkUpdateCalls.isEmpty())
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
 
         val observedUnseenSizes = ArrayList<Int>()
         val collectJob = backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
@@ -4550,7 +4660,7 @@ class ReaderViewModelTest {
                 observedUnseenSizes.add(state.feedUnseenArticles.size)
             }
         }
-        api.failBulkUpdateException = com.epod.reader.api.ReadwiseApiException(503, "Temp offline")
+        feedBackend.failBulkException = BackendException.TransientServer(503, "Temp offline")
         harness.viewModel.markAllFeedUnseenSeen()
         advanceUntilIdle()
         collectJob.cancel()
@@ -4584,7 +4694,6 @@ class ReaderViewModelTest {
         }
         val prefs = InMemoryAppPreferences(nonEInkMode = true)
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = feedDocs,
             preferences = prefs,
         )
@@ -4618,7 +4727,7 @@ class ReaderViewModelTest {
             )
         }
         var shouldFailSeenWrite = true
-        val failingDao = object : InMemoryReaderDocumentDao(feedDocs) {
+        val failingDao = object : InMemoryReaderDocumentDao(feedDocs.map { it.copy(tabSlot = TabSlot.FEED.name) }) {
             override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean) {
                 if (shouldFailSeenWrite && isSeen) {
                     throw IllegalStateException("Simulated DB failure")
@@ -4626,24 +4735,30 @@ class ReaderViewModelTest {
                 super.updateSeenStateBatch(ids, isSeen)
             }
         }
-        val authStore = InMemoryAuthStore("tok")
+        val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
         val prefs = InMemoryAppPreferences(nonEInkMode = true)
-        val readerApi = FakeReaderApi(validToken = "tok")
+        val feedBackend = FakeFeedBackend()
+        val backendRegistry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = feedBackend,
+            laterBackend = FakeLaterBackend(),
+            booksBackend = FakeBooksBackend(),
+        )
         val syncHarness = TestSyncHarness(
             tempDir = tempDir,
             ioDispatcher = testDispatcher,
-            authStore = authStore,
+            accountStore = accountStore,
             documentDao = failingDao,
             outboxDao = InMemoryOutboxDao(),
             preferences = prefs,
             networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-            readerApi = readerApi,
-            mcpApi = FakeBooksMcpApi(),
+            feedBackend = feedBackend,
+            backendRegistry = backendRegistry,
             nowMs = { DEFAULT_TEST_NOW_MS },
         )
         val vm = ReaderViewModel(
-            authStore = authStore,
-            readerApi = readerApi,
+            accountStore = accountStore,
+            backendRegistry = backendRegistry,
+            outboxDao = syncHarness.outboxDao,
             preferences = prefs,
             documentDao = failingDao,
             syncCoordinator = syncHarness.syncCoordinator,
@@ -4673,8 +4788,8 @@ class ReaderViewModelTest {
         vm.markAllFeedUnseenSeen()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.feedUnseenArticles.isEmpty())
-        assertEquals(1, readerApi.bulkUpdateCalls.size)
-        assertEquals(listOf("f_err_1", "f_err_2", "f_err_3"), readerApi.bulkUpdateCalls[0].map { it.id })
+        assertEquals(1, feedBackend.bulkSetSeenCalls.size)
+        assertEquals(listOf("f_err_1", "f_err_2", "f_err_3"), feedBackend.bulkSetSeenCalls[0].first)
     }
 
     @Test
@@ -4689,11 +4804,25 @@ class ReaderViewModelTest {
                 feedPublishedAtMs = idx * 1_000L,
             )
         }
-        val authStore = InMemoryAuthStore("tok_a")
-        val api = FakeReaderApi(validToken = "tok_b")
+        val accountStore = InMemoryAccountStore.readwiseLegacy("tok_a")
+        val feedBackend = FakeFeedBackend()
+        val backendRegistry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = feedBackend,
+            laterBackend = FakeLaterBackend(),
+            booksBackend = FakeBooksBackend(),
+            authHandler = { submission ->
+                val raw = (submission as AuthSubmission.Token).rawToken
+                AuthVerificationResult.Success(
+                    displayLabel = maskReadwiseToken(raw),
+                    serverHost = "readwise.io",
+                    credentials = AuthCredentials.ReadwiseToken(raw, sha256Hex(raw)),
+                )
+            },
+        )
         val harness = createHarness(
-            authStore = authStore,
-            readerApi = api,
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            backendRegistry = backendRegistry,
             initialDocs = initialFeed,
         )
         advanceUntilIdle()
@@ -4708,6 +4837,7 @@ class ReaderViewModelTest {
                 id = "f_new_unvisited",
                 kind = DocumentKinds.ARTICLE,
                 location = DocumentLocations.FEED,
+                tabSlot = TabSlot.FEED.name,
                 title = "Newly Synced Unvisited",
                 isSeen = false,
                 feedPublishedAtMs = 500L,
@@ -4726,29 +4856,31 @@ class ReaderViewModelTest {
         assertEquals(0, harness.viewModel.uiState.value.feedUnseenPage)
 
         // Opening f_new_unvisited then immediately signing out cancels serialized feed-seen write cleanly
-        // and subsequent signIn(tok_b) serializes through SyncCoordinator without Account A leakage
+        // and subsequent connect source (tok_b) serializes through SyncCoordinator without Account A leakage
         harness.viewModel.openDocument(harness.documentDao.getById("f_new_unvisited")!!)
-        harness.viewModel.signOut()
-        harness.viewModel.signIn("tok_b")
+        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
+        harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.FEED)
+        harness.viewModel.updateConnectSourceToken("tok_b")
+        harness.viewModel.submitConnectSource()
         advanceUntilIdle()
 
-        assertTrue(harness.viewModel.uiState.value.isLoggedIn)
-        assertEquals("tok_b", authStore.currentToken)
+        assertTrue(harness.viewModel.uiState.value.isTabConfigured(TabSlot.FEED))
+        val boundCreds = harness.viewModel.uiState.value.boundAccountFor(TabSlot.FEED)?.credentials
+            as AuthCredentials.ReadwiseToken
+        assertEquals("tok_b", boundCreds.token)
         assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
     }
 
     @Test
     fun pageTurnProgress_throttlesDbCheckpointsTo15sAndDefersHomeShelfUpdatesUntilReaderCloses() = runTest(testDispatcher) {
         val htmlContent = "<html><body>" + (1..40).joinToString("") { "<p>${"word ".repeat(80)}</p>" } + "</body></html>"
-        val authStore = InMemoryAuthStore("tok")
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val laterBackend = FakeLaterBackend(
             laterDocs = listOf(
-                ReaderApiDocument(
-                    id = "later_1",
+                testNormalizedDocument(
+                    remoteId = "later_1",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
                     title = "Reading Later",
-                    category = "article",
-                    location = "later",
                     htmlContent = htmlContent,
                 ),
             ),
@@ -4773,8 +4905,7 @@ class ReaderViewModelTest {
         )
         var now = 10_000L
         val harness = createHarness(
-            authStore = authStore,
-            readerApi = api,
+            laterBackend = laterBackend,
             initialDocs = docs,
             nowMs = { now },
         )
@@ -4828,22 +4959,20 @@ class ReaderViewModelTest {
                 sortTimestampMs = 100_000L - idx * 1_000L,
             )
         }
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val feedBackend = FakeFeedBackend(
             docById = mutableMapOf(
-                "feed_13" to ReaderApiDocument(
-                    id = "feed_13",
+                "feed_13" to testNormalizedDocument(
+                    remoteId = "feed_13",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
                     title = "Feed Article 13",
-                    category = "article",
-                    location = "feed",
                     htmlContent = "<p>Article body</p>",
                 ),
             ),
         )
         val preferences = InMemoryAppPreferences().apply { setNonEInkMode(true) }
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = feedDocs,
             preferences = preferences,
         )
@@ -4926,22 +5055,20 @@ class ReaderViewModelTest {
                 sortTimestampMs = 100_000L - idx * 1_000L,
             )
         }
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val feedBackend = FakeFeedBackend(
             docById = mutableMapOf(
-                "feed_9" to ReaderApiDocument(
-                    id = "feed_9",
+                "feed_9" to testNormalizedDocument(
+                    remoteId = "feed_9",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
                     title = "Feed Article 9",
-                    category = "article",
-                    location = "feed",
                     htmlContent = "<p>E-Ink article body</p>",
                 ),
             ),
         )
         val preferences = InMemoryAppPreferences().apply { setNonEInkMode(false) }
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            feedBackend = feedBackend,
             initialDocs = feedDocs,
             preferences = preferences,
         )
@@ -5015,7 +5142,6 @@ class ReaderViewModelTest {
         prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("literata", EInkFontWeight.MEDIUM))
 
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedUnseen, feedSeen, laterDoc, archiveDoc, bookDoc),
             preferences = prefs,
         )
@@ -5071,7 +5197,6 @@ class ReaderViewModelTest {
             localContentPath = File(tempDir, "feed_fmt.html").apply { writeText("<p>Feed body</p>") }.absolutePath,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedDoc),
         )
         advanceUntilIdle()
@@ -5131,7 +5256,6 @@ class ReaderViewModelTest {
             }.absolutePath,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedDoc),
             customFontStore = customFontStore,
         )
@@ -5193,7 +5317,6 @@ class ReaderViewModelTest {
             }.absolutePath,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(feedDoc),
         )
         advanceUntilIdle()
@@ -5297,18 +5420,20 @@ class ReaderViewModelTest {
         val now = DEFAULT_TEST_NOW_MS
         val epubUrl = "https://s3.example.com/books/wtr_dl.epub"
         val dlBytes = ReaderTestFixtures.minimalEpubBytes(title = "Downloadable Book")
-        val api = FakeReaderApi(
-            validToken = "tok",
-            docById = mutableMapOf(
-                "wtr_dl" to ReaderApiDocument(
-                    id = "wtr_dl",
+        val booksBackend = FakeBooksBackend(
+            books = listOf(
+                testNormalizedBook(
+                    remoteDocId = "wtr_dl",
+                    remoteBookId = "wtr_dl",
+                    shelf = NormalizedBookShelf.WANT_TO_READ,
                     title = "Downloadable Book",
-                    category = "epub",
-                    location = "later",
-                    rawSourceUrl = epubUrl,
-                    updatedAt = "2026-11-24T12:00:00Z",
+                    rawDownloadUrl = epubUrl,
+                    remoteUpdatedAtMs = Instant.parse("2026-11-24T12:00:00Z").toEpochMilli(),
                 ),
             ),
+            rawDownloadUrlByDocId = mutableMapOf("wtr_dl" to epubUrl),
+        )
+        val assetDownloader = FakeAssetDownloader(
             binaryAssets = mutableMapOf(epubUrl to dlBytes),
         )
 
@@ -5378,8 +5503,8 @@ class ReaderViewModelTest {
         )
 
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            booksBackend = booksBackend,
+            assetDownloader = assetDownloader,
             initialDocs = listOf(alpha1, alpha2, dnfBook, finishedBook) + standaloneWtrBooks,
         )
         advanceUntilIdle()
@@ -5488,7 +5613,7 @@ class ReaderViewModelTest {
             id = "b_wtr",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_wtr_1",
+            remoteBookId = "rw_wtr_1",
             shelf = "want_to_read",
             title = "Auto Promote Book",
             author = "Tester",
@@ -5497,7 +5622,6 @@ class ReaderViewModelTest {
             readingProgress = 0f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(wtrDoc),
             networkOnline = false,
         )
@@ -5651,7 +5775,6 @@ class ReaderViewModelTest {
         }
         val preferences = InMemoryAppPreferences().apply { setNonEInkMode(true) }
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = alphaBooks + betaBooks + standaloneBooks,
             preferences = preferences,
             networkOnline = false,
@@ -5748,7 +5871,6 @@ class ReaderViewModelTest {
             )
         }
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = alphaBooks + standaloneBooks,
             networkOnline = false,
         )
@@ -5830,7 +5952,6 @@ class ReaderViewModelTest {
             sortTimestampMs = now - 50_000L,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = alphaBooks + standaloneBooks + listOf(doneBook),
             networkOnline = false,
         )
@@ -5905,10 +6026,15 @@ class ReaderViewModelTest {
         val now = DEFAULT_TEST_NOW_MS
         val prefs = InMemoryAppPreferences(
             wifiOnlyDownloads = false,
-            lastReaderSyncIso = ReadwiseTimestamps.formatEpochMs(now - 3_600_000L),
-            lastFullSyncEpochMs = now - 3_600_000L,
-            hasCompletedFeedBackfill = true,
-            hasCompletedTagsBackfill = true,
+            tabSyncStates = mapOf(
+                TabSlot.BOOKS to TabSyncState(
+                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                    lastSyncEpochMs = now - 3_600_000L,
+                    lastFullSyncEpochMs = now - 3_600_000L,
+                    lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 3_600_000L),
+                    backfillCompleted = true,
+                ),
+            ),
         )
         val bookKeep = ReaderDocumentEntity(
             id = "book_keep",
@@ -5926,28 +6052,26 @@ class ReaderViewModelTest {
             title = "Ghost Book",
             seriesMetadataScanned = true,
         )
-        val api = FakeReaderApi(
-            validToken = "tok",
-            epubDocs = listOf(
-                ReaderApiDocument(
-                    id = "book_keep",
+        val booksBackend = FakeBooksBackend(
+            books = listOf(
+                testNormalizedBook(
+                    remoteDocId = "book_keep",
+                    remoteBookId = "book_keep",
                     title = "Keep Book",
-                    category = "epub",
-                    location = "later",
-                    updatedAt = ReadwiseTimestamps.formatEpochMs(now - 7_200_000L),
+                    shelf = NormalizedBookShelf.WANT_TO_READ,
+                    remoteUpdatedAtMs = now - 7_200_000L,
                 ),
             ),
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            booksBackend = booksBackend,
             initialDocs = listOf(bookKeep, bookGhost),
             preferences = prefs,
             nowMs = { now },
         )
         advanceUntilIdle()
 
-        harness.viewModel.syncNow()
+        harness.viewModel.syncTab(TabSlot.BOOKS, forceFull = true)
         advanceUntilIdle()
 
         assertEquals(listOf("book_keep"), harness.viewModel.uiState.value.books.map { it.id })
@@ -5984,14 +6108,15 @@ class ReaderViewModelTest {
             checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = FakeReaderApi(validToken = "tok"),
+            booksBackend = FakeBooksBackend(deletedRemoteIds = mutableSetOf("ghost_open_book")),
             initialDocs = listOf(bookGhost.copy(localCoverPath = coverFile.absolutePath), bookKeep),
             preferences = prefs,
             sessionTracker = tracker,
         )
         harness.outboxDao.insert(
             com.epod.reader.data.OutboxMutationEntity(
+                tabSlot = TabSlot.BOOKS.name,
+                accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
                 docId = "ghost_open_book",
                 mutationType = MutationTypes.UPDATE_PROGRESS,
                 payloadJson = """{"readingProgress":0.15}""",
@@ -6036,13 +6161,12 @@ class ReaderViewModelTest {
             title = "Transient 503 Book",
             isDownloaded = false,
         )
-        val api = FakeReaderApi(
-            validToken = "tok",
+        val booksBackend = FakeBooksBackend(
+            deletedRemoteIds = mutableSetOf("ghost_dl_book"),
             failFetchIds = mutableSetOf("transient_dl_book"),
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            booksBackend = booksBackend,
             initialDocs = listOf(ghostBook, transientBook),
         )
         advanceUntilIdle()
@@ -6140,21 +6264,31 @@ class ReaderViewModelTest {
                 }
             }
 
+            val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
+            val feedBackend = FakeFeedBackend()
+        val backendRegistry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = feedBackend,
+            laterBackend = FakeLaterBackend(),
+            booksBackend = FakeBooksBackend(),
+        )
+            val normalizedDocs = (alphaBooks + standaloneBooks + listOf(doneBook)).map {
+                it.copy(tabSlot = TabSlot.BOOKS.name)
+            }
             val syncHarness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = immediateDispatcher,
-                authStore = InMemoryAuthStore("tok"),
-                documentDao = InMemoryReaderDocumentDao(alphaBooks + standaloneBooks + listOf(doneBook)),
+                accountStore = accountStore,
+                documentDao = InMemoryReaderDocumentDao(normalizedDocs),
                 outboxDao = InMemoryOutboxDao(),
                 preferences = backingPrefs,
                 networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false)),
-                readerApi = FakeReaderApi(validToken = "tok"),
-                mcpApi = FakeBooksMcpApi(),
+                backendRegistry = backendRegistry,
                 nowMs = { DEFAULT_TEST_NOW_MS },
             )
             viewModelRef = ReaderViewModel(
-                authStore = InMemoryAuthStore("tok"),
-                readerApi = FakeReaderApi(validToken = "tok"),
+                accountStore = accountStore,
+                backendRegistry = backendRegistry,
+                outboxDao = syncHarness.outboxDao,
                 preferences = spyingPrefs,
                 documentDao = syncHarness.documentDao,
                 syncCoordinator = syncHarness.syncCoordinator,
@@ -6261,7 +6395,7 @@ class ReaderViewModelTest {
             id = "b_sess",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_sess_1",
+            remoteBookId = "rw_sess_1",
             shelf = "want_to_read",
             title = "Session Telemetry Book",
             author = "Tester",
@@ -6270,7 +6404,6 @@ class ReaderViewModelTest {
             readingProgress = 0f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(wtrDoc),
             nowMs = { now },
             networkOnline = false,
@@ -6357,7 +6490,7 @@ class ReaderViewModelTest {
             id = "b_fin_wtr",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.ARCHIVE,
-            readwiseBookId = "rw_fin_wtr",
+            remoteBookId = "rw_fin_wtr",
             shelf = "finished",
             title = "Finished To WTR",
             localContentPath = finishedEpub.absolutePath,
@@ -6368,7 +6501,7 @@ class ReaderViewModelTest {
             id = "b_dnf_wtr",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.ARCHIVE,
-            readwiseBookId = "rw_dnf_wtr",
+            remoteBookId = "rw_dnf_wtr",
             shelf = "did_not_finish",
             title = "DNF To WTR",
             localContentPath = dnfEpub.absolutePath,
@@ -6376,7 +6509,6 @@ class ReaderViewModelTest {
             readingProgress = 0.42f,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(finishedDoc, dnfDoc),
             networkOnline = false,
         )
@@ -6439,7 +6571,7 @@ class ReaderViewModelTest {
             id = "cr_wtr",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_cr_1",
+            remoteBookId = "rw_cr_1",
             shelf = "want_to_read",
             title = "WTR Book",
             author = "Ada",
@@ -6453,7 +6585,7 @@ class ReaderViewModelTest {
             id = "cr_other",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_cr_2",
+            remoteBookId = "rw_cr_2",
             shelf = "currently_reading",
             title = "Other Reading Book",
             author = "Eve",
@@ -6467,7 +6599,7 @@ class ReaderViewModelTest {
             id = "cr_done",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.ARCHIVE,
-            readwiseBookId = "rw_cr_3",
+            remoteBookId = "rw_cr_3",
             shelf = "finished",
             title = "Done Book",
             author = "Bob",
@@ -6481,7 +6613,6 @@ class ReaderViewModelTest {
 
         val prefs = InMemoryAppPreferences(lastReadBookId = "cr_wtr")
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(wtrBook, readingOther, doneBook),
             nowMs = { now },
             preferences = prefs,
@@ -6549,7 +6680,7 @@ class ReaderViewModelTest {
             id = "cr_deleted",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
-            readwiseBookId = "rw_deleted",
+            remoteBookId = "rw_deleted",
             shelf = "want_to_read",
             title = "Deleted Book",
             isDownloaded = false,
@@ -6557,21 +6688,20 @@ class ReaderViewModelTest {
         harness.documentDao.upsert(deletedCloudBook)
         advanceUntilIdle()
         val failingHarness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = FakeReaderApi(validToken = "tok"),
+            booksBackend = FakeBooksBackend(deletedRemoteIds = mutableSetOf("cr_deleted")),
             initialDocs = listOf(deletedCloudBook, readingOther),
             nowMs = { now },
             networkOnline = true,
         )
         advanceUntilIdle()
-        failingHarness.viewModel.openDocument(deletedCloudBook)
+        failingHarness.viewModel.openDocument(deletedCloudBook.copy(tabSlot = TabSlot.BOOKS.name))
         advanceUntilIdle()
         assertNull(failingHarness.preferences.lastReadBookIdFlow.value)
         assertNull(failingHarness.viewModel.uiState.value.lastReadBookId)
         assertEquals("cr_other", failingHarness.viewModel.uiState.value.continueReadingBook?.id)
 
-        // 8. signOut clears lastReadBookId and continueReadingBook
-        harness.viewModel.signOut()
+        // 8. signOutAccount clears lastReadBookId and continueReadingBook
+        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
         assertNull(harness.viewModel.uiState.value.lastReadBookId)
@@ -6593,7 +6723,7 @@ class ReaderViewModelTest {
             id = "cr_restart_done",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.ARCHIVE,
-            readwiseBookId = "rw_cr_restart",
+            remoteBookId = "rw_cr_restart",
             shelf = "finished",
             title = "Restarted Done Book",
             author = "Bob",
@@ -6605,7 +6735,6 @@ class ReaderViewModelTest {
             sortTimestampMs = 9_000L,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(doneBook),
             nowMs = { now },
             networkOnline = false,
@@ -6648,13 +6777,12 @@ class ReaderViewModelTest {
             localContentPath = htmlFile.absolutePath,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = FakeReaderApi(
-                validToken = "tok",
+            laterBackend = FakeLaterBackend(
                 docById = mutableMapOf(
-                    "art_legacy_src" to ReaderApiDocument(
-                        id = "art_legacy_src",
-                        url = "https://read.readwise.io/read/art_legacy_src",
+                    "art_legacy_src" to testNormalizedDocument(
+                        remoteId = "art_legacy_src",
+                        tabSlot = TabSlot.LATER,
+                        location = NormalizedArticleLocation.LATER,
                         sourceUrl = "https://example.com/articles/legacy",
                         title = "Legacy Article",
                     ),
@@ -6696,10 +6824,9 @@ class ReaderViewModelTest {
             isDownloaded = true,
             localContentPath = htmlFile.absolutePath,
         )
-        val api = FakeReaderApi(validToken = "tok")
+        val laterBackend = FakeLaterBackend()
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
-            readerApi = api,
+            laterBackend = laterBackend,
             initialDocs = listOf(doc),
         )
         advanceUntilIdle()
@@ -6762,7 +6889,7 @@ class ReaderViewModelTest {
         harness.viewModel.saveLinkUrlToLater("https://example.com/saved-target")
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
         advanceUntilIdle()
-        assertTrue(api.savedUrls.contains("https://example.com/saved-target" to "later"))
+        assertTrue(laterBackend.savedUrls.contains("https://example.com/saved-target"))
         assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
     }
 
@@ -6790,7 +6917,6 @@ class ReaderViewModelTest {
             localContentPath = htmlFile.absolutePath,
         )
         val harness = createHarness(
-            authStore = InMemoryAuthStore("tok"),
             initialDocs = listOf(doc),
             nowMs = { clockMs },
             sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
@@ -6844,17 +6970,358 @@ class ReaderViewModelTest {
         assertEquals(updatedCpm, harness.preferences.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
     }
 
+    @Test
+    fun connectSourceReauth_readwiseTokenMismatchPromptsUserAndFeedbinGReaderLockIdentity() = runTest(testDispatcher) {
+        val oldReadwise = InMemoryAccountStore.readwiseLegacyRecord(
+            token = "old_tok_1234",
+            id = AccountId("rw_1"),
+            needsReauth = true,
+        )
+        val feedbinAcc = AccountRecord(
+            id = AccountId("fb_1"),
+            provider = ProviderType.FEEDBIN,
+            displayLabel = "reader@example.com",
+            serverHost = "api.feedbin.com",
+            credentials = AuthCredentials.FeedbinBasic("reader@example.com", "old_pass"),
+            needsReauth = true,
+        )
+        val greaderAcc = AccountRecord(
+            id = AccountId("gr_1"),
+            provider = ProviderType.GREADER,
+            displayLabel = "alice @ miniflux.example.com",
+            serverHost = "miniflux.example.com",
+            credentials = AuthCredentials.GReaderAuth(
+                preset = GReaderPreset.MINIFLUX,
+                serverBaseUrl = "https://miniflux.example.com",
+                username = "alice",
+                password = "old_api_password",
+                authToken = "auth_tok",
+            ),
+            needsReauth = true,
+        )
+        val accountStore = InMemoryAccountStore(
+            com.epod.reader.backends.auth.AccountStoreSnapshot(
+                version = 1,
+                legacyMigrationDone = true,
+                accounts = listOf(oldReadwise, feedbinAcc, greaderAcc),
+                tabBindings = mapOf(
+                    TabSlot.FEED to feedbinAcc.id,
+                    TabSlot.LATER to oldReadwise.id,
+                    TabSlot.BOOKS to null,
+                ),
+            ),
+        )
+        val feedBackend = FakeFeedBackend()
+        val laterBackend = FakeLaterBackend()
+        val booksBackend = FakeBooksBackend()
+        val registry = FakeBackendRegistry(
+            listOf(
+                FakeBackendProvider(
+                    descriptor = BackendDescriptor(
+                        provider = ProviderType.READWISE,
+                        displayName = "Readwise",
+                        supportedTabs = ProviderType.READWISE.supportedTabs,
+                        authSpec = AuthSpec.TokenAuth("ACCESS TOKEN", "help", true),
+                        capabilitiesByTab = mapOf(
+                            TabSlot.LATER to laterBackend.capabilities,
+                            TabSlot.BOOKS to booksBackend.capabilities,
+                        ),
+                    ),
+                    feed = feedBackend,
+                    later = laterBackend,
+                    books = booksBackend,
+                    authHandler = { submission ->
+                        val tok = (submission as AuthSubmission.Token).rawToken
+                        AuthVerificationResult.Success(
+                            displayLabel = maskReadwiseToken(tok),
+                            serverHost = "readwise.io",
+                            credentials = AuthCredentials.ReadwiseToken(tok, sha256Hex(tok)),
+                        )
+                    },
+                ),
+                FakeBackendProvider(
+                    descriptor = BackendDescriptor(
+                        provider = ProviderType.FEEDBIN,
+                        displayName = "Feedbin",
+                        supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                        authSpec = AuthSpec.BasicAuth("Email", "Password", "help"),
+                        capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                    ),
+                    feed = feedBackend,
+                    later = laterBackend,
+                    books = booksBackend,
+                ),
+                FakeBackendProvider(
+                    descriptor = BackendDescriptor(
+                        provider = ProviderType.GREADER,
+                        displayName = "Google Reader API",
+                        supportedTabs = ProviderType.GREADER.supportedTabs,
+                        authSpec = AuthSpec.GReaderLogin(GReaderPreset.entries, "help"),
+                        capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                    ),
+                    feed = feedBackend,
+                    later = laterBackend,
+                    books = booksBackend,
+                ),
+            ),
+        )
+        val harness = createHarness(
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            backendRegistry = registry,
+        )
+        advanceUntilIdle()
+
+        // 1. Re-auth Readwise with a different token shows mismatch prompt
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.READWISE,
+            targetTab = TabSlot.LATER,
+            reauthAccountId = oldReadwise.id,
+            returnToAccounts = true,
+        )
+        harness.viewModel.updateConnectSourceToken("new_rotated_tok_5678")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+        val promptState = harness.viewModel.uiState.value.connectSourceState!!
+        assertNotNull(promptState.readwiseMismatchPrompt)
+        assertEquals(oldReadwise.id, promptState.readwiseMismatchPrompt!!.existingAccountId)
+
+        // Rotated token confirmation keeps existing AccountId and clears needsReauth
+        harness.viewModel.confirmReadwiseRotatedTokenReauth()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
+        val updatedOld = harness.accountStore.accountFor(oldReadwise.id)!!
+        assertFalse(updatedOld.needsReauth)
+        assertEquals(
+            "new_rotated_tok_5678",
+            (updatedOld.credentials as AuthCredentials.ReadwiseToken).token,
+        )
+
+        // Different account confirmation creates a distinct AccountId and rebinds target tab
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.READWISE,
+            targetTab = TabSlot.LATER,
+            reauthAccountId = oldReadwise.id,
+        )
+        harness.viewModel.updateConnectSourceToken("second_acct_9999")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+        assertNotNull(harness.viewModel.uiState.value.connectSourceState?.readwiseMismatchPrompt)
+        harness.viewModel.confirmReadwiseDifferentAccountReauth()
+        advanceUntilIdle()
+        val boundLaterId = harness.accountStore.bindingFor(TabSlot.LATER)!!
+        assertTrue(boundLaterId != oldReadwise.id)
+        assertEquals(4, harness.accountStore.stateFlow.value.accounts.size)
+
+        // 2. Feedbin and GReader re-auth pre-fill and lock identity fields
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.FEEDBIN,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = feedbinAcc.id,
+        )
+        val fbConnect = harness.viewModel.uiState.value.connectSourceState!!
+        assertTrue(fbConnect.isIdentityLocked)
+        assertEquals("reader@example.com", fbConnect.email)
+        harness.viewModel.updateConnectSourceEmail("hacker@example.com")
+        assertEquals("reader@example.com", harness.viewModel.uiState.value.connectSourceState!!.email)
+
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.GREADER,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = greaderAcc.id,
+        )
+        val grConnect = harness.viewModel.uiState.value.connectSourceState!!
+        assertTrue(grConnect.isIdentityLocked)
+        assertEquals(GReaderPreset.MINIFLUX, grConnect.gReaderPreset)
+        assertEquals("https://miniflux.example.com", grConnect.serverUrl)
+        assertEquals("alice", grConnect.username)
+        harness.viewModel.selectConnectSourceGReaderPreset(GReaderPreset.FRESHRSS)
+        harness.viewModel.updateConnectSourceServerUrl("https://other.example.com")
+        harness.viewModel.updateConnectSourceUsername("bob")
+        val grAfterLockedEdits = harness.viewModel.uiState.value.connectSourceState!!
+        assertEquals(GReaderPreset.MINIFLUX, grAfterLockedEdits.gReaderPreset)
+        assertEquals("https://miniflux.example.com", grAfterLockedEdits.serverUrl)
+        assertEquals("alice", grAfterLockedEdits.username)
+    }
+
+    @Test
+    fun accountsScreenHelpers_buildTabConnectOptions_andAccountLifecycleNavigation() = runTest(testDispatcher) {
+        val readwiseDescriptor = BackendDescriptor(
+            provider = ProviderType.READWISE,
+            displayName = "Readwise",
+            supportedTabs = ProviderType.READWISE.supportedTabs,
+            authSpec = AuthSpec.TokenAuth("ACCESS TOKEN", "help", true),
+            capabilitiesByTab = mapOf(
+                TabSlot.FEED to TEST_READWISE_FEED_CAPS,
+                TabSlot.LATER to TEST_READWISE_LATER_CAPS,
+                TabSlot.BOOKS to TEST_READWISE_BOOKS_CAPS,
+            ),
+        )
+        assertEquals(
+            listOf("Login to Readwise"),
+            buildTabConnectOptions(
+                tab = TabSlot.FEED,
+                descriptorsForTab = listOf(readwiseDescriptor),
+                accounts = emptyList(),
+                includeLoginAnother = true,
+            ).map { it.label },
+        )
+
+        val healthy = InMemoryAccountStore.readwiseLegacyRecord("tok_abcd", AccountId("rw_ok"), needsReauth = false)
+        val expired = InMemoryAccountStore.readwiseLegacyRecord("tok_efgh", AccountId("rw_exp"), needsReauth = true)
+        val options = buildTabConnectOptions(
+            tab = TabSlot.FEED,
+            descriptorsForTab = listOf(readwiseDescriptor),
+            accounts = listOf(healthy, expired),
+            includeLoginAnother = true,
+        )
+        assertEquals(
+            listOf(
+                "Use Readwise (${maskReadwiseToken("tok_abcd")})",
+                "Re-sign in to Readwise (${maskReadwiseToken("tok_efgh")})",
+                "Login to another Readwise account",
+            ),
+            options.map { it.label },
+        )
+        assertTrue((options[0] as TabConnectOption.UseAccount).isPrimary.not())
+
+        // Back navigation from ConnectSource returns to Accounts when returnToAccounts = true
+        val accountStore = InMemoryAccountStore.singleAccount(healthy, TabSlot.FEED)
+        val harness = createHarness(accountStore = accountStore)
+        advanceUntilIdle()
+        assertEquals("Accounts (1)", harness.viewModel.uiState.value.accountsButtonLabel)
+
+        harness.viewModel.openAccounts()
+        assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
+
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.READWISE,
+            targetTab = TabSlot.LATER,
+            returnToAccounts = true,
+        )
+        assertTrue(harness.viewModel.uiState.value.route is AppRoute.ConnectSource)
+        harness.viewModel.navigateBack()
+        assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
+
+        harness.viewModel.useAccountForTab(TabSlot.LATER, healthy.id)
+        advanceUntilIdle()
+        assertEquals(healthy.id, harness.accountStore.bindingFor(TabSlot.LATER))
+
+        harness.viewModel.disconnectTab(TabSlot.LATER)
+        advanceUntilIdle()
+        assertNull(harness.accountStore.bindingFor(TabSlot.LATER))
+
+        harness.viewModel.signOutAccount(healthy.id)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.hasAnyConfiguredTab)
+        assertEquals("Accounts", harness.viewModel.uiState.value.accountsButtonLabel)
+    }
+
+    @Test
+    fun saveToLaterUnconfiguredToastAndFetchFullArticleFlow() = runTest(testDispatcher) {
+        val healthyFeed = InMemoryAccountStore.readwiseLegacyRecord("tok_feed", AccountId("rw_feed"))
+        val accountStore = InMemoryAccountStore.singleAccount(healthyFeed, TabSlot.FEED)
+        val feedBackend = FakeFeedBackend(
+            capabilities = TEST_READWISE_FEED_CAPS.copy(supportsManualFullTextFetch = true),
+            fullArticleById = mutableMapOf(
+                "art_feed_full" to ExtractedArticleContent(
+                    htmlContent = "<p>Fetched complete article content for offline reading.</p>",
+                    freshExtractedContentUrl = "https://example.com/full",
+                ),
+            ),
+        )
+        val feedHtml = File(tempDir, "short_feed.html").apply { writeText("<p>Summary snippet.</p>") }
+        val feedDoc = ReaderDocumentEntity(
+            id = "art_feed_full",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            tabSlot = TabSlot.FEED.name,
+            accountId = healthyFeed.id.value,
+            remoteId = "art_feed_full",
+            title = "Snippet Feed Article",
+            sourceName = "Blog",
+            sourceUrl = "https://example.com/post",
+            isDownloaded = true,
+            localContentPath = feedHtml.absolutePath,
+            isFullTextFetched = false,
+        )
+        val harness = createHarness(
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            initialDocs = listOf(feedDoc),
+        )
+        advanceUntilIdle()
+
+        // 1. Save to Later with unconfigured Later tab emits dedicated toast
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        harness.viewModel.openLinkActionSheet("https://example.com/reference")
+        harness.viewModel.saveLinkUrlToLater("https://example.com/reference")
+        assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
+        assertEquals(ReaderViewModel.UNCONFIGURED_LATER_TOAST, harness.viewModel.uiState.value.readerToastMessage)
+        harness.viewModel.dismissReaderToast()
+        assertNull(harness.viewModel.uiState.value.readerToastMessage)
+
+        // 2. Fetch Full Article updates local HTML, flag, and parsedDocument
+        harness.viewModel.fetchFullArticleForActiveDoc()
+        advanceUntilIdle()
+        val afterFetch = harness.viewModel.uiState.value
+        assertFalse(afterFetch.isFetchingFullArticle)
+        assertTrue(afterFetch.activeDoc?.isFullTextFetched == true)
+        assertEquals(listOf("art_feed_full" to null), feedBackend.fetchFullArticleCalls)
+        val bodyText = afterFetch.parsedDocument?.blocks?.joinToString("\n") {
+            (it as? com.epod.reader.engine.DocBlock.Paragraph)?.text?.plainText.orEmpty()
+        }.orEmpty()
+        assertTrue("Expected full text in parsedDocument, got: $bodyText", "Fetched complete article content" in bodyText)
+    }
+
+    @Test
+    fun readerBottomOverlayBar_sixIconsFitInside320dpAndUnconfiguredTabVolumeKeysAreNoOps() = runTest(testDispatcher) {
+        val visibleCount = countReaderBottomBarActions(
+            hasToc = true,
+            isFeedDoc = true,
+            isBook = false,
+            showFetchFullArticle = true,
+        )
+        assertEquals(6, visibleCount)
+        val spacingDp = resolveReaderBottomBarButtonSpacingDp(visibleCount)
+        assertEquals(8, spacingDp)
+        val barWidthDp = visibleCount * 40 + (visibleCount - 1) * spacingDp + 20
+        assertTrue("Expected 6-icon overlay bar <= 320dp, was $barWidthDp", barWidthDp <= 320)
+
+        // Unconfigured Feed tab must ignore volume-key page turns cleanly
+        val unconfiguredHarness = createHarness(accountStore = InMemoryAccountStore.empty())
+        advanceUntilIdle()
+        assertFalse(unconfiguredHarness.viewModel.uiState.value.isTabConfigured(TabSlot.FEED))
+        assertFalse(unconfiguredHarness.viewModel.onVolumeDownPressed())
+        assertFalse(unconfiguredHarness.viewModel.onVolumeUpPressed())
+    }
+
     private data class Harness(
         val viewModel: ReaderViewModel,
+        val accountStore: InMemoryAccountStore,
+        val feedBackend: FakeFeedBackend,
+        val laterBackend: FakeLaterBackend,
+        val booksBackend: FakeBooksBackend,
+        val assetDownloader: FakeAssetDownloader,
         val documentDao: InMemoryReaderDocumentDao,
         val outboxDao: InMemoryOutboxDao,
         val preferences: InMemoryAppPreferences,
     )
 
     private fun createHarness(
-        authStore: InMemoryAuthStore = InMemoryAuthStore(),
-        readerApi: com.epod.reader.api.ReaderApi = FakeReaderApi(validToken = "tok"),
-        mcpApi: FakeBooksMcpApi = FakeBooksMcpApi(),
+        accountStore: InMemoryAccountStore = InMemoryAccountStore.readwiseLegacy("tok"),
+        feedBackend: FakeFeedBackend = FakeFeedBackend(),
+        laterBackend: FakeLaterBackend = FakeLaterBackend(docById = feedBackend.docById),
+        booksBackend: FakeBooksBackend = FakeBooksBackend(docById = feedBackend.docById),
+        assetDownloader: FakeAssetDownloader = FakeAssetDownloader(),
+        backendRegistry: FakeBackendRegistry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+        ),
         initialDocs: List<ReaderDocumentEntity> = emptyList(),
         nowMs: () -> Long = { DEFAULT_TEST_NOW_MS },
         sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
@@ -6862,26 +7329,42 @@ class ReaderViewModelTest {
         networkOnline: Boolean = true,
         customFontStore: CustomFontStore? = null,
     ): Harness {
+        val normalizedInitialDocs = initialDocs.map { doc ->
+            val inferredTab = when {
+                doc.kind == DocumentKinds.BOOK -> TabSlot.BOOKS.name
+                doc.location == DocumentLocations.FEED -> TabSlot.FEED.name
+                else -> TabSlot.LATER.name
+            }
+            if (doc.tabSlot == TabSlot.LATER.name && inferredTab != TabSlot.LATER.name) {
+                doc.copy(tabSlot = inferredTab)
+            } else {
+                doc
+            }
+        }
         val syncHarness = TestSyncHarness(
             tempDir = tempDir,
             ioDispatcher = testDispatcher,
-            authStore = authStore,
-            documentDao = InMemoryReaderDocumentDao(initialDocs),
+            accountStore = accountStore,
+            documentDao = InMemoryReaderDocumentDao(normalizedInitialDocs),
             outboxDao = InMemoryOutboxDao(),
             preferences = preferences,
             networkMonitor = FakeNetworkMonitor(
                 NetworkState(isConnected = networkOnline, isUnmeteredWifi = networkOnline),
             ),
-            readerApi = readerApi,
-            mcpApi = mcpApi,
+            assetDownloader = assetDownloader,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            backendRegistry = backendRegistry,
             nowMs = nowMs,
             sessionTracker = sessionTracker,
         )
         val pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
 
         val vm = ReaderViewModel(
-            authStore = authStore,
-            readerApi = readerApi,
+            accountStore = accountStore,
+            backendRegistry = backendRegistry,
+            outboxDao = syncHarness.outboxDao,
             preferences = preferences,
             documentDao = syncHarness.documentDao,
             syncCoordinator = syncHarness.syncCoordinator,
@@ -6894,6 +7377,16 @@ class ReaderViewModelTest {
             nowMs = nowMs,
             customFontStore = customFontStore,
         )
-        return Harness(vm, syncHarness.documentDao, syncHarness.outboxDao, preferences)
+        return Harness(
+            viewModel = vm,
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            assetDownloader = assetDownloader,
+            documentDao = syncHarness.documentDao,
+            outboxDao = syncHarness.outboxDao,
+            preferences = preferences,
+        )
     }
 }

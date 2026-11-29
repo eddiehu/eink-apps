@@ -17,6 +17,7 @@ AGENTS_FILES = [
     "AGENTS.md",
     "core-eink/AGENTS.md",
     "reader/AGENTS.md",
+    "reader/backends/AGENTS.md",
     "podcasts/AGENTS.md",
     "music/AGENTS.md",
 ]
@@ -33,6 +34,7 @@ TOKEN_CHECK_DOCS = [
     "AGENTS.md",
     "core-eink/AGENTS.md",
     "reader/AGENTS.md",
+    "reader/backends/AGENTS.md",
     "podcasts/AGENTS.md",
 ]
 
@@ -100,6 +102,7 @@ for skill_path in skill_files:
 module_map_targets = [
     ("core-eink/AGENTS.md", [repo_root / "core-eink" / "src" / "main" / "kotlin", repo_root / "core-eink" / "src" / "test" / "kotlin"]),
     ("reader/AGENTS.md", [repo_root / "reader" / "app" / "src" / "main" / "kotlin", repo_root / "reader" / "app" / "src" / "test" / "kotlin"]),
+    ("reader/backends/AGENTS.md", [repo_root / "reader" / "backends" / "src" / "main" / "kotlin", repo_root / "reader" / "backends" / "src" / "test" / "kotlin"]),
     ("podcasts/AGENTS.md", [repo_root / "podcasts" / "app" / "src" / "main" / "kotlin", repo_root / "podcasts" / "app" / "src" / "test" / "kotlin"]),
 ]
 for agents_rel, kt_roots in module_map_targets:

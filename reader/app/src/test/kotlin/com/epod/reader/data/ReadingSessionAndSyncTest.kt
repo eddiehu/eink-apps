@@ -12,12 +12,15 @@ import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BulkMutationOutcome
+import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.testutil.FakeAssetDownloader
+import com.epod.reader.testutil.TEST_READWISE_BOOKS_CAPS
+import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
@@ -238,7 +241,7 @@ class ReadingSessionAndSyncTest {
 
             // Gating check: when supportsReadingSessions == false, recordCompletedSession drops nothing and enqueues nothing
             val noSessionsBooks = FakeBooksBackend(
-                capabilities = BackendCapabilities.READWISE_BOOKS.copy(supportsReadingSessions = false),
+                capabilities = TEST_READWISE_BOOKS_CAPS.copy(supportsReadingSessions = false),
             )
             val noSessionsHarness = TestSyncHarness(
                 tempDir = Files.createTempDirectory("no_sessions_cap").toFile(),
@@ -757,7 +760,7 @@ class ReadingSessionAndSyncTest {
                     location = DocumentLocations.LATER,
                     title = "Thumbs",
                 ),
-                rawHtml = html,
+                rawHtmlContent = html,
                 isFullText = true,
                 downloadInlineImages = true,
             )!!
@@ -784,12 +787,13 @@ class ReadingSessionAndSyncTest {
                     serverBaseUrl = "https://rss.example.com",
                     username = "alice",
                     password = "pw",
+                    authToken = "auth_tok",
                 ),
             )
             val accountStore = InMemoryAccountStore.singleAccount(greaderAcc, TabSlot.FEED)
 
             // Seed 1,050 unseen FEED items -> markAllSeen (>999 SQLite chunking!) AND test 500 RSS HTML budget
-            val items = (1..520).map { idx ->
+            val items = (1..1_050).map { idx ->
                 testNormalizedDocument(
                     remoteId = "rss_$idx",
                     tabSlot = TabSlot.FEED,
@@ -802,15 +806,15 @@ class ReadingSessionAndSyncTest {
                     remoteUpdatedAtMs = now,
                 )
             }
-            val feedBackend = FakeFeedBackend(feedDocs = items, feedPageSize = 600)
+            val feedBackend = FakeFeedBackend(feedDocs = items, feedPageSize = 1_100)
             val docDao = InMemoryReaderDocumentDao()
             val greaderProvider = FakeBackendProvider(
                 descriptor = BackendDescriptor(
-                    providerType = ProviderType.GREADER,
+                    provider = ProviderType.GREADER,
                     displayName = ProviderType.GREADER.displayName,
                     supportedTabs = ProviderType.GREADER.supportedTabs,
-                    authSpec = AuthSpec.GReaderLogin(),
-                    capabilitiesByTab = mapOf(TabSlot.FEED to BackendCapabilities.READWISE_FEED),
+                    authSpec = AuthSpec.GReaderLogin(helperText = "GReader test login"),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to TEST_READWISE_FEED_CAPS),
                 ),
                 feed = feedBackend,
             )
@@ -848,7 +852,7 @@ class ReadingSessionAndSyncTest {
                 listOf(
                     ReaderDocumentEntity(id = "f_ok", tabSlot = TabSlot.FEED.name, accountId = accId, kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "OK"),
                     ReaderDocumentEntity(id = "f_perm", tabSlot = TabSlot.FEED.name, accountId = accId, kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "PermFail"),
-                    ReaderDocumentEntity(id = "f_trans", tabSlot = TabSlot.FEED.name, accountId = accId, kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "TransFail", isSeen = true, readingProgress = 0.5f),
+                    ReaderDocumentEntity(id = "f_trans", tabSlot = TabSlot.FEED.name, accountId = accId, kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "TransFail", isSeen = false, readingProgress = 0.5f),
                 ),
             )
             val outboxDao = InMemoryOutboxDao()
@@ -1059,7 +1063,7 @@ class ReadingSessionAndSyncTest {
 
             colorMode = true
             val colorFile = artwork.getOrFetchCoverFile("b_dual", coverUrl)!!
-            assertTrue(colorFile.name.endsWith(".color.v2.png"))
+            assertTrue(colorFile.name.endsWith(".color.png"))
             assertTrue(monoFile.exists())
 
             artwork.pruneOrphanedCovers(emptySet())

@@ -44,7 +44,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
+import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberEInkPickerState
@@ -55,13 +57,13 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
+import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.resolveExternalHttpUrl
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.ReaderPageView
@@ -141,6 +143,11 @@ fun ReaderScreen(
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?) -> File? = { _, _ -> null },
+    showFetchFullArticle: Boolean = false,
+    isFetchingFullArticle: Boolean = false,
+    onFetchFullArticle: () -> Unit = {},
+    toastMessage: String? = null,
+    onDismissToast: () -> Unit = {},
     modifier: Modifier = Modifier,
     overlayTopInset: Dp = 0.dp,
 ) {
@@ -874,6 +881,8 @@ fun ReaderScreen(
                         showFormattingSheet = showFormattingSheet,
                         confirmAction = confirmAction,
                         horizontalCutoutInset = symHorizontalCutoutDp,
+                        showFetchFullArticle = showFetchFullArticle,
+                        isFetchingFullArticle = isFetchingFullArticle,
                         onOpenToc = onOpenToc,
                         onToggleFormatting = onToggleFormattingSheet,
                         onRequestConfirm = { onRequestConfirmAction(null) },
@@ -881,6 +890,7 @@ fun ReaderScreen(
                         onCancel = onCancelConfirmAction,
                         onSaveFeedToLater = onSaveFeedToLater,
                         onMarkFeedUnseen = onMarkFeedUnseen,
+                        onFetchFullArticle = onFetchFullArticle,
                         onToggleFavorite = onToggleFavorite,
                         onSetBookStatus = onSetBookStatus,
                     )
@@ -903,6 +913,25 @@ fun ReaderScreen(
                     }
                 },
                 onDismiss = onDismissLinkActionSheet,
+            )
+        }
+
+        if (!toastMessage.isNullOrBlank()) {
+            val toastBottomPad = if (showOverlay) 64.dp else 44.dp
+            EInkToastBanner(
+                text = toastMessage,
+                maxLines = 2,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = 16.dp + symHorizontalCutoutDp,
+                        end = 16.dp + symHorizontalCutoutDp,
+                        bottom = toastBottomPad,
+                    )
+                    .eInkClickable(
+                        contentDescription = "Dismiss notification",
+                        onClick = onDismissToast,
+                    ),
             )
         }
     }

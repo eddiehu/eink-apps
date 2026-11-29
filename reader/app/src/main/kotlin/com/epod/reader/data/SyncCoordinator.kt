@@ -673,7 +673,7 @@ class SyncCoordinator(
                             syncProgress = SyncProgress(),
                         )
                     }
-                    preSyncOutbox.allSucceeded
+                    true
                 } catch (err: Exception) {
                     if (err is CancellationException) throw err
                     if (err is BackendException.Unauthorized) {
@@ -750,13 +750,13 @@ class SyncCoordinator(
                                     it.mutationType == MutationTypes.ARCHIVE_ARTICLE
                             }
                             .mapTo(HashSet()) { it.docId }
-                        val knownIds = docs.mapNotNull { doc ->
+                        val knownIds: Set<String> = docs.mapNotNull { doc ->
                             doc.remoteId.takeIf { doc.id !in excludedPending }
                         }.toHashSet()
                         feedDocs.size to knownIds
                     }
                 } else {
-                    0 to emptySet()
+                    0 to emptySet<String>()
                 }
 
                 val batch = when (tab) {
@@ -878,11 +878,26 @@ class SyncCoordinator(
                 if (err is BackendException.Unauthorized) {
                     accountStore.markNeedsReauth(account.id, true)
                 }
+                if (err is BackendException.PermanentProtocol && err.statusCode == 400) {
+                    val staleState = tabSyncStateStore.get(tab)
+                    if (staleState != null) {
+                        tabSyncStateStore.save(
+                            tab,
+                            staleState.copy(
+                                historyCursor = null,
+                                historyPaginationInitialized = false,
+                                historyExhausted = false,
+                            ),
+                        )
+                    }
+                }
                 if (isTabBoundToAccount(tab, callerEpoch, accountId)) {
+                    val refreshedState = tabSyncStateStore.get(tab)
                     updateTabStatus(tab) {
                         it.copy(
                             isLoadingMoreHistory = false,
                             needsReauth = err is BackendException.Unauthorized || it.needsReauth,
+                            canLoadMoreHistory = computeCanLoadMore(tab, refreshedState),
                             errorMessage = err.message ?: "Failed to load ${tab.label} history",
                         )
                     }
@@ -1292,8 +1307,8 @@ class SyncCoordinator(
                     }
                 }
             }
-            flushOutboxIfIdleForTab(TabSlot.LATER, callerEpoch, laterAccountId)
-            true
+            val flushOk = flushOutboxIfIdleForTab(TabSlot.LATER, callerEpoch, laterAccountId)
+            if (updatedArticles.isNotEmpty()) true else flushOk
         }
     }
 
@@ -1338,7 +1353,7 @@ class SyncCoordinator(
                     isFullText = normalized.isFullTextContent,
                     downloadInlineImages = true,
                 )
-            } else if (!downloadManager.hasValidLocalContent(entity)) {
+            } else if (normalized.htmlContent == null && !downloadManager.hasValidLocalContent(entity)) {
                 downloadManager.downloadArticle(entity)
             }
         }
@@ -1954,15 +1969,16 @@ class SyncCoordinator(
         tab: TabSlot,
         callerEpoch: Long,
         accountId: AccountId,
-    ) {
-        if (!isTabValid(tab, callerEpoch, accountId) || !networkMonitor.isOnline) return
-        if (tabSyncMutexes.getValue(tab).isLocked) return
+    ): Boolean {
+        if (!isTabValid(tab, callerEpoch, accountId)) return false
+        if (!networkMonitor.isOnline || tabSyncMutexes.getValue(tab).isLocked) return true
         val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
         if (outcome.unauthorized) {
             updateTabStatus(tab) {
                 it.copy(needsReauth = true, errorMessage = outcome.lastErrorMessage)
             }
         }
+        return outcome.allSucceeded
     }
 
     private suspend fun computeReadwiseCycleHints(

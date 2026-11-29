@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
+import android.view.autofill.AutofillManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -26,6 +27,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -59,13 +62,15 @@ import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.formatFontSelectionSummary
 import com.epod.eink.ui.theme.EInkBootstrapSplash
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.ui.AppRoute
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.screens.AccountsScreen
+import com.epod.reader.ui.screens.ConnectSourceScreen
 import com.epod.reader.ui.screens.HomeScreen
-import com.epod.reader.ui.screens.LoginScreen
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
@@ -132,6 +137,7 @@ class MainActivity : ComponentActivity() {
                 activeViewModel = viewModel
                 ReaderAppShell(
                     viewModel = viewModel,
+                    backendRegistry = container.backendRegistry,
                     onFirstFrameDrawn = {
                         ReaderApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
                         runCatching { reportFullyDrawn() }
@@ -173,13 +179,25 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ReaderAppShell(
     viewModel: ReaderViewModel,
+    backendRegistry: BackendRegistry,
     onFirstFrameDrawn: () -> Unit,
     onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int, showStatusBar: Boolean) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val view = LocalView.current
     val isScreenInteractive = rememberIsScreenInteractive()
     val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
+    var wasOnConnectSource by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.route) {
+        if (wasOnConnectSource && state.route !is AppRoute.ConnectSource) {
+            runCatching {
+                view.context.getSystemService(AutofillManager::class.java)?.commit()
+            }
+        }
+        wasOnConnectSource = state.route is AppRoute.ConnectSource
+    }
 
     LaunchedEffect(isScreenInteractive) {
         viewModel.onScreenInteractiveChanged(isScreenInteractive)
@@ -220,7 +238,7 @@ private fun ReaderAppShell(
             onApplySystemBars(colors.isNightMode, bgArgb, showStatusBar)
         }
 
-        BackHandler(enabled = state.route != AppRoute.Login && state.route != AppRoute.Home) {
+        BackHandler(enabled = state.route != AppRoute.Home) {
             viewModel.navigateBack()
         }
 
@@ -297,13 +315,44 @@ private fun ReaderAppShell(
                     mode = state.kompaktPreviewMode,
                     onExitPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
                 ) {
-                when (state.route) {
-                    AppRoute.Login -> {
-                        LoginScreen(
-                            loginState = state.loginState,
-                            onSignIn = viewModel::signIn,
-                            onInputChanged = viewModel::clearLoginError,
+                when (val route = state.route) {
+                    AppRoute.Accounts -> {
+                        AccountsScreen(
+                            accountSnapshot = state.accountSnapshot,
+                            tabStatusBySlot = state.tabStatusBySlot,
+                            pendingOutboxCountByTab = state.pendingOutboxCountByTab,
+                            allDescriptors = backendRegistry.allDescriptors(),
+                            onUseAccountForTab = viewModel::useAccountForTab,
+                            onConnectSource = viewModel::openConnectSource,
+                            onDisconnectTab = viewModel::disconnectTab,
+                            onSignOutAccount = viewModel::signOutAccount,
+                            onBack = viewModel::navigateBack,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
+                    }
+
+                    is AppRoute.ConnectSource -> {
+                        val connectState = state.connectSourceState
+                        val descriptor = remember(route.provider) {
+                            runCatching { backendRegistry.providerFor(route.provider).descriptor }.getOrNull()
+                        }
+                        if (connectState != null && descriptor != null) {
+                            ConnectSourceScreen(
+                                state = connectState,
+                                descriptor = descriptor,
+                                onTokenChanged = viewModel::updateConnectSourceToken,
+                                onEmailChanged = viewModel::updateConnectSourceEmail,
+                                onUsernameChanged = viewModel::updateConnectSourceUsername,
+                                onPasswordChanged = viewModel::updateConnectSourcePassword,
+                                onSelectGReaderPreset = viewModel::selectConnectSourceGReaderPreset,
+                                onServerUrlChanged = viewModel::updateConnectSourceServerUrl,
+                                onSubmit = viewModel::submitConnectSource,
+                                onConfirmReadwiseRotatedToken = viewModel::confirmReadwiseRotatedTokenReauth,
+                                onConfirmReadwiseDifferentAccount = viewModel::confirmReadwiseDifferentAccountReauth,
+                                onBack = viewModel::navigateBack,
+                                appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            )
+                        }
                     }
 
                     AppRoute.Home -> {
@@ -343,12 +392,28 @@ private fun ReaderAppShell(
                             isScreenInteractive = state.isScreenInteractive,
                             activeDownloads = state.activeDownloads,
                             readingCharsPerMinuteByTab = state.readingCharsPerMinuteByTab,
-                            isSyncing = state.isSyncing,
+                            accountSnapshot = state.accountSnapshot,
+                            tabStatusBySlot = state.tabStatusBySlot,
+                            allDescriptors = backendRegistry.allDescriptors(),
                             isLoadingMoreFeed = state.isLoadingMoreFeed,
                             isLoadingMoreArchive = state.isLoadingMoreArchive,
-                            syncProgressFlow = viewModel.syncProgressFlow,
-                            syncError = state.syncError,
                             onSelectTab = viewModel::selectHomeTab,
+                            onUseAccountForTab = viewModel::useAccountForTab,
+                            onConnectProvider = { provider, tab ->
+                                viewModel.openConnectSource(
+                                    provider = provider,
+                                    targetTab = tab,
+                                    returnToAccounts = false,
+                                )
+                            },
+                            onReauthAccount = { provider, tab, accountId ->
+                                viewModel.openConnectSource(
+                                    provider = provider,
+                                    targetTab = tab,
+                                    reauthAccountId = accountId,
+                                    returnToAccounts = false,
+                                )
+                            },
                             onSelectFeedFilter = viewModel::selectFeedFilter,
                             onSelectArticleFilter = viewModel::selectArticleFilter,
                             onFeedUnseenPageChange = viewModel::setFeedUnseenPage,
@@ -456,6 +521,15 @@ private fun ReaderAppShell(
                             peekInlineImageBitmap = viewModel::peekLocalFileBitmap,
                             loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
                             loadAnimatedMediaFile = viewModel::loadAnimatedMediaFile,
+                            showFetchFullArticle = state.activeDoc?.let { active ->
+                                !active.isBook &&
+                                    state.capabilitiesFor(active.resolvedTabSlot).supportsManualFullTextFetch &&
+                                    !active.isFullTextFetched
+                            } == true,
+                            isFetchingFullArticle = state.isFetchingFullArticle,
+                            onFetchFullArticle = viewModel::fetchFullArticleForActiveDoc,
+                            toastMessage = state.readerToastMessage,
+                            onDismissToast = viewModel::dismissReaderToast,
                             overlayTopInset = readerOverlayTopInset,
                         )
                     }
@@ -510,7 +584,9 @@ private fun ReaderAppShell(
                             onSetLightColorTheme = viewModel::setLightColorTheme,
                             onSetDarkColorTheme = viewModel::setDarkColorTheme,
                             onOpenDevSettings = viewModel::openDevSettings,
-                            onSignOut = viewModel::signOut,
+                            onOpenAccounts = viewModel::openAccounts,
+                            accountsButtonLabel = state.accountsButtonLabel,
+                            showPostToFeed = state.booksCapabilities.supportsReadingSessions,
                             darkAppIcon = state.darkAppIcon,
                             onSetDarkAppIcon = viewModel::setDarkAppIcon,
                             launcherIconStyle = state.launcherIconStyle,

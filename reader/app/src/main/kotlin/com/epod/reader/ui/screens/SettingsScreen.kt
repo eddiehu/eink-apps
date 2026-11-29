@@ -14,6 +14,12 @@ import com.epod.eink.ui.theme.NightModeSetting
 internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 310f
 internal const val READER_SETTINGS_GAP_COUNT = 10
 
+internal fun computeReaderSettingsEstimatedContentHeightDp(showPostToFeed: Boolean): Float =
+    if (showPostToFeed) READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP else 274f
+
+internal fun computeReaderSettingsGapCount(showPostToFeed: Boolean): Int =
+    if (showPostToFeed) READER_SETTINGS_GAP_COUNT else 9
+
 @Composable
 fun SettingsScreen(
     nightModeSetting: NightModeSetting,
@@ -37,7 +43,9 @@ fun SettingsScreen(
     onRescanFontFolder: (() -> Unit)? = null,
     onClearFontFolder: (() -> Unit)? = null,
     onOpenDevSettings: () -> Unit,
-    onSignOut: () -> Unit,
+    onOpenAccounts: () -> Unit = {},
+    accountsButtonLabel: String = "Accounts",
+    showPostToFeed: Boolean = true,
     modifier: Modifier = Modifier,
     darkAppIcon: Boolean = false,
     onSetDarkAppIcon: (Boolean) -> Unit = {},
@@ -67,24 +75,30 @@ fun SettingsScreen(
         onRescanFontFolder = onRescanFontFolder,
         onClearFontFolder = onClearFontFolder,
         onOpenDevSettings = onOpenDevSettings,
-        onSignOut = onSignOut,
         modifier = modifier,
         wifiOnlyDownloads = wifiOnlyDownloads,
         onSetWifiOnlyDownloads = onSetWifiOnlyDownloads,
         controlMinHeight = 32.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
-        estimatedContentHeightDp = READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP,
-        adaptiveGapCount = READER_SETTINGS_GAP_COUNT,
+        estimatedContentHeightDp = computeReaderSettingsEstimatedContentHeightDp(showPostToFeed),
+        adaptiveGapCount = computeReaderSettingsGapCount(showPostToFeed),
+        accountSubtitle = null,
         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-        appSpecificSections = {
-            EInkSwitchSettingRow(
-                title = "POST TO FEED",
-                checked = postSessionsToFeed,
-                onCheckedChange = onSetPostSessionsToFeed,
-                minHeight = 32.dp,
-                contentDescription = "Post to Feed",
-            )
+        onOpenAccounts = onOpenAccounts,
+        accountsButtonLabel = accountsButtonLabel,
+        appSpecificSections = if (showPostToFeed) {
+            {
+                EInkSwitchSettingRow(
+                    title = "POST TO FEED",
+                    checked = postSessionsToFeed,
+                    onCheckedChange = onSetPostSessionsToFeed,
+                    minHeight = 32.dp,
+                    contentDescription = "Post to Feed",
+                )
+            }
+        } else {
+            null
         },
     )
 }

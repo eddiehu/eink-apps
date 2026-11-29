@@ -148,7 +148,7 @@ data class ConnectSourceUiState(
     val username: String = "",
     val password: String = "",
     val gReaderPreset: GReaderPreset = GReaderPreset.FRESHRSS,
-    val serverUrl: String = GReaderPreset.FRESHRSS.fixedBaseUrl.orEmpty(),
+    val serverUrl: String = GReaderPreset.FRESHRSS.defaultBaseUrl.orEmpty(),
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null,
     val readwiseMismatchPrompt: ReadwiseTokenMismatchPrompt? = null,
@@ -806,7 +806,7 @@ class ReaderViewModel(
     ) {
         val existing = reauthAccountId?.let(accountStore::accountFor)
         val resolvedProvider = existing?.provider ?: provider
-        val existingBasic = existing?.credentials as? AuthCredentials.BasicAuth
+        val existingBasic = existing?.credentials as? AuthCredentials.FeedbinBasic
         val existingGReader = existing?.credentials as? AuthCredentials.GReaderAuth
         val defaultPreset = existingGReader?.preset ?: GReaderPreset.FRESHRSS
         val initialConnectState = ConnectSourceUiState(
@@ -820,7 +820,7 @@ class ReaderViewModel(
             username = existingGReader?.username.orEmpty(),
             password = "",
             gReaderPreset = defaultPreset,
-            serverUrl = existingGReader?.serverUrl ?: defaultPreset.fixedBaseUrl.orEmpty(),
+            serverUrl = existingGReader?.serverBaseUrl ?: defaultPreset.defaultBaseUrl.orEmpty(),
         )
         _uiState.update {
             it.copy(
@@ -881,7 +881,7 @@ class ReaderViewModel(
             if (cur.isIdentityLocked) {
                 cur
             } else {
-                val nextUrl = preset.fixedBaseUrl ?: if (cur.gReaderPreset.fixedBaseUrl != null) {
+                val nextUrl = preset.defaultBaseUrl ?: if (cur.gReaderPreset.defaultBaseUrl != null) {
                     ""
                 } else {
                     cur.serverUrl
@@ -942,7 +942,7 @@ class ReaderViewModel(
                 AuthSubmission.Basic(email = email, password = password)
             }
             ProviderType.GREADER -> {
-                val serverUrl = (connectState.gReaderPreset.fixedBaseUrl ?: connectState.serverUrl).trim()
+                val serverUrl = (connectState.gReaderPreset.defaultBaseUrl ?: connectState.serverUrl).trim()
                 val username = connectState.username.trim()
                 val password = connectState.password
                 if (serverUrl.isBlank() || username.isBlank() || password.isEmpty()) {
@@ -1185,13 +1185,13 @@ class ReaderViewModel(
                 val other = existing.credentials as? AuthCredentials.ReadwiseToken ?: return@firstOrNull false
                 other.tokenSha256.isNotEmpty() && other.tokenSha256 == credentials.tokenSha256
             }
-            is AuthCredentials.BasicAuth -> {
-                val other = existing.credentials as? AuthCredentials.BasicAuth ?: return@firstOrNull false
+            is AuthCredentials.FeedbinBasic -> {
+                val other = existing.credentials as? AuthCredentials.FeedbinBasic ?: return@firstOrNull false
                 other.email.equals(credentials.email, ignoreCase = true)
             }
             is AuthCredentials.GReaderAuth -> {
                 val other = existing.credentials as? AuthCredentials.GReaderAuth ?: return@firstOrNull false
-                other.serverUrl.trimEnd('/').equals(credentials.serverUrl.trimEnd('/'), ignoreCase = true) &&
+                other.serverBaseUrl.trimEnd('/').equals(credentials.serverBaseUrl.trimEnd('/'), ignoreCase = true) &&
                     other.username == credentials.username
             }
         }

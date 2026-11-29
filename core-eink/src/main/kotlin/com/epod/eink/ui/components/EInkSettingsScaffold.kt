@@ -118,6 +118,41 @@ fun formatLauncherIconOptionLabel(
 internal fun formatAutoDownloadOptionLabel(wifiOnly: Boolean): String =
     if (wifiOnly) "Wi-Fi" else "Any"
 
+internal enum class SettingsAccountSectionMode {
+    ACCOUNTS_NAV,
+    INLINE_SIGN_OUT,
+}
+
+internal data class SettingsAccountSectionSpec(
+    val mode: SettingsAccountSectionMode,
+    val sectionTitle: String,
+    val buttonLabel: String,
+    val subtitle: String?,
+)
+
+internal fun resolveSettingsAccountSectionSpec(
+    onOpenAccounts: (() -> Unit)?,
+    accountsButtonLabel: String,
+    accountSubtitle: String?,
+): SettingsAccountSectionSpec {
+    val visibleSubtitle = accountSubtitle?.takeIf { it.isNotBlank() }
+    return if (onOpenAccounts != null) {
+        SettingsAccountSectionSpec(
+            mode = SettingsAccountSectionMode.ACCOUNTS_NAV,
+            sectionTitle = "ACCOUNTS",
+            buttonLabel = accountsButtonLabel.ifBlank { "Accounts" },
+            subtitle = visibleSubtitle,
+        )
+    } else {
+        SettingsAccountSectionSpec(
+            mode = SettingsAccountSectionMode.INLINE_SIGN_OUT,
+            sectionTitle = "ACCOUNT",
+            buttonLabel = "Sign Out",
+            subtitle = visibleSubtitle,
+        )
+    }
+}
+
 @Composable
 fun EInkSettingSection(
     title: String,
@@ -163,7 +198,7 @@ fun EInkSettingsScaffold(
     onRescanFontFolder: (() -> Unit)? = null,
     onClearFontFolder: (() -> Unit)? = null,
     onOpenDevSettings: () -> Unit,
-    onSignOut: () -> Unit,
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier,
     wifiOnlyDownloads: Boolean? = null,
     onSetWifiOnlyDownloads: ((Boolean) -> Unit)? = null,
@@ -174,6 +209,8 @@ fun EInkSettingsScaffold(
     adaptiveGapCount: Int = 4,
     accountSubtitle: String? = null,
     appliedHorizontalCutoutDp: Dp = 0.dp,
+    onOpenAccounts: (() -> Unit)? = null,
+    accountsButtonLabel: String = "Accounts",
     appSpecificSections: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
@@ -450,17 +487,38 @@ fun EInkSettingsScaffold(
 
                 EInkDivider(thickness = 1.dp)
 
-                EInkSettingSection(title = "ACCOUNT", labelGap = labelGap) {
-                    if (accountSubtitle != null) {
+                val accountSpec = resolveSettingsAccountSectionSpec(
+                    onOpenAccounts = onOpenAccounts,
+                    accountsButtonLabel = accountsButtonLabel,
+                    accountSubtitle = accountSubtitle,
+                )
+                EInkSettingSection(title = accountSpec.sectionTitle, labelGap = labelGap) {
+                    if (accountSpec.subtitle != null) {
                         BasicText(
-                            text = accountSubtitle,
+                            text = accountSpec.subtitle,
                             style = EInkTypography.body.copy(color = colors.inkSecondary),
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                     }
-                    if (!confirmSignOut) {
+                    if (onOpenAccounts != null) {
                         EInkButton(
-                            text = "Sign Out",
+                            text = accountSpec.buttonLabel,
+                            onClick = onOpenAccounts,
+                            filled = false,
+                            minHeight = controlMinHeight,
+                            contentPadding = buttonContentPadding,
+                            trailingIcon = { fg ->
+                                ChevronGlyph(
+                                    color = fg,
+                                    directionLeft = false,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else if (!confirmSignOut) {
+                        EInkButton(
+                            text = accountSpec.buttonLabel,
                             onClick = { confirmSignOut = true },
                             minHeight = controlMinHeight,
                             contentPadding = buttonContentPadding,

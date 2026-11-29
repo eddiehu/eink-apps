@@ -131,7 +131,7 @@ internal fun HomeSyncProgressBanner(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val label = progress.message.ifBlank { "Syncing with Readwise…" }
+    val label = progress.message.ifBlank { "Syncing…" }
     val countText = formatSyncCountLabel(progress)
     val shadowMod = if (style.dropdownShadowElevation > 0.dp) {
         Modifier.shadow(4.dp, EInkButtonShape)

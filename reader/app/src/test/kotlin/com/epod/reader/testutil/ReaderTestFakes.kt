@@ -1531,8 +1531,44 @@ internal fun paginateFakeNormalized(
     )
 }
 
-class FakeFeedBackend(
-    override val capabilities: BackendCapabilities = BackendCapabilities.READWISE_FEED,
+val TEST_READWISE_FEED_CAPS = BackendCapabilities(
+    supportsRemoteProgressSync = true,
+    canMoveFromFeedInPlace = true,
+    supportsManualFullTextFetch = false,
+    supportsReadingSessions = false,
+    supportsLoadMoreHistory = true,
+    supportsArchive = true,
+    supportsFavorites = true,
+    supportsFavicons = false,
+    supportsSaveUrl = false,
+)
+
+val TEST_READWISE_LATER_CAPS = BackendCapabilities(
+    supportsRemoteProgressSync = true,
+    canMoveFromFeedInPlace = true,
+    supportsManualFullTextFetch = false,
+    supportsReadingSessions = false,
+    supportsLoadMoreHistory = true,
+    supportsArchive = true,
+    supportsFavorites = true,
+    supportsFavicons = false,
+    supportsSaveUrl = true,
+)
+
+val TEST_READWISE_BOOKS_CAPS = BackendCapabilities(
+    supportsRemoteProgressSync = true,
+    canMoveFromFeedInPlace = false,
+    supportsManualFullTextFetch = false,
+    supportsReadingSessions = true,
+    supportsLoadMoreHistory = false,
+    supportsArchive = true,
+    supportsFavorites = true,
+    supportsFavicons = false,
+    supportsSaveUrl = false,
+)
+
+open class FakeFeedBackend(
+    override val capabilities: BackendCapabilities = TEST_READWISE_FEED_CAPS,
     var feedDocs: List<NormalizedDocument> = emptyList(),
     val docById: MutableMap<String, NormalizedDocument> = mutableMapOf(),
     val fullArticleById: MutableMap<String, ExtractedArticleContent> = mutableMapOf(),
@@ -1622,12 +1658,14 @@ class FakeFeedBackend(
     ): RemotePageBatch<NormalizedDocument> {
         onLoadMoreFeedHook?.invoke(syncState, localFeedCount)
         failSyncException?.let { throw it }
-        val filtered = feedDocs.filter { it.remoteId !in knownRemoteIds }
-        return paginateFakeNormalized(
-            items = filtered,
+        val batch = paginateFakeNormalized(
+            items = feedDocs,
             pageSize = feedPageSize,
             cursor = syncState.historyCursor,
             invalidCursors = invalidCursors,
+        )
+        return batch.copy(
+            items = batch.items.filter { it.remoteId !in knownRemoteIds },
         )
     }
 
@@ -1689,8 +1727,8 @@ class FakeFeedBackend(
     }
 }
 
-class FakeLaterBackend(
-    override val capabilities: BackendCapabilities = BackendCapabilities.READWISE_LATER,
+open class FakeLaterBackend(
+    override val capabilities: BackendCapabilities = TEST_READWISE_LATER_CAPS,
     var laterDocs: List<NormalizedDocument> = emptyList(),
     var archiveDocs: List<NormalizedDocument> = emptyList(),
     val docById: MutableMap<String, NormalizedDocument> = mutableMapOf(),
@@ -1900,8 +1938,8 @@ class FakeLaterBackend(
     }
 }
 
-class FakeBooksBackend(
-    override val capabilities: BackendCapabilities = BackendCapabilities.READWISE_BOOKS,
+open class FakeBooksBackend(
+    override val capabilities: BackendCapabilities = TEST_READWISE_BOOKS_CAPS,
     var books: List<NormalizedBook> = emptyList(),
     val docById: MutableMap<String, NormalizedDocument> = mutableMapOf(),
     val rawDownloadUrlByDocId: MutableMap<String, String?> = mutableMapOf(),
@@ -2111,10 +2149,10 @@ class FakeBackendProvider(
             is AuthSubmission.Basic -> AuthVerificationResult.Success(
                 displayLabel = sub.email,
                 serverHost = "api.feedbin.com",
-                credentials = AuthCredentials.BasicAuth(sub.email, sub.password),
+                credentials = AuthCredentials.FeedbinBasic(sub.email, sub.password),
             )
             is AuthSubmission.GReader -> AuthVerificationResult.Success(
-                displayLabel = "${sub.username} (${sub.preset.displayName})",
+                displayLabel = "${sub.username} (${sub.preset.label})",
                 serverHost = sub.serverUrl.toHttpUrlOrNull()?.host,
                 credentials = AuthCredentials.GReaderAuth(
                     preset = sub.preset,
@@ -2136,10 +2174,10 @@ class FakeBackendProvider(
 class FakeBackendRegistry(
     providers: List<ReaderBackendProvider>,
 ) : BackendRegistry {
-    private val byType = providers.associateBy { it.descriptor.providerType }.toMutableMap()
+    private val byType = providers.associateBy { it.descriptor.provider }.toMutableMap()
 
     fun register(provider: ReaderBackendProvider) {
-        byType[provider.descriptor.providerType] = provider
+        byType[provider.descriptor.provider] = provider
     }
 
     override fun allDescriptors(): List<BackendDescriptor> =
@@ -2159,13 +2197,13 @@ class FakeBackendRegistry(
             authHandler: (suspend (AuthSubmission) -> AuthVerificationResult)? = null,
         ): FakeBackendRegistry {
             val desc = BackendDescriptor(
-                providerType = ProviderType.READWISE,
+                provider = ProviderType.READWISE,
                 displayName = ProviderType.READWISE.displayName,
                 supportedTabs = ProviderType.READWISE.supportedTabs,
                 authSpec = AuthSpec.TokenAuth(
-                    fieldLabel = "Access Token",
-                    hint = "Token",
-                    helpUrl = "https://readwise.io/access_token",
+                    tokenLabel = "ACCESS TOKEN",
+                    helperText = "https://readwise.io/access_token",
+                    allowPasteButton = true,
                 ),
                 capabilitiesByTab = mapOf(
                     TabSlot.FEED to feedBackend.capabilities,

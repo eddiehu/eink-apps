@@ -1,11 +1,12 @@
 package com.epod.reader.data
 
+import com.epod.reader.backends.api.AuthSubmission
+import com.epod.reader.backends.api.AuthVerificationResult
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
-import com.epod.reader.backends.model.AuthVerificationResult
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ExtractedArticleContent
@@ -16,6 +17,7 @@ import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
+import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeBackendProvider
@@ -35,8 +37,10 @@ import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
@@ -59,6 +63,7 @@ class SaveToLaterFlowTest {
             serverBaseUrl = "https://rss.example.com",
             username = "reader",
             password = "pw",
+            authToken = "auth_tok",
         ),
         useBareLocalIds = false,
     )
@@ -115,10 +120,10 @@ class SaveToLaterFlowTest {
             val booksBackend = FakeBooksBackend()
             val greaderProvider = FakeBackendProvider(
                 descriptor = BackendDescriptor(
-                    providerType = ProviderType.GREADER,
+                    provider = ProviderType.GREADER,
                     displayName = ProviderType.GREADER.displayName,
                     supportedTabs = ProviderType.GREADER.supportedTabs,
-                    authSpec = AuthSpec.GReaderLogin(),
+                    authSpec = AuthSpec.GReaderLogin(helperText = "GReader test login"),
                     capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
                 ),
                 feed = feedBackend,
@@ -229,7 +234,7 @@ class SaveToLaterFlowTest {
             val docDao = InMemoryReaderDocumentDao(listOf(feedEntity, foreignLaterRow))
             val outboxDao = InMemoryOutboxDao()
             val feedBackend = FakeFeedBackend(
-                capabilities = BackendCapabilities.READWISE_FEED.copy(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
                     supportsManualFullTextFetch = true,
                 ),
                 fullArticleById = mutableMapOf(
@@ -262,10 +267,10 @@ class SaveToLaterFlowTest {
                 .providerFor(ProviderType.READWISE).descriptor
             val greaderProvider = FakeBackendProvider(
                 descriptor = BackendDescriptor(
-                    providerType = ProviderType.GREADER,
+                    provider = ProviderType.GREADER,
                     displayName = ProviderType.GREADER.displayName,
                     supportedTabs = ProviderType.GREADER.supportedTabs,
-                    authSpec = AuthSpec.GReaderLogin(),
+                    authSpec = AuthSpec.GReaderLogin(helperText = "GReader test login"),
                     capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
                 ),
                 feed = feedBackend,
@@ -315,10 +320,13 @@ class SaveToLaterFlowTest {
             // Manual Fetch Full Article replaces active Reader content & preserves local progress
             vm.goToReaderPage(0)
             vm.fetchFullArticleForActiveDoc()
-            advanceUntilIdle()
+            advanceTimeBy(100L)
+            runCurrent()
             val afterFullText = docDao.getById(feedDocId)!!
             assertTrue(afterFullText.isFullTextFetched)
             assertEquals("Full article loaded", vm.uiState.value.readerToastMessage)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.readerToastMessage)
         } finally {
             Dispatchers.resetMain()
             tempDir.deleteRecursively()
@@ -343,11 +351,17 @@ class SaveToLaterFlowTest {
             val booksBackend = FakeBooksBackend()
             val registry = FakeBackendRegistry.readwiseOnly(feedBackend, laterBackend, booksBackend) { sub ->
                 when (sub) {
-                    is AuthSubmission.Token -> AuthVerificationResult.Success(
-                        displayLabel = "Token ••••2222",
-                        serverHost = null,
-                        credentials = AuthCredentials.ReadwiseToken("new_token_2222", "hash_2222"),
-                    )
+                    is AuthSubmission.Token -> {
+                        val clean = com.epod.reader.backends.common.sanitizeReadwiseToken(sub.rawToken)
+                        AuthVerificationResult.Success(
+                            displayLabel = com.epod.reader.backends.common.maskReadwiseToken(clean),
+                            serverHost = null,
+                            credentials = AuthCredentials.ReadwiseToken(
+                                clean,
+                                com.epod.reader.backends.common.sha256Hex(clean),
+                            ),
+                        )
+                    }
                     else -> AuthVerificationResult.Failure("Unsupported")
                 }
             }
@@ -383,7 +397,10 @@ class SaveToLaterFlowTest {
             advanceUntilIdle()
             val updatedOld = accountStore.accountFor(expiredOld.id)!!
             assertFalse(updatedOld.needsReauth)
-            assertEquals("hash_2222", (updatedOld.credentials as AuthCredentials.ReadwiseToken).tokenSha256)
+            assertEquals(
+                com.epod.reader.backends.common.sha256Hex("new_token_2222"),
+                (updatedOld.credentials as AuthCredentials.ReadwiseToken).tokenSha256,
+            )
             assertEquals(1, accountStore.stateFlow.value.accounts.size)
 
             // Branch 2: Different Account creates new isolated account and rebinds LATER without wiping BOOKS

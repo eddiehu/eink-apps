@@ -68,6 +68,7 @@ import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.ExternalLinkGlyph
 import com.epod.reader.ui.components.EyeOffGlyph
+import com.epod.reader.ui.components.FullTextDownloadGlyph
 import com.epod.reader.ui.components.HeartGlyph
 import com.epod.reader.ui.components.TocListGlyph
 import kotlin.math.floor
@@ -331,6 +332,28 @@ internal fun ReaderTopOverlayBar(
     EInkDivider(thickness = style.barDividerWidth)
 }
 
+internal fun countReaderBottomBarActions(
+    hasToc: Boolean,
+    isFeedDoc: Boolean,
+    isBook: Boolean,
+    showFetchFullArticle: Boolean,
+): Int {
+    var count = 2 // "Aa" + Heart
+    if (hasToc) count++
+    if (isFeedDoc) {
+        count += 2 // Save to Later + Mark Unseen
+    } else {
+        count += 1 // BookStatus or Archive/Move-to-Later
+    }
+    if (!isBook && showFetchFullArticle) {
+        count++
+    }
+    return count
+}
+
+internal fun resolveReaderBottomBarButtonSpacingDp(visibleActionCount: Int): Int =
+    if (visibleActionCount >= 6) 8 else 14
+
 @Composable
 internal fun ReaderBottomOverlayBar(
     doc: ReaderDocumentEntity?,
@@ -338,6 +361,8 @@ internal fun ReaderBottomOverlayBar(
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
     horizontalCutoutInset: Dp = 0.dp,
+    showFetchFullArticle: Boolean = false,
+    isFetchingFullArticle: Boolean = false,
     onOpenToc: () -> Unit,
     onToggleFormatting: () -> Unit,
     onRequestConfirm: () -> Unit,
@@ -345,11 +370,21 @@ internal fun ReaderBottomOverlayBar(
     onCancel: () -> Unit,
     onSaveFeedToLater: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
+    onFetchFullArticle: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
     onSetBookStatus: (BookStatus) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val isFeedDoc = doc?.isFeed == true
+    val isBookDoc = doc?.isBook == true
+    val showFetchButton = doc != null && !isBookDoc && showFetchFullArticle
+    val visibleActionCount = countReaderBottomBarActions(
+        hasToc = hasToc,
+        isFeedDoc = isFeedDoc,
+        isBook = isBookDoc,
+        showFetchFullArticle = showFetchButton,
+    )
+    val buttonSpacing = resolveReaderBottomBarButtonSpacingDp(visibleActionCount).dp
 
     if (!isFeedDoc && confirmAction != ConfirmAction.NONE && doc != null) {
         Row(
@@ -399,7 +434,7 @@ internal fun ReaderBottomOverlayBar(
                 .background(colors.surface)
                 .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(buttonSpacing, Alignment.CenterHorizontally),
         ) {
             if (hasToc) {
                 EInkIconButton(
@@ -436,6 +471,20 @@ internal fun ReaderBottomOverlayBar(
                     color = if (doc?.isFavorite == true) colors.accent else fgColor,
                     modifier = Modifier.size(18.dp),
                 )
+            }
+            if (showFetchButton) {
+                EInkIconButton(
+                    contentDescription = "Fetch full article",
+                    onClick = onFetchFullArticle,
+                    enabled = !isFetchingFullArticle,
+                    buttonSize = 40.dp,
+                    modifier = Modifier.size(40.dp),
+                ) { fgColor ->
+                    FullTextDownloadGlyph(
+                        color = fgColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             if (isFeedDoc) {
                 EInkIconButton(

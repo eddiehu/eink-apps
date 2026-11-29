@@ -15,6 +15,7 @@ import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.testutil.FakeAssetDownloader
+import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
@@ -108,10 +109,11 @@ class SyncCoordinatorMultiTabTest {
             )
 
             val feedBackend = FakeFeedBackend(
-                capabilities = BackendCapabilities.READWISE_FEED.copy(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
                     supportsManualFullTextFetch = true,
                 ),
                 failSyncException = BackendException.Unauthorized(401, "GReader session expired"),
+                failBulkException = BackendException.Unauthorized(401, "GReader session expired"),
             )
             val laterBackend = FakeLaterBackend(
                 laterDocs = listOf(
@@ -136,7 +138,7 @@ class SyncCoordinatorMultiTabTest {
                 listOf(
                     FakeBackendProvider(
                         descriptor = BackendDescriptor(
-                            providerType = ProviderType.GREADER,
+                            provider = ProviderType.GREADER,
                             displayName = ProviderType.GREADER.displayName,
                             supportedTabs = ProviderType.GREADER.supportedTabs,
                             authSpec = FakeBackendRegistry.readwiseOnly(

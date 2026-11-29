@@ -1210,7 +1210,11 @@ class CatalogReconcilerAndOutboxTest {
                 ),
             )
             assertTrue(harness.syncCoordinator.flushOutbox())
-            assertTrue(harness.booksBackend.progressUpdates.any { it.first == "doc_retry" && kotlin.math.abs(it.second - 0.45f) < 0.01f })
+            assertTrue(
+                harness.booksBackend.setBookStatusCalls.any {
+                    it.remoteDocId == "doc_retry" && kotlin.math.abs((it.targetProgress ?: -1f) - 0.45f) < 0.01f
+                },
+            )
         } finally {
             tempDir.deleteRecursively()
         }

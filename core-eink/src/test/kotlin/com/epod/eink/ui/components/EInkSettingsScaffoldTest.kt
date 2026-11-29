@@ -174,4 +174,45 @@ class EInkSettingsScaffoldTest {
         assertFalse(LauncherIconStyle.BLACK in NON_EINK_LAUNCHER_ICON_STYLES)
         assertEquals(1, computePickerPageCount(NON_EINK_LAUNCHER_ICON_STYLES.size, pageSize = 10))
     }
+
+    @Test
+    fun `resolveSettingsAccountSectionSpec preserves inline sign out when onOpenAccounts is null`() {
+        val inline = resolveSettingsAccountSectionSpec(
+            onOpenAccounts = null,
+            accountsButtonLabel = "Accounts (2)",
+            accountSubtitle = "user@example.com",
+        )
+        assertEquals(SettingsAccountSectionMode.INLINE_SIGN_OUT, inline.mode)
+        assertEquals("ACCOUNT", inline.sectionTitle)
+        assertEquals("Sign Out", inline.buttonLabel)
+        assertEquals("user@example.com", inline.subtitle)
+
+        val inlineBlankSubtitle = resolveSettingsAccountSectionSpec(
+            onOpenAccounts = null,
+            accountsButtonLabel = "Accounts",
+            accountSubtitle = "   ",
+        )
+        assertEquals(null, inlineBlankSubtitle.subtitle)
+    }
+
+    @Test
+    fun `resolveSettingsAccountSectionSpec switches to ACCOUNTS navigation when onOpenAccounts is set`() {
+        val nav = resolveSettingsAccountSectionSpec(
+            onOpenAccounts = {},
+            accountsButtonLabel = "Accounts (3)",
+            accountSubtitle = null,
+        )
+        assertEquals(SettingsAccountSectionMode.ACCOUNTS_NAV, nav.mode)
+        assertEquals("ACCOUNTS", nav.sectionTitle)
+        assertEquals("Accounts (3)", nav.buttonLabel)
+        assertEquals(null, nav.subtitle)
+
+        val navBlankLabelWithSubtitle = resolveSettingsAccountSectionSpec(
+            onOpenAccounts = {},
+            accountsButtonLabel = " ",
+            accountSubtitle = "user@example.com",
+        )
+        assertEquals("Accounts", navBlankLabelWithSubtitle.buttonLabel)
+        assertEquals("user@example.com", navBlankLabelWithSubtitle.subtitle)
+    }
 }

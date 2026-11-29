@@ -33,9 +33,10 @@ class EpubRemoteOpfSniffer(
         if (eocd.totalEntries > EpubParser.MAX_ZIP_ENTRIES) return null
         if (eocd.cdSize <= 0L || eocd.cdSize > MAX_CD_BYTES) return null
 
+        val tailTotalLength = tailResult.totalLength
         val tailWindowStart: Long = when {
             tailResult.statusCode == 200 -> 0L
-            tailResult.totalLength != null -> (tailResult.totalLength - tailBytes.size).coerceAtLeast(0L)
+            tailTotalLength != null -> (tailTotalLength - tailBytes.size).coerceAtLeast(0L)
             else -> (eocd.cdOffset + eocd.cdSize - eocd.eocdOffsetInTail.toLong()).coerceAtLeast(0L)
         }
         val tailWindowEnd = tailWindowStart + tailBytes.size

@@ -667,3 +667,56 @@ fun ExternalLinkGlyph(
         )
     }
 }
+
+@Composable
+fun FullTextDownloadGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(18.dp) else modifier) {
+        val stroke = (size.minDimension * 0.105f).coerceAtLeast(1.4.dp.toPx())
+        val w = size.width
+        val h = size.height
+        // Top text lines representing the full article body
+        drawLine(
+            color = color,
+            start = Offset(w * 0.16f, h * 0.20f),
+            end = Offset(w * 0.84f, h * 0.20f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.16f, h * 0.38f),
+            end = Offset(w * 0.64f, h * 0.38f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        // Downward fetch arrow
+        val cx = w * 0.50f
+        val arrowTop = h * 0.44f
+        val arrowTip = h * 0.86f
+        val wing = w * 0.20f
+        drawLine(
+            color = color,
+            start = Offset(cx, arrowTop),
+            end = Offset(cx, arrowTip),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(cx - wing, arrowTip - wing),
+            end = Offset(cx, arrowTip),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(cx + wing, arrowTip - wing),
+            end = Offset(cx, arrowTip),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
