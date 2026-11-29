@@ -58,7 +58,8 @@ class OkHttpAssetDownloader internal constructor(
         includeAccountAuthIfSameOrigin: Boolean,
     ): ByteArray = withContext(ioDispatcher) {
         val parsedUrl = url.toHttpUrlOrNull()
-            ?: throw BackendException.PermanentProtocol(400, "Invalid asset URL: $url")
+            ?: throw BackendException.PermanentProtocol(400, "Invalid asset URL: ${redactUrlForError(url)}")
+        val redactedUrl = redactUrlForError(url, parsedUrl)
         val rateLimitKey = sameOriginRateLimitKey(parsedUrl, account, includeAccountAuthIfSameOrigin)
 
         executeAssetRequest(
@@ -72,9 +73,9 @@ class OkHttpAssetDownloader internal constructor(
             },
         ) { response ->
             if (!response.isSuccessful) {
-                throw mapAssetHttpError(response.code, "Asset GET failed (HTTP ${response.code}) for $url")
+                throw mapAssetHttpError(response.code, "Asset GET failed (HTTP ${response.code}) for $redactedUrl")
             }
-            val body = response.body ?: throw BackendException.Network("Empty response body for $url")
+            val body = response.body ?: throw BackendException.Network("Empty response body for $redactedUrl")
             BoundedResponseReader.readBytes(body = body, maxBytes = maxBytes, label = "Asset")
         }
     }
@@ -87,7 +88,8 @@ class OkHttpAssetDownloader internal constructor(
         includeAccountAuthIfSameOrigin: Boolean,
     ): RangeBytesResult? = withContext(ioDispatcher) {
         val parsedUrl = url.toHttpUrlOrNull()
-            ?: throw BackendException.PermanentProtocol(400, "Invalid range URL: $url")
+            ?: throw BackendException.PermanentProtocol(400, "Invalid range URL: ${redactUrlForError(url)}")
+        val redactedUrl = redactUrlForError(url, parsedUrl)
         val rateLimitKey = sameOriginRateLimitKey(parsedUrl, account, includeAccountAuthIfSameOrigin)
 
         executeAssetRequest(
@@ -107,7 +109,7 @@ class OkHttpAssetDownloader internal constructor(
                 return@executeAssetRequest null
             }
             if (!response.isSuccessful) {
-                throw mapAssetHttpError(response.code, "Range GET failed (HTTP ${response.code}) for $url")
+                throw mapAssetHttpError(response.code, "Range GET failed (HTTP ${response.code}) for $redactedUrl")
             }
             val body = response.body ?: return@executeAssetRequest null
             val boundedCap = if (response.code == 200) {
@@ -154,7 +156,8 @@ class OkHttpAssetDownloader internal constructor(
         block: (InputStream) -> T,
     ): T = withContext(ioDispatcher) {
         val parsedUrl = url.toHttpUrlOrNull()
-            ?: throw BackendException.PermanentProtocol(400, "Invalid stream URL: $url")
+            ?: throw BackendException.PermanentProtocol(400, "Invalid stream URL: ${redactUrlForError(url)}")
+        val redactedUrl = redactUrlForError(url, parsedUrl)
         val rateLimitKey = sameOriginRateLimitKey(parsedUrl, account, includeAccountAuthIfSameOrigin)
 
         executeAssetRequest(
@@ -171,9 +174,9 @@ class OkHttpAssetDownloader internal constructor(
             },
         ) { response ->
             if (!response.isSuccessful) {
-                throw mapAssetHttpError(response.code, "Asset stream GET failed (HTTP ${response.code}) for $url")
+                throw mapAssetHttpError(response.code, "Asset stream GET failed (HTTP ${response.code}) for $redactedUrl")
             }
-            val body = response.body ?: throw BackendException.Network("Empty response body for $url")
+            val body = response.body ?: throw BackendException.Network("Empty response body for $redactedUrl")
             body.byteStream().use(block)
         }
     }
@@ -208,7 +211,8 @@ class OkHttpAssetDownloader internal constructor(
         retriedAfter416: Boolean,
     ): File = withContext(ioDispatcher) {
         val parsedUrl = url.toHttpUrlOrNull()
-            ?: throw BackendException.PermanentProtocol(400, "Invalid download URL: $url")
+            ?: throw BackendException.PermanentProtocol(400, "Invalid download URL: ${redactUrlForError(url)}")
+        val redactedUrl = redactUrlForError(url, parsedUrl)
         val rateLimitKey = sameOriginRateLimitKey(parsedUrl, account, includeAccountAuthIfSameOrigin)
 
         destFile.parentFile?.mkdirs()
@@ -245,11 +249,11 @@ class OkHttpAssetDownloader internal constructor(
                 return@executeAssetRequest true
             }
             if (!response.isSuccessful) {
-                throw mapAssetHttpError(response.code, "Download failed (HTTP ${response.code}) for $url")
+                throw mapAssetHttpError(response.code, "Download failed (HTTP ${response.code}) for $redactedUrl")
             }
             val appendMode = response.code == 206 && existingBytes > 0L
             val baseBytes = if (appendMode) existingBytes else 0L
-            val body = response.body ?: throw BackendException.Network("Empty download body for $url")
+            val body = response.body ?: throw BackendException.Network("Empty download body for $redactedUrl")
             val contentLength = body.contentLength()
             if (contentLength > 0L && baseBytes + contentLength > maxBytes) {
                 resumePartFile.delete()
@@ -398,6 +402,43 @@ class OkHttpAssetDownloader internal constructor(
         const val DEFAULT_READWISE_BASE_URL = "https://readwise.io"
         const val DEFAULT_FEEDBIN_BASE_URL = "https://api.feedbin.com"
         const val MAX_RANGE_200_FALLBACK_BYTES = 1024 * 1024
+
+        internal fun redactUrlForError(rawUrl: String, parsed: HttpUrl? = null): String {
+            val httpUrl = parsed ?: rawUrl.trim().toHttpUrlOrNull()
+            if (httpUrl != null) {
+                return httpUrl.newBuilder()
+                    .username("")
+                    .password("")
+                    .query(null)
+                    .fragment(null)
+                    .build()
+                    .toString()
+            }
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            val cutIdx = trimmed.indexOfAny(charArrayOf('?', '#'))
+            val withoutQueryOrFrag = if (cutIdx >= 0) trimmed.substring(0, cutIdx) else trimmed
+            val schemeEnd = withoutQueryOrFrag.indexOf("://")
+            if (schemeEnd >= 0) {
+                val authStart = schemeEnd + 3
+                val slashIdx = withoutQueryOrFrag.indexOf('/', authStart)
+                val authEnd = if (slashIdx >= 0) slashIdx else withoutQueryOrFrag.length
+                val authority = withoutQueryOrFrag.substring(authStart, authEnd)
+                val atIdx = authority.lastIndexOf('@')
+                if (atIdx >= 0) {
+                    return withoutQueryOrFrag.substring(0, authStart) +
+                        authority.substring(atIdx + 1) +
+                        withoutQueryOrFrag.substring(authEnd)
+                }
+                return withoutQueryOrFrag
+            }
+            val slashIdx = withoutQueryOrFrag.indexOf('/')
+            val atIdx = withoutQueryOrFrag.indexOf('@')
+            if (atIdx >= 0 && (slashIdx < 0 || atIdx < slashIdx)) {
+                return withoutQueryOrFrag.substring(atIdx + 1)
+            }
+            return withoutQueryOrFrag
+        }
 
         internal fun parseContentRangeTotal(header: String?): Long? {
             if (header.isNullOrBlank()) return null

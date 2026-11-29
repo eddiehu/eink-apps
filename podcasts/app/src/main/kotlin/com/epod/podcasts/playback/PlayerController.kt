@@ -3,6 +3,7 @@ package com.epod.podcasts.playback
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -10,7 +11,13 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.epod.podcasts.api.PocketCastsApiClient
+import com.epod.podcasts.api.isLocalOrPrivateHost
+import com.epod.podcasts.api.isLoopbackHost
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.MonochromeArtworkRepository
@@ -32,6 +39,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 
 data class PlaybackState(
     val episodeUuid: String? = null,
@@ -255,6 +263,7 @@ class AudioPlayerController internal constructor(
     private val playerFactory: (() -> MediaPlayerAdapter)? = null,
     private val serviceStarter: (() -> Unit)? = null,
     private val isLoggedInProvider: () -> Boolean = { true },
+    private val httpClientProvider: () -> OkHttpClient = { PocketCastsApiClient.defaultBaseHttpClient() },
 ) : PlayerController, PlaybackSyncBridge {
 
     constructor(
@@ -266,6 +275,7 @@ class AudioPlayerController internal constructor(
         syncCoordinator: SyncCoordinator,
         appScope: CoroutineScope,
         isLoggedInProvider: () -> Boolean = { true },
+        httpClientProvider: () -> OkHttpClient = { PocketCastsApiClient.defaultBaseHttpClient() },
     ) : this(
         appContext = appContext,
         localStore = localStore,
@@ -277,6 +287,7 @@ class AudioPlayerController internal constructor(
         mainDispatcher = Dispatchers.Main.immediate,
         ioDispatcher = Dispatchers.IO,
         isLoggedInProvider = isLoggedInProvider,
+        httpClientProvider = httpClientProvider,
     )
 
     private var exoPlayer: ExoPlayer? = null
@@ -395,6 +406,7 @@ class AudioPlayerController internal constructor(
         }
     }
 
+    @OptIn(UnstableApi::class)
     fun getOrCreateExoPlayer(): ExoPlayer {
         exoPlayer?.let { return it }
         val ctx = checkNotNull(appContext) { "Context required for ExoPlayer creation" }
@@ -404,7 +416,16 @@ class AudioPlayerController internal constructor(
             .setUsage(C.USAGE_MEDIA)
             .build()
 
+        val streamDataSourceFactory = OkHttpStreamDataSource.Factory(
+            callFactory = httpClientProvider(),
+            userAgent = PocketCastsApiClient.USER_AGENT,
+        )
+        val mediaSourceFactory = DefaultMediaSourceFactory(
+            DefaultDataSource.Factory(ctx, streamDataSourceFactory),
+        )
+
         val created = ExoPlayer.Builder(ctx)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -431,6 +452,7 @@ class AudioPlayerController internal constructor(
     override fun play() {
         appScope.launch(mainDispatcher) {
             if (!isLoggedInProvider()) return@launch
+            val playGenAtStart = playActionGeneration
             if (prepareJob?.isActive == true && loadedEpisodeUuid != null) {
                 pendingAutoPlay = true
                 _playbackStateFlow.update { it.copy(isBuffering = true, errorMessage = null) }
@@ -449,6 +471,9 @@ class AudioPlayerController internal constructor(
                         localStore.getQueue().firstOrNull()
                     }
                 }
+                if (playGenAtStart != playActionGeneration) {
+                    return@launch
+                }
                 if (!isLoggedInProvider()) {
                     pendingAutoPlay = false
                     return@launch
@@ -459,44 +484,47 @@ class AudioPlayerController internal constructor(
                     }
                     return@launch
                 }
-                if (head != null) {
-                    startEpisodePrepareOnMain(
-                        episode = head,
-                        autoPlay = pendingAutoPlay,
-                        initialSeekPositionMs = pendingSeekPositionMs,
-                    )
-                } else {
-                    pendingAutoPlay = false
+                val resumedPlayer = mediaPlayer ?: player
+                if (resumedPlayer.mediaItemCount == 0) {
+                    if (head != null) {
+                        startEpisodePrepareOnMain(
+                            episode = head,
+                            autoPlay = pendingAutoPlay,
+                            initialSeekPositionMs = pendingSeekPositionMs,
+                        )
+                    } else {
+                        pendingAutoPlay = false
+                    }
+                    return@launch
                 }
-                return@launch
             }
 
+            val activePlayer = mediaPlayer ?: player
             val tokenAtStart = prepareToken
             val uuidAtStart = loadedEpisodeUuid
-            val playGenAtStart = playActionGeneration
-            val upgraded = maybeUpgradeToLocalFile(player, targetPositionMs = null)
+            val upgraded = maybeUpgradeToLocalFile(activePlayer, targetPositionMs = null)
             if (!isLoggedInProvider() ||
                 tokenAtStart != prepareToken ||
                 loadedEpisodeUuid != uuidAtStart ||
-                player !== mediaPlayer ||
+                activePlayer !== mediaPlayer ||
                 playGenAtStart != playActionGeneration
             ) {
                 return@launch
             }
             if (!upgraded) {
-                if (player.playbackState == Player.STATE_IDLE) {
+                if (activePlayer.playbackState == Player.STATE_IDLE) {
                     val fallbackPos = _playbackStateFlow.value.positionMs.coerceAtLeast(0L)
-                    if (player.currentPositionMs <= 0L && fallbackPos > 0L) {
-                        player.seekTo(fallbackPos)
+                    if (activePlayer.currentPositionMs <= 0L && fallbackPos > 0L) {
+                        activePlayer.seekTo(fallbackPos)
                     }
                     _playbackStateFlow.update { it.copy(errorMessage = null) }
-                    player.prepare()
+                    activePlayer.prepare()
                 }
             }
 
             invokeServiceStarter()
-            player.play()
-            syncSnapshotFromPlayer(player)
+            activePlayer.play()
+            syncSnapshotFromPlayer(activePlayer)
         }
     }
 
@@ -576,14 +604,15 @@ class AudioPlayerController internal constructor(
             return
         }
 
-        val player = getOrCreatePlayer()
+        var player = getOrCreatePlayer()
         if (player.mediaItemCount == 0 && loadedEpisodeUuid == null) {
+            val tokenAtStart = prepareToken
             val head = withContext(ioDispatcher) {
                 if (!isLoggedInProvider()) null else localStore.getQueue().firstOrNull()
             } ?: return
             if (!isLoggedInProvider()) return
             val fallbackDurMs = head.durationSec.coerceAtLeast(0L) * 1000L
-            val target = if (fallbackDurMs > 0L) {
+            val fallbackTarget = if (fallbackDurMs > 0L) {
                 positionMs.coerceIn(0L, fallbackDurMs)
             } else {
                 positionMs.coerceAtLeast(0L)
@@ -602,18 +631,24 @@ class AudioPlayerController internal constructor(
                 )
                 return
             }
-            startEpisodePrepareOnMain(
-                episode = head.copy(playedUpToMs = target),
-                autoPlay = pendingAutoPlay,
-                initialSeekPositionMs = target,
-            )
-            persistProgressForUuid(
-                uuid = head.uuid,
-                posMs = target,
-                durMs = fallbackDurMs,
-                flushRemote = true,
-            )
-            return
+            player = mediaPlayer ?: player
+            if (tokenAtStart != prepareToken && loadedEpisodeUuid == null && player.mediaItemCount == 0) {
+                return
+            }
+            if (player.mediaItemCount == 0 && loadedEpisodeUuid == null) {
+                startEpisodePrepareOnMain(
+                    episode = head.copy(playedUpToMs = fallbackTarget),
+                    autoPlay = pendingAutoPlay,
+                    initialSeekPositionMs = fallbackTarget,
+                )
+                persistProgressForUuid(
+                    uuid = head.uuid,
+                    posMs = fallbackTarget,
+                    durMs = fallbackDurMs,
+                    flushRemote = true,
+                )
+                return
+            }
         }
 
         val duration = effectiveDurationMs(player)
@@ -1118,12 +1153,23 @@ class AudioPlayerController internal constructor(
         internal fun sanitizeMediaMetadataArtworkBytes(bytes: ByteArray?): ByteArray? =
             bytes?.takeIf { it.isNotEmpty() && it.size <= MAX_MEDIA_METADATA_ARTWORK_BYTES }
 
-        internal fun isValidStreamUrl(url: String): Boolean {
+        internal fun isValidStreamUrl(
+            url: String,
+            allowLoopbackHttpForTest: Boolean = false,
+        ): Boolean {
             val trimmed = url.trim()
             if (trimmed.isEmpty()) return false
             val httpUrl = trimmed.toHttpUrlOrNull() ?: return false
             val scheme = httpUrl.scheme.lowercase()
-            return (scheme == "https" || scheme == "http") && httpUrl.host.isNotBlank()
+            val host = httpUrl.host
+            if (host.isBlank()) return false
+            if (allowLoopbackHttpForTest &&
+                (scheme == "https" || scheme == "http") &&
+                isLoopbackHost(host)
+            ) {
+                return true
+            }
+            return scheme == "https" && !isLocalOrPrivateHost(host)
         }
     }
 }

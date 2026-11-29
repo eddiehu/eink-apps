@@ -14,6 +14,7 @@ import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
 import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -201,5 +202,79 @@ class AssetDownloaderAndCommonTest {
         assertTrue(isLoopbackHost("127.0.0.1"))
         assertTrue(isLoopbackHost("::1"))
         assertFalse(isLoopbackHost("192.168.1.2"))
+
+        // Redact query, fragment, and userinfo from error URLs (valid and malformed)
+        assertEquals(
+            "https://cdn.example.com/a/b.epub",
+            OkHttpAssetDownloader.redactUrlForError("https://user:s3cr3t@cdn.example.com/a/b.epub?token=abc&sig=xyz#frag"),
+        )
+        assertEquals(
+            "https://bad host/path",
+            OkHttpAssetDownloader.redactUrlForError("https://user:s3cr3t@bad host/path?token=xyz#sec"),
+        )
+    }
+
+    @Test
+    fun `downloader error messages redact query tokens fragments and userinfo`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setResponseCode(403))
+            server.enqueue(MockResponse().setResponseCode(404))
+            val downloader = OkHttpAssetDownloader(callFactory = OkHttpClient())
+            val secretRaw = "${server.url("/secret/asset.png")}?token=SECRET_TOK#FRAG_SEC"
+            val secretWithAuth = secretRaw.replace("http://", "http://alice:p4ssw0rd@")
+
+            val byteErr = runCatching {
+                downloader.fetchRawBytes(
+                    url = secretWithAuth,
+                    maxBytes = 1024,
+                    account = null,
+                    includeAccountAuthIfSameOrigin = false,
+                )
+            }.exceptionOrNull()
+            assertTrue(byteErr is BackendException)
+            assertFalse(byteErr?.message.orEmpty().contains("SECRET_TOK"))
+            assertFalse(byteErr?.message.orEmpty().contains("FRAG_SEC"))
+            assertFalse(byteErr?.message.orEmpty().contains("p4ssw0rd"))
+            assertFalse(byteErr?.message.orEmpty().contains("alice@"))
+            assertTrue(byteErr?.message.orEmpty().contains("/secret/asset.png"))
+
+            val malformedErr = runCatching {
+                downloader.fetchRawBytes(
+                    url = "https://user:s3cr3t@bad host/img.jpg?sig=TOPSECRET#frag",
+                    maxBytes = 1024,
+                    account = null,
+                    includeAccountAuthIfSameOrigin = false,
+                )
+            }.exceptionOrNull()
+            assertTrue(malformedErr is BackendException.PermanentProtocol)
+            assertFalse(malformedErr?.message.orEmpty().contains("TOPSECRET"))
+            assertFalse(malformedErr?.message.orEmpty().contains("s3cr3t"))
+            assertFalse(malformedErr?.message.orEmpty().contains("#frag"))
+
+            val tempDir = Files.createTempDirectory("epod-dl-redact").toFile()
+            try {
+                val dest = File(tempDir, "out.bin")
+                val part = File(tempDir, "out.part")
+                val dlErr = runCatching {
+                    downloader.downloadToFile(
+                        url = secretWithAuth,
+                        destFile = dest,
+                        resumePartFile = part,
+                        maxBytes = 1024,
+                        account = null,
+                        includeAccountAuthIfSameOrigin = false,
+                    )
+                }.exceptionOrNull()
+                assertTrue(dlErr is BackendException)
+                assertFalse(dlErr?.message.orEmpty().contains("SECRET_TOK"))
+                assertFalse(dlErr?.message.orEmpty().contains("p4ssw0rd"))
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        } finally {
+            server.shutdown()
+        }
     }
 }

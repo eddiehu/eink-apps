@@ -2343,4 +2343,135 @@ class CatalogReconcilerAndOutboxTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun flushOutbox_deletesSucceededRowsEvenOnUnauthorizedOrCancellation_andRespectsHasNewerMutation() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("outbox_finally_delete_test").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val docFavId = buildLocalDocId(acc, "fav_doc")
+            val docArchId = buildLocalDocId(acc, "arch_doc")
+            val outboxDao = InMemoryOutboxDao()
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = docFavId,
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = acc.provider.id,
+                        accountId = acc.id.value,
+                        remoteId = "fav_doc",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Fav Doc",
+                    ),
+                    ReaderDocumentEntity(
+                        id = docArchId,
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = acc.provider.id,
+                        accountId = acc.id.value,
+                        remoteId = "arch_doc",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Arch Doc",
+                    ),
+                ),
+            )
+            val laterBackend = FakeLaterBackend(
+                failMoveOrArchiveException = BackendException.Unauthorized(401, "Expired token"),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.LATER),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                laterBackend = laterBackend,
+            )
+
+            // Seed superseded m1 (false), active m2 (true), and failing m3 (401)
+            val m1Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = acc.id.value,
+                    docId = docFavId,
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = SharedJson.json.encodeToString(
+                        SetFavoriteMutationPayload.serializer(),
+                        SetFavoriteMutationPayload(isFavorite = false),
+                    ),
+                    createdAtMs = 1000L,
+                ),
+            )
+            val m2Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = acc.id.value,
+                    docId = docFavId,
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = SharedJson.json.encodeToString(
+                        SetFavoriteMutationPayload.serializer(),
+                        SetFavoriteMutationPayload(isFavorite = true),
+                    ),
+                    createdAtMs = 2000L,
+                ),
+            )
+            val m3Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = acc.id.value,
+                    docId = docArchId,
+                    mutationType = MutationTypes.ARCHIVE_ARTICLE,
+                    payloadJson = "{}",
+                    createdAtMs = 3000L,
+                ),
+            )
+
+            assertFalse(harness.syncCoordinator.flushOutboxForTab(TabSlot.LATER))
+            assertEquals(1, laterBackend.favoriteCalls.size)
+            assertEquals(true, laterBackend.favoriteCalls.single().second)
+            assertNull("Superseded favorite row must be deleted", outboxDao.getById(m1Id))
+            assertNull("Succeeded favorite row must be deleted even after later 401", outboxDao.getById(m2Id))
+            assertEquals(m3Id, outboxDao.getById(m3Id)?.id)
+
+            // Clear needsReauth set by 401 above and verify CancellationException STILL deletes prior succeeded item in finally
+            harness.accountStore.markNeedsReauth(acc.id, false)
+            laterBackend.failMoveOrArchiveException = kotlinx.coroutines.CancellationException("Cancelled mid-flush")
+            val m4Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = acc.id.value,
+                    docId = docFavId,
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = SharedJson.json.encodeToString(
+                        SetFavoriteMutationPayload.serializer(),
+                        SetFavoriteMutationPayload(isFavorite = false),
+                    ),
+                    createdAtMs = 4000L,
+                ),
+            )
+            outboxDao.deleteByIds(listOf(m3Id))
+            val m5Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = acc.id.value,
+                    docId = docArchId,
+                    mutationType = MutationTypes.ARCHIVE_ARTICLE,
+                    payloadJson = "{}",
+                    createdAtMs = 5000L,
+                ),
+            )
+            var cancelled = false
+            try {
+                harness.syncCoordinator.flushOutboxForTab(TabSlot.LATER)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+            }
+            assertTrue(cancelled)
+            assertNull("Succeeded m4 must be deleted in NonCancellable finally on cancellation", outboxDao.getById(m4Id))
+            assertEquals(m5Id, outboxDao.getById(m5Id)?.id)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

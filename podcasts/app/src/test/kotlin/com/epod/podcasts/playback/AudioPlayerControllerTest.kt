@@ -897,4 +897,139 @@ class AudioPlayerControllerTest {
             assertEquals(errLocalAudio.toURI().toString(), h.adapter.currentItem?.uri)
             assertEquals(42_000L, h.controller.playbackStateFlow.value.positionMs)
         }
+
+    @Test
+    fun `isValidStreamUrl rejects cleartext HTTP, loopback, RFC1918, link-local, CGNAT, ULA, and local domains`() {
+        assertTrue(AudioPlayerController.isValidStreamUrl("https://cdn.example.com/episode.mp3"))
+        assertFalse(AudioPlayerController.isValidStreamUrl("http://cdn.example.com/episode.mp3"))
+        for (unsafe in listOf(
+            "https://127.0.0.1/ep.mp3",
+            "https://localhost/ep.mp3",
+            "https://10.0.0.1/ep.mp3",
+            "https://172.16.0.5/ep.mp3",
+            "https://192.168.1.2/ep.mp3",
+            "https://169.254.169.254/ep.mp3",
+            "https://100.64.0.1/ep.mp3",
+            "https://0.0.0.0/ep.mp3",
+            "https://[::1]/ep.mp3",
+            "https://[fe80::1]/ep.mp3",
+            "https://[fc00::1]/ep.mp3",
+            "https://nas.local/ep.mp3",
+            "https://router.lan/ep.mp3",
+            "https://box.home.arpa/ep.mp3",
+        )) {
+            assertFalse("Expected $unsafe to be blocked", AudioPlayerController.isValidStreamUrl(unsafe))
+        }
+        assertTrue(
+            AudioPlayerController.isValidStreamUrl(
+                "http://127.0.0.1:8080/ep.mp3",
+                allowLoopbackHttpForTest = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `play and seekTo handle concurrent prepare completion, pause cancellation, and failed prepare safely`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val backingStore = InMemoryPodcastLocalStore()
+            var queueReadGate: CompletableDeferred<Unit>? = null
+            val gatedStore = object : com.epod.podcasts.data.PodcastLocalStore by backingStore {
+                override suspend fun getQueue(): List<QueuedEpisodeEntity> {
+                    queueReadGate?.await()
+                    return backingStore.getQueue()
+                }
+            }
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val artworkDir = File(tempDir, "artwork-race").apply { mkdirs() }
+            val artworkRepo = MonochromeArtworkRepository(
+                artworkDir = artworkDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                imageTranscoder = { it },
+            )
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = gatedStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                artworkRepository = artworkRepo,
+                ioDispatcher = dispatcher,
+            )
+            val adapter = FakeMediaPlayerAdapter()
+            var startEpisodeSetCount = 0
+            val trackingAdapter = object : MediaPlayerAdapter by adapter {
+                override fun setMediaItem(item: PlayerMediaRequest, startPositionMs: Long) {
+                    startEpisodeSetCount++
+                    adapter.setMediaItem(item, startPositionMs)
+                }
+            }
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = gatedStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = artworkRepo,
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = dispatcher,
+                ioDispatcher = dispatcher,
+                playerFactory = { trackingAdapter },
+                serviceStarter = {},
+            )
+            drainTasks()
+
+            // 1. play() suspends on empty player -> pause() arrives -> aborted play() must NOT load/play!
+            val ep1 = makeQueuedEpisode("ep-1", 0, durationSec = 600L)
+            backingStore.replaceQueue(listOf(ep1))
+            val gate1 = CompletableDeferred<Unit>()
+            queueReadGate = gate1
+            controller.play()
+            runCurrent()
+            controller.pause()
+            runCurrent()
+            queueReadGate = null
+            gate1.complete(Unit)
+            drainTasks()
+            assertEquals(0, adapter.mediaItemCount)
+            assertEquals(0, startEpisodeSetCount)
+            assertFalse(controller.playbackStateFlow.value.isPlaying)
+
+            // 2. seekTo() suspends before any episode is loaded, meanwhile another prepare completes -> seeks loaded ep without re-preparing head
+            val ep2 = makeQueuedEpisode("ep-2", 1, durationSec = 900L)
+            val gate2 = CompletableDeferred<Unit>()
+            queueReadGate = gate2
+            controller.seekTo(45_000L)
+            runCurrent()
+            queueReadGate = null
+            controller.onActiveEpisodeChanged(ep2, autoPlay = false)
+            drainTasks()
+            assertEquals(1, startEpisodeSetCount)
+            gate2.complete(Unit)
+            drainTasks()
+            assertEquals(1, startEpisodeSetCount)
+            assertEquals("ep-2", controller.playbackStateFlow.value.episodeUuid)
+            assertEquals(45_000L, adapter.currentPositionMs)
+            assertEquals(45_000L, controller.playbackStateFlow.value.positionMs)
+
+            // 3. play() suspends while mediaItemCount == 0, pause resets player -> loadedEpisodeUuid=null path tested;
+            // now test failed-prepare state (loadedEpisodeUuid != null && mediaItemCount == 0): seekTo updates state cleanly without re-preparing
+            val badEp = makeQueuedEpisode("ep-bad", 0, enclosureUrl = "http://127.0.0.1/bad.mp3", durationSec = 300L)
+            backingStore.replaceQueue(listOf(badEp))
+            controller.onActiveEpisodeChanged(badEp, autoPlay = false)
+            drainTasks()
+            assertEquals(0, adapter.mediaItemCount)
+            assertEquals("Unsupported episode audio URL", controller.playbackStateFlow.value.errorMessage)
+            controller.seekTo(12_000L)
+            drainTasks()
+            assertEquals(12_000L, controller.playbackStateFlow.value.positionMs)
+            assertEquals(12_000L, backingStore.getEpisode("ep-bad")?.playedUpToMs)
+        }
 }

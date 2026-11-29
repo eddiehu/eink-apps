@@ -645,4 +645,65 @@ class AppPreferencesFormattingTest {
         assertEquals(0, feedReads)
         assertEquals(0, laterReads)
     }
+
+    @Test
+    fun constructor_defersHeavyMapsAndPaginationReadsUntilAccessedOrWarmed() {
+        val backing = EphemeralMemorySharedPreferences()
+        var deferredReads = 0
+        fun isDeferredKey(key: String?): Boolean {
+            if (key == null) return false
+            return key.startsWith("formatting_") ||
+                key.startsWith("footer_metric_mode") ||
+                key.startsWith("reader_pagination_enabled") ||
+                key.startsWith("reading_cpm_") ||
+                key.startsWith("reading_chars_per_minute") ||
+                key.startsWith("reading_font_") ||
+                key.startsWith("tab_sync_state_") ||
+                key == "font_size_sp" ||
+                key == "line_height_multiplier" ||
+                key == "horizontal_margin_dp" ||
+                key == "vertical_margin_dp" ||
+                key == "justified" ||
+                key == "dual_pane"
+        }
+        val countingPrefs = object : android.content.SharedPreferences by backing {
+            override fun contains(key: String?): Boolean {
+                if (isDeferredKey(key)) deferredReads++
+                return backing.contains(key)
+            }
+
+            override fun getString(key: String?, defValue: String?): String? {
+                if (isDeferredKey(key)) deferredReads++
+                return backing.getString(key, defValue)
+            }
+
+            override fun getInt(key: String?, defValue: Int): Int {
+                if (isDeferredKey(key)) deferredReads++
+                return backing.getInt(key, defValue)
+            }
+
+            override fun getFloat(key: String?, defValue: Float): Float {
+                if (isDeferredKey(key)) deferredReads++
+                return backing.getFloat(key, defValue)
+            }
+
+            override fun getBoolean(key: String?, defValue: Boolean): Boolean {
+                if (isDeferredKey(key)) deferredReads++
+                return backing.getBoolean(key, defValue)
+            }
+        }
+
+        val prefs = SharedPrefsAppPreferences(countingPrefs)
+        assertEquals(0, deferredReads)
+
+        // Splash-only flows can still be read with zero heavy map reads
+        prefs.nightModeSettingFlow.value
+        prefs.nonEInkModeFlow.value
+        prefs.lightColorThemeFlow.value
+        prefs.darkColorThemeFlow.value
+        assertEquals(0, deferredReads)
+
+        prefs.warmForStartup()
+        assertTrue(deferredReads > 0)
+    }
 }

@@ -658,4 +658,46 @@ class ReadwiseBackendTest {
         }.exceptionOrNull()
         assertTrue(mcp403Err is BackendException.Unauthorized && mcp403Err.statusCode == 403)
     }
+
+    @Test
+    fun `authoritative books sweep marks includesAllRawBookUrls and reuses cycle cache cleanly`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "count": 1,
+                  "nextPageCursor": null,
+                  "results": [
+                    {
+                      "id": "book_1",
+                      "title": "Dune",
+                      "author": "Frank Herbert",
+                      "category": "epub",
+                      "location": "new",
+                      "raw_source_url": "https://cdn.read.io/dune.epub"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(404))
+
+        val result = backend.asBooksBackend().syncBooks(
+            account = testAccount(),
+            syncState = null,
+            forceFullSync = true,
+            includeRawBookUrlsInDelta = true,
+            syncCycleId = "cycle-books-1",
+        )
+        assertTrue(result.isAuthoritativeBookSnapshot)
+        assertTrue(result.includesAllRawBookUrls)
+        assertEquals(1, result.items.size)
+        assertEquals("https://cdn.read.io/dune.epub", result.items.single().rawDownloadUrl)
+    }
 }

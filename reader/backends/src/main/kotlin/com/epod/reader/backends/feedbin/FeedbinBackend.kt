@@ -7,6 +7,7 @@ import com.epod.reader.backends.common.HtmlEntities
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.SyncCycleCache
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendCapabilities
@@ -23,13 +24,6 @@ import com.epod.reader.backends.model.TabSyncState
 import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -52,9 +46,9 @@ internal class FeedbinBackend(
         val starredIds: Set<Long>,
     )
 
-    private val cycleMutex = Mutex()
-    private val cycleInFlight = HashMap<CycleCacheKey, CompletableDeferred<SharedAccountSnapshot>>()
-    private val cycleCache = LinkedHashMap<CycleCacheKey, SharedAccountSnapshot>()
+    private val cycleCache = SyncCycleCache<CycleCacheKey, SharedAccountSnapshot>(
+        maxEntries = MAX_CYCLE_CACHE_ENTRIES,
+    )
 
     fun feedCapabilities(): BackendCapabilities = FEED_CAPABILITIES
     fun laterCapabilities(): BackendCapabilities = LATER_CAPABILITIES
@@ -370,7 +364,7 @@ internal class FeedbinBackend(
                     authoritativeLocations = emptySet(),
                     historyInitialized = true,
                     historyExhausted = true,
-                    syncWatermarkIsoOrMs = watermarkIso,
+                    syncWatermarkIsoOrMs = null,
                 )
             }
         }
@@ -877,74 +871,8 @@ internal class FeedbinBackend(
         val cycleId = syncCycleId?.trim()?.takeIf { it.isNotEmpty() }
             ?: return fetchSharedAccountSnapshot(account)
 
-        val key = CycleCacheKey(account.id, cycleId)
-        while (true) {
-            var waiter: CompletableDeferred<SharedAccountSnapshot>? = null
-            var ownerDeferred: CompletableDeferred<SharedAccountSnapshot>? = null
-
-            val cachedHit = cycleMutex.withLock {
-                cycleCache[key]?.let { return@withLock it }
-                val existing = cycleInFlight[key]
-                if (existing != null) {
-                    waiter = existing
-                    null
-                } else {
-                    val created = CompletableDeferred<SharedAccountSnapshot>()
-                    cycleInFlight[key] = created
-                    ownerDeferred = created
-                    null
-                }
-            }
-            if (cachedHit != null) return cachedHit
-
-            val toAwait = waiter
-            if (toAwait != null) {
-                try {
-                    return toAwait.await()
-                } catch (err: Throwable) {
-                    if (err is CancellationException) {
-                        currentCoroutineContext().ensureActive()
-                        continue
-                    }
-                    throw err
-                }
-            }
-
-            val deferred = ownerDeferred!!
-            var fetched: SharedAccountSnapshot? = null
-            var failure: Throwable? = null
-            try {
-                val result = fetchSharedAccountSnapshot(account)
-                fetched = result
-                return result
-            } catch (err: Throwable) {
-                failure = err
-                throw err
-            } finally {
-                withContext(NonCancellable) {
-                    cycleMutex.withLock {
-                        val result = fetched
-                        if (result != null) {
-                            if (key !in cycleCache && cycleCache.size >= MAX_CYCLE_CACHE_ENTRIES) {
-                                val oldestKey = cycleCache.keys.firstOrNull()
-                                if (oldestKey != null) cycleCache.remove(oldestKey)
-                            }
-                            cycleCache[key] = result
-                        }
-                        if (cycleInFlight[key] === deferred) {
-                            cycleInFlight.remove(key)
-                        }
-                    }
-                    val result = fetched
-                    if (result != null) {
-                        deferred.complete(result)
-                    } else {
-                        deferred.completeExceptionally(
-                            failure ?: CancellationException("Feedbin shared cycle fetch cancelled"),
-                        )
-                    }
-                }
-            }
+        return cycleCache.getOrFetch(CycleCacheKey(account.id, cycleId)) {
+            fetchSharedAccountSnapshot(account)
         }
     }
 

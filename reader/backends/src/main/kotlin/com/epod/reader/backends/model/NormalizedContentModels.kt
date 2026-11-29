@@ -94,6 +94,7 @@ data class BackendSyncResult<T>(
     val truncatedLocations: Set<NormalizedArticleLocation> = emptySet(),
     val isAuthoritativeBookSnapshot: Boolean = false,
     val isTruncatedBookSnapshot: Boolean = false,
+    val includesAllRawBookUrls: Boolean = false,
     val nextHistoryCursor: String? = null,
     val historyInitialized: Boolean = false,
     val historyExhausted: Boolean = false,

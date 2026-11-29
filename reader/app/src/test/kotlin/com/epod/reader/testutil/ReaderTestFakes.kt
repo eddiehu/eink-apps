@@ -51,6 +51,7 @@ import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.data.AppPreferences
+import com.epod.reader.data.BookSeriesMetadataUpdate
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
@@ -59,6 +60,8 @@ import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
+import com.epod.reader.data.InlineHtmlUpdate
+import com.epod.reader.data.LocalCoverUpdate
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.OutboxDao
 import com.epod.reader.data.OutboxMutationEntity
@@ -68,6 +71,7 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.ResolvedTabBackend
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.TabAccountPair
 import com.epod.reader.data.TabOutboxCount
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
@@ -87,6 +91,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.ceil
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -775,6 +780,33 @@ open class InMemoryReaderDocumentDao(
 
     override suspend fun getAll(): List<ReaderDocumentEntity> = state.value.values.toList()
 
+    override suspend fun getDownloadedOrLocalDocs(): List<ReaderDocumentEntity> =
+        state.value.values.filter { it.isDownloaded || it.localContentPath != null }
+
+    override suspend fun getPinnedDocIds(): List<String> =
+        state.value.values
+            .filter { doc ->
+                (doc.kind == DocumentKinds.ARTICLE && doc.location == DocumentLocations.LATER) ||
+                    (doc.kind == DocumentKinds.BOOK && doc.resolvedBookStatus == BookStatus.READING)
+            }
+            .map { it.id }
+
+    override suspend fun getDistinctTabAccountPairs(): List<TabAccountPair> =
+        state.value.values
+            .map { TabAccountPair(tabSlot = it.tabSlot, accountId = it.accountId) }
+            .distinct()
+
+    override suspend fun getIdsByAccountId(accountId: String): List<String> =
+        state.value.values.filter { it.accountId == accountId }.map { it.id }
+
+    override suspend fun getIdsForTabNotMatchingAccount(
+        tabSlot: String,
+        expectedAccountId: String,
+    ): List<String> =
+        state.value.values
+            .filter { it.tabSlot == tabSlot && it.accountId != expectedAccountId }
+            .map { it.id }
+
     override suspend fun getByTab(tabSlot: String): List<ReaderDocumentEntity> =
         state.value.values.filter { it.tabSlot == tabSlot }
 
@@ -1036,6 +1068,51 @@ open class InMemoryReaderDocumentDao(
             next
         }
     }
+
+    override suspend fun updateFullTextBatch(updates: List<InlineHtmlUpdate>) {
+        if (updates.isEmpty()) return
+        state.update { current ->
+            val next = LinkedHashMap(current)
+            for (u in updates) {
+                val cur = next[u.id] ?: continue
+                next[u.id] = cur.copy(
+                    isFullTextFetched = u.isFullText,
+                    isDownloaded = true,
+                    localContentPath = u.localContentPath,
+                    charCount = if (u.charCount > 0) u.charCount else cur.charCount,
+                )
+            }
+            next
+        }
+    }
+
+    override suspend fun updateLocalCoverPathsBatch(updates: List<LocalCoverUpdate>) {
+        if (updates.isEmpty()) return
+        state.update { current ->
+            val next = LinkedHashMap(current)
+            for (u in updates) {
+                val cur = next[u.id] ?: continue
+                next[u.id] = cur.copy(localCoverPath = u.localCoverPath)
+            }
+            next
+        }
+    }
+
+    override suspend fun updateBookSeriesMetadataBatch(updates: List<BookSeriesMetadataUpdate>) {
+        if (updates.isEmpty()) return
+        state.update { current ->
+            val next = LinkedHashMap(current)
+            for (u in updates) {
+                val cur = next[u.id] ?: continue
+                next[u.id] = cur.copy(
+                    seriesName = u.seriesName,
+                    seriesIndex = u.seriesIndex,
+                    seriesMetadataScanned = u.seriesMetadataScanned,
+                )
+            }
+            next
+        }
+    }
 }
 
 class InMemoryOutboxDao : OutboxDao {
@@ -1045,10 +1122,39 @@ class InMemoryOutboxDao : OutboxDao {
     override suspend fun getAllOrdered(): List<OutboxMutationEntity> =
         state.value.sortedWith(compareBy<OutboxMutationEntity> { it.createdAtMs }.thenBy { it.id })
 
+    override suspend fun getById(id: Long): OutboxMutationEntity? =
+        state.value.firstOrNull { it.id == id }
+
     override suspend fun getOrderedForTab(tabSlot: String): List<OutboxMutationEntity> =
         state.value
             .filter { it.tabSlot == tabSlot }
             .sortedWith(compareBy<OutboxMutationEntity> { it.createdAtMs }.thenBy { it.id })
+
+    override suspend fun hasNewerMutation(
+        tabSlot: String,
+        docId: String,
+        mutationType: String,
+        minId: Long,
+    ): Boolean =
+        state.value.any {
+            it.tabSlot == tabSlot &&
+                it.docId == docId &&
+                it.mutationType == mutationType &&
+                it.id > minId
+        }
+
+    override suspend fun getDistinctTabAccountPairs(): List<TabAccountPair> =
+        state.value
+            .map { TabAccountPair(tabSlot = it.tabSlot, accountId = it.accountId) }
+            .distinct()
+
+    override suspend fun getIdsForTabNotMatchingAccount(
+        tabSlot: String,
+        expectedAccountId: String,
+    ): List<Long> =
+        state.value
+            .filter { it.tabSlot == tabSlot && it.accountId != expectedAccountId }
+            .map { it.id }
 
     override suspend fun getByDocIdsBatch(docIds: List<String>): List<OutboxMutationEntity> {
         require(docIds.size <= 999) { "SQLite bind variable limit exceeded (${docIds.size} > 999)" }
@@ -1973,6 +2079,7 @@ open class FakeBooksBackend(
     val failFetchIds: MutableSet<String> = mutableSetOf(),
     val deletedRemoteIds: MutableSet<String> = mutableSetOf(),
     var isAuthoritativeOverride: Boolean? = null,
+    var includesAllRawBookUrlsOverride: Boolean? = null,
     var isTruncatedOverride: Boolean = false,
     var deletedOrMovedOutIds: Set<String> = emptySet(),
     var nextSyncWatermark: String? = null,
@@ -2032,6 +2139,7 @@ open class FakeBooksBackend(
             deletedOrMovedOutRemoteIds = deletedOrMovedOutIds,
             isAuthoritativeBookSnapshot = isAuthoritativeOverride ?: forceFullSync,
             isTruncatedBookSnapshot = isTruncatedOverride,
+            includesAllRawBookUrls = includesAllRawBookUrlsOverride ?: false,
             syncWatermarkIsoOrMs = nextSyncWatermark,
         )
     }
@@ -2607,6 +2715,7 @@ class TestSyncHarness(
     val sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
     onAllTabsDisconnected: (() -> Unit)? = null,
     onFeedDisconnected: (() -> Unit)? = null,
+    orphanCleanupScope: CoroutineScope? = null,
 ) {
     val filesDir: File = File(tempDir, "files").apply { mkdirs() }
     val cacheDir: File = File(tempDir, "cache").apply { mkdirs() }
@@ -2653,5 +2762,6 @@ class TestSyncHarness(
         nowMs = nowMs,
         onAllTabsDisconnected = onAllTabsDisconnected,
         onFeedDisconnected = onFeedDisconnected,
+        orphanCleanupScope = orphanCleanupScope,
     )
 }

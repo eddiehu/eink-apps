@@ -108,10 +108,10 @@ class MainActivity : ComponentActivity() {
             val isCoreReady by container.isCoreReadyFlow.collectAsStateWithLifecycle()
             if (!isCoreReady) {
                 activeViewModel = null
-                val bootstrapNightMode by container.appPreferences.nightModeSettingFlow.collectAsStateWithLifecycle()
-                val bootstrapNonEInkMode by container.appPreferences.nonEInkModeFlow.collectAsStateWithLifecycle()
-                val bootstrapLightTheme by container.appPreferences.lightColorThemeFlow.collectAsStateWithLifecycle()
-                val bootstrapDarkTheme by container.appPreferences.darkColorThemeFlow.collectAsStateWithLifecycle()
+                val bootstrapNightMode by container.bootstrapNightModeFlow.collectAsStateWithLifecycle()
+                val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
+                val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
+                val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
                 EInkBootstrapSplash(
                     nightModeSetting = bootstrapNightMode,
                     nonEInkMode = bootstrapNonEInkMode,

@@ -15,8 +15,10 @@ import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.TabSlot
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -90,6 +92,7 @@ internal class SyncOutboxProcessor(
     private val tabFlushMutexes: Map<TabSlot, Mutex>,
     private val currentTabEpoch: (TabSlot) -> Long,
     private val isTabValid: (TabSlot, Long, AccountId) -> Boolean,
+    private val isTabBoundToAccount: (TabSlot, Long, AccountId) -> Boolean = isTabValid,
     private val nowMs: () -> Long,
     private val onDocumentSavedToLater: (
         suspend (
@@ -399,73 +402,75 @@ internal class SyncOutboxProcessor(
                 }
             }
 
-            // Phase 2b: Send non-seen mutations OUTSIDE outboxDbMutex
-            for (snapshotItem in otherMutations) {
-                if (!isTabValid(tab, callerEpoch, account.id)) break
-                val item = outboxDbMutex.withLock {
-                    if (!isTabValid(tab, callerEpoch, account.id)) {
-                        null
-                    } else {
-                        outboxDao.getOrderedForTab(tab.name).firstOrNull { it.id == snapshotItem.id }
-                    }
-                } ?: continue
-
-                try {
-                    val remoteId = resolveRemoteId(item.docId)
-                    when (item.mutationType) {
-                        MutationTypes.UPDATE_PROGRESS -> {
-                            val payload = SharedJson.json.decodeFromString(
-                                ProgressMutationPayload.serializer(),
-                                item.payloadJson,
-                            )
-                            val clamped = payload.readingProgress.coerceIn(0f, 1f)
-                            when (tab) {
-                                TabSlot.FEED -> feedBackend?.updateProgress(account, remoteId, clamped)
-                                TabSlot.LATER -> laterBackend?.updateProgress(account, remoteId, clamped)
-                                TabSlot.BOOKS -> booksBackend?.updateBookProgress(account, remoteId, clamped)
-                            }
+            // Phase 2b: Send non-seen mutations OUTSIDE outboxDbMutex and batch succeeded deletes
+            val succeededIdsToDelete = ArrayList<Long>()
+            try {
+                for (snapshotItem in otherMutations) {
+                    if (!isTabValid(tab, callerEpoch, account.id)) break
+                    val item = outboxDbMutex.withLock {
+                        if (!isTabValid(tab, callerEpoch, account.id)) {
+                            null
+                        } else {
+                            outboxDao.getById(snapshotItem.id)
                         }
+                    } ?: continue
 
-                        MutationTypes.ARCHIVE_ARTICLE -> {
-                            laterBackend?.archiveArticle(account, remoteId)
-                        }
-
-                        MutationTypes.MOVE_TO_LATER -> {
-                            laterBackend?.moveToLater(account, remoteId, fromFeedInPlace = true)
-                        }
-
-                        MutationTypes.SAVE_URL_TO_LATER -> {
-                            val payload = runCatching {
-                                SharedJson.json.decodeFromString(
-                                    SaveUrlMutationPayload.serializer(),
+                    try {
+                        val remoteId = resolveRemoteId(item.docId)
+                        when (item.mutationType) {
+                            MutationTypes.UPDATE_PROGRESS -> {
+                                val payload = SharedJson.json.decodeFromString(
+                                    ProgressMutationPayload.serializer(),
                                     item.payloadJson,
                                 )
-                            }.getOrNull()
-                            val targetUrl = payload?.url?.trim().orEmpty()
-                            if (targetUrl.isNotEmpty() && laterBackend != null) {
-                                val saved = laterBackend.saveUrl(
-                                    account = account,
-                                    url = targetUrl,
-                                    syncState = tabSyncStateStore.get(TabSlot.LATER),
-                                )
-                                outboxDbMutex.withLock {
-                                    if (isTabValid(tab, callerEpoch, account.id)) {
-                                        outboxDao.deleteByIds(listOf(item.id))
-                                    }
+                                val clamped = payload.readingProgress.coerceIn(0f, 1f)
+                                when (tab) {
+                                    TabSlot.FEED -> feedBackend?.updateProgress(account, remoteId, clamped)
+                                    TabSlot.LATER -> laterBackend?.updateProgress(account, remoteId, clamped)
+                                    TabSlot.BOOKS -> booksBackend?.updateBookProgress(account, remoteId, clamped)
                                 }
-                                if (saved.remoteId.isNotBlank() && isTabValid(tab, callerEpoch, account.id)) {
-                                    runCatching {
-                                        onDocumentSavedToLater?.invoke(
-                                            saved.remoteId,
-                                            saved.document,
-                                            account,
-                                            callerEpoch,
-                                        )
-                                    }.onFailure { if (it is CancellationException) throw it }
-                                }
-                                continue
                             }
-                        }
+
+                            MutationTypes.ARCHIVE_ARTICLE -> {
+                                laterBackend?.archiveArticle(account, remoteId)
+                            }
+
+                            MutationTypes.MOVE_TO_LATER -> {
+                                laterBackend?.moveToLater(account, remoteId, fromFeedInPlace = true)
+                            }
+
+                            MutationTypes.SAVE_URL_TO_LATER -> {
+                                val payload = runCatching {
+                                    SharedJson.json.decodeFromString(
+                                        SaveUrlMutationPayload.serializer(),
+                                        item.payloadJson,
+                                    )
+                                }.getOrNull()
+                                val targetUrl = payload?.url?.trim().orEmpty()
+                                if (targetUrl.isNotEmpty() && laterBackend != null) {
+                                    val saved = laterBackend.saveUrl(
+                                        account = account,
+                                        url = targetUrl,
+                                        syncState = tabSyncStateStore.get(TabSlot.LATER),
+                                    )
+                                    outboxDbMutex.withLock {
+                                        if (isTabBoundToAccount(tab, callerEpoch, account.id)) {
+                                            outboxDao.deleteByIds(listOf(item.id))
+                                        }
+                                    }
+                                    if (saved.remoteId.isNotBlank() && isTabValid(tab, callerEpoch, account.id)) {
+                                        runCatching {
+                                            onDocumentSavedToLater?.invoke(
+                                                saved.remoteId,
+                                                saved.document,
+                                                account,
+                                                callerEpoch,
+                                            )
+                                        }.onFailure { if (it is CancellationException) throw it }
+                                    }
+                                    continue
+                                }
+                            }
 
                         MutationTypes.SET_BOOK_STATUS -> {
                             val payload = SharedJson.json.decodeFromString(
@@ -600,11 +605,12 @@ internal class SyncOutboxProcessor(
                             }
                             outboxDbMutex.withLock {
                                 if (isTabValid(tab, callerEpoch, account.id)) {
-                                    val hasNewerFavorite = outboxDao.getOrderedForTab(tab.name).any {
-                                        it.docId == item.docId &&
-                                            it.mutationType == MutationTypes.SET_FAVORITE &&
-                                            it.id != item.id
-                                    }
+                                    val hasNewerFavorite = outboxDao.hasNewerMutation(
+                                        tabSlot = tab.name,
+                                        docId = item.docId,
+                                        mutationType = MutationTypes.SET_FAVORITE,
+                                        minId = item.id,
+                                    )
                                     if (!hasNewerFavorite) {
                                         documentDao.updateFavoriteState(
                                             id = item.docId,
@@ -617,39 +623,46 @@ internal class SyncOutboxProcessor(
                         }
                     }
 
-                    outboxDbMutex.withLock {
-                        if (isTabValid(tab, callerEpoch, account.id)) {
-                            outboxDao.deleteByIds(listOf(item.id))
-                        }
-                    }
-                } catch (err: Exception) {
-                    if (err is CancellationException) throw err
-                    // Short-circuit immediately on 401/Unauthorized without incrementing attempts or dropping rows
-                    if (err is BackendException.Unauthorized) {
-                        accountStore.markNeedsReauth(account.id, true)
-                        return@withLock OutboxFlushOutcome(
-                            allSucceeded = false,
-                            lastErrorMessage = err.message,
-                            hadDroppedFailure = false,
-                            unauthorized = true,
-                        )
-                    }
-                    val failure = outboxDbMutex.withLock {
-                        if (!isTabValid(tab, callerEpoch, account.id)) {
-                            null
-                        } else {
-                            handleOutboxFailureLocked(
-                                mutations = listOf(item),
-                                err = err,
-                                logLabel = "Outbox ${item.mutationType} [$tab]",
-                                defaultMessage = "Outbox sync failed",
+                        succeededIdsToDelete.add(item.id)
+                    } catch (err: Exception) {
+                        if (err is CancellationException) throw err
+                        // Short-circuit immediately on 401/Unauthorized without incrementing attempts or dropping rows
+                        if (err is BackendException.Unauthorized) {
+                            accountStore.markNeedsReauth(account.id, true)
+                            return@withLock OutboxFlushOutcome(
+                                allSucceeded = false,
+                                lastErrorMessage = err.message,
+                                hadDroppedFailure = false,
+                                unauthorized = true,
                             )
                         }
+                        val failure = outboxDbMutex.withLock {
+                            if (!isTabValid(tab, callerEpoch, account.id)) {
+                                null
+                            } else {
+                                handleOutboxFailureLocked(
+                                    mutations = listOf(item),
+                                    err = err,
+                                    logLabel = "Outbox ${item.mutationType} [$tab]",
+                                    defaultMessage = "Outbox sync failed",
+                                )
+                            }
+                        }
+                        if (failure != null) {
+                            lastOutboxErrorMessage = failure.errorMessage
+                            if (failure.hadDroppedFailure) hadDroppedFailure = true
+                            allSucceeded = false
+                        }
                     }
-                    if (failure != null) {
-                        lastOutboxErrorMessage = failure.errorMessage
-                        if (failure.hadDroppedFailure) hadDroppedFailure = true
-                        allSucceeded = false
+                }
+            } finally {
+                if (succeededIdsToDelete.isNotEmpty()) {
+                    withContext(NonCancellable) {
+                        outboxDbMutex.withLock {
+                            if (isTabBoundToAccount(tab, callerEpoch, account.id)) {
+                                outboxDao.deleteByIds(succeededIdsToDelete)
+                            }
+                        }
                     }
                 }
             }

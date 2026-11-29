@@ -350,7 +350,9 @@ class FeedbinBackendTest {
             includeHtmlContent = true,
         )
         assertTrue(emptyLater.items.isEmpty())
+        assertTrue(emptyLater.historyInitialized)
         assertTrue(emptyLater.historyExhausted)
+        assertNull(emptyLater.syncWatermarkIsoOrMs)
 
         // Drain 5 requests
         repeat(5) { server.takeRequest() }

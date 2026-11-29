@@ -395,4 +395,54 @@ class ContentDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun deleteDocumentLocalFiles_removesDiskArtifactsEvenAfterDbRowDeleted() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_delete_files_only").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val coversDir = File(filesDir, "covers").apply { mkdirs() }
+            val assetDownloader = FakeAssetDownloader()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = coversDir,
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                imageTranscoder = { raw, _, _ -> raw },
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+
+            val docId = "acc_1:orphan_doc"
+            val html = dm.articleHtmlFile(docId).apply { parentFile?.mkdirs(); writeText("<p>hi</p>") }
+            val imgDir = dm.articleImagesDir(docId).apply { mkdirs(); File(this, "img.png").writeBytes(byteArrayOf(1, 2)) }
+            val epub = dm.bookEpubFile(docId).apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(3, 4)) }
+            val epubAssets = SafeKey.resolveChildDir(dm.epubAssetsCacheDir, docId).apply {
+                mkdirs()
+                File(this, "cover.png").writeBytes(byteArrayOf(5))
+            }
+
+            assertTrue(html.exists())
+            assertTrue(imgDir.exists())
+            assertTrue(epub.exists())
+            assertTrue(epubAssets.exists())
+
+            dm.deleteDocumentLocalFiles(docId)
+
+            assertFalse(html.exists())
+            assertFalse(imgDir.exists())
+            assertFalse(epub.exists())
+            assertFalse(epubAssets.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

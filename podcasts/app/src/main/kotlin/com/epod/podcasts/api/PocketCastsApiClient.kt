@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -307,14 +308,15 @@ class PocketCastsApiClient(
 
     override suspend fun fetchRawBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
         val parsedUrl = url.trim().toHttpUrlOrNull()
-            ?: throw IOException("Unsupported URL: $url")
+            ?: throw IOException("Unsupported URL: ${redactUrlForError(url)}")
+        val redactedUrl = redactUrlForError(url, parsedUrl)
         val req = Request.Builder()
             .url(parsedUrl)
             .get()
             .build()
         unauthenticatedClient.newCall(req).execute().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("Failed to fetch $url: HTTP ${response.code}")
+                throw IOException("Failed to fetch $redactedUrl: HTTP ${response.code}")
             }
             response.body?.readBoundedBytes(maxArtworkBytes) ?: ByteArray(0)
         }
@@ -480,14 +482,58 @@ class PocketCastsApiClient(
             isLenient = true
         }
 
-        fun defaultBaseHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .addInterceptor(UserAgentInterceptor)
-            .build()
+        @JvmOverloads
+        fun defaultBaseHttpClient(allowLoopbackHttpForTest: Boolean = false): OkHttpClient =
+            OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .addInterceptor(UserAgentInterceptor)
+                .addNetworkInterceptor(
+                    PodcastsTransportGuardInterceptor(
+                        allowLoopbackHttpForTest = allowLoopbackHttpForTest,
+                    ),
+                )
+                .build()
+
+        internal fun redactUrlForError(rawUrl: String, parsed: HttpUrl? = null): String {
+            val httpUrl = parsed ?: rawUrl.trim().toHttpUrlOrNull()
+            if (httpUrl != null) {
+                return httpUrl.newBuilder()
+                    .username("")
+                    .password("")
+                    .query(null)
+                    .fragment(null)
+                    .build()
+                    .toString()
+            }
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            val cutIdx = trimmed.indexOfAny(charArrayOf('?', '#'))
+            val withoutQueryOrFrag = if (cutIdx >= 0) trimmed.substring(0, cutIdx) else trimmed
+            val schemeEnd = withoutQueryOrFrag.indexOf("://")
+            if (schemeEnd >= 0) {
+                val authStart = schemeEnd + 3
+                val slashIdx = withoutQueryOrFrag.indexOf('/', authStart)
+                val authEnd = if (slashIdx >= 0) slashIdx else withoutQueryOrFrag.length
+                val authority = withoutQueryOrFrag.substring(authStart, authEnd)
+                val atIdx = authority.lastIndexOf('@')
+                if (atIdx >= 0) {
+                    return withoutQueryOrFrag.substring(0, authStart) +
+                        authority.substring(atIdx + 1) +
+                        withoutQueryOrFrag.substring(authEnd)
+                }
+                return withoutQueryOrFrag
+            }
+            val slashIdx = withoutQueryOrFrag.indexOf('/')
+            val atIdx = withoutQueryOrFrag.indexOf('@')
+            if (atIdx >= 0 && (slashIdx < 0 || atIdx < slashIdx)) {
+                return withoutQueryOrFrag.substring(atIdx + 1)
+            }
+            return withoutQueryOrFrag
+        }
     }
 }
 

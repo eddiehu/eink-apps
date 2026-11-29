@@ -1,0 +1,259 @@
+package com.epod.reader.ui
+
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.CutoutOverlayMode
+import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.GReaderPreset
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.BookLibraryItem
+import com.epod.reader.data.BookShelfFilter
+import com.epod.reader.data.BookSortOption
+import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.HomeTabKey
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
+import com.epod.reader.data.StorageStats
+import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.engine.DisplayConfigBucket
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFooterMetricMode
+import com.epod.reader.engine.ReaderFormatting
+
+sealed interface AppRoute {
+    data object Home : AppRoute
+    data class Reader(val docId: String) : AppRoute
+    data class Toc(val docId: String) : AppRoute
+    data object Settings : AppRoute
+    data object Accounts : AppRoute
+    data class ConnectSource(
+        val provider: ProviderType,
+        val targetTab: TabSlot? = null,
+        val reauthAccountId: AccountId? = null,
+        val returnToAccounts: Boolean = false,
+    ) : AppRoute
+    data object UiFontPicker : AppRoute
+    data object DevSettings : AppRoute
+}
+
+enum class HomeTab {
+    FEED,
+    LATER,
+    BOOKS,
+}
+
+fun HomeTab.toTabSlot(): TabSlot = when (this) {
+    HomeTab.FEED -> TabSlot.FEED
+    HomeTab.LATER -> TabSlot.LATER
+    HomeTab.BOOKS -> TabSlot.BOOKS
+}
+
+enum class FeedFilter {
+    UNSEEN,
+    SEEN,
+}
+
+enum class ArticleFilter {
+    LATER,
+    ARCHIVE,
+}
+
+enum class ConfirmAction {
+    NONE,
+    ARCHIVE_ARTICLE,
+    MOVE_TO_LATER,
+    FINISH_BOOK,
+    READ_BOOK_AGAIN,
+}
+
+data class ReadwiseTokenMismatchPrompt(
+    val existingAccountId: AccountId,
+    val existingDisplayLabel: String,
+    val verifiedAccount: AccountRecord,
+)
+
+data class ConnectSourceUiState(
+    val provider: ProviderType = ProviderType.READWISE,
+    val targetTab: TabSlot? = null,
+    val reauthAccountId: AccountId? = null,
+    val returnToAccounts: Boolean = false,
+    val isIdentityLocked: Boolean = false,
+    val token: String = "",
+    val email: String = "",
+    val username: String = "",
+    val password: String = "",
+    val gReaderPreset: GReaderPreset = GReaderPreset.FRESHRSS,
+    val serverUrl: String = GReaderPreset.FRESHRSS.defaultBaseUrl.orEmpty(),
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null,
+    val readwiseMismatchPrompt: ReadwiseTokenMismatchPrompt? = null,
+)
+
+data class ReaderUiState(
+    val route: AppRoute = AppRoute.Home,
+    val accountSnapshot: AccountStoreSnapshot = AccountStoreSnapshot(),
+    val tabStatusBySlot: Map<TabSlot, TabSyncStatus> = emptyMap(),
+    val feedCapabilities: BackendCapabilities = BackendCapabilities(),
+    val laterCapabilities: BackendCapabilities = BackendCapabilities(),
+    val booksCapabilities: BackendCapabilities = BackendCapabilities(),
+    val pendingOutboxCountByTab: Map<TabSlot, Int> = emptyMap(),
+    val accountsButtonLabel: String = "Accounts",
+    val readerToastMessage: String? = null,
+    val isFetchingFullArticle: Boolean = false,
+    val connectSourceState: ConnectSourceUiState? = null,
+    val connectSourceAuthCommitSeq: Long = 0L,
+    val selectedTab: HomeTab = HomeTab.FEED,
+    val feedFilter: FeedFilter = FeedFilter.UNSEEN,
+    val articleFilter: ArticleFilter = ArticleFilter.LATER,
+    val feedUnseenPage: Int = 0,
+    val feedSeenPage: Int = 0,
+    val feedUnseenScrollResetGeneration: Int = 0,
+    val articlesPerPage: Int = HomePaginationHelper.ARTICLES_PER_PAGE,
+    val laterPage: Int = 0,
+    val archivePage: Int = 0,
+    val booksPage: Int = 0,
+    val booksScrollResetGeneration: Int = 0,
+    val bookShelfFilter: BookShelfFilter = BookShelfFilter.ACTIVE,
+    val bookSortOption: BookSortOption = BookSortOption.RECENT_ACTIVITY,
+    val bookViewMode: BookViewMode = BookViewMode.GRID,
+    val bookPinReadingFirst: Boolean = true,
+    val bookStackSeries: Boolean = true,
+    val openedSeriesKey: String? = null,
+    val seriesBooksPage: Int = 0,
+    val seriesBooksScrollResetGeneration: Int = 0,
+    val feedUnseenArticles: List<ReaderDocumentEntity> = emptyList(),
+    val feedSeenArticles: List<ReaderDocumentEntity> = emptyList(),
+    val sessionSeenIds: Set<String> = emptySet(),
+    val laterArticles: List<ReaderDocumentEntity> = emptyList(),
+    val archiveArticles: List<ReaderDocumentEntity> = emptyList(),
+    val books: List<ReaderDocumentEntity> = emptyList(),
+    val organizedBooks: List<BookLibraryItem> = emptyList(),
+    val openedSeriesBooks: List<ReaderDocumentEntity> = emptyList(),
+    val bookShelfCounts: Map<BookShelfFilter, Int> = BookShelfFilter.entries.associateWith { 0 },
+    val lastReadBookId: String? = null,
+    val continueReadingBook: ReaderDocumentEntity? = null,
+    val selectedBookForDetails: ReaderDocumentEntity? = null,
+    val showBooksSortSheet: Boolean = false,
+    val activeDownloads: Set<String> = emptySet(),
+    val isSyncing: Boolean = false,
+    val isLoadingMoreFeed: Boolean = false,
+    val isLoadingMoreArchive: Boolean = false,
+    val syncError: String? = null,
+    val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
+    val darkAppIcon: Boolean = false,
+    val launcherIconStyle: LauncherIconStyle = LauncherIconStyle.WHITE,
+    val wifiOnlyDownloads: Boolean = true,
+    val postSessionsToFeed: Boolean = false,
+    val nonEInkMode: Boolean = false,
+    val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+    val uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    val userFonts: List<EInkFontFamily> = emptyList(),
+    val customFontGeneration: Long = 0L,
+    val customFontFolderName: String? = null,
+    val isScanningCustomFonts: Boolean = false,
+    val activeReadingTabKey: HomeTabKey = HomeTabKey.FEED,
+    val activeReadingFontSelection: EInkFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
+    val isScreenInteractive: Boolean = true,
+    val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    val cutoutOverlayMode: CutoutOverlayMode = CutoutOverlayMode.OFF,
+    val activeConfigBucket: DisplayConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
+    val formatting: ReaderFormatting = ReaderFormatting(),
+    val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+    val readerPaginationEnabled: Boolean = false,
+    val readingCharsPerMinuteByTab: Map<HomeTabKey, Float> =
+        HomeTabKey.entries.associateWith { ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE },
+    val readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+    val storageStats: StorageStats = StorageStats(0, 0, 0L, 0L, 0L),
+    val activeDoc: ReaderDocumentEntity? = null,
+    val isDownloadingDocument: Boolean = false,
+    val isLoadingDocument: Boolean = false,
+    val documentLoadError: String? = null,
+    val parsedDocument: ParsedDocument? = null,
+    val paginatedDocument: PaginatedDocument? = null,
+    val currentReaderPage: Int = 0,
+    val anchoredProgress: Float = 0f,
+    val showOverlay: Boolean = false,
+    val showFormattingSheet: Boolean = false,
+    val confirmAction: ConfirmAction = ConfirmAction.NONE,
+    val selectedLinkUrl: String? = null,
+    val tocPage: Int = 0,
+    val tocTotalPages: Int = 1,
+) {
+    val hasAnyConfiguredTab: Boolean
+        get() = accountSnapshot.tabBindings.values.any { it != null }
+
+    fun isTabConfigured(tab: TabSlot): Boolean =
+        accountSnapshot.tabBindings[tab] != null
+
+    fun boundAccountFor(tab: TabSlot): AccountRecord? {
+        val accountId = accountSnapshot.tabBindings[tab] ?: return null
+        return accountSnapshot.accounts.firstOrNull { it.id == accountId }
+    }
+
+    fun capabilitiesFor(tab: TabSlot): BackendCapabilities = when (tab) {
+        TabSlot.FEED -> feedCapabilities
+        TabSlot.LATER -> laterCapabilities
+        TabSlot.BOOKS -> booksCapabilities
+    }
+
+    val isEffectiveReaderPaginated: Boolean
+        get() = !nonEInkMode || readerPaginationEnabled
+
+    val isEffectiveDualPane: Boolean
+        get() = isEffectiveReaderPaginated && activeConfigBucket.supportsDualPane && formatting.dualPane
+
+    val isPaginatedScreen: Boolean
+        get() = when (route) {
+            AppRoute.Home -> !nonEInkMode && isTabConfigured(selectedTab.toTabSlot())
+            is AppRoute.Reader -> isEffectiveReaderPaginated
+            is AppRoute.Toc -> true
+            else -> false
+        }
+
+    val isImmersiveReader: Boolean
+        get() = route is AppRoute.Reader
+
+    val isStatusBarVisible: Boolean
+        get() = route !is AppRoute.Reader || showOverlay
+
+    fun readingCharsPerMinuteFor(itemType: HomeTabKey): Float =
+        readingCharsPerMinuteByTab[itemType.readingPaceBucket()]
+            ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+}
+
+internal data class FeedPartitionSnapshot(
+    val feedDocs: List<ReaderDocumentEntity>,
+    val feedUnseen: List<ReaderDocumentEntity>,
+    val feedSeen: List<ReaderDocumentEntity>,
+    val sessionSeenIds: Set<String>,
+)
+
+internal data class LibrarySnapshot(
+    val feedPartition: FeedPartitionSnapshot,
+    val later: List<ReaderDocumentEntity>,
+    val archive: List<ReaderDocumentEntity>,
+    val books: List<ReaderDocumentEntity>,
+    val downloads: Set<String>,
+    val syncing: Boolean,
+)
+
+internal fun ReaderDocumentEntity.footerItemType(): HomeTabKey = when {
+    isBook -> HomeTabKey.BOOKS
+    isFeed -> HomeTabKey.FEED
+    else -> HomeTabKey.LATER
+}
+
+internal fun ReaderDocumentEntity.updatesReadingPace(): Boolean =
+    footerItemType() != HomeTabKey.FEED

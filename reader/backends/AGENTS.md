@@ -5,12 +5,12 @@ Pure JVM Kotlin library (`reader/backends/`) providing normalized sync contracts
 ## Map (`reader/backends/src/`)
 - `api/`: `AssetDownloader`, `BackendInterfaces` (`ReaderBackendProvider`, `FeedBackend`, `LaterBackend`, `BooksBackend`, `BackendRegistry`, `AccountCredentialsUpdater`, `AuthSubmission`, `AuthVerificationResult`), `DefaultBackendRegistry` (`READWISE`, `FEEDBIN`, `GREADER`), `OkHttpAssetDownloader`, `StrictTransportGuardInterceptor` (+ internal `LocalOriginAuthProbeTag`).
 - `auth/`: `AccountStoreContracts` (`AccountStore`, `AccountStoreSnapshot`, `CredentialKeyValueStore`, `LegacyReadwiseMigrationSource`, `AccountExtrasReader`), `DefaultAccountStore` (`synchronized` snapshot + legacy Readwise migration + `isLocalOriginAllowed` local HTTP/HTTPS origin allowlist).
-- `common/`: `BoundedResponseReader`, `ExternalHttpUrl` (`resolveExternalHttpUrl`), `HashUtils` (`sha256Hex`, `isLocalOrPrivateHost`, `isAllowedLocalCleartextHost`, `isLoopbackHost`), `HtmlEntities` (`decode`, `escape`), `IsoTimestamps`, `PlainTextSanitizer`, `RateLimitExecutor` (429 + optional 503 backoff), `SharedJson`.
+- `common/`: `BoundedResponseReader`, `ExternalHttpUrl` (`resolveExternalHttpUrl`), `HashUtils` (`sha256Hex`, `isLocalOrPrivateHost`, `isAllowedLocalCleartextHost`, `isLoopbackHost`), `HtmlEntities` (`decode`, `escape`), `IsoTimestamps`, `PlainTextSanitizer`, `RateLimitExecutor` (429 + optional 503 backoff), `SharedJson`, `SyncCycleCache`.
 - `feedbin/`: `FeedbinApiClient`, `FeedbinBackend`, `FeedbinLinkHeaderParser`, `FeedbinModels`, `FeedbinProvider` (`createFeedbinProvider`).
 - `greader/`: `GReaderApiClient`, `GReaderBackend`, `GReaderIdCodec`, `GReaderModels`, `GReaderProvider` (`createGReaderProvider`), `GReaderUrlNormalizer`.
 - `model/`: `BackendDomainModels` (`TabSlot`, `ProviderType`, `AccountId`, `GReaderPreset`, `AuthCredentials`, `AccountRecord`, `AuthSpec`, `BackendCapabilities`, `BackendDescriptor`, `buildLocalDocId`, `buildSaveUrlOutboxDocId`), `NormalizedContentModels` (`NormalizedDocument`, `NormalizedBook`, `BackendSyncResult` with `authoritativeUnreadRemoteIds`/`authoritativeStarredRemoteIds`, `RemotePageBatch`, `SavedRemoteDoc`, `TabSyncState`, `BackendException`).
 - `readwise/`: `ReadwiseBackend`, `ReadwiseMcpClient`, `ReadwiseModels`, `ReadwiseProvider`, `ReadwiseReaderApiClient`, `ReadwiseTags`.
-- `test/`: `AccountStoreTest`, `AssetDownloaderAndCommonTest`, `FeedbinBackendTest`, `GReaderBackendTest`, `ReadwiseBackendTest`, `StrictTransportGuardInterceptorTest`.
+- `test/`: `AccountStoreTest`, `AssetDownloaderAndCommonTest`, `FeedbinBackendTest`, `GReaderBackendTest`, `ReadwiseBackendTest`, `StrictTransportGuardInterceptorTest`, `SyncCycleCacheTest`.
 
 ## Invariants
 - **Visibility Firewall**: `:reader-backends` keeps Feedbin/GReader DTOs, API clients, and backends `internal`, exposing only `createFeedbinProvider`, `createGReaderProvider`, and `StrictTransportGuardInterceptor` publicly.

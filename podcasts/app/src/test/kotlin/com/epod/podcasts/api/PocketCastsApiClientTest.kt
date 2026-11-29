@@ -65,6 +65,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -101,6 +102,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -196,6 +198,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -234,6 +237,7 @@ class PocketCastsApiClientTest {
             val baseUrl = server.url("/").toString().trimEnd('/')
             val client = PocketCastsApiClient(
                 authStore = authStore,
+                baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
                 apiBaseUrl = baseUrl,
                 cacheBaseUrl = baseUrl,
                 staticBaseUrl = baseUrl,
@@ -280,6 +284,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -334,6 +339,7 @@ class PocketCastsApiClientTest {
             val baseUrl = server.url("/").toString().trimEnd('/')
             val client = PocketCastsApiClient(
                 authStore = authStore,
+                baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
                 apiBaseUrl = baseUrl,
                 cacheBaseUrl = baseUrl,
                 staticBaseUrl = baseUrl,
@@ -399,6 +405,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -446,6 +453,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -470,6 +478,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -507,6 +516,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = baseUrl,
@@ -544,6 +554,7 @@ class PocketCastsApiClientTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
         val client = PocketCastsApiClient(
             authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
             apiBaseUrl = baseUrl,
             cacheBaseUrl = baseUrl,
             staticBaseUrl = "https://static.pocketcasts.com",
@@ -634,6 +645,7 @@ class PocketCastsApiClientTest {
             val baseUrl = server.url("/").toString().trimEnd('/')
             val client = PocketCastsApiClient(
                 authStore = authStore,
+                baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
                 apiBaseUrl = baseUrl,
                 cacheBaseUrl = baseUrl,
                 staticBaseUrl = baseUrl,
@@ -695,4 +707,38 @@ class PocketCastsApiClientTest {
             }.exceptionOrNull()
             assertTrue(err is IOException)
         }
+
+    @Test
+    fun `fetchRawBytes redacts query fragment and userinfo from errors`() = runTest {
+        val authStore = InMemoryAuthStore()
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val client = PocketCastsApiClient(
+            authStore = authStore,
+            baseHttpClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true),
+            apiBaseUrl = baseUrl,
+            cacheBaseUrl = baseUrl,
+            staticBaseUrl = baseUrl,
+        )
+
+        server.enqueue(MockResponse().setResponseCode(500))
+        val secretUrl = "${server.url("/art/cover.webp")}?token=RAW_SECRET#HASH_SECRET"
+            .replace("http://", "http://bob:p4ss@")
+        val httpErr = runCatching { client.fetchRawBytes(secretUrl) }.exceptionOrNull()
+        assertTrue(httpErr is IOException)
+        val httpMsg = httpErr?.message.orEmpty()
+        assertFalse(httpMsg.contains("RAW_SECRET"))
+        assertFalse(httpMsg.contains("HASH_SECRET"))
+        assertFalse(httpMsg.contains("p4ss"))
+        assertFalse(httpMsg.contains("bob@"))
+        assertTrue(httpMsg.contains("/art/cover.webp"))
+
+        val malformedErr = runCatching {
+            client.fetchRawBytes("https://bob:p4ss@bad host/art.webp?tok=SECRET_QUERY#frag")
+        }.exceptionOrNull()
+        assertTrue(malformedErr is IOException)
+        val malformedMsg = malformedErr?.message.orEmpty()
+        assertFalse(malformedMsg.contains("SECRET_QUERY"))
+        assertFalse(malformedMsg.contains("p4ss"))
+        assertFalse(malformedMsg.contains("#frag"))
+    }
 }

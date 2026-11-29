@@ -144,6 +144,7 @@ interface AppPreferences : TabSyncStateStore {
     fun setBookStackSeries(enabled: Boolean)
     fun setLastReadBookId(docId: String?)
     fun resetSyncState()
+    fun warmForStartup() {}
 
     companion object {
         const val MIN_FONT_SIZE_SP = ReaderFormatting.MIN_FONT_SIZE_SP
@@ -185,10 +186,14 @@ class SharedPrefsAppPreferences internal constructor(
     private val _fontFamilyFlow = MutableStateFlow(
         ReaderFontFamily.fromStorageKey(prefs.getString(KEY_FONT_FAMILY, null)),
     )
-    private val _readingFontSelectionsFlow = MutableStateFlow(loadReadingFontSelections(_fontFamilyFlow.value))
-    private val _formattingByBucketFlow = MutableStateFlow(loadFormattingByBucket(_fontFamilyFlow.value))
-    private val _footerMetricModesFlow = MutableStateFlow(loadFooterMetricModes())
-    private val _readerPaginationEnabledFlow = MutableStateFlow(loadReaderPaginationEnabled())
+    private val _readingFontSelectionsFlow by lazy {
+        MutableStateFlow(loadReadingFontSelections(_fontFamilyFlow.value))
+    }
+    private val _formattingByBucketFlow by lazy {
+        MutableStateFlow(loadFormattingByBucket(_fontFamilyFlow.value))
+    }
+    private val _footerMetricModesFlow by lazy { MutableStateFlow(loadFooterMetricModes()) }
+    private val _readerPaginationEnabledFlow by lazy { MutableStateFlow(loadReaderPaginationEnabled()) }
     private val _kompaktPreviewModeFlow = MutableStateFlow(
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
     )
@@ -198,9 +203,18 @@ class SharedPrefsAppPreferences internal constructor(
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
-    private val _readingCharsPerMinuteByTabFlow = MutableStateFlow(loadReadingCharsPerMinuteByTab())
-    private val _canLoadMoreArchiveFlow = MutableStateFlow(computeCanLoadMoreArchive(get(TabSlot.LATER)))
-    private val _canLoadMoreFeedFlow = MutableStateFlow(computeCanLoadMoreFeed(get(TabSlot.FEED)))
+    private val _readingCharsPerMinuteByTabFlow by lazy {
+        MutableStateFlow(loadReadingCharsPerMinuteByTab())
+    }
+    private val paginationFlowLock = Any()
+    @Volatile
+    private var archiveCanLoadMoreInitialized = false
+    @Volatile
+    private var feedCanLoadMoreInitialized = false
+    private val _canLoadMoreArchiveFlow = MutableStateFlow(false)
+    private val _canLoadMoreFeedFlow = MutableStateFlow(true)
+    private val _canLoadMoreArchiveReadOnly by lazy { _canLoadMoreArchiveFlow.asStateFlow() }
+    private val _canLoadMoreFeedReadOnly by lazy { _canLoadMoreFeedFlow.asStateFlow() }
     private val _bookShelfFilterFlow = MutableStateFlow(
         BookShelfFilter.fromStorageKey(prefs.getString(KEY_BOOK_SHELF_FILTER, null)),
     )
@@ -230,22 +244,35 @@ class SharedPrefsAppPreferences internal constructor(
     override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
     override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
     override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
-    override val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>> =
+    override val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>> by lazy {
         _readingFontSelectionsFlow.asStateFlow()
+    }
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
-    override val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>> =
+    override val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>> by lazy {
         _formattingByBucketFlow.asStateFlow()
-    override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> =
+    }
+    override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> by lazy {
         _footerMetricModesFlow.asStateFlow()
-    override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> =
+    }
+    override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> by lazy {
         _readerPaginationEnabledFlow.asStateFlow()
+    }
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode> = _cutoutOverlayModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
-    override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> =
+    override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> by lazy {
         _readingCharsPerMinuteByTabFlow.asStateFlow()
-    override val canLoadMoreArchiveFlow: StateFlow<Boolean> = _canLoadMoreArchiveFlow.asStateFlow()
-    override val canLoadMoreFeedFlow: StateFlow<Boolean> = _canLoadMoreFeedFlow.asStateFlow()
+    }
+    override val canLoadMoreArchiveFlow: StateFlow<Boolean>
+        get() {
+            ensureArchivePaginationFlowInitialized()
+            return _canLoadMoreArchiveReadOnly
+        }
+    override val canLoadMoreFeedFlow: StateFlow<Boolean>
+        get() {
+            ensureFeedPaginationFlowInitialized()
+            return _canLoadMoreFeedReadOnly
+        }
     override val bookShelfFilterFlow: StateFlow<BookShelfFilter> = _bookShelfFilterFlow.asStateFlow()
     override val bookSortOptionFlow: StateFlow<BookSortOption> = _bookSortOptionFlow.asStateFlow()
     override val bookViewModeFlow: StateFlow<BookViewMode> = _bookViewModeFlow.asStateFlow()
@@ -288,8 +315,12 @@ class SharedPrefsAppPreferences internal constructor(
             editor.remove(tabSyncStateKey(tab))
         }
         editor.apply()
-        _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
-        _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
+        synchronized(paginationFlowLock) {
+            _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
+            _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
+            archiveCanLoadMoreInitialized = true
+            feedCanLoadMoreInitialized = true
+        }
     }
 
     override fun setNightModeSetting(setting: NightModeSetting) {
@@ -508,8 +539,42 @@ class SharedPrefsAppPreferences internal constructor(
         _postSessionsToFeedFlow.value = false
         _lastSyncEpochMsFlow.value = null
         _lastReadBookIdFlow.value = null
-        _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
-        _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
+        synchronized(paginationFlowLock) {
+            _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
+            _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
+            archiveCanLoadMoreInitialized = true
+            feedCanLoadMoreInitialized = true
+        }
+    }
+
+    override fun warmForStartup() {
+        _readingFontSelectionsFlow.value
+        _formattingByBucketFlow.value
+        _footerMetricModesFlow.value
+        _readerPaginationEnabledFlow.value
+        _readingCharsPerMinuteByTabFlow.value
+        ensureArchivePaginationFlowInitialized()
+        ensureFeedPaginationFlowInitialized()
+    }
+
+    private fun ensureArchivePaginationFlowInitialized() {
+        if (archiveCanLoadMoreInitialized) return
+        synchronized(paginationFlowLock) {
+            if (!archiveCanLoadMoreInitialized) {
+                _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(get(TabSlot.LATER))
+                archiveCanLoadMoreInitialized = true
+            }
+        }
+    }
+
+    private fun ensureFeedPaginationFlowInitialized() {
+        if (feedCanLoadMoreInitialized) return
+        synchronized(paginationFlowLock) {
+            if (!feedCanLoadMoreInitialized) {
+                _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(get(TabSlot.FEED))
+                feedCanLoadMoreInitialized = true
+            }
+        }
     }
 
     private fun computeCanLoadMoreArchive(laterState: TabSyncState?): Boolean =
@@ -525,10 +590,18 @@ class SharedPrefsAppPreferences internal constructor(
         !(feedState?.historyExhausted ?: false)
 
     private fun updatePaginationFlow(tab: TabSlot, state: TabSyncState?) {
-        when (tab) {
-            TabSlot.LATER -> _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(state)
-            TabSlot.FEED -> _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(state)
-            TabSlot.BOOKS -> Unit
+        synchronized(paginationFlowLock) {
+            when (tab) {
+                TabSlot.LATER -> {
+                    _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(state)
+                    archiveCanLoadMoreInitialized = true
+                }
+                TabSlot.FEED -> {
+                    _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(state)
+                    feedCanLoadMoreInitialized = true
+                }
+                TabSlot.BOOKS -> Unit
+            }
         }
     }
 

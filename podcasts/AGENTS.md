@@ -1,32 +1,27 @@
-# Podcasts (`com.epod.podcasts`) Agent Instructions
+# Podcasts (`com.epod.podcasts`)
 
-## Module Map (`podcasts/app/src/`)
-- Shared `:core-eink` (`core-eink/AGENTS.md`): `EInkTheme`, `EInkPrimitives`, `EInkScrollable`, `EInkResponsivePadding`, `EInkCutoutOverlay`, `EInkSettingsScaffold`, `KompaktPreview`, `MonochromeArtworkCache`.
-- Root (`main/`): `baseline-prof.txt`; `main/kotlin/com/epod/podcasts/`: `PodcastsApplication.kt`, `AppContainer.kt`, `MainActivity.kt`.
-- `api/`: `AuthStore.kt`, `AuthInterceptorAndAuthenticator.kt`, `PocketCastsApiClient.kt`, `PocketCastsModels.kt`.
-- `data/`: `PodcastsDatabase.kt`, `PodcastsEntities.kt`, `PodcastLocalStore.kt`, `SyncCoordinator.kt`, `EpisodeDownloadManager.kt`, `ChapterExtractor.kt`, `BinaryMediaChapterParser.kt`, `ChapterTextDecoding.kt`, `ShowNotesParser.kt`, `MonochromeArtworkRepository.kt`, `AppPreferences.kt`.
-- `playback/`: `PlaybackService.kt`, `PlayerController.kt` (`AudioPlayerController`), `BatteryOptimizationHelper.kt`.
-- `ui/`: `PodcastsViewModel.kt`, `components/` (`EInkFormatters`), `screens/` (`LoginScreen`, `QueueScreen`, `NowPlayingScreen`, `ChaptersScreen`, `DescriptionScreen`, `SettingsScreen`).
-- `test/kotlin/com/epod/podcasts/`: `PocketCastsApiClientTest`, `ChapterExtractorAndShowNotesTest`, `data/AppPreferencesTest`, `EpisodeDownloadManagerTest`, `MonochromeArtworkRepositoryTest`, `data/PodcastsDatabaseSqliteTest`, `SyncCoordinatorTest`, `AudioPlayerControllerTest`, `PlaybackServiceTest`, `EInkFormattersTest`, `PodcastsViewModelTest`, `testutil/TestFakes`, `testutil/JdbcSupportSQLiteOpenHelper`.
+## Map (`podcasts/app/src/`)
+- `:core-eink` (`core-eink/AGENTS.md`): `EInkTheme`, `EInkPrimitives`, `EInkScrollable`, `EInkResponsivePadding`, `EInkCutoutOverlay`, `EInkSettingsScaffold`, `KompaktPreview`, `MonochromeArtworkCache`.
+- Root (`main/`): `baseline-prof.txt`, `PodcastsApplication`, `AppContainer`, `MainActivity`.
+- `api/`: `AuthStore`, `AuthInterceptorAndAuthenticator`, `PocketCastsApiClient`, `PocketCastsModels`, `PodcastsTransportGuardInterceptor`.
+- `data/`: `PodcastsDatabase`, `PodcastsEntities`, `PodcastLocalStore`, `SyncCoordinator`, `EpisodeDownloadManager`, `ChapterExtractor`, `BinaryMediaChapterParser`, `ChapterTextDecoding`, `ShowNotesParser`, `MonochromeArtworkRepository`, `AppPreferences`.
+- `playback/`: `PlaybackService`, `PlayerController` (`AudioPlayerController`), `OkHttpStreamDataSource`, `BatteryOptimizationHelper`.
+- `ui/`: `PodcastsViewModel`, `components/` (`EInkFormatters`), `screens/` (`LoginScreen`, `QueueScreen`, `NowPlayingScreen`, `ChaptersScreen`, `DescriptionScreen`, `SettingsScreen`).
+- `test/kotlin/`: `android/net/TestUri`; `com/epod/podcasts/`: `PocketCastsApiClientTest`, `PodcastsTransportGuardAndStreamTest`, `ChapterExtractorAndShowNotesTest`, `data/AppPreferencesTest`, `EpisodeDownloadManagerTest`, `MonochromeArtworkRepositoryTest`, `data/PodcastsDatabaseSqliteTest`, `SyncCoordinatorTest`, `AudioPlayerControllerTest`, `PlaybackServiceTest`, `EInkFormattersTest`, `PodcastsViewModelTest`, `testutil/TestFakes`, `testutil/JdbcSupportSQLiteOpenHelper`.
 
-## Pocket Casts Auth, Cold Start & Sync Invariants
-- **Cold Start & Login Autofill (`AppContainer`, `MainActivity`, `LoginScreen`)**: Render `EInkBootstrapSplash` until `isCoreReadyFlow` completes background Keystore/Room/HTTP warm on `Dispatchers.IO`, then instantiate `PodcastsViewModel` and `reportFullyDrawn()`. `LoginScreen` wires `EInkAutofillType` (`EmailAddress`/`Username` + `Password` + `isPassword`) and `MainActivity` calls `AutofillManager.commit()` on `Login` -> signed-in route transition.
-- **Token Refresh (`AuthInterceptorAndAuthenticator`)**: Synchronized `TokenRefreshAuthenticator` uses a double-checked lock on `POST /user/token`. Clear session **only** on HTTP 400/401/403; preserve tokens on transient `IOException`.
-- **Account Isolation & SQLite Chunking**: `SyncCoordinator` tracks `sessionOwnerUserUuid` (`AppPreferences`) and wipes all local Room tables, downloaded audio, and artwork on logout or account switch; `RoomPodcastLocalStore` chunks `deleteOutboxEntries` and `deleteByUuids` by `SQLITE_MAX_BIND_PARAMS`.
-- **Queue Index `0` Invariant**: Index `0` in `queued_episodes` is **always** the active Now Playing episode; `QueueScreen` renders `queue.drop(1)`.
-  - `PLAY_NOW` bumps tapped episode to index `0` and shifts prior `0` to `1`.
-  - `Mark Played` enqueues `EPISODE_MARK_PLAYED` + `UP_NEXT_REMOVE` and immediately deletes `.audio`/`.part` files + orphaned metadata/art.
-- **Recomposition Guard (`PodcastsViewModel.mediaFlow`)**: Strip transient download/checkpoint fields from `nowPlayingEpisode` and index `0` timestamps from `queue` (`normalizeQueueForUi` / `normalizeNowPlayingForUi`) so 15s SQLite progress checkpoints never trigger UI recomposition storms.
-- **Sync Cadence**: `MainActivity` runs 60s foreground queue reconciliation **only** while `RESUMED` + `isScreenInteractive`; `SyncCoordinator` skips redundant catalog fetches within `FULL_RECONCILE_TTL_MS` (5 min) when `up_next/sync` is unmodified.
+## Pocket Casts Auth, Cold Start & Sync
+- **Cold Start & Login (`AppContainer`, `MainActivity`, `LoginScreen`)**: Non-blocking `bootstrap*` splash (`EInkBootstrapSplash`) until `isCoreReadyFlow` finishes Keystore/Room/HTTP warm on IO, then `PodcastsViewModel` + `reportFullyDrawn()`. `LoginScreen` sets `EInkAutofillType` (`EmailAddress`/`Username` + `Password` + `isPassword`); `MainActivity` calls `AutofillManager.commit()` on `Login` -> signed-in route transition.
+- **Token Refresh (`AuthInterceptorAndAuthenticator`)**: Synchronized `TokenRefreshAuthenticator` double-checks `POST /user/token`. Clear session only on HTTP 400/401/403; keep tokens on `IOException`.
+- **Account Isolation & SQLite**: `SyncCoordinator` tracks `sessionOwnerUserUuid` (`AppPreferences`), wiping local Room tables, audio, and art on logout/switch; `RoomPodcastLocalStore` chunks `deleteOutboxEntries`/`deleteByUuids` by `SQLITE_MAX_BIND_PARAMS`.
+- **Queue Index `0`**: Index `0` in `queued_episodes` is Now Playing; `QueueScreen` renders `queue.drop(1)`. `PLAY_NOW` bumps tapped to `0` (`0`->`1`); `Mark Played` enqueues `EPISODE_MARK_PLAYED`+`UP_NEXT_REMOVE` and deletes `.audio`/`.part`+orphan metadata/art.
+- **Recomposition Guard (`PodcastsViewModel.mediaFlow`)**: Strip transient download/checkpoint fields from `nowPlayingEpisode` and index-`0` timestamps from `queue` (`normalizeQueueForUi`/`normalizeNowPlayingForUi`) so 15s checkpoints don't storm UI.
+- **Sync Cadence**: `MainActivity` runs 60s FG queue sync only when `RESUMED`+`isScreenInteractive`; `SyncCoordinator` skips redundant catalog fetches within `FULL_RECONCILE_TTL_MS` (5 min) if `up_next/sync` is unmodified.
 
-## Playback, Downloads & Chapters Invariants
-- **Media3 Service (`PlaybackService` + `AudioPlayerController`)**:
-  - Configured with `C.AUDIO_CONTENT_TYPE_SPEECH`, `C.WAKE_MODE_NETWORK`, silent `IMPORTANCE_LOW` notification channel (`epod_podcasts_playback_silent`), and `BatteryOptimizationHelper` for MuditaOS K / DuraSpeed exemptions.
-  - Validate caller UID in `PlaybackService` and strip `COMMAND_SET_MEDIA_ITEM` / `COMMAND_CHANGE_MEDIA_ITEMS` from external controllers.
-  - Track external notification/Bluetooth seeks via `onPositionDiscontinuity` (`DISCONTINUITY_REASON_SEEK`), upgrade streams to local `.audio` files on `onEpisodeDownloaded`, `play`/`seekTo`, and stream `onPlayerError` while preserving exact player position; support speeds `0.8x..2.0x` and skips `-15s`/`+30s`.
-- **Cadence Split (`0 Hz` Screen-Off)**: `AudioPlayerController` writes local SQLite checkpoints every 15s and remote `/sync/update_episode` every 60s without pushing UI ticks when screen-off. `MainActivity` polls UI position via `eInkPollIntervalMs` (`5s` E-Ink, `1s` Non-E-Ink) only while `RESUMED` + `isScreenInteractive` + `isPlaying` on `NowPlaying` or `Chapters`.
-- **Downloads & Chapters (`EpisodeDownloadManager`, `ChapterExtractor`)**: Sequential download to `filesDir/episodes/{uuid}.audio` via `.part` + HTTP `Range` (`416` resets `.part`, `1.5 GB` max, `25%` DB updates), then scans embedded chapters + `onEpisodeDownloaded`. 3-tier chapters: Podcasting 2.0 JSON → `BinaryMediaChapterParser` → `ShowNotesParser` (`ChapterTextDecoding` UTF-8/Win-1252; clean audio repairs `U+FFFD` Tier 1).
+## Playback, Downloads & Chapters
+- **Media3 (`PlaybackService`, `AudioPlayerController`, `OkHttpStreamDataSource`)**: `C.AUDIO_CONTENT_TYPE_SPEECH`, `C.WAKE_MODE_NETWORK`, silent `IMPORTANCE_LOW` channel (`epod_podcasts_playback_silent`), `BatteryOptimizationHelper` (MuditaOS K/DuraSpeed). Validate caller UID in `PlaybackService`, strip `COMMAND_SET_MEDIA_ITEM`/`COMMAND_CHANGE_MEDIA_ITEMS`. Enforce HTTPS non-private SSRF transport guard (`PodcastsTransportGuardInterceptor`) on API + stream requests. Track seeks via `onPositionDiscontinuity` (`DISCONTINUITY_REASON_SEEK`), upgrade streams to `.audio` on `onEpisodeDownloaded`/`play`/`seekTo`, serialize `play`/`seekTo` generation, keep position on `onPlayerError`; speeds `0.8x..2.0x`, skips `-15s`/`+30s`.
+- **0 Hz Screen-Off**: `AudioPlayerController` writes SQLite checkpoints every 15s and `/sync/update_episode` every 60s with 0 UI ticks screen-off. `MainActivity` polls UI at `eInkPollIntervalMs` (5s E-Ink, 1s Non-E-Ink) only when `RESUMED`+`isScreenInteractive`+`isPlaying` on `NowPlaying`/`Chapters`.
+- **Downloads & Chapters (`EpisodeDownloadManager`, `ChapterExtractor`)**: Sequential download to `filesDir/episodes/{uuid}.audio` via `.part`+`Range` (416 resets `.part`, 1.5 GB cap, 25% DB updates), then scans chapters+`onEpisodeDownloaded`. Tiers: JSON -> `BinaryMediaChapterParser` -> `ShowNotesParser` (`ChapterTextDecoding` UTF-8/Win-1252; repairs `U+FFFD` Tier 1).
 
-## 2-Axis Navigation & Artwork
-- **Nav**: `MainActivity` (`WindowCompat` edge-to-edge + `rememberDisplayCutoutState` union insets, forwards `appliedHorizontalCutoutDp`), `QueueScreen` (PTR `isSyncing`, scroll-hide top bar, `680.dp`, `shouldUseExpandedMiniPlayerBar`) ↕ `NowPlayingScreen` (`520.dp` controls), `ChaptersScreen` ↔ `NowPlayingScreen` ↔ `DescriptionScreen` (`680.dp` content).
-- **Settings & Artwork (`SettingsScreen`, `MonochromeArtworkRepository`)**: Uses `EInkSettingsScaffold` (8 launcher icon aliases, `AppRoute.UiFontPicker`, `rememberCustomFontFolderLauncher` `FONT FOLDER`) and `MonochromeArtworkCache` (`.v2.png`/`.color.png`, `artworkGeneration`, offline fallback).
+## Navigation & Artwork
+- **Nav**: `MainActivity` (edge-to-edge + `rememberDisplayCutoutState`, forwards `appliedHorizontalCutoutDp`), `QueueScreen` (PTR `isSyncing`, scroll-hide bar, `680.dp`, `shouldUseExpandedMiniPlayerBar`) <-> `NowPlayingScreen` (`520.dp`), `ChaptersScreen` <-> `NowPlayingScreen` <-> `DescriptionScreen` (`680.dp`).
+- **Settings & Art (`SettingsScreen`, `MonochromeArtworkRepository`)**: `EInkSettingsScaffold` (8 launcher aliases, `AppRoute.UiFontPicker`, `rememberCustomFontFolderLauncher` `FONT FOLDER`), `MonochromeArtworkCache` (`.v2.png`/`.color.png`, `artworkGeneration`, offline fallback).

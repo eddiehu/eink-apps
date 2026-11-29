@@ -50,6 +50,30 @@ data class TabOutboxCount(
     val count: Int,
 )
 
+data class TabAccountPair(
+    val tabSlot: String,
+    val accountId: String,
+)
+
+data class InlineHtmlUpdate(
+    val id: String,
+    val isFullText: Boolean,
+    val localContentPath: String,
+    val charCount: Int,
+)
+
+data class LocalCoverUpdate(
+    val id: String,
+    val localCoverPath: String,
+)
+
+data class BookSeriesMetadataUpdate(
+    val id: String,
+    val seriesName: String,
+    val seriesIndex: Float?,
+    val seriesMetadataScanned: Boolean,
+)
+
 @Entity(
     tableName = "reader_documents",
     indices = [
@@ -205,6 +229,32 @@ interface ReaderDocumentDao {
 
     @Query("SELECT * FROM reader_documents")
     suspend fun getAll(): List<ReaderDocumentEntity>
+
+    @Query("SELECT * FROM reader_documents WHERE isDownloaded = 1 OR localContentPath IS NOT NULL")
+    suspend fun getDownloadedOrLocalDocs(): List<ReaderDocumentEntity>
+
+    @Query(
+        """
+        SELECT id FROM reader_documents
+        WHERE (kind = 'ARTICLE' AND location = 'later')
+           OR (
+               kind = 'BOOK'
+               AND location != 'archive'
+               AND (shelf IS NULL OR shelf NOT IN ('finished', 'did_not_finish', 'want_to_read'))
+               AND (shelf = 'currently_reading' OR readingProgress > 0)
+           )
+        """,
+    )
+    suspend fun getPinnedDocIds(): List<String>
+
+    @Query("SELECT DISTINCT tabSlot, accountId FROM reader_documents")
+    suspend fun getDistinctTabAccountPairs(): List<TabAccountPair>
+
+    @Query("SELECT id FROM reader_documents WHERE accountId = :accountId")
+    suspend fun getIdsByAccountId(accountId: String): List<String>
+
+    @Query("SELECT id FROM reader_documents WHERE tabSlot = :tabSlot AND accountId != :expectedAccountId")
+    suspend fun getIdsForTabNotMatchingAccount(tabSlot: String, expectedAccountId: String): List<String>
 
     @Query("SELECT * FROM reader_documents WHERE tabSlot = :tabSlot")
     suspend fun getByTab(tabSlot: String): List<ReaderDocumentEntity>
@@ -430,6 +480,40 @@ interface ReaderDocumentDao {
         if (ids.isEmpty()) return
         ids.distinct().chunked(SQLITE_BIND_CHUNK_SIZE).forEach { resetUnpinnedDownloadStateBatch(it) }
     }
+
+    @Transaction
+    suspend fun updateFullTextBatch(updates: List<InlineHtmlUpdate>) {
+        for (u in updates) {
+            updateFullTextState(
+                id = u.id,
+                isFullTextFetched = u.isFullText,
+                isDownloaded = true,
+                localContentPath = u.localContentPath,
+                charCount = u.charCount,
+                wordCount = 0,
+                readingMinutes = 0,
+            )
+        }
+    }
+
+    @Transaction
+    suspend fun updateLocalCoverPathsBatch(updates: List<LocalCoverUpdate>) {
+        for (u in updates) {
+            updateLocalCoverPath(id = u.id, localCoverPath = u.localCoverPath)
+        }
+    }
+
+    @Transaction
+    suspend fun updateBookSeriesMetadataBatch(updates: List<BookSeriesMetadataUpdate>) {
+        for (u in updates) {
+            updateBookSeriesMetadata(
+                id = u.id,
+                seriesName = u.seriesName,
+                seriesIndex = u.seriesIndex,
+                seriesMetadataScanned = u.seriesMetadataScanned,
+            )
+        }
+    }
 }
 
 @Dao
@@ -437,8 +521,33 @@ interface OutboxDao {
     @Query("SELECT * FROM sync_outbox ORDER BY createdAtMs ASC, id ASC")
     suspend fun getAllOrdered(): List<OutboxMutationEntity>
 
+    @Query("SELECT * FROM sync_outbox WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): OutboxMutationEntity?
+
     @Query("SELECT * FROM sync_outbox WHERE tabSlot = :tabSlot ORDER BY createdAtMs ASC, id ASC")
     suspend fun getOrderedForTab(tabSlot: String): List<OutboxMutationEntity>
+
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM sync_outbox
+            WHERE tabSlot = :tabSlot AND docId = :docId AND mutationType = :mutationType AND id > :minId
+            LIMIT 1
+        )
+        """,
+    )
+    suspend fun hasNewerMutation(
+        tabSlot: String,
+        docId: String,
+        mutationType: String,
+        minId: Long,
+    ): Boolean
+
+    @Query("SELECT DISTINCT tabSlot, accountId FROM sync_outbox")
+    suspend fun getDistinctTabAccountPairs(): List<TabAccountPair>
+
+    @Query("SELECT id FROM sync_outbox WHERE tabSlot = :tabSlot AND accountId != :expectedAccountId")
+    suspend fun getIdsForTabNotMatchingAccount(tabSlot: String, expectedAccountId: String): List<Long>
 
     @Query("SELECT * FROM sync_outbox WHERE docId IN (:docIds) ORDER BY createdAtMs ASC, id ASC")
     suspend fun getByDocIdsBatch(docIds: List<String>): List<OutboxMutationEntity>

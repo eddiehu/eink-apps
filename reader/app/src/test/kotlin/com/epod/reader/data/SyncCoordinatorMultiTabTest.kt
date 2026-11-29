@@ -1879,4 +1879,265 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun ensureIntegrity_cleanStateSkipsFullScan_andDirtyCleanupDefersDiskFilesWhenScoped() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("integrity_scope_test").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val rawDocDao = InMemoryReaderDocumentDao()
+            var getAllCalls = 0
+            var deleteByIdsCalls = 0
+            var armCleanupGate = false
+            val cleanupGate = CompletableDeferred<Unit>()
+            val countingDocDao = object : ReaderDocumentDao by rawDocDao {
+                override suspend fun getById(id: String): ReaderDocumentEntity? {
+                    if (armCleanupGate) {
+                        cleanupGate.await()
+                    }
+                    return rawDocDao.getById(id)
+                }
+
+                override suspend fun getAll(): List<ReaderDocumentEntity> {
+                    getAllCalls++
+                    return rawDocDao.getAll()
+                }
+
+                override suspend fun deleteByIds(ids: List<String>) {
+                    deleteByIdsCalls++
+                    rawDocDao.deleteByIds(ids)
+                }
+            }
+            val accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.LATER)
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = rawDocDao,
+            )
+            val cleanupScope = kotlinx.coroutines.CoroutineScope(ioDispatcher + kotlinx.coroutines.SupervisorJob())
+            val coordinator = SyncCoordinator(
+                accountStore = accountStore,
+                backendRegistry = harness.backendRegistry,
+                tabSyncStateStore = harness.preferences,
+                documentDao = countingDocDao,
+                outboxDao = harness.outboxDao,
+                downloadManager = harness.downloadManager,
+                artworkRepository = harness.artworkRepository,
+                preferences = harness.preferences,
+                networkMonitor = harness.networkMonitor,
+                sessionTracker = harness.sessionTracker,
+                ioDispatcher = ioDispatcher,
+                nowMs = harness.nowMs,
+                orphanCleanupScope = cleanupScope,
+            )
+
+            // 1. Clean state performs zero getAll() or delete calls
+            rawDocDao.upsert(
+                ReaderDocumentEntity(
+                    id = buildLocalDocId(acc, "clean_1"),
+                    tabSlot = TabSlot.LATER.name,
+                    providerId = acc.provider.id,
+                    accountId = acc.id.value,
+                    remoteId = "clean_1",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Clean",
+                ),
+            )
+            assertTrue(coordinator.ensureIntegrity())
+            assertEquals(0, getAllCalls)
+            assertEquals(0, deleteByIdsCalls)
+
+            // 2. Dirty orphaned account row is removed synchronously from DB, while disk cleanup runs on cleanupScope
+            val orphanId = "orphan_acc:doc_1"
+            val orphanFile = harness.downloadManager.articleHtmlFile(orphanId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>Orphan</p>")
+            }
+            rawDocDao.upsert(
+                ReaderDocumentEntity(
+                    id = orphanId,
+                    tabSlot = TabSlot.LATER.name,
+                    providerId = ProviderType.READWISE.id,
+                    accountId = "orphan_acc",
+                    remoteId = "doc_1",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Orphaned",
+                    isDownloaded = true,
+                    localContentPath = orphanFile.absolutePath,
+                ),
+            )
+
+            armCleanupGate = true
+            assertTrue(coordinator.ensureIntegrity())
+            assertNull("Orphan row must be wiped synchronously from Room", rawDocDao.getById(orphanId))
+            assertTrue("Orphan file cleanup should be deferred onto orphanCleanupScope", orphanFile.exists())
+            assertEquals(0, getAllCalls)
+
+            cleanupGate.complete(Unit)
+            runCurrent()
+            assertFalse("Deferred cleanup should delete orphan disk file", orphanFile.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncTab_batchesInlineHtmlBookCoverSeriesAndCacheEvictionWithoutFullScan() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("sync_batching_non_full_scan").toFile()
+        try {
+            val fbAcc = AccountRecord(
+                id = AccountId("fb_batch"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+            )
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val rawDocDao = InMemoryReaderDocumentDao()
+            var getAllCalls = 0
+            var fullTextBatchCalls = 0
+            var coverBatchCalls = 0
+            var seriesBatchCalls = 0
+            var downloadedOrLocalCalls = 0
+            val countingDocDao = object : ReaderDocumentDao by rawDocDao {
+                override suspend fun getAll(): List<ReaderDocumentEntity> {
+                    getAllCalls++
+                    return rawDocDao.getAll()
+                }
+
+                override suspend fun updateFullTextBatch(updates: List<InlineHtmlUpdate>) {
+                    fullTextBatchCalls++
+                    rawDocDao.updateFullTextBatch(updates)
+                }
+
+                override suspend fun updateLocalCoverPathsBatch(updates: List<LocalCoverUpdate>) {
+                    coverBatchCalls++
+                    rawDocDao.updateLocalCoverPathsBatch(updates)
+                }
+
+                override suspend fun updateBookSeriesMetadataBatch(updates: List<BookSeriesMetadataUpdate>) {
+                    seriesBatchCalls++
+                    rawDocDao.updateBookSeriesMetadataBatch(updates)
+                }
+
+                override suspend fun getDownloadedOrLocalDocs(): List<ReaderDocumentEntity> {
+                    downloadedOrLocalCalls++
+                    return rawDocDao.getDownloadedOrLocalDocs()
+                }
+            }
+
+            val feedDocs = (1..35).map { idx ->
+                testNormalizedDocument(
+                    remoteId = "art_$idx",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    title = "Article $idx",
+                    htmlContent = "<p>Body $idx</p>",
+                    addedAtMs = 1_700_000_000_000L + idx * 1_000L,
+                    publishedAtMs = 1_700_000_000_000L + idx * 1_000L,
+                    remoteUpdatedAtMs = 1_700_000_000_000L + idx * 1_000L,
+                )
+            }
+            val coverUrl1 = "https://cdn.example.com/cover1.png"
+            val coverUrl2 = "https://cdn.example.com/cover2.png"
+            val book1 = testNormalizedBook(
+                remoteDocId = "b1",
+                coverUrl = coverUrl1,
+                shelf = com.epod.reader.backends.model.NormalizedBookShelf.WANT_TO_READ,
+            )
+            val book2 = testNormalizedBook(
+                remoteDocId = "b2",
+                coverUrl = coverUrl2,
+                shelf = com.epod.reader.backends.model.NormalizedBookShelf.WANT_TO_READ,
+            )
+
+            val feedBackend = FakeFeedBackend(feedDocs = feedDocs)
+            val booksBackend = FakeBooksBackend(books = listOf(book1, book2))
+            val fbProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.FEEDBIN,
+                    displayName = "Feedbin",
+                    supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                    authSpec = AuthSpec.BasicAuth(helperText = "Feedbin"),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                ),
+                feed = feedBackend,
+            )
+            val rwProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.READWISE,
+                    displayName = "Readwise",
+                    supportedTabs = ProviderType.READWISE.supportedTabs,
+                    authSpec = AuthSpec.TokenAuth(
+                        tokenLabel = "ACCESS TOKEN",
+                        helperText = "Readwise",
+                        allowPasteButton = true,
+                    ),
+                    capabilitiesByTab = mapOf(TabSlot.BOOKS to booksBackend.capabilities),
+                ),
+                books = booksBackend,
+            )
+            val assetDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    coverUrl1 to ReaderTestFixtures.makeValidPngHeader(100, 150),
+                    coverUrl2 to ReaderTestFixtures.makeValidPngHeader(100, 150),
+                ),
+            )
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(fbAcc, acc),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to fbAcc.id,
+                        TabSlot.BOOKS to acc.id,
+                    ),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = rawDocDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                assetDownloader = assetDownloader,
+                feedBackend = feedBackend,
+                booksBackend = booksBackend,
+                backendRegistry = FakeBackendRegistry(listOf(fbProvider, rwProvider)),
+                nowMs = { 1_700_000_100_000L },
+            )
+            val coordinator = SyncCoordinator(
+                accountStore = accountStore,
+                backendRegistry = harness.backendRegistry,
+                tabSyncStateStore = harness.preferences,
+                documentDao = countingDocDao,
+                outboxDao = harness.outboxDao,
+                downloadManager = harness.downloadManager,
+                artworkRepository = harness.artworkRepository,
+                preferences = harness.preferences,
+                networkMonitor = harness.networkMonitor,
+                sessionTracker = harness.sessionTracker,
+                ioDispatcher = ioDispatcher,
+                nowMs = harness.nowMs,
+            )
+
+            assertTrue(coordinator.syncTab(TabSlot.FEED, forceFullSync = true))
+            assertTrue("Expected chunked batch full-text updates", fullTextBatchCalls in 1..2)
+            assertEquals(35, rawDocDao.getByTab(TabSlot.FEED.name).count { it.isDownloaded })
+
+            assertTrue(coordinator.syncTab(TabSlot.BOOKS, forceFullSync = true))
+            assertEquals(1, coverBatchCalls)
+            assertEquals(1, seriesBatchCalls)
+
+            coordinator.clearUnpinnedCache()
+            assertTrue(downloadedOrLocalCalls > 0)
+            assertEquals(0, getAllCalls)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

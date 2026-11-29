@@ -1384,4 +1384,88 @@ class ReadingSessionAndSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun syncBooks_skipsPreloadRawBookUrlsWhenAuthoritativeResultIncludesAllUrls_andPreloadsOtherwise() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("preload_raw_urls_flag").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val epubUrl1 = "https://cdn.example.com/book1.epub"
+            val epubUrl2 = "https://cdn.example.com/book2.epub"
+            val epubBytes = ByteArrayOutputStream().also { out ->
+                ReaderTestFixtures.writeZip(
+                    out,
+                    mapOf(
+                        "mimetype" to "application/epub+zip".toByteArray(StandardCharsets.UTF_8),
+                        "META-INF/container.xml" to """
+                            <?xml version="1.0"?>
+                            <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                              <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+                            </container>
+                        """.trimIndent().toByteArray(StandardCharsets.UTF_8),
+                        "content.opf" to """
+                            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                                <dc:title>Book</dc:title>
+                              </metadata>
+                              <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                              <spine><itemref idref="c1"/></spine>
+                            </package>
+                        """.trimIndent().toByteArray(StandardCharsets.UTF_8),
+                        "ch1.xhtml" to "<html><body><p>Chapter 1</p></body></html>".toByteArray(StandardCharsets.UTF_8),
+                    ),
+                )
+            }.toByteArray()
+
+            // 1. Authoritative snapshot with includesAllRawBookUrls = true skips preloadRawBookUrls()
+            val booksBackend1 = FakeBooksBackend(
+                books = listOf(
+                    testNormalizedBook(
+                        remoteDocId = "b_inc",
+                        shelf = NormalizedBookShelf.CURRENTLY_READING,
+                        rawDownloadUrl = epubUrl1,
+                    ),
+                ),
+                isAuthoritativeOverride = true,
+                includesAllRawBookUrlsOverride = true,
+            )
+            val harness1 = TestSyncHarness(
+                tempDir = File(tempDir, "case1").apply { mkdirs() },
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(epubUrl1 to epubBytes)),
+                booksBackend = booksBackend1,
+            )
+            assertTrue(harness1.syncCoordinator.syncTab(TabSlot.BOOKS, forceFullSync = false))
+            assertEquals(0, booksBackend1.preloadCalls.size)
+
+            // 2. Snapshot with includesAllRawBookUrls = false and missing raw URL still calls preloadRawBookUrls()
+            val booksBackend2 = FakeBooksBackend(
+                books = listOf(
+                    testNormalizedBook(
+                        remoteDocId = "b_miss",
+                        shelf = NormalizedBookShelf.CURRENTLY_READING,
+                        rawDownloadUrl = null,
+                    ),
+                ),
+                preloadedRawBookUrls = mutableMapOf("b_miss" to epubUrl2),
+                isAuthoritativeOverride = true,
+                includesAllRawBookUrlsOverride = false,
+            )
+            val harness2 = TestSyncHarness(
+                tempDir = File(tempDir, "case2").apply { mkdirs() },
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(epubUrl2 to epubBytes)),
+                booksBackend = booksBackend2,
+            )
+            assertTrue(harness2.syncCoordinator.syncTab(TabSlot.BOOKS, forceFullSync = false))
+            assertEquals(1, booksBackend2.preloadCalls.size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

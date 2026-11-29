@@ -664,4 +664,145 @@ class ReaderDatabaseSqliteTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun batchUpdateAndTargetedQueries_workCorrectlyOnRealSqlite() = runBlocking {
+        val dbFile = File(tempDir, "reader_batch_queries.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            val outboxDao = db.outboxDao()
+
+            val downloadedArt = ReaderDocumentEntity(
+                id = "acc1:a1",
+                tabSlot = TabSlot.FEED.name,
+                accountId = "acc1",
+                remoteId = "a1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Downloaded Article",
+                isDownloaded = true,
+                localContentPath = "/files/articles/a1.html",
+            )
+            val localOnlyPathArt = ReaderDocumentEntity(
+                id = "acc1:a2",
+                tabSlot = TabSlot.LATER.name,
+                accountId = "acc1",
+                remoteId = "a2",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Local Path Only",
+                isDownloaded = false,
+                localContentPath = "/files/articles/a2.html",
+            )
+            val undownloadedArt = ReaderDocumentEntity(
+                id = "acc2:a3",
+                tabSlot = TabSlot.LATER.name,
+                accountId = "acc2",
+                remoteId = "a3",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Pinned Unfetched Later",
+                isDownloaded = false,
+                localContentPath = null,
+            )
+            val readingBook = ReaderDocumentEntity(
+                id = "acc3:b1",
+                tabSlot = TabSlot.BOOKS.name,
+                accountId = "acc3",
+                remoteId = "b1",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Reading Book",
+                isDownloaded = true,
+                localContentPath = "/files/books/b1.epub",
+            )
+
+            docDao.upsertAll(listOf(downloadedArt, localOnlyPathArt, undownloadedArt, readingBook))
+
+            assertEquals(
+                setOf("acc1:a1", "acc1:a2", "acc3:b1"),
+                docDao.getDownloadedOrLocalDocs().map { it.id }.toSet(),
+            )
+            assertEquals(
+                setOf("acc2:a3", "acc3:b1"),
+                docDao.getPinnedDocIds().toSet(),
+            )
+            assertEquals(
+                setOf(
+                    TabAccountPair(TabSlot.FEED.name, "acc1"),
+                    TabAccountPair(TabSlot.LATER.name, "acc1"),
+                    TabAccountPair(TabSlot.LATER.name, "acc2"),
+                    TabAccountPair(TabSlot.BOOKS.name, "acc3"),
+                ),
+                docDao.getDistinctTabAccountPairs().toSet(),
+            )
+            assertEquals(setOf("acc1:a1", "acc1:a2"), docDao.getIdsByAccountId("acc1").toSet())
+            assertEquals(
+                setOf("acc2:a3"),
+                docDao.getIdsForTabNotMatchingAccount(TabSlot.LATER.name, "acc1").toSet(),
+            )
+
+            docDao.updateFullTextBatch(
+                listOf(
+                    InlineHtmlUpdate(
+                        id = "acc2:a3",
+                        localContentPath = "/files/articles/a3.html",
+                        charCount = 1234,
+                        isFullText = true,
+                    ),
+                ),
+            )
+            val updatedArt3 = docDao.getById("acc2:a3")!!
+            assertTrue(updatedArt3.isDownloaded)
+            assertTrue(updatedArt3.isFullTextFetched)
+            assertEquals("/files/articles/a3.html", updatedArt3.localContentPath)
+            assertEquals(1234, updatedArt3.charCount)
+
+            docDao.updateLocalCoverPathsBatch(listOf(LocalCoverUpdate(id = "acc3:b1", localCoverPath = "/covers/b1.png")))
+            docDao.updateBookSeriesMetadataBatch(
+                listOf(
+                    BookSeriesMetadataUpdate(
+                        id = "acc3:b1",
+                        seriesName = "Foundation",
+                        seriesIndex = 1f,
+                        seriesMetadataScanned = true,
+                    ),
+                ),
+            )
+            val updatedBook = docDao.getById("acc3:b1")!!
+            assertEquals("/covers/b1.png", updatedBook.localCoverPath)
+            assertEquals("Foundation", updatedBook.seriesName)
+            assertEquals(1f, updatedBook.seriesIndex!!, 0.0001f)
+            assertTrue(updatedBook.seriesMetadataScanned)
+
+            val m1Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = "acc2",
+                    docId = "acc2:a3",
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = "{}",
+                    createdAtMs = 1000L,
+                ),
+            )
+            val m2Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = "acc2",
+                    docId = "acc2:a3",
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = "{}",
+                    createdAtMs = 2000L,
+                ),
+            )
+            assertEquals(m1Id, outboxDao.getById(m1Id)!!.id)
+            assertTrue(outboxDao.hasNewerMutation(TabSlot.LATER.name, "acc2:a3", MutationTypes.SET_FAVORITE, m1Id))
+            assertFalse(outboxDao.hasNewerMutation(TabSlot.LATER.name, "acc2:a3", MutationTypes.SET_FAVORITE, m2Id))
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
 }

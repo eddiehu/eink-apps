@@ -11,6 +11,9 @@ import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.prewarmComposeFontFamily
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.backends.api.AccountCredentialsUpdater
 import com.epod.reader.backends.api.AssetDownloader
 import com.epod.reader.backends.api.BackendRegistry
@@ -57,6 +60,18 @@ class AppContainer(context: Context) {
     private val prewarmStarted = AtomicBoolean(false)
     private val _isCoreReadyFlow = MutableStateFlow(false)
     val isCoreReadyFlow: StateFlow<Boolean> = _isCoreReadyFlow.asStateFlow()
+
+    private val _bootstrapNightModeFlow = MutableStateFlow(NightModeSetting.AUTO)
+    val bootstrapNightModeFlow: StateFlow<NightModeSetting> = _bootstrapNightModeFlow.asStateFlow()
+
+    private val _bootstrapNonEInkModeFlow = MutableStateFlow(false)
+    val bootstrapNonEInkModeFlow: StateFlow<Boolean> = _bootstrapNonEInkModeFlow.asStateFlow()
+
+    private val _bootstrapLightColorThemeFlow = MutableStateFlow(LightColorTheme.WHITE)
+    val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = _bootstrapLightColorThemeFlow.asStateFlow()
+
+    private val _bootstrapDarkColorThemeFlow = MutableStateFlow(DarkColorTheme.BLACK)
+    val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = _bootstrapDarkColorThemeFlow.asStateFlow()
 
     val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
     val customFontStore: CustomFontStore by lazy { CustomFontStore(appContext) }
@@ -181,6 +196,7 @@ class AppContainer(context: Context) {
             sessionTracker = sessionTracker,
             onAllTabsDisconnected = ::cancelBackgroundSync,
             runInTransaction = { block -> database.withTransaction { block() } },
+            orphanCleanupScope = appScope,
         )
     }
 
@@ -215,6 +231,10 @@ class AppContainer(context: Context) {
                 }
                 val httpWarm = launch { okHttpClient }
                 appPreferences
+                _bootstrapNightModeFlow.value = appPreferences.nightModeSettingFlow.value
+                _bootstrapNonEInkModeFlow.value = appPreferences.nonEInkModeFlow.value
+                _bootstrapLightColorThemeFlow.value = appPreferences.lightColorThemeFlow.value
+                _bootstrapDarkColorThemeFlow.value = appPreferences.darkColorThemeFlow.value
                 LauncherIconManager.reconcileOnStartup(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
                 accountWarm.join()
@@ -274,6 +294,7 @@ class AppContainer(context: Context) {
             } finally {
                 _isCoreReadyFlow.value = true
             }
+            appPreferences.warmForStartup()
             val userFonts = customFontStore.state.value.userFonts
             for (tabKey in HomeTabKey.entries) {
                 val sel = appPreferences.readingFontSelectionFor(tabKey)

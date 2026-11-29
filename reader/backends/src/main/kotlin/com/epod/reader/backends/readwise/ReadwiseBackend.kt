@@ -5,6 +5,7 @@ import com.epod.reader.backends.api.FeedBackend
 import com.epod.reader.backends.api.LaterBackend
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
+import com.epod.reader.backends.common.SyncCycleCache
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendCapabilities
@@ -23,13 +24,6 @@ import com.epod.reader.backends.model.TabSyncState
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 internal class ReadwiseBackend(
     private val apiClient: ReadwiseReaderApiClient,
@@ -256,14 +250,9 @@ internal class ReadwiseBackend(
         val docs: List<ReaderApiDocument>,
     )
 
-    private data class InFlightDelta(
-        val withRawSourceUrl: Boolean,
-        val deferred: CompletableDeferred<List<ReaderApiDocument>>,
+    private val deltaCycleCache = SyncCycleCache<DeltaCacheKey, CachedDeltaSnapshot>(
+        maxEntries = MAX_DELTA_CACHE_ENTRIES,
     )
-
-    private val deltaMutex = Mutex()
-    private val deltaCycleCache = LinkedHashMap<DeltaCacheKey, CachedDeltaSnapshot>()
-    private val deltaInFlight = HashMap<DeltaCacheKey, InFlightDelta>()
     private val mcpBooksCacheByAccount = ConcurrentHashMap<AccountId, List<ReadwiseBook>>()
 
     suspend fun syncFeed(
@@ -514,6 +503,7 @@ internal class ReadwiseBackend(
             items = merged,
             isAuthoritativeBookSnapshot = true,
             isTruncatedBookSnapshot = epubBatch.nextPageCursor != null,
+            includesAllRawBookUrls = true,
             syncWatermarkIsoOrMs = watermarkIso,
         )
     }
@@ -879,105 +869,25 @@ internal class ReadwiseBackend(
                 onProgress = onProgress,
             )
 
-        val key = DeltaCacheKey(account.id, cycleId)
-        while (true) {
-            var reusableWaiter: CompletableDeferred<List<ReaderApiDocument>>? = null
-            var incompatibleWaiter: CompletableDeferred<List<ReaderApiDocument>>? = null
-            var ownerEntry: InFlightDelta? = null
-
-            val cachedHit = deltaMutex.withLock {
-                val cached = deltaCycleCache[key]
-                if (cached != null && (!withRawSourceUrl || cached.withRawSourceUrl)) {
-                    return@withLock cached.docs
-                }
-                val existingInFlight = deltaInFlight[key]
-                if (existingInFlight != null) {
-                    if (!withRawSourceUrl || existingInFlight.withRawSourceUrl) {
-                        reusableWaiter = existingInFlight.deferred
-                    } else {
-                        incompatibleWaiter = existingInFlight.deferred
-                    }
-                    null
-                } else {
-                    val created = InFlightDelta(
-                        withRawSourceUrl = withRawSourceUrl,
-                        deferred = CompletableDeferred(),
-                    )
-                    deltaInFlight[key] = created
-                    ownerEntry = created
-                    null
-                }
-            }
-            if (cachedHit != null) return cachedHit
-
-            val toReuse = reusableWaiter
-            if (toReuse != null) {
-                try {
-                    return toReuse.await()
-                } catch (err: Throwable) {
-                    if (err is CancellationException) {
-                        currentCoroutineContext().ensureActive()
-                        continue
-                    }
-                    throw err
-                }
-            }
-
-            val toAwaitBeforeUpgrade = incompatibleWaiter
-            if (toAwaitBeforeUpgrade != null) {
-                try {
-                    toAwaitBeforeUpgrade.await()
-                } catch (_: Throwable) {
-                    currentCoroutineContext().ensureActive()
-                }
-                continue
-            }
-
-            val entry = ownerEntry!!
-            var fetched: List<ReaderApiDocument>? = null
-            var failure: Throwable? = null
-            try {
-                val result = apiClient.listAllDocuments(
+        return deltaCycleCache.getOrFetch(
+            key = DeltaCacheKey(account.id, cycleId),
+            isValueCompatible = { cached -> !withRawSourceUrl || cached.withRawSourceUrl },
+            inFlightMetadata = withRawSourceUrl,
+            isInFlightCompatible = { inFlightWithRaw ->
+                !withRawSourceUrl || (inFlightWithRaw as? Boolean == true)
+            },
+        ) {
+            CachedDeltaSnapshot(
+                withRawSourceUrl = withRawSourceUrl,
+                docs = apiClient.listAllDocuments(
                     account = account,
                     updatedAfter = updatedAfter,
                     withHtmlContent = false,
                     withRawSourceUrl = withRawSourceUrl,
                     onProgress = onProgress,
-                )
-                fetched = result
-                return result
-            } catch (err: Throwable) {
-                failure = err
-                throw err
-            } finally {
-                withContext(NonCancellable) {
-                    deltaMutex.withLock {
-                        val result = fetched
-                        if (result != null) {
-                            if (key !in deltaCycleCache && deltaCycleCache.size >= MAX_DELTA_CACHE_ENTRIES) {
-                                val oldestKey = deltaCycleCache.keys.firstOrNull()
-                                if (oldestKey != null) deltaCycleCache.remove(oldestKey)
-                            }
-                            deltaCycleCache[key] = CachedDeltaSnapshot(
-                                withRawSourceUrl = withRawSourceUrl,
-                                docs = result,
-                            )
-                        }
-                        if (deltaInFlight[key] === entry) {
-                            deltaInFlight.remove(key)
-                        }
-                    }
-                    val result = fetched
-                    if (result != null) {
-                        entry.deferred.complete(result)
-                    } else {
-                        entry.deferred.completeExceptionally(
-                            failure ?: CancellationException("Delta fetch cancelled"),
-                        )
-                    }
-                }
-            }
-        }
+                ),
+            )
+        }.docs
     }
 
     private suspend fun rewalkStaleCursorBatch(

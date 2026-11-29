@@ -1,0 +1,1197 @@
+package com.epod.reader.ui
+
+import com.epod.reader.backends.api.BackendRegistry
+import com.epod.reader.backends.api.capabilitiesFor
+import com.epod.reader.backends.auth.AccountStore
+import com.epod.reader.backends.common.resolveExternalHttpUrl
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.AppPreferences
+import com.epod.reader.data.BookStatus
+import com.epod.reader.data.ContentDownloadManager
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentDao
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.engine.DisplayConfigBucket
+import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.TocEntry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Owns active reader document loading, viewport pagination, page turning, overlay/confirm
+ * actions, TOC navigation, inline image reload, full-article fetches, and close-to-home state
+ * for [ReaderViewModel].
+ */
+internal class ReaderDocumentOpenHelper(
+    private val scope: CoroutineScope,
+    private val appScope: CoroutineScope?,
+    private val accountStore: AccountStore,
+    private val backendRegistry: BackendRegistry,
+    private val preferences: AppPreferences,
+    private val documentDao: ReaderDocumentDao,
+    private val syncCoordinator: SyncCoordinator,
+    private val downloadManager: ContentDownloadManager,
+    private val pageLayoutEngine: PageLayoutEngine,
+    private val sessionTracker: ReadingSessionTracker,
+    private val sessionController: ReaderSessionController,
+    private val feedSeenController: FeedSeenController,
+    private val favoriteMutationQueue: FavoriteMutationQueue,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val defaultDispatcher: CoroutineDispatcher,
+    private val nowMs: () -> Long,
+    private val uiState: MutableStateFlow<ReaderUiState>,
+    private val isNetworkOnline: () -> Boolean,
+    private val consumeDeferredLibrarySnapshot: () -> LibrarySnapshot?,
+    private val applyLibrarySnapshot: (ReaderUiState, LibrarySnapshot, ReaderDocumentEntity?) -> ReaderUiState,
+    private val resolveReaderModes: (ReaderUiState) -> ReaderUiState,
+    private val showReaderToast: (String) -> Unit,
+    private val evictDeletedBookFromUiState: (String) -> Unit,
+    private val refreshStorageStatsIfSettingsOpen: () -> Unit,
+) {
+    private var loadDocumentJob: Job? = null
+    private var reloadImagesJob: Job? = null
+    private var paginateJob: Job? = null
+    private var fetchFullArticleJob: Job? = null
+    private var lastViewportSpec: ViewportSpec? = null
+    private var lastPaginationRequestKey: PaginationRequestKey? = null
+    private var anchoredCharOffset: Int? = null
+    private var autoPromotedDocId: String? = null
+
+    private data class ViewportSpec(
+        val widthPx: Int,
+        val heightPx: Int,
+        val density: Float,
+        val scaledDensity: Float,
+        val footerReservePx: Int,
+        val cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
+    )
+
+    private class PaginationRequestKey(
+        val parsedDocument: ParsedDocument,
+        val viewportSpec: ViewportSpec,
+        val formatting: ReaderFormatting,
+        val effectiveDualPane: Boolean,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is PaginationRequestKey) return false
+            return parsedDocument === other.parsedDocument &&
+                viewportSpec == other.viewportSpec &&
+                formatting == other.formatting &&
+                effectiveDualPane == other.effectiveDualPane
+        }
+
+        override fun hashCode(): Int {
+            var result = System.identityHashCode(parsedDocument)
+            result = 31 * result + viewportSpec.hashCode()
+            result = 31 * result + formatting.hashCode()
+            result = 31 * result + effectiveDualPane.hashCode()
+            return result
+        }
+    }
+
+    fun clearAutoPromoteDocId() {
+        autoPromotedDocId = null
+    }
+
+    fun resetAnchoredCharOffsetToZero() {
+        anchoredCharOffset = 0
+    }
+
+    fun openDocument(doc: ReaderDocumentEntity) {
+        loadDocumentJob?.cancel()
+        reloadImagesJob?.cancel()
+        paginateJob?.cancel()
+        lastViewportSpec = null
+        lastPaginationRequestKey = null
+        anchoredCharOffset = null
+        autoPromotedDocId = null
+
+        val prevState = uiState.value
+        sessionController.onDocumentOpened(
+            doc = doc,
+            previousDoc = prevState.activeDoc,
+            wasInDocumentSession = prevState.route.isDocumentSessionRoute(),
+            previousAnchoredProgress = prevState.anchoredProgress,
+        )
+        pageLayoutEngine.evictExcept(doc.id)
+
+        val sessionSeen = if (doc.isFeed && !doc.isSeen) {
+            feedSeenController.markSingleArticleSeenOnOpen(doc.id)
+        } else {
+            feedSeenController.sessionSeenIdsFlow.value
+        }
+
+        val isActiveBook = doc.isBook && !doc.isDoneBook
+        if (isActiveBook) {
+            preferences.setLastReadBookId(doc.id)
+        }
+
+        val initialActiveDoc = mergeLoadedActiveDoc(null, doc)
+        uiState.update {
+            val updated = it.copy(
+                route = AppRoute.Reader(doc.id),
+                activeDoc = initialActiveDoc,
+                lastReadBookId = if (isActiveBook) doc.id else it.lastReadBookId,
+                isDownloadingDocument = !initialActiveDoc.isDownloaded,
+                isLoadingDocument = true,
+                documentLoadError = null,
+                parsedDocument = null,
+                paginatedDocument = null,
+                currentReaderPage = 0,
+                anchoredProgress = initialActiveDoc.readingProgress.coerceIn(0f, 1f),
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
+                tocPage = 0,
+                sessionSeenIds = sessionSeen,
+            )
+            val organized = if (isActiveBook) updated.withOrganizedBooks() else updated
+            resolveReaderModes(organized)
+        }
+
+        loadDocumentJob = scope.launch {
+            try {
+                val (freshDoc, hasLocal) = withContext(ioDispatcher) {
+                    val loaded = documentDao.getById(doc.id) ?: doc
+                    loaded to downloadManager.hasValidLocalContent(loaded)
+                }
+                val readyDoc = if (hasLocal) {
+                    uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) {
+                            cur
+                        } else {
+                            cur.copy(
+                                activeDoc = mergeLoadedActiveDoc(cur.activeDoc, freshDoc),
+                                isDownloadingDocument = false,
+                            )
+                        }
+                    }
+                    freshDoc
+                } else {
+                    uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) {
+                            cur
+                        } else {
+                            cur.copy(
+                                activeDoc = mergeLoadedActiveDoc(cur.activeDoc, freshDoc),
+                                isDownloadingDocument = true,
+                            )
+                        }
+                    }
+                    val downloaded = syncCoordinator.downloadDocumentNow(doc.id)
+                        ?: throw IllegalStateException("Download failed for ${freshDoc.title}")
+                    uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) {
+                            cur
+                        } else {
+                            cur.copy(
+                                activeDoc = mergeLoadedActiveDoc(cur.activeDoc, downloaded),
+                                isDownloadingDocument = false,
+                            )
+                        }
+                    }
+                    downloaded
+                }
+
+                val parsed = downloadManager.loadParsedDocument(
+                    doc = readyDoc,
+                    readingCharsPerMinute = preferences.readingCharsPerMinute(readyDoc.footerItemType()),
+                )
+                val latestEntity = withContext(ioDispatcher) { documentDao.getById(doc.id) ?: readyDoc }
+                uiState.update { cur ->
+                    if (cur.activeDoc?.id != doc.id) {
+                        cur
+                    } else {
+                        cur.copy(
+                            activeDoc = mergeLoadedActiveDoc(cur.activeDoc, latestEntity),
+                            parsedDocument = parsed,
+                            isDownloadingDocument = false,
+                            isLoadingDocument = false,
+                            documentLoadError = null,
+                        )
+                    }
+                }
+                repaginateLastViewportIfOpen()
+
+                if (!latestEntity.isBook) {
+                    val backfilledSourceUrl = if (latestEntity.sourceUrl.isNullOrBlank()) {
+                        try {
+                            downloadManager.backfillMissingSourceUrl(latestEntity)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    val backfilledImages = try {
+                        downloadManager.backfillMissingInlineImages(latestEntity)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if ((backfilledSourceUrl != null || backfilledImages) &&
+                        uiState.value.activeDoc?.id == doc.id
+                    ) {
+                        val refreshedEntity = withContext(ioDispatcher) {
+                            documentDao.getById(doc.id) ?: latestEntity
+                        }.let { entity ->
+                            if (entity.sourceUrl.isNullOrBlank() && backfilledSourceUrl != null) {
+                                entity.copy(sourceUrl = backfilledSourceUrl)
+                            } else {
+                                entity
+                            }
+                        }
+                        val refreshedParsed = try {
+                            downloadManager.loadParsedDocument(
+                                doc = refreshedEntity,
+                                readingCharsPerMinute = preferences.readingCharsPerMinute(refreshedEntity.footerItemType()),
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (refreshedParsed != null && uiState.value.activeDoc?.id == doc.id) {
+                            uiState.update { cur ->
+                                if (cur.activeDoc?.id != doc.id) {
+                                    cur
+                                } else {
+                                    cur.copy(
+                                        activeDoc = mergeLoadedActiveDoc(cur.activeDoc, refreshedEntity),
+                                        parsedDocument = refreshedParsed,
+                                    )
+                                }
+                            }
+                            repaginateLastViewportIfOpen()
+                        }
+                    }
+                }
+            } catch (_: BackendException.Deleted) {
+                evictDeletedBookFromUiState(doc.id)
+                if (uiState.value.activeDoc?.id == doc.id) {
+                    if (sessionTracker.activeDocId == doc.id) {
+                        sessionTracker.clearAndDiscard()
+                    }
+                    cancelReaderJobsAndCaches()
+                    resetReaderToHomeState()
+                }
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
+                uiState.update { cur ->
+                    if (cur.activeDoc?.id != doc.id) {
+                        cur
+                    } else {
+                        cur.copy(
+                            isDownloadingDocument = false,
+                            isLoadingDocument = false,
+                            documentLoadError = err.message ?: "Unable to load document.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryOpenActiveDocument() {
+        val doc = uiState.value.activeDoc ?: return
+        openDocument(doc)
+    }
+
+    fun paginateReaderViewport(
+        viewportWidthPx: Int,
+        viewportHeightPx: Int,
+        density: Float,
+        scaledDensity: Float,
+        footerReservePx: Int,
+        cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
+    ) {
+        if (viewportWidthPx <= 0 || viewportHeightPx <= 0) return
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val bucket = DisplayConfigBucket.fromDp(
+            widthDp = viewportWidthPx / safeDensity,
+            heightDp = viewportHeightPx / safeDensity,
+        )
+        val curBeforeViewport = uiState.value
+        val activeTabKey = curBeforeViewport.activeDoc?.footerItemType()
+            ?: curBeforeViewport.selectedTab.toPreferenceKey()
+        val bucketFormatting = preferences.formattingFor(
+            bucket = bucket,
+            tabKey = activeTabKey,
+            customFontGeneration = curBeforeViewport.customFontGeneration,
+            userFonts = curBeforeViewport.userFonts,
+        )
+        val viewportSpec = ViewportSpec(
+            widthPx = viewportWidthPx,
+            heightPx = viewportHeightPx,
+            density = density,
+            scaledDensity = scaledDensity,
+            footerReservePx = footerReservePx,
+            cutoutInsets = cutoutInsets,
+        )
+        lastViewportSpec = viewportSpec
+        uiState.update { cur ->
+            if (cur.activeConfigBucket == bucket && cur.formatting == bucketFormatting) {
+                cur
+            } else {
+                cur.copy(
+                    activeConfigBucket = bucket,
+                    formatting = bucketFormatting,
+                )
+            }
+        }
+        val state = uiState.value
+        val parsed = state.parsedDocument ?: return
+
+        val formatting = state.formatting
+        val effectiveDualPane = state.isEffectiveDualPane
+        val requestKey = PaginationRequestKey(
+            parsedDocument = parsed,
+            viewportSpec = viewportSpec,
+            formatting = formatting,
+            effectiveDualPane = effectiveDualPane,
+        )
+        if (lastPaginationRequestKey == requestKey &&
+            (paginateJob?.isActive == true || state.paginatedDocument != null)
+        ) {
+            return
+        }
+        lastPaginationRequestKey = requestKey
+        val targetCharOffset = anchoredCharOffset
+        val targetProgress = state.anchoredProgress
+
+        paginateJob?.cancel()
+        paginateJob = scope.launch {
+            val paginated = withContext(defaultDispatcher) {
+                pageLayoutEngine.paginate(
+                    doc = parsed,
+                    viewportWidthPx = viewportWidthPx,
+                    viewportHeightPx = viewportHeightPx,
+                    formatting = formatting,
+                    density = density,
+                    scaledDensity = scaledDensity,
+                    finalPageFooterReservePx = footerReservePx,
+                    cutoutInsets = cutoutInsets,
+                    dualPane = effectiveDualPane,
+                )
+            }
+            val rawResolvedPage = targetCharOffset?.let { paginated.pageIndexForCharOffset(it) }
+                ?: paginated.pageIndexForProgress(targetProgress)
+            val resolvedPage = if (effectiveDualPane) {
+                rawResolvedPage - (rawResolvedPage % 2)
+            } else {
+                rawResolvedPage
+            }
+            uiState.update { cur ->
+                if (cur.parsedDocument !== parsed) {
+                    cur
+                } else {
+                    cur.copy(
+                        paginatedDocument = paginated,
+                        currentReaderPage = resolvedPage,
+                    )
+                }
+            }
+            val updatedState = uiState.value
+            val doc = updatedState.activeDoc
+            if (updatedState.parsedDocument === parsed) {
+                sessionController.onPaginationDisplayed(
+                    parsedDocId = parsed.docId,
+                    activeDoc = doc,
+                    resolvedPage = resolvedPage,
+                    spreadChars = spreadCharCount(paginated, resolvedPage, effectiveDualPane),
+                    state = updatedState,
+                )
+            }
+            if (doc != null && doc.id == parsed.docId && doc.charCount != paginated.totalChars && paginated.totalChars > 0) {
+                scope.launch(ioDispatcher) {
+                    documentDao.updateCharCount(doc.id, paginated.totalChars)
+                }
+            }
+        }
+    }
+
+    fun goToReaderPage(pageIndex: Int) {
+        goToReaderPageInternal(pageIndex, recordPaceSample = true)
+    }
+
+    fun onScrollReaderPageVisible(pageIndex: Int) {
+        val cur = uiState.value
+        val total = cur.paginatedDocument?.pageCount ?: return
+        val clamped = pageIndex.coerceIn(0, (total - 1).coerceAtLeast(0))
+        if (clamped == cur.currentReaderPage) return
+        goToReaderPageInternal(clamped, recordPaceSample = clamped > cur.currentReaderPage)
+    }
+
+    private fun goToReaderPageInternal(
+        pageIndex: Int,
+        recordPaceSample: Boolean,
+        explicitCharOffset: Int? = null,
+    ) {
+        val state = uiState.value
+        val paginated = state.paginatedDocument ?: return
+        val doc = state.activeDoc ?: return
+        val total = paginated.pageCount.coerceAtLeast(1)
+        val rawClamped = pageIndex.coerceIn(0, total - 1)
+        val dualPane = state.isEffectiveDualPane
+        val clamped = if (dualPane) rawClamped - (rawClamped % 2) else rawClamped
+        val previousPage = state.currentReaderPage
+        val progressPage = if (dualPane) minOf(clamped + 1, total - 1) else clamped
+        val newProgress = paginated.progressForPage(progressPage)
+        anchoredCharOffset = explicitCharOffset ?: paginated.pages.getOrNull(clamped)?.startCharOffset
+
+        uiState.update { cur ->
+            val promotedDoc = if (
+                doc.isBook &&
+                doc.resolvedBookStatus == BookStatus.WANT_TO_READ &&
+                clamped >= 1 &&
+                clamped > previousPage &&
+                autoPromotedDocId != doc.id &&
+                cur.activeDoc?.id == doc.id
+            ) {
+                val now = nowMs()
+                cur.activeDoc.copy(
+                    location = DocumentLocations.LATER,
+                    shelf = BookStatus.READING.mcpShelf,
+                    lastReadAtMs = now,
+                    sortTimestampMs = maxOf(now, cur.activeDoc.addedAtMs),
+                )
+            } else {
+                cur.activeDoc
+            }
+            cur.copy(
+                activeDoc = promotedDoc,
+                currentReaderPage = clamped,
+                anchoredProgress = newProgress,
+                confirmAction = if (!cur.showOverlay && clamped != cur.currentReaderPage) {
+                    ConfirmAction.NONE
+                } else {
+                    cur.confirmAction
+                },
+            )
+        }
+
+        if (doc.isBook &&
+            doc.resolvedBookStatus == BookStatus.WANT_TO_READ &&
+            clamped >= 1 &&
+            clamped > previousPage &&
+            autoPromotedDocId != doc.id
+        ) {
+            autoPromotedDocId = doc.id
+            preferences.setLastReadBookId(doc.id)
+            uiState.update { cur ->
+                if (cur.lastReadBookId == doc.id) cur else cur.copy(lastReadBookId = doc.id)
+            }
+            sessionController.ensureBookSessionActive(uiState.value)
+            scope.launch {
+                syncCoordinator.setBookStatus(
+                    docId = doc.id,
+                    status = BookStatus.READING,
+                    preserveProgressOverride = true,
+                )
+            }
+        }
+
+        val paceUpdated = sessionController.onPageChanged(
+            doc = uiState.value.activeDoc ?: doc,
+            previousPage = previousPage,
+            clampedPage = clamped,
+            newProgress = newProgress,
+            spreadChars = spreadCharCount(paginated, clamped, dualPane),
+            dualPane = dualPane,
+            recordPaceSample = recordPaceSample,
+            isActivelyVisible = sessionController.isReaderPageActivelyVisible(uiState.value),
+        )
+        if (paceUpdated) {
+            uiState.update { resolveReaderModes(it) }
+        }
+    }
+
+    fun nextReaderPage() {
+        val cur = uiState.value
+        val total = cur.paginatedDocument?.pageCount ?: return
+        if (cur.isEffectiveDualPane) {
+            val lastSpreadStart = ((total - 1).coerceAtLeast(0) / 2) * 2
+            val currentSpreadStart = cur.currentReaderPage - (cur.currentReaderPage % 2)
+            if (currentSpreadStart < lastSpreadStart) {
+                goToReaderPage(minOf(currentSpreadStart + 2, lastSpreadStart))
+            }
+        } else if (cur.currentReaderPage < total - 1) {
+            goToReaderPage(cur.currentReaderPage + 1)
+        }
+    }
+
+    fun prevReaderPage() {
+        val cur = uiState.value
+        if (cur.paginatedDocument == null) return
+        if (cur.isEffectiveDualPane) {
+            val currentSpreadStart = cur.currentReaderPage - (cur.currentReaderPage % 2)
+            if (currentSpreadStart > 0) {
+                goToReaderPage((currentSpreadStart - 2).coerceAtLeast(0))
+            }
+        } else if (cur.currentReaderPage > 0) {
+            goToReaderPage(cur.currentReaderPage - 1)
+        }
+    }
+
+    fun toggleReaderOverlay() {
+        uiState.update { cur ->
+            val next = !cur.showOverlay
+            cur.copy(
+                showOverlay = next,
+                showFormattingSheet = if (next) cur.showFormattingSheet else false,
+                confirmAction = if (next) cur.confirmAction else ConfirmAction.NONE,
+                selectedLinkUrl = null,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun hideReaderOverlay() {
+        uiState.update {
+            it.copy(
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun toggleFormattingSheet() {
+        uiState.update { cur ->
+            cur.copy(
+                showOverlay = true,
+                showFormattingSheet = !cur.showFormattingSheet,
+                confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun openLinkActionSheet(rawUrl: String) {
+        val normalized = resolveExternalHttpUrl(rawUrl) ?: return
+        uiState.update {
+            it.copy(
+                selectedLinkUrl = normalized,
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun dismissLinkActionSheet() {
+        uiState.update { it.copy(selectedLinkUrl = null) }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun saveLinkUrlToLater(rawUrl: String) {
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER)
+        val laterAccount = laterAccountId?.let(accountStore::accountFor)
+        if (laterAccount == null) {
+            uiState.update { it.copy(selectedLinkUrl = null) }
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+            showReaderToast(ReaderViewModel.UNCONFIGURED_LATER_TOAST)
+            return
+        }
+        val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
+        if (!laterCaps.supportsSaveUrl) {
+            uiState.update { it.copy(selectedLinkUrl = null) }
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+            showReaderToast("${laterAccount.provider.displayName} does not support saving URLs.")
+            return
+        }
+        val normalized = resolveExternalHttpUrl(rawUrl)
+        if (normalized == null) {
+            uiState.update { it.copy(selectedLinkUrl = null) }
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+            return
+        }
+        uiState.update { it.copy(selectedLinkUrl = null) }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+        showReaderToast("Saved to Later")
+        (appScope ?: scope).launch {
+            syncCoordinator.saveExternalUrlToLater(normalized)
+        }
+    }
+
+    fun requestConfirmAction(action: ConfirmAction? = null) {
+        val doc = uiState.value.activeDoc ?: return
+        if ((doc.isDoneBook && action == ConfirmAction.FINISH_BOOK) ||
+            (!doc.isDoneBook && action == ConfirmAction.READ_BOOK_AGAIN)
+        ) {
+            return
+        }
+        val resolved = action ?: defaultConfirmActionFor(doc)
+        if (resolved == ConfirmAction.NONE) return
+        uiState.update {
+            it.copy(
+                confirmAction = resolved,
+                showFormattingSheet = false,
+                selectedLinkUrl = null,
+            )
+        }
+    }
+
+    fun cancelConfirmAction() {
+        uiState.update { it.copy(confirmAction = ConfirmAction.NONE) }
+    }
+
+    fun confirmPendingAction() {
+        val state = uiState.value
+        val doc = state.activeDoc ?: return
+        val action = state.confirmAction.takeIf { it != ConfirmAction.NONE } ?: defaultConfirmActionFor(doc)
+        if (action == ConfirmAction.NONE ||
+            (action == ConfirmAction.FINISH_BOOK && doc.isDoneBook) ||
+            (action == ConfirmAction.READ_BOOK_AGAIN && !doc.isDoneBook)
+        ) {
+            return
+        }
+        if (action == ConfirmAction.READ_BOOK_AGAIN) {
+            restartActiveFinishedBook(doc)
+            return
+        }
+        if (action == ConfirmAction.FINISH_BOOK && preferences.lastReadBookIdFlow.value == doc.id) {
+            preferences.setLastReadBookId(null)
+        }
+        cancelReaderJobsAndCaches()
+        resetReaderToHomeState { homeState ->
+            if (action == ConfirmAction.FINISH_BOOK) {
+                val updatedBooks = homeState.books.map { existing ->
+                    if (existing.id == doc.id) {
+                        existing.copy(
+                            location = DocumentLocations.ARCHIVE,
+                            shelf = BookStatus.FINISHED.mcpShelf,
+                            readingProgress = 1f,
+                        )
+                    } else {
+                        existing
+                    }
+                }
+                homeState.copy(lastReadBookId = preferences.lastReadBookIdFlow.value)
+                    .withOrganizedBooks(updatedBooks)
+            } else {
+                homeState
+            }
+        }
+
+        scope.launch {
+            when (action) {
+                ConfirmAction.ARCHIVE_ARTICLE -> syncCoordinator.archiveArticle(doc.id)
+                ConfirmAction.MOVE_TO_LATER -> syncCoordinator.moveArticleToLater(doc.id)
+                ConfirmAction.FINISH_BOOK -> syncCoordinator.markBookFinished(doc.id)
+                ConfirmAction.READ_BOOK_AGAIN,
+                ConfirmAction.NONE,
+                -> Unit
+            }
+            refreshStorageStatsIfSettingsOpen()
+        }
+    }
+
+    fun restartActiveFinishedBook(doc: ReaderDocumentEntity) {
+        val wasPaginating = paginateJob?.isActive == true
+        paginateJob?.cancel()
+        paginateJob = null
+        lastPaginationRequestKey = null
+        sessionController.cancelTimersAndPace()
+        anchoredCharOffset = 0
+        preferences.setLastReadBookId(doc.id)
+        val now = nowMs()
+        val restartedDoc = doc.copy(
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            readingProgress = 0f,
+            lastReadAtMs = now,
+            sortTimestampMs = maxOf(now, doc.addedAtMs),
+        )
+        uiState.update { cur ->
+            if (cur.activeDoc?.id != doc.id) {
+                cur
+            } else {
+                resolveReaderModes(
+                    cur.copy(
+                        activeDoc = restartedDoc,
+                        lastReadBookId = doc.id,
+                        currentReaderPage = 0,
+                        anchoredProgress = 0f,
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                    ).withOrganizedBooks(),
+                )
+            }
+        }
+        val updatedState = uiState.value
+        if (wasPaginating || updatedState.paginatedDocument == null) {
+            repaginateLastViewportIfOpen()
+        }
+        sessionController.ensureBookSessionActive(updatedState)
+        val paginated = updatedState.paginatedDocument
+        if (paginated != null && updatedState.activeDoc?.id == doc.id) {
+            sessionController.onPaginationDisplayed(
+                parsedDocId = doc.id,
+                activeDoc = updatedState.activeDoc,
+                resolvedPage = 0,
+                spreadChars = spreadCharCount(paginated, 0, updatedState.isEffectiveDualPane),
+                state = updatedState,
+            )
+        } else {
+            sessionController.notifyReaderVisibilityChanged(updatedState)
+        }
+        scope.launch {
+            syncCoordinator.restartFinishedBook(doc.id)
+        }
+    }
+
+    fun toggleActiveDocumentFavorite() {
+        val doc = uiState.value.activeDoc ?: return
+        val nextFavorite = favoriteMutationQueue.enqueueToggle(doc) { docId, latestDoc ->
+            uiState.update { cur ->
+                val active = cur.activeDoc
+                if (active == null || active.id != docId) {
+                    cur
+                } else {
+                    cur.copy(activeDoc = mergeLoadedActiveDoc(active, latestDoc))
+                }
+            }
+        }
+        uiState.update { cur ->
+            val active = cur.activeDoc
+            if (active == null || active.id != doc.id) {
+                cur
+            } else {
+                cur.copy(
+                    activeDoc = active.copy(isFavorite = nextFavorite),
+                )
+            }
+        }
+    }
+
+    fun saveActiveFeedArticleToLater() {
+        val doc = uiState.value.activeDoc ?: return
+        if (!doc.isFeed) return
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER)
+        val laterAccount = laterAccountId?.let(accountStore::accountFor)
+        if (laterAccount == null) {
+            uiState.update {
+                it.copy(
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    selectedLinkUrl = null,
+                )
+            }
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+            showReaderToast(ReaderViewModel.UNCONFIGURED_LATER_TOAST)
+            return
+        }
+
+        val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
+        val sameAccountInPlace = doc.accountId == laterAccount.id.value && laterCaps.canMoveFromFeedInPlace
+        if (sameAccountInPlace) {
+            val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = false)
+            uiState.update { cur ->
+                if (cur.activeDoc?.id != doc.id) {
+                    cur.copy(sessionSeenIds = sessionSeen)
+                } else {
+                    val updatedDoc = doc.copy(
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = laterAccount.provider.id,
+                        accountId = laterAccount.id.value,
+                        location = DocumentLocations.LATER,
+                        isSeen = true,
+                    )
+                    resolveReaderModes(
+                        cur.copy(
+                            activeDoc = updatedDoc,
+                            showOverlay = false,
+                            showFormattingSheet = false,
+                            confirmAction = ConfirmAction.NONE,
+                            selectedLinkUrl = null,
+                            sessionSeenIds = sessionSeen,
+                        ),
+                    )
+                }
+            }
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+            showReaderToast("Saved to Later")
+            (appScope ?: scope).launch {
+                syncCoordinator.moveArticleToLater(doc.id)
+            }
+        } else {
+            if (!laterCaps.supportsSaveUrl) {
+                uiState.update {
+                    it.copy(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                    )
+                }
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
+                showReaderToast("${laterAccount.provider.displayName} does not support saving URLs.")
+                return
+            }
+            val targetUrl = resolveExternalHttpUrl(doc.sourceUrl)
+            if (targetUrl == null) {
+                uiState.update {
+                    it.copy(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                    )
+                }
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
+                showReaderToast("No article URL available to save.")
+                return
+            }
+            val sessionSeen = if (!doc.isSeen) {
+                feedSeenController.markSingleArticleSeenOnOpen(doc.id)
+            } else {
+                feedSeenController.sessionSeenIdsFlow.value
+            }
+            uiState.update { cur ->
+                if (cur.activeDoc?.id != doc.id) {
+                    cur.copy(sessionSeenIds = sessionSeen)
+                } else {
+                    val updatedDoc = if (!doc.isSeen) doc.copy(isSeen = true) else doc
+                    cur.copy(
+                        activeDoc = updatedDoc,
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        selectedLinkUrl = null,
+                        sessionSeenIds = sessionSeen,
+                    )
+                }
+            }
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+            showReaderToast("Saved to Later")
+            (appScope ?: scope).launch {
+                syncCoordinator.saveExternalUrlToLater(targetUrl)
+            }
+        }
+    }
+
+    fun fetchFullArticleForActiveDoc() {
+        val doc = uiState.value.activeDoc ?: return
+        if (doc.isBook || uiState.value.isFetchingFullArticle) return
+        if (!isNetworkOnline()) {
+            showReaderToast("Offline — showing saved feed excerpt")
+            return
+        }
+        fetchFullArticleJob?.cancel()
+        fetchFullArticleJob = scope.launch {
+            uiState.update { it.copy(isFetchingFullArticle = true) }
+            showReaderToast("Fetching full article…")
+            try {
+                val updatedEntity = try {
+                    syncCoordinator.fetchAndStoreFullArticle(doc.id)
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (_: Throwable) {
+                    null
+                }
+                if (updatedEntity != null && uiState.value.activeDoc?.id == doc.id) {
+                    val parsed = try {
+                        downloadManager.loadParsedDocument(
+                            doc = updatedEntity,
+                            readingCharsPerMinute = preferences.readingCharsPerMinute(updatedEntity.footerItemType()),
+                        )
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (parsed != null && uiState.value.activeDoc?.id == doc.id) {
+                        pageLayoutEngine.evictDocument(doc.id)
+                        lastPaginationRequestKey = null
+                        anchoredCharOffset = 0
+                        uiState.update { cur ->
+                            if (cur.activeDoc?.id != doc.id) {
+                                cur
+                            } else {
+                                cur.copy(
+                                    activeDoc = mergeLoadedActiveDoc(cur.activeDoc, updatedEntity),
+                                    parsedDocument = parsed,
+                                    anchoredProgress = 0f,
+                                    currentReaderPage = 0,
+                                    isFetchingFullArticle = false,
+                                )
+                            }
+                        }
+                        repaginateLastViewportIfOpen()
+                        showReaderToast("Full article loaded")
+                    } else if (uiState.value.activeDoc?.id == doc.id) {
+                        showReaderToast("Full article unavailable — keeping feed copy")
+                    }
+                } else if (uiState.value.activeDoc?.id == doc.id) {
+                    showReaderToast("Full article unavailable — keeping feed copy")
+                }
+            } finally {
+                uiState.update { it.copy(isFetchingFullArticle = false) }
+            }
+        }
+    }
+
+    fun markActiveFeedArticleUnseen() {
+        val doc = uiState.value.activeDoc ?: return
+        if (!doc.isFeed) return
+        cancelReaderJobsAndCaches()
+        sessionController.onFeedArticleMarkedUnseen()
+        val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = true)
+        resetReaderToHomeState { it.copy(sessionSeenIds = sessionSeen) }
+        scope.launch {
+            syncCoordinator.markArticleUnseen(doc.id)
+        }
+    }
+
+    fun closeReaderToHome() {
+        cancelReaderJobsAndCaches()
+
+        val state = uiState.value
+        val doc = state.activeDoc
+        val progress = state.anchoredProgress
+
+        if (doc != null && doc.isBook && !doc.isDoneBook) {
+            val now = nowMs()
+            val clampedProgress = progress.coerceIn(0f, 1f)
+            val resolvedLastReadId = preferences.lastReadBookIdFlow.value
+            val preserveReadingShelf = doc.resolvedBookStatus == BookStatus.READING
+            resetReaderToHomeState { homeState ->
+                val updatedBooks = homeState.books.map { existing ->
+                    if (existing.id == doc.id) {
+                        existing.copy(
+                            location = doc.location,
+                            readingProgress = clampedProgress,
+                            lastReadAtMs = maxOf(existing.lastReadAtMs, doc.lastReadAtMs, now),
+                            sortTimestampMs = maxOf(existing.sortTimestampMs, doc.sortTimestampMs, now),
+                            shelf = if (preserveReadingShelf) BookStatus.READING.mcpShelf else doc.shelf,
+                        )
+                    } else {
+                        existing
+                    }
+                }
+                homeState.copy(lastReadBookId = resolvedLastReadId).withOrganizedBooks(updatedBooks)
+            }
+        } else {
+            resetReaderToHomeState()
+        }
+        sessionController.closeDocumentSessionAndFlush(doc, progress)
+    }
+
+    fun resetReaderToHomeState(
+        transform: (ReaderUiState) -> ReaderUiState = { it },
+    ) {
+        val pendingSnap = consumeDeferredLibrarySnapshot()
+        uiState.update { cur ->
+            val reset = resolveReaderModes(
+                cur.copy(
+                    route = AppRoute.Home,
+                    activeDoc = null,
+                    parsedDocument = null,
+                    paginatedDocument = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    selectedLinkUrl = null,
+                    isLoadingDocument = false,
+                    isDownloadingDocument = false,
+                    documentLoadError = null,
+                ),
+            )
+            val withShelves = if (pendingSnap != null) {
+                applyLibrarySnapshot(reset, pendingSnap, null)
+            } else {
+                reset
+            }
+            transform(withShelves)
+        }
+    }
+
+    fun cancelReaderJobsAndCaches() {
+        sessionController.cancelTimersAndPace()
+        loadDocumentJob?.cancel()
+        reloadImagesJob?.cancel()
+        paginateJob?.cancel()
+        fetchFullArticleJob?.cancel()
+        fetchFullArticleJob = null
+        lastViewportSpec = null
+        lastPaginationRequestKey = null
+        anchoredCharOffset = null
+        autoPromotedDocId = null
+        pageLayoutEngine.clearCache()
+    }
+
+    fun openToc() {
+        val doc = uiState.value.activeDoc ?: return
+        if (!doc.isBook) return
+        uiState.update {
+            it.copy(
+                route = AppRoute.Toc(doc.id),
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun setTocPage(page: Int) {
+        uiState.update { cur ->
+            val maxPage = (cur.tocTotalPages - 1).coerceAtLeast(0)
+            cur.copy(tocPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setTocTotalPages(totalPages: Int) {
+        val safe = totalPages.coerceAtLeast(1)
+        uiState.update { cur ->
+            cur.copy(
+                tocTotalPages = safe,
+                tocPage = cur.tocPage.coerceIn(0, safe - 1),
+            )
+        }
+    }
+
+    fun jumpToTocEntry(entry: TocEntry) {
+        val state = uiState.value
+        val docId = state.activeDoc?.id ?: return
+        val paginated = state.paginatedDocument
+        val globalOffset = state.parsedDocument?.globalCharOffset(entry.blockIndex, entry.charOffset)
+            ?: entry.charOffset
+        anchoredCharOffset = globalOffset
+        val targetPage = paginated?.pageIndexForCharOffset(globalOffset) ?: 0
+        uiState.update {
+            it.copy(
+                route = AppRoute.Reader(docId),
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+            )
+        }
+        sessionController.ensureBookSessionActive(uiState.value)
+        if (paginated != null) {
+            goToReaderPageInternal(
+                pageIndex = targetPage,
+                recordPaceSample = false,
+                explicitCharOffset = globalOffset,
+            )
+        } else {
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+        }
+    }
+
+    fun repaginateLastViewportIfOpen() {
+        if (uiState.value.parsedDocument == null) return
+        val spec = lastViewportSpec ?: return
+        paginateReaderViewport(
+            viewportWidthPx = spec.widthPx,
+            viewportHeightPx = spec.heightPx,
+            density = spec.density,
+            scaledDensity = spec.scaledDensity,
+            footerReservePx = spec.footerReservePx,
+            cutoutInsets = spec.cutoutInsets,
+        )
+    }
+
+    fun reloadActiveDocumentImagesIfOpen() {
+        val doc = uiState.value.activeDoc ?: return
+        if (uiState.value.parsedDocument == null) return
+        reloadImagesJob?.cancel()
+        reloadImagesJob = scope.launch {
+            if (!doc.isBook) {
+                runCatching { downloadManager.backfillMissingInlineImages(doc) }
+                    .onFailure { if (it is CancellationException) throw it }
+            }
+            val refreshed = runCatching {
+                downloadManager.loadParsedDocument(
+                    doc = doc,
+                    readingCharsPerMinute = preferences.readingCharsPerMinute(doc.footerItemType()),
+                )
+            }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull() ?: return@launch
+            if (uiState.value.activeDoc?.id == doc.id) {
+                uiState.update { cur ->
+                    if (cur.activeDoc?.id != doc.id) cur else cur.copy(parsedDocument = refreshed)
+                }
+                repaginateLastViewportIfOpen()
+            }
+        }
+    }
+
+    fun mergeLoadedActiveDoc(
+        currentActive: ReaderDocumentEntity?,
+        loaded: ReaderDocumentEntity,
+    ): ReaderDocumentEntity {
+        val resolved = when {
+            currentActive != null &&
+                currentActive.id == loaded.id &&
+                currentActive.location == DocumentLocations.LATER &&
+                loaded.isFeed -> {
+                loaded.copy(location = DocumentLocations.LATER, isSeen = true)
+            }
+            currentActive != null &&
+                currentActive.id == loaded.id &&
+                !currentActive.isDoneBook &&
+                loaded.isDoneBook -> {
+                loaded.copy(
+                    location = DocumentLocations.LATER,
+                    shelf = currentActive.shelf ?: "currently_reading",
+                    readingProgress = currentActive.readingProgress,
+                )
+            }
+            else -> loaded
+        }
+        return favoriteMutationQueue.applyOverrideIfActive(resolved)
+    }
+
+    private fun pageCharCount(
+        paginated: PaginatedDocument,
+        pageIndex: Int,
+    ): Int {
+        val page = paginated.pages.getOrNull(pageIndex) ?: return 0
+        return (page.endCharOffset - page.startCharOffset).coerceAtLeast(0)
+    }
+
+    private fun spreadCharCount(
+        paginated: PaginatedDocument,
+        pageIndex: Int,
+        dualPane: Boolean,
+    ): Int {
+        val leftChars = pageCharCount(paginated, pageIndex)
+        if (!dualPane) return leftChars
+        return leftChars + pageCharCount(paginated, pageIndex + 1)
+    }
+
+    private fun defaultConfirmActionFor(doc: ReaderDocumentEntity): ConfirmAction = when {
+        doc.isDoneBook -> ConfirmAction.READ_BOOK_AGAIN
+        doc.isBook -> ConfirmAction.FINISH_BOOK
+        doc.isArchived -> ConfirmAction.MOVE_TO_LATER
+        else -> ConfirmAction.ARCHIVE_ARTICLE
+    }
+}

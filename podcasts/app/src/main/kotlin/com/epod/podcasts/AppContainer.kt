@@ -8,6 +8,9 @@ import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.prewarmComposeFontFamily
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EncryptedPrefsAuthStore
 import com.epod.podcasts.api.PocketCastsApi
@@ -42,6 +45,18 @@ class AppContainer(context: Context) {
     private val prewarmStarted = AtomicBoolean(false)
     private val _isCoreReadyFlow = MutableStateFlow(false)
     val isCoreReadyFlow: StateFlow<Boolean> = _isCoreReadyFlow.asStateFlow()
+
+    private val _bootstrapNightModeFlow = MutableStateFlow(NightModeSetting.AUTO)
+    val bootstrapNightModeFlow: StateFlow<NightModeSetting> = _bootstrapNightModeFlow.asStateFlow()
+
+    private val _bootstrapNonEInkModeFlow = MutableStateFlow(false)
+    val bootstrapNonEInkModeFlow: StateFlow<Boolean> = _bootstrapNonEInkModeFlow.asStateFlow()
+
+    private val _bootstrapLightColorThemeFlow = MutableStateFlow(LightColorTheme.WHITE)
+    val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = _bootstrapLightColorThemeFlow.asStateFlow()
+
+    private val _bootstrapDarkColorThemeFlow = MutableStateFlow(DarkColorTheme.BLACK)
+    val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = _bootstrapDarkColorThemeFlow.asStateFlow()
 
     @Volatile
     private var isPlayerControllerCreated: Boolean = false
@@ -122,6 +137,7 @@ class AppContainer(context: Context) {
             syncCoordinator = syncCoordinator,
             appScope = appScope,
             isLoggedInProvider = { authStore.isLoggedIn },
+            httpClientProvider = { baseHttpClient },
         ).also {
             isPlayerControllerCreated = true
         }
@@ -149,6 +165,10 @@ class AppContainer(context: Context) {
                 }
                 val httpWarm = launch { baseHttpClient }
                 appPreferences
+                _bootstrapNightModeFlow.value = appPreferences.nightModeSettingFlow.value
+                _bootstrapNonEInkModeFlow.value = appPreferences.nonEInkModeFlow.value
+                _bootstrapLightColorThemeFlow.value = appPreferences.lightColorThemeFlow.value
+                _bootstrapDarkColorThemeFlow.value = appPreferences.darkColorThemeFlow.value
                 LauncherIconManager.reconcileOnStartup(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
                 authWarm.join()
