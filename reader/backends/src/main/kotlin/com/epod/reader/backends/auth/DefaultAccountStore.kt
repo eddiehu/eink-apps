@@ -3,6 +3,7 @@ package com.epod.reader.backends.auth
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.isAllowedLocalCleartextHost
+import com.epod.reader.backends.common.isLocalOrPrivateHost
 import com.epod.reader.backends.common.maskReadwiseToken
 import com.epod.reader.backends.common.sanitizeReadwiseToken
 import com.epod.reader.backends.common.sha256Hex
@@ -12,6 +13,7 @@ import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,17 +54,25 @@ class DefaultAccountStore(
     override fun hasPendingLegacyResidualWipe(): Boolean =
         currentSnapshot.pendingLegacyResidualWipe
 
-    override fun isLocalCleartextOriginAllowed(scheme: String, host: String, port: Int): Boolean {
-        if (!scheme.equals("http", ignoreCase = true)) return false
-        val normalizedHost = host.trim().trimStart('[').trimEnd(']').lowercase()
-        if (!isAllowedLocalCleartextHost(normalizedHost)) return false
+    override fun isLocalCleartextOriginAllowed(scheme: String, host: String, port: Int): Boolean =
+        scheme.equals("http", ignoreCase = true) && isLocalOriginAllowed("http", host, port)
+
+    override fun isLocalOriginAllowed(scheme: String, host: String, port: Int): Boolean {
+        val normalizedScheme = scheme.trim().lowercase(Locale.US)
+        if (normalizedScheme != "http" && normalizedScheme != "https") return false
+        val normalizedHost = host.trim().trimStart('[').trimEnd(']').lowercase(Locale.US)
+        val hostAllowed = if (normalizedScheme == "http") {
+            isAllowedLocalCleartextHost(normalizedHost)
+        } else {
+            isLocalOrPrivateHost(normalizedHost)
+        }
+        if (!hostAllowed) return false
         return currentSnapshot.accounts.any { record ->
             val creds = record.credentials as? AuthCredentials.GReaderAuth ?: return@any false
             val baseUrl = creds.serverBaseUrl.toHttpUrlOrNull() ?: return@any false
-            baseUrl.scheme.equals("http", ignoreCase = true) &&
+            baseUrl.scheme.equals(normalizedScheme, ignoreCase = true) &&
                 baseUrl.host.equals(normalizedHost, ignoreCase = true) &&
-                baseUrl.port == port &&
-                isAllowedLocalCleartextHost(baseUrl.host)
+                baseUrl.port == port
         }
     }
 

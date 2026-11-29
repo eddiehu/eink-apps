@@ -439,4 +439,135 @@ class GReaderBackendTest {
         assertTrue(histBatch.items.single().isSeen)
         assertEquals("cont_page_2", histBatch.nextCursor)
     }
+
+    @Test
+    fun `readStream truncation marks FEED truncated, loadMore uses page size 100, extras strip prefix with backward-compat decode, and off-origin redirects throw Unauthorized`() = runTest {
+        val backend = GReaderBackend(
+            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            nowMs = { 1_704_067_200_000L },
+        )
+        val account = testAccount(token = "tok_main")
+
+        // 1. readStream truncated across MAX_READ_ID_PAGES (3) -> truncatedLocations = {FEED}, authoritativeLocations = empty
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"000000000000000a"}]}""",
+            ),
+        ) // unread
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"000000000000000b"}]}""",
+            ),
+        ) // starred
+        // 3 read pages each returning continuation -> readStream.truncated == true
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"1"}],"continuation":"c1"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"2"}],"continuation":"c2"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"3"}],"continuation":"c3"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}""")) // stream/items/contents
+
+        val syncRes = backend.syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+        )
+        assertTrue(syncRes.authoritativeLocations.isEmpty())
+        assertEquals(setOf(com.epod.reader.backends.model.NormalizedArticleLocation.FEED), syncRes.truncatedLocations)
+
+        // 2. GReaderTabSyncExtras stripped tag:google.com,2005:reader/item/ prefix!
+        val extrasJson = syncRes.updatedExtrasJson!!
+        assertFalse("Prefix should be stripped from GReaderTabSyncExtras", extrasJson.contains(GReaderIdCodec.ITEM_PREFIX))
+        assertTrue(extrasJson.contains("000000000000000a"))
+        assertTrue(extrasJson.contains("000000000000000b"))
+
+        // Incremental sync accepts BOTH new stripped extras and legacy full-URI extras without re-fetching 000000000000000a/b
+        val step1ReqCount = server.requestCount
+        repeat(step1ReqCount) { server.takeRequest() }
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"000000000000000a","timestampUsec":"1000"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"000000000000000b"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}""")) // read
+        val deltaCompact = backend.syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                lastSyncWatermark = syncRes.syncWatermarkIsoOrMs,
+                backfillCompleted = true,
+                providerExtrasJson = extrasJson,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+        )
+        assertTrue(deltaCompact.items.isEmpty()) // Did not re-fetch already known compact IDs!
+
+        val legacyExtras = """{"initialized":true,"lastUnreadIds":["${GReaderIdCodec.ITEM_PREFIX}000000000000000a"],"lastStarredIds":["${GReaderIdCodec.ITEM_PREFIX}000000000000000b"]}"""
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"000000000000000a","timestampUsec":"1000"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"000000000000000b"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+        val deltaLegacy = backend.syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                lastSyncWatermark = syncRes.syncWatermarkIsoOrMs,
+                backfillCompleted = true,
+                providerExtrasJson = legacyExtras,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+        )
+        assertTrue(deltaLegacy.items.isEmpty())
+
+        // 3. loadMoreFeedHistory uses countPerPage = 100
+        val beforeLoadMoreCount = server.requestCount
+        repeat(beforeLoadMoreCount - step1ReqCount) { server.takeRequest() }
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+        backend.loadMoreFeedHistory(
+            account = account,
+            syncState = TabSyncState(accountId = account.id.value, historyCursor = "c1"),
+            knownRemoteIds = emptySet(),
+        )
+        val loadMoreReqCount = server.requestCount - beforeLoadMoreCount
+        val reqs = (0 until loadMoreReqCount).map { server.takeRequest().path!! }
+        assertTrue(reqs.any { it.contains("/stream/items/ids") && it.contains("n=100") })
+
+        // 4. Off-origin redirect on ClientLogin / edit-tag throws BackendException.Unauthorized even without StrictTransportGuard
+        val offOriginServer = MockWebServer()
+        offOriginServer.start()
+        try {
+            val plainClient = OkHttpClient.Builder().build()
+            val plainApi = GReaderApiClient(plainClient, AccountCredentialsUpdater { _, _ -> })
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", offOriginServer.url("/accounts/ClientLogin").toString()),
+            )
+            offOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("Auth=hijacked"))
+            val loginRedirectErr = runCatching {
+                plainApi.clientLogin(baseUrl(), "alice", "secret", attachLocalProbeTag = false)
+            }.exceptionOrNull()
+            assertTrue(loginRedirectErr is BackendException.Unauthorized)
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("write_tok_ok"))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", offOriginServer.url("/reader/api/0/edit-tag").toString()),
+            )
+            offOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("OK"))
+            val editRedirectErr = runCatching {
+                plainApi.editTag(
+                    account = account,
+                    canonicalToOriginalIds = mapOf("tag:google.com,2005:reader/item/0000000000000001" to listOf("1")),
+                    addTag = GReaderBackend.STATE_READ,
+                    removeTag = null,
+                )
+            }.exceptionOrNull()
+            assertTrue(editRedirectErr is BackendException.Unauthorized)
+        } finally {
+            offOriginServer.shutdown()
+        }
+    }
 }

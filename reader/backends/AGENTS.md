@@ -3,8 +3,8 @@
 Pure JVM Kotlin library (`reader/backends/`) providing normalized sync contracts, credential/account storage, HTTP/rate-limit/transport-guard utilities, and backend adapters. No Android UI or Room dependencies.
 
 ## Map (`reader/backends/src/`)
-- `api/`: `AssetDownloader`, `BackendInterfaces` (`ReaderBackendProvider`, `FeedBackend`, `LaterBackend`, `BooksBackend`, `BackendRegistry`, `AccountCredentialsUpdater`, `AuthSubmission`, `AuthVerificationResult`), `DefaultBackendRegistry` (`READWISE`, `FEEDBIN`, `GREADER`), `OkHttpAssetDownloader`, `StrictTransportGuardInterceptor` (+ internal `LocalCleartextAuthProbeTag`).
-- `auth/`: `AccountStoreContracts` (`AccountStore`, `AccountStoreSnapshot`, `CredentialKeyValueStore`, `LegacyReadwiseMigrationSource`, `AccountExtrasReader`), `DefaultAccountStore` (`synchronized` snapshot + legacy Readwise migration + `isAllowedLocalCleartextHost` origin allowlist).
+- `api/`: `AssetDownloader`, `BackendInterfaces` (`ReaderBackendProvider`, `FeedBackend`, `LaterBackend`, `BooksBackend`, `BackendRegistry`, `AccountCredentialsUpdater`, `AuthSubmission`, `AuthVerificationResult`), `DefaultBackendRegistry` (`READWISE`, `FEEDBIN`, `GREADER`), `OkHttpAssetDownloader`, `StrictTransportGuardInterceptor` (+ internal `LocalOriginAuthProbeTag`).
+- `auth/`: `AccountStoreContracts` (`AccountStore`, `AccountStoreSnapshot`, `CredentialKeyValueStore`, `LegacyReadwiseMigrationSource`, `AccountExtrasReader`), `DefaultAccountStore` (`synchronized` snapshot + legacy Readwise migration + `isLocalOriginAllowed` local HTTP/HTTPS origin allowlist).
 - `common/`: `BoundedResponseReader`, `ExternalHttpUrl` (`resolveExternalHttpUrl`), `HashUtils` (`sha256Hex`, `isLocalOrPrivateHost`, `isAllowedLocalCleartextHost`, `isLoopbackHost`), `HtmlEntities` (`decode`, `escape`), `IsoTimestamps`, `PlainTextSanitizer`, `RateLimitExecutor` (429 + optional 503 backoff), `SharedJson`.
 - `feedbin/`: `FeedbinApiClient`, `FeedbinBackend`, `FeedbinLinkHeaderParser`, `FeedbinModels`, `FeedbinProvider` (`createFeedbinProvider`).
 - `greader/`: `GReaderApiClient`, `GReaderBackend`, `GReaderIdCodec`, `GReaderModels`, `GReaderProvider` (`createGReaderProvider`), `GReaderUrlNormalizer`.
@@ -14,7 +14,7 @@ Pure JVM Kotlin library (`reader/backends/`) providing normalized sync contracts
 
 ## Invariants
 - **Visibility Firewall**: `:reader-backends` keeps Feedbin/GReader DTOs, API clients, and backends `internal`, exposing only `createFeedbinProvider`, `createGReaderProvider`, and `StrictTransportGuardInterceptor` publicly.
-- **Transport Guard & Local HTTP**: `StrictTransportGuardInterceptor` inspects initial URL, hop URL, and peer `InetAddress` to block `https -> http` downgrades, unregistered cleartext hosts, public -> private SSRF redirects, and DNS rebinding (`0.0.0.0`/`::` rejected).
+- **Transport Guard & Local HTTP**: `StrictTransportGuardInterceptor` inspects initial URL, hop URL, and peer `InetAddress` to block `https -> http` & `http -> https` pivots, unregistered local/private HTTP or HTTPS hosts, public -> private SSRF redirects, and DNS rebinding (`0.0.0.0`/`::` rejected).
 - **Feedbin & GReader Auth**: Feedbin sends Basic Auth same-origin only (never to `extracted_content_url` or off-origin `Link: rel="next"`), includes `Content-Type: application/json; charset=utf-8` on POST/DELETE, and caches `pagesFeedId` via `AccountExtrasReader`. GReader normalizes URLs per preset, handles `ClientLogin` JSON/text + 1x re-auth persisted via `AccountCredentialsUpdater`, caches write token `T` 15 min, and preserves 24-hex/16-hex IDs in `GReaderIdCodec` before decimal parsing.
 - **Verify**:
   ```bash

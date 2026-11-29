@@ -22,8 +22,14 @@ import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import java.io.IOException
 import java.util.Locale
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -32,6 +38,24 @@ internal class FeedbinBackend(
     private val accountExtrasStore: AccountExtrasReader,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
+    private data class CycleCacheKey(
+        val accountId: AccountId,
+        val syncCycleId: String,
+    )
+
+    private data class SharedAccountSnapshot(
+        val subscriptions: List<FeedbinSubscriptionDto>,
+        val subscribedFeedIds: Set<Long>,
+        val subscribedByFeedId: Map<Long, FeedbinSubscriptionDto>,
+        val iconIndex: IconIndex,
+        val unreadIds: Set<Long>,
+        val starredIds: Set<Long>,
+    )
+
+    private val cycleMutex = Mutex()
+    private val cycleInFlight = HashMap<CycleCacheKey, CompletableDeferred<SharedAccountSnapshot>>()
+    private val cycleCache = LinkedHashMap<CycleCacheKey, SharedAccountSnapshot>()
+
     fun feedCapabilities(): BackendCapabilities = FEED_CAPABILITIES
     fun laterCapabilities(): BackendCapabilities = LATER_CAPABILITIES
 
@@ -53,6 +77,7 @@ internal class FeedbinBackend(
                 syncState = syncState,
                 forceFullSync = forceFullSync,
                 feedWindowCutoffMs = feedWindowCutoffMs,
+                syncCycleId = syncCycleId,
                 onProgress = onProgress,
             )
 
@@ -121,6 +146,10 @@ internal class FeedbinBackend(
         ): BackendSyncResult<NormalizedDocument> =
             this@FeedbinBackend.syncLaterAndArchive(
                 account = account,
+                syncState = syncState,
+                forceFullSync = forceFullSync,
+                includeHtmlContent = includeHtmlContent,
+                syncCycleId = syncCycleId,
                 onProgress = onProgress,
             )
 
@@ -196,17 +225,18 @@ internal class FeedbinBackend(
         syncState: TabSyncState?,
         forceFullSync: Boolean,
         feedWindowCutoffMs: Long,
+        syncCycleId: String? = null,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
     ): BackendSyncResult<NormalizedDocument> {
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
         val knownPagesFeedId = readAccountExtras(account.id).pagesFeedId
 
-        val subscriptions = apiClient.listSubscriptions(account)
-        val subscribedByFeedId = subscriptions.associateBy { it.feedId }
-        val iconIndex = buildIconIndex(apiClient.listIcons(account))
-        val unreadIds = apiClient.listUnreadEntryIds(account).toHashSet()
-        val starredIds = apiClient.listStarredEntryIds(account).toHashSet()
+        val shared = getOrFetchSharedAccountSnapshot(account, syncCycleId)
+        val subscribedByFeedId = shared.subscribedByFeedId
+        val iconIndex = shared.iconIndex
+        val unreadIds = shared.unreadIds
+        val starredIds = shared.starredIds
 
         val isBootstrapOrFull = forceFullSync ||
             syncState == null ||
@@ -214,6 +244,8 @@ internal class FeedbinBackend(
             syncState.lastSyncWatermark.isNullOrBlank()
 
         val entriesById = LinkedHashMap<Long, FeedbinEntryDto>()
+        var feedBatchNextPageUrl: String? = null
+        var missingUnreadTruncated = false
         if (isBootstrapOrFull) {
             val cutoffMs = feedWindowCutoffMs.takeIf { it > 0L }
                 ?: (syncStartedMs - THIRTY_DAYS_MS).coerceAtLeast(0L)
@@ -223,11 +255,13 @@ internal class FeedbinBackend(
                 maxPages = MAX_FEED_ENTRY_PAGES,
                 onProgress = onProgress,
             )
+            feedBatchNextPageUrl = batch.nextPageUrl
             for (entry in batch.entries) {
                 entriesById[entry.id] = entry
             }
-            val missingUnread = unreadIds
-                .filter { it !in entriesById }
+            val allMissingUnread = unreadIds.filter { it !in entriesById }
+            missingUnreadTruncated = allMissingUnread.size > MAX_MISSING_UNREAD_IDS
+            val missingUnread = allMissingUnread
                 .sortedDescending()
                 .take(MAX_MISSING_UNREAD_IDS)
             if (missingUnread.isNotEmpty()) {
@@ -252,12 +286,14 @@ internal class FeedbinBackend(
                 entriesById[entry.id] = entry
             }
             val prevExtras = decodeTabSyncExtras(syncState.providerExtrasJson)
-            val missingCandidates = if (prevExtras.initialized) {
-                ((unreadIds - prevExtras.lastUnreadIds) + (starredIds - prevExtras.lastStarredIds))
-                    .filter { it !in entriesById }
-            } else {
-                (unreadIds + starredIds).filter { it !in entriesById }
-            }.sortedDescending().take(MAX_MISSING_UNREAD_IDS)
+            val missingCandidates = computeMissingIncrementalIds(
+                unreadIds = unreadIds,
+                starredIds = starredIds,
+                prevExtras = prevExtras,
+                alreadyFetchedIds = entriesById.keys,
+                excludedIds = emptySet(),
+                includeStarredWhenUninitialized = true,
+            )
             if (missingCandidates.isNotEmpty()) {
                 for (entry in apiClient.fetchEntriesByIds(account, missingCandidates)) {
                     entriesById[entry.id] = entry
@@ -282,9 +318,15 @@ internal class FeedbinBackend(
             }
             .toList()
 
+        val feedTruncated = isBootstrapOrFull && (feedBatchNextPageUrl != null || missingUnreadTruncated)
         return BackendSyncResult(
             items = normalized,
             authoritativeLocations = if (isBootstrapOrFull) {
+                setOf(NormalizedArticleLocation.FEED)
+            } else {
+                emptySet()
+            },
+            truncatedLocations = if (feedTruncated) {
                 setOf(NormalizedArticleLocation.FEED)
             } else {
                 emptySet()
@@ -298,17 +340,21 @@ internal class FeedbinBackend(
 
     suspend fun syncLaterAndArchive(
         account: AccountRecord,
+        syncState: TabSyncState? = null,
+        forceFullSync: Boolean = true,
+        includeHtmlContent: Boolean = true,
+        syncCycleId: String? = null,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
     ): BackendSyncResult<NormalizedDocument> {
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
 
         // Always fetch subscriptions even when FEED uses another provider, so RSS unread IDs never leak into Pages.
-        val subscriptions = apiClient.listSubscriptions(account)
-        val subscribedFeedIds = subscriptions.mapTo(HashSet()) { it.feedId }
-        val iconIndex = buildIconIndex(apiClient.listIcons(account))
-        val unreadIds = apiClient.listUnreadEntryIds(account).toHashSet()
-        val starredIds = apiClient.listStarredEntryIds(account).toHashSet()
+        val shared = getOrFetchSharedAccountSnapshot(account, syncCycleId)
+        val subscribedFeedIds = shared.subscribedFeedIds
+        val iconIndex = shared.iconIndex
+        val unreadIds = shared.unreadIds
+        val starredIds = shared.starredIds
 
         var pagesFeedId = readAccountExtras(account.id).pagesFeedId
         if (pagesFeedId == null) {
@@ -330,6 +376,64 @@ internal class FeedbinBackend(
             }
         }
 
+        val prevWatermarkMs = IsoTimestamps.parseEpochMs(syncState?.lastSyncWatermark)
+        val isIncremental = !forceFullSync &&
+            syncState != null &&
+            syncState.historyPaginationInitialized &&
+            prevWatermarkMs > 0L
+
+        if (isIncremental) {
+            val sinceMs = (prevWatermarkMs - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L)
+            val deltaBatch = apiClient.listEntriesSince(
+                account = account,
+                sinceIso = IsoTimestamps.formatEpochMs(sinceMs),
+                feedId = pagesFeedId,
+                maxPages = MAX_PAGES_INITIAL_ARCHIVE_PAGES,
+                onProgress = onProgress,
+            )
+            val entriesById = LinkedHashMap<Long, FeedbinEntryDto>(deltaBatch.entries.size)
+            for (entry in deltaBatch.entries) {
+                if (entry.feedId == pagesFeedId) {
+                    entriesById[entry.id] = entry
+                }
+            }
+            val prevExtras = decodeTabSyncExtras(syncState?.providerExtrasJson)
+            val missingCandidates = computeMissingIncrementalIds(
+                unreadIds = unreadIds,
+                starredIds = starredIds,
+                prevExtras = prevExtras,
+                alreadyFetchedIds = entriesById.keys,
+                excludedIds = subscribedFeedIds,
+                includeStarredWhenUninitialized = false,
+            )
+            if (missingCandidates.isNotEmpty()) {
+                for (entry in apiClient.fetchEntriesByIds(account, missingCandidates)) {
+                    if (entry.feedId == pagesFeedId) {
+                        entriesById[entry.id] = entry
+                    }
+                }
+            }
+            val normalized = entriesById.values.map { entry ->
+                mapPagesEntry(
+                    entry = entry,
+                    iconIndex = iconIndex,
+                    unreadIds = unreadIds,
+                    starredIds = starredIds,
+                    includeHtmlContent = includeHtmlContent,
+                )
+            }
+            return BackendSyncResult(
+                items = normalized,
+                authoritativeLocations = emptySet(),
+                truncatedLocations = emptySet(),
+                historyInitialized = false,
+                updatedExtrasJson = encodeTabSyncExtras(unreadIds, starredIds),
+                syncWatermarkIsoOrMs = watermarkIso,
+                authoritativeUnreadRemoteIds = unreadIds.mapTo(HashSet(unreadIds.size)) { it.toString() },
+                authoritativeStarredRemoteIds = starredIds.mapTo(HashSet(starredIds.size)) { it.toString() },
+            )
+        }
+
         val feedBatch = apiClient.listEntriesSince(
             account = account,
             sinceIso = null,
@@ -345,9 +449,12 @@ internal class FeedbinBackend(
         }
 
         val hasMoreArchive = feedBatch.nextPageUrl != null
+        var missingUnreadTruncated = false
         if (hasMoreArchive) {
-            val missingUnread = unreadIds
-                .filter { it !in entriesById }
+            val allMissingUnread = unreadIds
+                .filter { it !in subscribedFeedIds && it !in entriesById }
+            missingUnreadTruncated = allMissingUnread.size > MAX_MISSING_UNREAD_IDS
+            val missingUnread = allMissingUnread
                 .sortedDescending()
                 .take(MAX_MISSING_UNREAD_IDS)
             if (missingUnread.isNotEmpty()) {
@@ -365,6 +472,7 @@ internal class FeedbinBackend(
                 iconIndex = iconIndex,
                 unreadIds = unreadIds,
                 starredIds = starredIds,
+                includeHtmlContent = includeHtmlContent,
             )
         }
 
@@ -373,10 +481,9 @@ internal class FeedbinBackend(
         } else {
             setOf(NormalizedArticleLocation.LATER, NormalizedArticleLocation.ARCHIVE)
         }
-        val truncatedLocations = if (hasMoreArchive) {
-            setOf(NormalizedArticleLocation.ARCHIVE)
-        } else {
-            emptySet()
+        val truncatedLocations = buildSet {
+            if (hasMoreArchive) add(NormalizedArticleLocation.ARCHIVE)
+            if (hasMoreArchive && missingUnreadTruncated) add(NormalizedArticleLocation.LATER)
         }
 
         return BackendSyncResult(
@@ -386,6 +493,7 @@ internal class FeedbinBackend(
             nextHistoryCursor = feedBatch.nextPageUrl,
             historyInitialized = true,
             historyExhausted = !hasMoreArchive,
+            updatedExtrasJson = encodeTabSyncExtras(unreadIds, starredIds),
             syncWatermarkIsoOrMs = watermarkIso,
             authoritativeUnreadRemoteIds = unreadIds.mapTo(HashSet(unreadIds.size)) { it.toString() },
             authoritativeStarredRemoteIds = starredIds.mapTo(HashSet(starredIds.size)) { it.toString() },
@@ -411,7 +519,7 @@ internal class FeedbinBackend(
             entriesById[entry.id] = entry
         }
         val missingUnread = unreadIds
-            .filter { it !in entriesById }
+            .filter { it !in subscribedFeedIds && it !in entriesById }
             .sortedDescending()
             .take(MAX_MISSING_UNREAD_IDS)
         if (missingUnread.isNotEmpty()) {
@@ -458,6 +566,7 @@ internal class FeedbinBackend(
                     iconIndex = iconIndex,
                     unreadIds = unreadIds,
                     starredIds = starredIds,
+                    includeHtmlContent = true,
                 )
             }
             .toList()
@@ -478,6 +587,7 @@ internal class FeedbinBackend(
             iconIndex = IconIndex.EMPTY,
             unreadIds = setOf(created.id),
             starredIds = emptySet(),
+            includeHtmlContent = true,
         )
         return SavedRemoteDoc(
             remoteId = created.id.toString(),
@@ -587,21 +697,23 @@ internal class FeedbinBackend(
         val id = remoteId.trim().toLongOrNull() ?: return null
         val entry = apiClient.fetchEntry(account, id) ?: return null
         val html = buildEntryHtml(entry) ?: return null
-        val knownPagesFeedId = readAccountExtras(account.id).pagesFeedId
-        val location = when {
-            tabSlot == TabSlot.FEED -> NormalizedArticleLocation.FEED
-            knownPagesFeedId != null && entry.feedId == knownPagesFeedId -> NormalizedArticleLocation.LATER
-            else -> NormalizedArticleLocation.LATER
+        val location = if (tabSlot == TabSlot.FEED) {
+            NormalizedArticleLocation.FEED
+        } else {
+            NormalizedArticleLocation.LATER
         }
+        val host = PlainTextSanitizer.sanitizeHttpUrl(entry.url)
+            ?.toHttpUrlOrNull()
+            ?.host
+            ?.removePrefix("www.")
+            ?.let(PlainTextSanitizer::sanitizeSourceName)
+            ?.takeIf { it.isNotEmpty() }
+        val fallbackSource = if (tabSlot == TabSlot.LATER) "Feedbin Pages" else "Feedbin"
         return mapEntryToNormalized(
             entry = entry,
             tabSlot = tabSlot,
             location = location,
-            sourceName = if (tabSlot == TabSlot.LATER) {
-                entry.url?.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: "Feedbin Pages"
-            } else {
-                entry.url?.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: "Feedbin"
-            },
+            sourceName = host ?: fallbackSource,
             feedHomeUrl = null,
             sourceIconUrl = null,
             htmlContent = html,
@@ -679,19 +791,26 @@ internal class FeedbinBackend(
         iconIndex: IconIndex,
         unreadIds: Set<Long>,
         starredIds: Set<Long>,
+        includeHtmlContent: Boolean,
     ): NormalizedDocument {
         val cleanSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.url)
         val host = cleanSourceUrl?.toHttpUrlOrNull()?.host?.removePrefix("www.")
         val sourceName = PlainTextSanitizer.sanitizeSourceName(host).ifEmpty { "Feedbin Pages" }
         val isUnread = entry.id in unreadIds
+        val location = if (isUnread) NormalizedArticleLocation.LATER else NormalizedArticleLocation.ARCHIVE
+        val htmlContent = if (includeHtmlContent && location == NormalizedArticleLocation.LATER) {
+            buildEntryHtml(entry)
+        } else {
+            null
+        }
         return mapEntryToNormalized(
             entry = entry,
             tabSlot = TabSlot.LATER,
-            location = if (isUnread) NormalizedArticleLocation.LATER else NormalizedArticleLocation.ARCHIVE,
+            location = location,
             sourceName = sourceName,
             feedHomeUrl = cleanSourceUrl?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" },
             sourceIconUrl = iconIndex.resolveForUrls(cleanSourceUrl),
-            htmlContent = buildEntryHtml(entry),
+            htmlContent = htmlContent,
             isSeen = !isUnread,
             isFavorite = entry.id in starredIds,
         )
@@ -715,8 +834,8 @@ internal class FeedbinBackend(
         val cleanTitle = PlainTextSanitizer.sanitizeTitle(entry.title).ifEmpty { "Untitled Article" }
         val cleanAuthor = PlainTextSanitizer.sanitizeAuthor(entry.author)
         val cleanSummary = PlainTextSanitizer.sanitizeSummary(entry.summary ?: entry.content)
-        val approxWords = estimateWordCount(htmlContent ?: entry.summary)
-        val readingMinutes = if (approxWords > 0) (approxWords / 220.0).roundToInt().coerceAtLeast(1) else 0
+        val approxWords = PlainTextSanitizer.estimateWordCount(htmlContent ?: entry.summary ?: entry.content)
+        val readingMinutes = PlainTextSanitizer.estimateReadingMinutes(approxWords)
         return NormalizedDocument(
             remoteId = entry.id.toString(),
             tabSlot = tabSlot,
@@ -753,20 +872,139 @@ internal class FeedbinBackend(
         return "<p>${HtmlEntities.escape(summary)}</p>"
     }
 
-    private fun estimateWordCount(rawText: String?): Int {
-        val plain = PlainTextSanitizer.sanitizePlainText(rawText, maxChars = 50_000, preCapChars = 50_000)
-        if (plain.isEmpty()) return 0
-        var count = 0
-        var inWord = false
-        for (ch in plain) {
-            if (ch.isWhitespace()) {
-                inWord = false
-            } else if (!inWord) {
-                inWord = true
-                count++
+    private suspend fun getOrFetchSharedAccountSnapshot(
+        account: AccountRecord,
+        syncCycleId: String?,
+    ): SharedAccountSnapshot {
+        val cycleId = syncCycleId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return fetchSharedAccountSnapshot(account)
+
+        val key = CycleCacheKey(account.id, cycleId)
+        while (true) {
+            var waiter: CompletableDeferred<SharedAccountSnapshot>? = null
+            var ownerDeferred: CompletableDeferred<SharedAccountSnapshot>? = null
+
+            val cachedHit = cycleMutex.withLock {
+                cycleCache[key]?.let { return@withLock it }
+                val existing = cycleInFlight[key]
+                if (existing != null) {
+                    waiter = existing
+                    null
+                } else {
+                    val created = CompletableDeferred<SharedAccountSnapshot>()
+                    cycleInFlight[key] = created
+                    ownerDeferred = created
+                    null
+                }
+            }
+            if (cachedHit != null) return cachedHit
+
+            val toAwait = waiter
+            if (toAwait != null) {
+                try {
+                    return toAwait.await()
+                } catch (err: Throwable) {
+                    if (err is CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        continue
+                    }
+                    throw err
+                }
+            }
+
+            val deferred = ownerDeferred!!
+            var fetched: SharedAccountSnapshot? = null
+            var failure: Throwable? = null
+            try {
+                val result = fetchSharedAccountSnapshot(account)
+                fetched = result
+                return result
+            } catch (err: Throwable) {
+                failure = err
+                throw err
+            } finally {
+                withContext(NonCancellable) {
+                    cycleMutex.withLock {
+                        val result = fetched
+                        if (result != null) {
+                            if (key !in cycleCache && cycleCache.size >= MAX_CYCLE_CACHE_ENTRIES) {
+                                val oldestKey = cycleCache.keys.firstOrNull()
+                                if (oldestKey != null) cycleCache.remove(oldestKey)
+                            }
+                            cycleCache[key] = result
+                        }
+                        if (cycleInFlight[key] === deferred) {
+                            cycleInFlight.remove(key)
+                        }
+                    }
+                    val result = fetched
+                    if (result != null) {
+                        deferred.complete(result)
+                    } else {
+                        deferred.completeExceptionally(
+                            failure ?: CancellationException("Feedbin shared cycle fetch cancelled"),
+                        )
+                    }
+                }
             }
         }
-        return count
+    }
+
+    private suspend fun fetchSharedAccountSnapshot(account: AccountRecord): SharedAccountSnapshot {
+        val subscriptions = apiClient.listSubscriptions(account)
+        val subscribedFeedIds = subscriptions.mapTo(HashSet(subscriptions.size)) { it.feedId }
+        val subscribedByFeedId = subscriptions.associateBy { it.feedId }
+        val iconIndex = buildIconIndex(apiClient.listIcons(account))
+        val unreadIds = apiClient.listUnreadEntryIds(account).toHashSet()
+        val starredIds = apiClient.listStarredEntryIds(account).toHashSet()
+        return SharedAccountSnapshot(
+            subscriptions = subscriptions,
+            subscribedFeedIds = subscribedFeedIds,
+            subscribedByFeedId = subscribedByFeedId,
+            iconIndex = iconIndex,
+            unreadIds = unreadIds,
+            starredIds = starredIds,
+        )
+    }
+
+    private fun computeMissingIncrementalIds(
+        unreadIds: Set<Long>,
+        starredIds: Set<Long>,
+        prevExtras: FeedbinTabSyncExtras,
+        alreadyFetchedIds: Set<Long>,
+        excludedIds: Set<Long>,
+        includeStarredWhenUninitialized: Boolean,
+    ): List<Long> {
+        if (!prevExtras.initialized) {
+            val base = if (includeStarredWhenUninitialized) unreadIds + starredIds else unreadIds
+            return base.asSequence()
+                .filter { it !in excludedIds && it !in alreadyFetchedIds }
+                .sortedDescending()
+                .take(MAX_MISSING_UNREAD_IDS)
+                .toList()
+        }
+        val candidates = LinkedHashSet<Long>()
+        for (id in unreadIds) {
+            if (id !in excludedIds &&
+                id !in alreadyFetchedIds &&
+                id !in prevExtras.lastUnreadIds &&
+                (prevExtras.unreadFloorId == null || id >= prevExtras.unreadFloorId)
+            ) {
+                candidates.add(id)
+            }
+        }
+        for (id in starredIds) {
+            if (id !in excludedIds &&
+                id !in alreadyFetchedIds &&
+                id !in prevExtras.lastStarredIds &&
+                (prevExtras.starredFloorId == null || id >= prevExtras.starredFloorId)
+            ) {
+                candidates.add(id)
+            }
+        }
+        return candidates
+            .sortedDescending()
+            .take(MAX_MISSING_UNREAD_IDS)
     }
 
     private fun readAccountExtras(accountId: AccountId): FeedbinAccountExtras {
@@ -801,14 +1039,34 @@ internal class FeedbinBackend(
     }
 
     private fun encodeTabSyncExtras(unreadIds: Set<Long>, starredIds: Set<Long>): String {
-        val cappedUnread = unreadIds.sortedDescending().take(MAX_STORED_EXTRA_IDS).toSet()
-        val cappedStarred = starredIds.sortedDescending().take(MAX_STORED_EXTRA_IDS).toSet()
+        val cappedUnread: Set<Long>
+        val unreadFloorId: Long?
+        if (unreadIds.size > MAX_STORED_EXTRA_IDS) {
+            val sorted = unreadIds.sortedDescending().take(MAX_STORED_EXTRA_IDS)
+            cappedUnread = sorted.toHashSet()
+            unreadFloorId = sorted.minOrNull()
+        } else {
+            cappedUnread = unreadIds
+            unreadFloorId = null
+        }
+        val cappedStarred: Set<Long>
+        val starredFloorId: Long?
+        if (starredIds.size > MAX_STORED_EXTRA_IDS) {
+            val sorted = starredIds.sortedDescending().take(MAX_STORED_EXTRA_IDS)
+            cappedStarred = sorted.toHashSet()
+            starredFloorId = sorted.minOrNull()
+        } else {
+            cappedStarred = starredIds
+            starredFloorId = null
+        }
         return SharedJson.json.encodeToString(
             FeedbinTabSyncExtras.serializer(),
             FeedbinTabSyncExtras(
                 initialized = true,
                 lastUnreadIds = cappedUnread,
                 lastStarredIds = cappedStarred,
+                unreadFloorId = unreadFloorId,
+                starredFloorId = starredFloorId,
             ),
         )
     }
@@ -882,6 +1140,7 @@ internal class FeedbinBackend(
         private const val MAX_PAGES_DISCOVERY_FEED_PROBES = 5
         private const val MAX_MISSING_UNREAD_IDS = 500
         private const val MAX_STORED_EXTRA_IDS = 5_000
+        private const val MAX_CYCLE_CACHE_ENTRIES = 8
 
         val FEED_CAPABILITIES = BackendCapabilities(
             supportsRemoteProgressSync = false,

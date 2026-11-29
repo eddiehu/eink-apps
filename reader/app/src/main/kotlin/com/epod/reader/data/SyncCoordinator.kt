@@ -452,8 +452,9 @@ class SyncCoordinator(
                                 } else {
                                     null
                                 }
-                                val supportsRemoteProgressSync =
-                                    provider.descriptor.capabilitiesByTab[TabSlot.FEED]?.supportsRemoteProgressSync ?: true
+                                val caps = provider.descriptor.capabilitiesByTab[TabSlot.FEED]
+                                val supportsRemoteProgressSync = caps?.supportsRemoteProgressSync ?: true
+                                val supportsManualFullTextFetch = caps?.supportsManualFullTextFetch ?: false
                                 val reconciled = reconciler.reconcileArticlesForTab(
                                     documentDao = documentDao,
                                     outboxDao = outboxDao,
@@ -463,6 +464,7 @@ class SyncCoordinator(
                                     feedCutoffMs = effectiveCutoff,
                                     fullSyncFeedQueryCutoffMs = fullSyncQueryCutoff,
                                     supportsRemoteProgressSync = supportsRemoteProgressSync,
+                                    supportsManualFullTextFetch = supportsManualFullTextFetch,
                                 )
                                 val wasFullSweep = NormalizedArticleLocation.FEED in result.authoritativeLocations
                                 val mergedState = (latestSyncState ?: TabSyncState(accountId = account.id.value)).copy(
@@ -532,8 +534,9 @@ class SyncCoordinator(
                             val laterDbOutcome = outboxDbMutex.withLock {
                                 if (!isTabValid(tab, startEpoch, account.id)) return@withLock null
                                 val latestSyncState = tabSyncStateStore.get(tab)
-                                val supportsRemoteProgressSync =
-                                    provider.descriptor.capabilitiesByTab[TabSlot.LATER]?.supportsRemoteProgressSync ?: true
+                                val caps = provider.descriptor.capabilitiesByTab[TabSlot.LATER]
+                                val supportsRemoteProgressSync = caps?.supportsRemoteProgressSync ?: true
+                                val supportsManualFullTextFetch = caps?.supportsManualFullTextFetch ?: false
                                 val reconciled = reconciler.reconcileArticlesForTab(
                                     documentDao = documentDao,
                                     outboxDao = outboxDao,
@@ -542,6 +545,7 @@ class SyncCoordinator(
                                     syncResult = result,
                                     feedCutoffMs = 0L,
                                     supportsRemoteProgressSync = supportsRemoteProgressSync,
+                                    supportsManualFullTextFetch = supportsManualFullTextFetch,
                                 )
                                 val wasFullSweep =
                                     NormalizedArticleLocation.LATER in result.authoritativeLocations
@@ -639,6 +643,9 @@ class SyncCoordinator(
                             downloadManager.pruneDocumentContent(removedId, clearCover = true)
                         }
                     }
+                    for (prunedId in reconcileOutcome.prunedContentDocIds) {
+                        downloadManager.pruneDocumentContent(prunedId, clearCover = false)
+                    }
                     if (tab == TabSlot.BOOKS && reconcileOutcome.removedIds.isNotEmpty()) {
                         artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
                     }
@@ -649,28 +656,20 @@ class SyncCoordinator(
 
                     preferences.setLastSyncEpochMs(syncStartedMs)
 
-                    // Persist inline RSS/excerpt HTML immediately with preserve-full-text check
-                    val inlinePersistedIds = HashSet<String>()
-                    if (preloadedHtmlById.isNotEmpty()) {
-                        for (entity in reconcileOutcome.upserts) {
-                            if (!isTabValid(tab, startEpoch, account.id)) break
-                            val rawHtml = preloadedHtmlById[entity.id] ?: continue
-                            val existingLocal = reconcileOutcome.existingById[entity.id]
-                            val isFullText = preloadedInlineFlagsById[entity.id] == true
-                            if (existingLocal?.isFullTextFetched == true && !isFullText) {
-                                continue
-                            }
-                            runCatching {
-                                downloadManager.persistInlineArticleHtml(
-                                    doc = entity,
-                                    rawHtmlContent = rawHtml,
-                                    isFullText = isFullText,
-                                    downloadInlineImages = (tab == TabSlot.LATER && canAutoDownload),
-                                )
-                                inlinePersistedIds.add(entity.id)
-                            }.onFailure { if (it is CancellationException) throw it }
-                        }
-                    }
+                    // Persist inline RSS/excerpt HTML immediately with preserve-full-text & budget guards
+                    val inlinePersistedIds = persistPreloadedInlineHtmlBatch(
+                        tab = tab,
+                        callerEpoch = startEpoch,
+                        accountId = account.id,
+                        entities = reconcileOutcome.upserts,
+                        existingById = reconcileOutcome.existingById,
+                        removedIds = reconcileOutcome.removedIds,
+                        preloadedHtmlById = preloadedHtmlById,
+                        preloadedInlineFlagsById = preloadedInlineFlagsById,
+                        canAutoDownload = canAutoDownload,
+                        syncStartedMs = syncStartedMs,
+                        applyRssFeedBudgetSlice = true,
+                    )
 
                     // Run partitioned eviction
                     if (runCacheEviction) {
@@ -904,6 +903,7 @@ class SyncCoordinator(
                         syncResult = filteredResult,
                         feedCutoffMs = 0L,
                         supportsRemoteProgressSync = caps.supportsRemoteProgressSync,
+                        supportsManualFullTextFetch = caps.supportsManualFullTextFetch,
                     )
 
                     val latestState = tabSyncStateStore.get(tab) ?: currentState
@@ -933,27 +933,28 @@ class SyncCoordinator(
                         entity.location == targetDbLocation &&
                             existingTab[entity.id]?.location != targetDbLocation
                     }
-                    Triple(newCount, reconciled.existingById, reconciled.upserts)
+                    newCount to reconciled
                 } ?: return@withLock 0
 
-                if (preloadedHtmlById.isNotEmpty()) {
-                    for (entity in applyOutcome.third) {
-                        if (!isTabValid(tab, callerEpoch, accountId)) break
-                        val rawHtml = preloadedHtmlById[entity.id] ?: continue
-                        val existingLocal = applyOutcome.second[entity.id]
-                        val isFullText = preloadedInlineFlagsById[entity.id] == true
-                        if (existingLocal?.isFullTextFetched == true && !isFullText) {
-                            continue
-                        }
-                        runCatching {
-                            downloadManager.persistInlineArticleHtml(
-                                doc = entity,
-                                rawHtmlContent = rawHtml,
-                                isFullText = isFullText,
-                                downloadInlineImages = false,
-                            )
-                        }.onFailure { if (it is CancellationException) throw it }
-                    }
+                val reconciled = applyOutcome.second
+                for (prunedId in reconciled.prunedContentDocIds) {
+                    downloadManager.pruneDocumentContent(prunedId, clearCover = false)
+                }
+                val inlinePersistedIds = persistPreloadedInlineHtmlBatch(
+                    tab = tab,
+                    callerEpoch = callerEpoch,
+                    accountId = accountId,
+                    entities = reconciled.upserts,
+                    existingById = reconciled.existingById,
+                    removedIds = reconciled.removedIds,
+                    preloadedHtmlById = preloadedHtmlById,
+                    preloadedInlineFlagsById = preloadedInlineFlagsById,
+                    canAutoDownload = false,
+                    syncStartedMs = nowMs(),
+                    applyRssFeedBudgetSlice = true,
+                )
+                if (inlinePersistedIds.isNotEmpty()) {
+                    evictStaleOrExcessUnpinnedCache(syncStartedMs = nowMs())
                 }
 
                 val appliedCount = applyOutcome.first
@@ -1422,8 +1423,9 @@ class SyncCoordinator(
     ) {
         if (!isTabValid(TabSlot.LATER, callerEpoch, account.id)) return
         val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
-        val supportsRemoteProgressSync =
-            provider?.descriptor?.capabilitiesByTab?.get(TabSlot.LATER)?.supportsRemoteProgressSync ?: true
+        val laterCaps = provider?.descriptor?.capabilitiesByTab?.get(TabSlot.LATER)
+        val supportsRemoteProgressSync = laterCaps?.supportsRemoteProgressSync ?: true
+        val supportsManualFullTextFetch = laterCaps?.supportsManualFullTextFetch ?: false
         val normalized = savedDoc ?: run {
             provider?.laterBackend()?.fetchArticleHtml(account, savedRemoteId)
         } ?: return
@@ -1442,6 +1444,7 @@ class SyncCoordinator(
                 local = existing,
                 pending = pending,
                 supportsRemoteProgressSync = supportsRemoteProgressSync,
+                supportsManualFullTextFetch = supportsManualFullTextFetch,
             )
             documentDao.upsert(next)
             next
@@ -1840,6 +1843,93 @@ class SyncCoordinator(
         doc.tabSlot == TabSlot.FEED.name &&
             doc.providerId != ProviderType.READWISE.id
 
+    private suspend fun persistPreloadedInlineHtmlBatch(
+        tab: TabSlot,
+        callerEpoch: Long,
+        accountId: AccountId,
+        entities: List<ReaderDocumentEntity>,
+        existingById: Map<String, ReaderDocumentEntity>,
+        removedIds: Collection<String>,
+        preloadedHtmlById: Map<String, String>,
+        preloadedInlineFlagsById: Map<String, Boolean>,
+        canAutoDownload: Boolean,
+        syncStartedMs: Long,
+        applyRssFeedBudgetSlice: Boolean,
+    ): Set<String> {
+        if (preloadedHtmlById.isEmpty() || entities.isEmpty()) return emptySet()
+
+        val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
+        val allowedRssFeedIds: Set<String>? = if (tab == TabSlot.FEED && applyRssFeedBudgetSlice) {
+            val removedSet = removedIds.toHashSet()
+            val entityIds = entities.mapTo(HashSet(entities.size)) { it.id }
+            val candidates = ArrayList<ReaderDocumentEntity>()
+            for (doc in existingById.values) {
+                if (doc.id !in removedSet &&
+                    doc.id !in entityIds &&
+                    isRssFeedHtmlBudgetDoc(doc) &&
+                    !isPinnedDocument(doc) &&
+                    (doc.isDownloaded || !doc.localContentPath.isNullOrBlank()) &&
+                    maxOf(doc.lastReadAtMs, doc.addedAtMs) >= rssTtlCutoffMs
+                ) {
+                    candidates.add(doc)
+                }
+            }
+            for (doc in entities) {
+                if (isRssFeedHtmlBudgetDoc(doc) &&
+                    !isPinnedDocument(doc) &&
+                    maxOf(doc.lastReadAtMs, doc.addedAtMs) >= rssTtlCutoffMs &&
+                    (preloadedHtmlById.containsKey(doc.id) || doc.isDownloaded || !doc.localContentPath.isNullOrBlank())
+                ) {
+                    candidates.add(doc)
+                }
+            }
+            candidates
+                .sortedWith(RSS_EVICTION_PRIORITY_COMPARATOR)
+                .take(MAX_CACHED_RSS_FEED_HTML_DOCS)
+                .mapTo(HashSet()) { it.id }
+        } else {
+            null
+        }
+
+        val persistedIds = HashSet<String>()
+        for (entity in entities) {
+            if (!isTabValid(tab, callerEpoch, accountId)) break
+            if (entity.location == DocumentLocations.ARCHIVE) continue
+            val rawHtml = preloadedHtmlById[entity.id] ?: continue
+            val existingLocal = existingById[entity.id]
+            val isFullText = preloadedInlineFlagsById[entity.id] == true
+            if (existingLocal?.isFullTextFetched == true && !isFullText) {
+                continue
+            }
+            if (isRssFeedHtmlBudgetDoc(entity) && !isPinnedDocument(entity)) {
+                if (maxOf(entity.lastReadAtMs, entity.addedAtMs) < rssTtlCutoffMs) {
+                    continue
+                }
+                if (allowedRssFeedIds != null && entity.id !in allowedRssFeedIds) {
+                    continue
+                }
+            }
+            if (existingLocal != null &&
+                existingLocal.isDownloaded &&
+                downloadManager.hasValidLocalContent(existingLocal) &&
+                !(isFullText && !existingLocal.isFullTextFetched) &&
+                (entity.location == DocumentLocations.LATER || existingLocal.remoteUpdatedAtMs >= entity.remoteUpdatedAtMs)
+            ) {
+                continue
+            }
+            runCatching {
+                downloadManager.persistInlineArticleHtml(
+                    doc = entity,
+                    rawHtmlContent = rawHtml,
+                    isFullText = isFullText,
+                    downloadInlineImages = (tab == TabSlot.LATER && entity.location == DocumentLocations.LATER && canAutoDownload),
+                )
+                persistedIds.add(entity.id)
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+        return persistedIds
+    }
+
     private suspend fun evictStaleOrExcessUnpinnedCache(syncStartedMs: Long) {
         cacheEvictionMutex.withLock {
             val unpinned = outboxDbMutex.withLock {
@@ -1854,12 +1944,7 @@ class SyncCoordinator(
             // Partition 1: RSS-inline FEED articles (Feedbin / GReader) -> 500 docs / 14d TTL
             val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
             val rssDocs = unpinned.filter(::isRssFeedHtmlBudgetDoc)
-                .sortedWith(
-                    compareByDescending<ReaderDocumentEntity> { it.isFullTextFetched }
-                        .thenBy { it.isSeen }
-                        .thenByDescending { maxOf(it.lastReadAtMs, it.addedAtMs) }
-                        .thenBy { it.id },
-                )
+                .sortedWith(RSS_EVICTION_PRIORITY_COMPARATOR)
             for ((index, doc) in rssDocs.withIndex()) {
                 val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
                 if (index >= MAX_CACHED_RSS_FEED_HTML_DOCS || activityMs < rssTtlCutoffMs) {
@@ -2183,5 +2268,11 @@ class SyncCoordinator(
         const val MAX_UNPINNED_CACHED_DOCS = 25
         const val RSS_FEED_CACHE_TTL_MS = 14L * 24L * 3_600_000L
         const val MAX_CACHED_RSS_FEED_HTML_DOCS = 500
+
+        private val RSS_EVICTION_PRIORITY_COMPARATOR =
+            compareByDescending<ReaderDocumentEntity> { it.isFullTextFetched }
+                .thenBy { it.isSeen }
+                .thenByDescending { maxOf(it.lastReadAtMs, it.addedAtMs) }
+                .thenBy { it.id }
     }
 }

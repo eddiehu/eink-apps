@@ -1559,4 +1559,324 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun syncAndLoadMore_skipArchiveDiskWritesAndImages_preFilterRssFeed500And14dBudget_andPruneTransitionedLater() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("archive_and_rss_budget_pre_filter_test").toFile()
+        try {
+            val dayMs = 24L * 3_600_000L
+            val now = 1_760_500_000_000L
+            val fbAcc = AccountRecord(
+                id = AccountId("fb_budget_2"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+            )
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(fbAcc),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to fbAcc.id,
+                        TabSlot.LATER to fbAcc.id,
+                    ),
+                ),
+            )
+            val laterImgUrl = "https://cdn.example.com/later_only.png"
+            val archiveImgUrl = "https://cdn.example.com/archive_skip.png"
+            val pngBytes = ReaderTestFixtures.makeValidPngHeader(64, 64)
+            val assetDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    laterImgUrl to pngBytes,
+                    archiveImgUrl to pngBytes,
+                ),
+            )
+
+            // 1. FEED: 520 unseen RSS items within 14d + 10 RSS items older than 14d -> pre-filter writes strictly 500!
+            val feedDocs = (1..520).map { i ->
+                testNormalizedDocument(
+                    remoteId = "rss_fresh_$i",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    title = "Fresh $i",
+                    htmlContent = "<p>Fresh body $i</p>",
+                    publishedAtMs = now - (600 - i) * 1_000L,
+                    addedAtMs = now - (600 - i) * 1_000L,
+                    remoteUpdatedAtMs = now - (600 - i) * 1_000L,
+                )
+            } + (1..10).map { i ->
+                testNormalizedDocument(
+                    remoteId = "rss_stale_$i",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    title = "Stale $i",
+                    htmlContent = "<p>Stale body $i</p>",
+                    publishedAtMs = now - 16 * dayMs,
+                    addedAtMs = now - 16 * dayMs,
+                    remoteUpdatedAtMs = now - 16 * dayMs,
+                )
+            }
+
+            // 2. LATER: 1 LATER item (images downloaded) + 1 ARCHIVE item (no disk write, no image fetch) + loadMore ARCHIVE page
+            val laterRemote = testNormalizedDocument(
+                remoteId = "later_1",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.LATER,
+                title = "Later 1",
+                htmlContent = """<p>Later</p><img src="$laterImgUrl"/>""",
+                addedAtMs = now - 1_000L,
+                remoteUpdatedAtMs = now - 1_000L,
+            )
+            val archRemote = testNormalizedDocument(
+                remoteId = "arch_1",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.ARCHIVE,
+                title = "Arch 1",
+                htmlContent = """<p>Archive</p><img src="$archiveImgUrl"/>""",
+                isSeen = true,
+                addedAtMs = now - 2_000L,
+                remoteUpdatedAtMs = now - 2_000L,
+            )
+            val archPage2 = testNormalizedDocument(
+                remoteId = "arch_2",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.ARCHIVE,
+                title = "Arch 2",
+                htmlContent = """<p>Archive 2</p><img src="$archiveImgUrl"/>""",
+                isSeen = true,
+                addedAtMs = now - 3_000L,
+                remoteUpdatedAtMs = now - 3_000L,
+            )
+
+            val feedBackend = FakeFeedBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    supportsManualFullTextFetch = true,
+                    supportsRemoteProgressSync = false,
+                    supportsLoadMoreHistory = true,
+                ),
+                feedDocs = feedDocs,
+                feedPageSize = 600,
+            )
+            val laterBackend = object : FakeLaterBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    supportsArchive = true,
+                    supportsSaveUrl = true,
+                    supportsLoadMoreHistory = true,
+                    supportsManualFullTextFetch = true,
+                    supportsRemoteProgressSync = false,
+                ),
+                laterDocs = listOf(laterRemote),
+                archiveDocs = listOf(archRemote, archPage2),
+                archivePageSize = 1,
+                nextSyncWatermark = IsoTimestamps.formatEpochMs(now),
+            ) {
+                var authUnread: Set<String>? = setOf("later_1")
+                override suspend fun syncLaterAndArchive(
+                    account: AccountRecord,
+                    syncState: TabSyncState?,
+                    forceFullSync: Boolean,
+                    includeHtmlContent: Boolean,
+                    syncCycleId: String?,
+                    sharedMinWatermark: String?,
+                    includeRawBookUrlsInDelta: Boolean,
+                    onProgress: ((loaded: Int, total: Int) -> Unit)?,
+                ): com.epod.reader.backends.model.BackendSyncResult<com.epod.reader.backends.model.NormalizedDocument> {
+                    val base = super.syncLaterAndArchive(
+                        account, syncState, forceFullSync, includeHtmlContent, syncCycleId, sharedMinWatermark, includeRawBookUrlsInDelta, onProgress,
+                    )
+                    return base.copy(authoritativeUnreadRemoteIds = authUnread)
+                }
+            }
+            val fbProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.FEEDBIN,
+                    displayName = "Feedbin",
+                    supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                    authSpec = AuthSpec.BasicAuth(helperText = "Feedbin"),
+                    capabilitiesByTab = mapOf(
+                        TabSlot.FEED to feedBackend.capabilities,
+                        TabSlot.LATER to laterBackend.capabilities,
+                    ),
+                ),
+                feed = feedBackend,
+                later = laterBackend,
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                preferences = prefs,
+                assetDownloader = assetDownloader,
+                feedBackend = feedBackend,
+                laterBackend = laterBackend,
+                backendRegistry = FakeBackendRegistry(listOf(fbProvider)),
+                nowMs = { now },
+            )
+
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = true))
+
+            // Strictly <= 500 RSS docs written on disk; stale >14d and lowest-priority excess remain !isDownloaded
+            val cachedFeedFiles = docDao.getByTab(TabSlot.FEED.name).count {
+                it.isDownloaded && harness.downloadManager.articleHtmlFile(it.id).exists()
+            }
+            assertEquals(SyncCoordinator.MAX_CACHED_RSS_FEED_HTML_DOCS, cachedFeedFiles)
+            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "rss_stale_1")).exists())
+            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "rss_fresh_1")).exists())
+            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "rss_fresh_520")).exists())
+
+            // LATER persisted + downloaded inline image; ARCHIVE skipped disk write and image fetch
+            val laterLocalId = buildLocalDocId(fbAcc, "later_1")
+            val archLocalId = buildLocalDocId(fbAcc, "arch_1")
+            assertTrue(harness.downloadManager.articleHtmlFile(laterLocalId).exists())
+            assertFalse(harness.downloadManager.articleHtmlFile(archLocalId).exists())
+            assertFalse(docDao.getById(archLocalId)!!.isDownloaded)
+            assertTrue(assetDownloader.streamedBytesReadByUrl.containsKey(laterImgUrl))
+            assertFalse(assetDownloader.streamedBytesReadByUrl.containsKey(archiveImgUrl))
+
+            // loadMoreArchivePage must NOT write ARCHIVE HTML to disk or fetch archive images
+            assertEquals(1, harness.syncCoordinator.loadMoreArchivePage())
+            val arch2LocalId = buildLocalDocId(fbAcc, "arch_2")
+            assertNotNull(docDao.getById(arch2LocalId))
+            assertFalse(harness.downloadManager.articleHtmlFile(arch2LocalId).exists())
+            assertFalse(assetDownloader.streamedBytesReadByUrl.containsKey(archiveImgUrl))
+
+            // Incremental LATER sync marking later_1 archived prunes its disk HTML cleanly
+            laterBackend.laterDocs = emptyList()
+            laterBackend.archiveDocs = emptyList()
+            laterBackend.authUnread = emptySet()
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER, forceFullSync = false))
+            assertEquals(DocumentLocations.ARCHIVE, docDao.getById(laterLocalId)!!.location)
+            assertFalse(harness.downloadManager.articleHtmlFile(laterLocalId).exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun loadMoreFeedPage_skipsExpired14dRssHtml_andTrimsCachedRssBudgetAt500() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("load_more_feed_budget_test").toFile()
+        try {
+            val dayMs = 24L * 3_600_000L
+            val now = 1_760_500_000_000L
+            val fbAcc = AccountRecord(
+                id = AccountId("fb_lm"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                tabSyncStates = mapOf(
+                    TabSlot.FEED to TabSyncState(
+                        accountId = fbAcc.id.value,
+                        historyPaginationInitialized = false,
+                        historyCursor = null,
+                    ),
+                ),
+            )
+            val feedBackend = FakeFeedBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    supportsManualFullTextFetch = true,
+                    supportsRemoteProgressSync = false,
+                    supportsLoadMoreHistory = true,
+                ),
+                feedDocs = listOf(
+                    testNormalizedDocument(
+                        remoteId = "lm_recent_10d",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        title = "Recent Paged 10d",
+                        htmlContent = "<p>Recent paged body</p>",
+                        isSeen = false,
+                        publishedAtMs = now - 10 * dayMs,
+                        addedAtMs = now - 10 * dayMs,
+                        remoteUpdatedAtMs = now - 10 * dayMs,
+                    ),
+                    testNormalizedDocument(
+                        remoteId = "lm_old_20d",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        title = "Old Paged 20d",
+                        htmlContent = "<p>Old paged body</p>",
+                        isSeen = true,
+                        publishedAtMs = now - 20 * dayMs,
+                        addedAtMs = now - 20 * dayMs,
+                        remoteUpdatedAtMs = now - 20 * dayMs,
+                    ),
+                ),
+                feedPageSize = 2,
+            )
+            val fbProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.FEEDBIN,
+                    displayName = "Feedbin",
+                    supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                    authSpec = AuthSpec.BasicAuth(helperText = "Feedbin"),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                ),
+                feed = feedBackend,
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore(
+                    AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(fbAcc),
+                        tabBindings = mapOf(TabSlot.FEED to fbAcc.id),
+                    ),
+                ),
+                documentDao = docDao,
+                preferences = prefs,
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(listOf(fbProvider)),
+                nowMs = { now },
+            )
+
+            // Seed 500 seen RSS cached docs
+            val seeded = (1..500).map { i ->
+                val id = buildLocalDocId(fbAcc, "seed_$i")
+                val f = harness.downloadManager.articleHtmlFile(id).apply {
+                    parentFile?.mkdirs()
+                    writeText("<p>Seed $i</p>")
+                }
+                ReaderDocumentEntity(
+                    id = id,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = fbAcc.id.value,
+                    remoteId = "seed_$i",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Seed $i",
+                    isSeen = true,
+                    isDownloaded = true,
+                    localContentPath = f.absolutePath,
+                    addedAtMs = now - (600 - i) * 1_000L,
+                    lastReadAtMs = now - (600 - i) * 1_000L,
+                )
+            }
+            docDao.upsertAll(seeded)
+
+            assertEquals(2, harness.syncCoordinator.loadMoreFeedPage())
+            // Recent unseen 10d item persisted (evicting seed_1 to stay <= 500); old 20d item skipped!
+            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "lm_recent_10d")).exists())
+            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "lm_old_20d")).exists())
+            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "seed_1")).exists())
+            val totalCached = docDao.getByTab(TabSlot.FEED.name).count {
+                harness.downloadManager.articleHtmlFile(it.id).exists()
+            }
+            assertEquals(SyncCoordinator.MAX_CACHED_RSS_FEED_HTML_DOCS, totalCached)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

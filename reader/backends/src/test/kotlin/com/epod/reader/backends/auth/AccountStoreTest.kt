@@ -496,5 +496,27 @@ class AccountStoreTest {
         assertFalse(store.isLocalCleartextOriginAllowed("http", "freshrss.lan", 9090))
         assertFalse(store.isLocalCleartextOriginAllowed("http", "0.0.0.0", 80))
         assertFalse(store.isLocalCleartextOriginAllowed("http", "::", 80))
+
+        // isLocalOriginAllowed supports configured local/private HTTPS GReader servers strictly by (scheme, host, port)
+        store.upsertAndBindAccount(
+            AccountRecord(
+                id = AccountId("gr_local_https"),
+                provider = ProviderType.GREADER,
+                displayLabel = "u_https",
+                serverHost = "freshrss.lan",
+                credentials = AuthCredentials.GReaderAuth(
+                    preset = GReaderPreset.CUSTOM,
+                    serverBaseUrl = "https://freshrss.lan:8443/api/greader.php",
+                    username = "u_https",
+                    password = "pw",
+                    authToken = "t_https",
+                ),
+            ),
+            TabSlot.FEED,
+        )
+        assertTrue(store.isLocalOriginAllowed("https", "freshrss.lan", 8443))
+        assertFalse(store.isLocalOriginAllowed("http", "freshrss.lan", 8443))
+        assertFalse(store.isLocalOriginAllowed("https", "freshrss.lan", 443))
+        assertFalse(store.isLocalOriginAllowed("https", "127.0.0.1", 443))
     }
 }

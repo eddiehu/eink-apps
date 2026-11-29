@@ -199,8 +199,8 @@ class SharedPrefsAppPreferences internal constructor(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
     private val _readingCharsPerMinuteByTabFlow = MutableStateFlow(loadReadingCharsPerMinuteByTab())
-    private val _canLoadMoreArchiveFlow = MutableStateFlow(computeCanLoadMoreArchive())
-    private val _canLoadMoreFeedFlow = MutableStateFlow(computeCanLoadMoreFeed())
+    private val _canLoadMoreArchiveFlow = MutableStateFlow(computeCanLoadMoreArchive(get(TabSlot.LATER)))
+    private val _canLoadMoreFeedFlow = MutableStateFlow(computeCanLoadMoreFeed(get(TabSlot.FEED)))
     private val _bookShelfFilterFlow = MutableStateFlow(
         BookShelfFilter.fromStorageKey(prefs.getString(KEY_BOOK_SHELF_FILTER, null)),
     )
@@ -274,12 +274,12 @@ class SharedPrefsAppPreferences internal constructor(
     override fun save(tab: TabSlot, state: TabSyncState) {
         val encoded = SharedJson.json.encodeToString(TabSyncState.serializer(), state)
         prefs.edit().putString(tabSyncStateKey(tab), encoded).apply()
-        refreshPaginationFlows()
+        updatePaginationFlow(tab, state)
     }
 
     override fun clear(tab: TabSlot) {
         prefs.edit().remove(tabSyncStateKey(tab)).apply()
-        refreshPaginationFlows()
+        updatePaginationFlow(tab, null)
     }
 
     override fun clearAll() {
@@ -288,7 +288,8 @@ class SharedPrefsAppPreferences internal constructor(
             editor.remove(tabSyncStateKey(tab))
         }
         editor.apply()
-        refreshPaginationFlows()
+        _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
+        _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
     }
 
     override fun setNightModeSetting(setting: NightModeSetting) {
@@ -507,28 +508,28 @@ class SharedPrefsAppPreferences internal constructor(
         _postSessionsToFeedFlow.value = false
         _lastSyncEpochMsFlow.value = null
         _lastReadBookIdFlow.value = null
-        refreshPaginationFlows()
+        _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
+        _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
     }
 
-    private fun computeCanLoadMoreArchive(): Boolean {
-        val laterState = get(TabSlot.LATER)
-        return laterState != null &&
+    private fun computeCanLoadMoreArchive(laterState: TabSyncState?): Boolean =
+        laterState != null &&
             (
                 laterState.historyPaginationInitialized ||
                     !laterState.lastSyncWatermark.isNullOrBlank() ||
                     laterState.lastFullSyncEpochMs > 0L
                 ) &&
             !laterState.historyExhausted
-    }
 
-    private fun computeCanLoadMoreFeed(): Boolean {
-        val feedState = get(TabSlot.FEED)
-        return !(feedState?.historyExhausted ?: false)
-    }
+    private fun computeCanLoadMoreFeed(feedState: TabSyncState?): Boolean =
+        !(feedState?.historyExhausted ?: false)
 
-    private fun refreshPaginationFlows() {
-        _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive()
-        _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed()
+    private fun updatePaginationFlow(tab: TabSlot, state: TabSyncState?) {
+        when (tab) {
+            TabSlot.LATER -> _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(state)
+            TabSlot.FEED -> _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(state)
+            TabSlot.BOOKS -> Unit
+        }
     }
 
     private fun tabSyncStateKey(tab: TabSlot): String = "tab_sync_state_${tab.name}"

@@ -1,13 +1,16 @@
 package com.epod.reader.backends.greader
 
 import com.epod.reader.backends.api.AccountCredentialsUpdater
-import com.epod.reader.backends.api.LocalCleartextAuthProbeTag
+import com.epod.reader.backends.api.LocalOriginAuthProbeTag
 import com.epod.reader.backends.common.BoundedResponseReader
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
-import com.epod.reader.backends.common.ResponseTooLargeException
 import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.executeMapped
 import com.epod.reader.backends.common.isAllowedLocalCleartextHost
+import com.epod.reader.backends.common.isLocalOrPrivateHost
+import com.epod.reader.backends.common.isSameOriginAs
+import com.epod.reader.backends.common.mapStandardHttpError
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -90,6 +93,7 @@ internal class GReaderApiClient(
 
         executeLowLevelRequest(
             key = null,
+            expectedOrigin = baseHttpUrl,
             buildRequest = {
                 val formBody = FormBody.Builder()
                     .add("Email", cleanUser)
@@ -101,13 +105,10 @@ internal class GReaderApiClient(
                     .url(loginUrl)
                     .post(formBody)
                     .header("Accept", "application/json, text/plain;q=0.9")
-                if (attachLocalProbeTag &&
-                    baseHttpUrl.scheme.equals("http", ignoreCase = true) &&
-                    isAllowedLocalCleartextHost(baseHttpUrl.host)
-                ) {
+                if (attachLocalProbeTag && isLocalOrPrivateHost(baseHttpUrl.host)) {
                     builder.tag(
-                        LocalCleartextAuthProbeTag::class.java,
-                        LocalCleartextAuthProbeTag("http", baseHttpUrl.host, baseHttpUrl.port),
+                        LocalOriginAuthProbeTag::class.java,
+                        LocalOriginAuthProbeTag(baseHttpUrl.scheme, baseHttpUrl.host, baseHttpUrl.port),
                     )
                 }
                 builder.build()
@@ -635,6 +636,7 @@ internal class GReaderApiClient(
 
         val firstOutcome = executeLowLevelRequest(
             key = rateLimitKey,
+            expectedOrigin = baseHttpUrl,
             buildRequest = { buildRequest(currentToken) },
         ) { response ->
             val badWriteToken = response.header("X-Reader-Google-Bad-Token")
@@ -656,6 +658,7 @@ internal class GReaderApiClient(
         val refreshedToken = refreshAuthTokenAfter401(account, failedToken = currentToken)
         return executeLowLevelRequest(
             key = rateLimitKey,
+            expectedOrigin = baseHttpUrl,
             buildRequest = { buildRequest(refreshedToken) },
         ) { response ->
             if (response.code == 401) {
@@ -713,23 +716,23 @@ internal class GReaderApiClient(
 
     private suspend fun <T> executeLowLevelRequest(
         key: RateLimitKey?,
+        expectedOrigin: HttpUrl,
         buildRequest: () -> Request,
         onResponse: (Response) -> T,
-    ): T {
-        return try {
-            rateLimitExecutor.execute(
-                key = key,
-                buildRequest = buildRequest,
-                callFactory = callFactory,
-                onResponse = onResponse,
+    ): T = rateLimitExecutor.executeMapped(
+        key = key,
+        buildRequest = buildRequest,
+        callFactory = callFactory,
+        tooLargeMessage = "Google Reader response too large",
+        networkErrorMessage = "Network error contacting Google Reader",
+    ) { response ->
+        if (!response.request.url.isSameOriginAs(expectedOrigin)) {
+            throw BackendException.Unauthorized(
+                401,
+                "Blocked off-origin redirect from ${expectedOrigin.host} to ${response.request.url.host}",
             )
-        } catch (err: BackendException) {
-            throw err
-        } catch (err: ResponseTooLargeException) {
-            throw BackendException.PermanentProtocol(413, err.message ?: "Google Reader response too large")
-        } catch (err: IOException) {
-            throw BackendException.Network(err.message ?: "Network error contacting Google Reader", err)
         }
+        onResponse(response)
     }
 
     private fun buildAuthorizedGet(url: HttpUrl, baseOrigin: HttpUrl, authToken: String): Request =
@@ -746,15 +749,10 @@ internal class GReaderApiClient(
         baseOrigin: HttpUrl,
         authToken: String,
     ) {
-        if (isSameOrigin(targetUrl, baseOrigin) && authToken.isNotBlank()) {
+        if (targetUrl.isSameOriginAs(baseOrigin) && authToken.isNotBlank()) {
             builder.header("Authorization", "GoogleLogin auth=$authToken")
         }
     }
-
-    private fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
-        a.scheme == b.scheme &&
-            a.host.equals(b.host, ignoreCase = true) &&
-            a.port == b.port
 
     private fun requireGReaderAuth(account: AccountRecord): AuthCredentials.GReaderAuth =
         (account.credentials as? AuthCredentials.GReaderAuth)
@@ -787,13 +785,7 @@ internal class GReaderApiClient(
         )
 
     private fun mapHttpError(statusCode: Int, message: String): BackendException =
-        when {
-            statusCode == 401 || statusCode == 403 -> BackendException.Unauthorized(statusCode, message)
-            statusCode == 429 -> BackendException.RateLimited(null, message)
-            statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
-            statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
-            else -> BackendException.PermanentProtocol(statusCode, message)
-        }
+        mapStandardHttpError(statusCode, message)
 
     internal fun parseClientLoginAuthToken(body: String): String {
         val trimmed = body.trim()

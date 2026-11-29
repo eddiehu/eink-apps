@@ -2180,4 +2180,161 @@ class CatalogReconcilerAndOutboxTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun catalogReconciler_supportsManualFullTextFetchDefaultsFalse_andIncrementalLaterTransitionsOmittedRows() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("reconciler_fulltext_and_later_transition").toFile()
+        try {
+            val now = 1_760_000_000_000L
+            val fbAcc = AccountRecord(
+                id = AccountId("fb_reconcile"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore(
+                    com.epod.reader.backends.auth.AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(fbAcc),
+                        tabBindings = mapOf(TabSlot.LATER to fbAcc.id),
+                    ),
+                ),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                nowMs = { now },
+            )
+            val reconciler = CatalogReconciler(
+                downloadManager = harness.downloadManager,
+                nowMs = harness.nowMs,
+            )
+
+            // 1. supportsManualFullTextFetch=true -> null htmlContent starts with isFullTextFetched=false; false -> true
+            val nullHtmlPage = NormalizedDocument(
+                remoteId = "page_null_1",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.LATER,
+                title = "New Feedbin Page Without Inline Body",
+                htmlContent = null,
+            )
+            val singleFeedbin = reconciler.reconcileSingleArticle(
+                account = fbAcc,
+                tabSlot = TabSlot.LATER,
+                remote = nullHtmlPage,
+                local = null,
+                supportsRemoteProgressSync = false,
+                supportsManualFullTextFetch = true,
+            )
+            assertFalse(singleFeedbin.isFullTextFetched)
+            val singleReadwise = reconciler.reconcileSingleArticle(
+                account = fbAcc,
+                tabSlot = TabSlot.LATER,
+                remote = nullHtmlPage,
+                local = null,
+                supportsRemoteProgressSync = true,
+                supportsManualFullTextFetch = false,
+            )
+            assertTrue(singleReadwise.isFullTextFetched)
+
+            // Seed omitted LATER doc (to archive), omitted ARCHIVE doc (to unarchive), and pending-archive doc
+            val toArchiveId = buildLocalDocId(fbAcc, "201")
+            val toLaterId = buildLocalDocId(fbAcc, "202")
+            val pendingMoveId = buildLocalDocId(fbAcc, "203")
+            docDao.upsertAll(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = toArchiveId,
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = fbAcc.id.value,
+                        remoteId = "201",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Archived Remotely",
+                        isDownloaded = true,
+                        localContentPath = harness.downloadManager.articleHtmlFile(toArchiveId).apply {
+                            parentFile?.mkdirs()
+                            writeText("<p>Cached later</p>")
+                        }.absolutePath,
+                        isFullTextFetched = true,
+                    ),
+                    ReaderDocumentEntity(
+                        id = toLaterId,
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = fbAcc.id.value,
+                        remoteId = "202",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Restored Remotely",
+                        isSeen = true,
+                    ),
+                    ReaderDocumentEntity(
+                        id = pendingMoveId,
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = fbAcc.id.value,
+                        remoteId = "203",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Pending Local Move",
+                        isSeen = false,
+                    ),
+                ),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = fbAcc.id.value,
+                    docId = pendingMoveId,
+                    mutationType = MutationTypes.MOVE_TO_LATER,
+                    payloadJson = "{}",
+                    createdAtMs = now,
+                ),
+            )
+
+            // 2. Reconcile incremental LATER result containing only page_null_1, with authUnread={page_null_1, 202}
+            val outcome = reconciler.reconcileArticlesForTab(
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                tabSlot = TabSlot.LATER,
+                account = fbAcc,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = listOf(nullHtmlPage),
+                    authoritativeLocations = emptySet(),
+                    authoritativeUnreadRemoteIds = setOf("page_null_1", "202"),
+                    authoritativeStarredRemoteIds = emptySet(),
+                ),
+                feedCutoffMs = 0L,
+                supportsRemoteProgressSync = false,
+                supportsManualFullTextFetch = true,
+            )
+
+            assertFalse(docDao.getById(buildLocalDocId(fbAcc, "page_null_1"))!!.isFullTextFetched)
+
+            val archived = docDao.getById(toArchiveId)!!
+            assertEquals(DocumentLocations.ARCHIVE, archived.location)
+            assertTrue(archived.isSeen)
+            assertFalse(archived.isDownloaded)
+            assertNull(archived.localContentPath)
+            assertFalse(archived.isFullTextFetched)
+            assertEquals(listOf(toArchiveId), outcome.prunedContentDocIds)
+
+            val restoredLater = docDao.getById(toLaterId)!!
+            assertEquals(DocumentLocations.LATER, restoredLater.location)
+            assertFalse(restoredLater.isSeen)
+
+            // Pending MOVE_TO_LATER kept its local state untouched by omitted-row transition
+            val pendingDoc = docDao.getById(pendingMoveId)!!
+            assertEquals(DocumentLocations.ARCHIVE, pendingDoc.location)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

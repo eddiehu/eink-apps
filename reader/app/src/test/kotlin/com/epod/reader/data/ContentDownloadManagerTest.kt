@@ -320,4 +320,79 @@ class ContentDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun persistInlineArticleHtml_rechecksLiveRowForFullTextUpgrade_andWriteFullTextIgnoresDeletedRow() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_live_row_guards").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val coversDir = File(filesDir, "covers").apply { mkdirs() }
+            val assetDownloader = FakeAssetDownloader()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = coversDir,
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                imageTranscoder = { raw, _, _ -> raw },
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+
+            val docId = "feedbin_1:91"
+            val staleSnapshot = ReaderDocumentEntity(
+                id = docId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "feedbin_1",
+                remoteId = "91",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Concurrent Race Story",
+                isFullTextFetched = false,
+            )
+            docDao.upsert(staleSnapshot)
+
+            // Concurrent full-text fetch upgrades live DB row and writes full-text HTML
+            val upgraded = dm.writeFullTextArticle(
+                doc = staleSnapshot,
+                extracted = ExtractedArticleContent(htmlContent = "<article><p>Upgraded full body</p></article>"),
+            )
+            assertNotNull(upgraded)
+            assertTrue(upgraded!!.isFullTextFetched)
+
+            // Stale pre-reconcile persistInlineArticleHtml(isFullText = false) MUST NOT clobber upgraded HTML or flag
+            val afterStaleInline = dm.persistInlineArticleHtml(
+                doc = staleSnapshot,
+                rawHtmlContent = "<p>Stale RSS excerpt</p>",
+                isFullText = false,
+                downloadInlineImages = false,
+            )
+            assertNotNull(afterStaleInline)
+            assertTrue(afterStaleInline!!.isFullTextFetched)
+            assertEquals("<article><p>Upgraded full body</p></article>", dm.articleHtmlFile(docId).readText())
+
+            // Deleting row before writeFullTextArticle prevents resurrecting disk HTML or Room row
+            val deletedId = "feedbin_1:92"
+            val deletedDoc = staleSnapshot.copy(id = deletedId, remoteId = "92")
+            assertNull(
+                dm.writeFullTextArticle(
+                    doc = deletedDoc,
+                    extracted = ExtractedArticleContent(htmlContent = "<article><p>Should not write</p></article>"),
+                ),
+            )
+            assertFalse(dm.articleHtmlFile(deletedId).exists())
+            assertNull(docDao.getById(deletedId))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

@@ -4,13 +4,14 @@ import com.epod.reader.backends.common.BoundedResponseReader
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
-import com.epod.reader.backends.common.ResponseTooLargeException
 import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.executeMapped
+import com.epod.reader.backends.common.isSameOriginAs
+import com.epod.reader.backends.common.mapStandardHttpError
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ProviderType
-import java.io.IOException
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -187,7 +188,7 @@ internal class FeedbinApiClient(
     ): FeedbinEntriesPageResult = withContext(ioDispatcher) {
         val parsedUrl = pageUrl.trim().toHttpUrlOrNull()
             ?: throw BackendException.PermanentProtocol(400, "Invalid Feedbin page cursor URL")
-        if (!FeedbinLinkHeaderParser.isSameOrigin(parsedUrl, baseHttpUrl)) {
+        if (!parsedUrl.isSameOriginAs(baseHttpUrl)) {
             throw BackendException.PermanentProtocol(400, "Off-origin Feedbin page cursor rejected")
         }
         paginateEntries(
@@ -499,32 +500,24 @@ internal class FeedbinApiClient(
         key: RateLimitKey?,
         buildRequest: () -> Request,
         onResponse: (Response) -> T,
-    ): T {
-        return try {
-            rateLimitExecutor.execute(
-                key = key,
-                buildRequest = buildRequest,
-                callFactory = callFactory,
-                retryOn503 = true,
-                onResponse = onResponse,
-            )
-        } catch (err: BackendException) {
-            throw err
-        } catch (err: ResponseTooLargeException) {
-            throw BackendException.PermanentProtocol(413, err.message ?: "Feedbin response too large")
-        } catch (err: IOException) {
-            throw BackendException.Network(err.message ?: "Network error contacting Feedbin", err)
-        }
-    }
+    ): T = rateLimitExecutor.executeMapped(
+        key = key,
+        buildRequest = buildRequest,
+        callFactory = callFactory,
+        retryOn503 = true,
+        tooLargeMessage = "Feedbin response too large",
+        networkErrorMessage = "Network error contacting Feedbin",
+        onResponse = onResponse,
+    )
 
     private fun attachSameOriginAuth(builder: Request.Builder, targetUrl: HttpUrl, authHeader: String) {
-        if (FeedbinLinkHeaderParser.isSameOrigin(targetUrl, baseHttpUrl)) {
+        if (targetUrl.isSameOriginAs(baseHttpUrl)) {
             builder.header("Authorization", authHeader)
         }
     }
 
     private fun requireSameOrigin(url: HttpUrl) {
-        if (!FeedbinLinkHeaderParser.isSameOrigin(url, baseHttpUrl)) {
+        if (!url.isSameOriginAs(baseHttpUrl)) {
             throw BackendException.PermanentProtocol(400, "Blocked off-origin Feedbin request: ${url.host}")
         }
     }
@@ -547,13 +540,7 @@ internal class FeedbinApiClient(
         )
 
     private fun mapHttpError(statusCode: Int, message: String): BackendException =
-        when {
-            statusCode == 401 || statusCode == 403 -> BackendException.Unauthorized(statusCode, message)
-            statusCode == 429 -> BackendException.RateLimited(null, message)
-            statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
-            statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
-            else -> BackendException.PermanentProtocol(statusCode, message)
-        }
+        mapStandardHttpError(statusCode, message)
 
     private fun mapNonAuthError(statusCode: Int, message: String): BackendException =
         when {

@@ -5,6 +5,7 @@ import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.ResponseTooLargeException
 import com.epod.reader.backends.common.formatReadwiseAuthHeader
+import com.epod.reader.backends.common.isSameOriginAs
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
@@ -341,12 +342,8 @@ class OkHttpAssetDownloader internal constructor(
             is AuthCredentials.GReaderAuth -> creds.serverBaseUrl.toHttpUrlOrNull()
         }
 
-    private fun isSameOrigin(targetUrl: HttpUrl, baseOrigin: HttpUrl?): Boolean {
-        if (baseOrigin == null) return false
-        return targetUrl.scheme == baseOrigin.scheme &&
-            targetUrl.host.equals(baseOrigin.host, ignoreCase = true) &&
-            targetUrl.port == baseOrigin.port
-    }
+    private fun isSameOrigin(targetUrl: HttpUrl, baseOrigin: HttpUrl?): Boolean =
+        baseOrigin != null && targetUrl.isSameOriginAs(baseOrigin)
 
     private fun sameOriginRateLimitKey(
         targetUrl: HttpUrl,

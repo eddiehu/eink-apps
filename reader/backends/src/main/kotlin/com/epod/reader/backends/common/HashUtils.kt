@@ -70,14 +70,7 @@ fun isLocalOrPrivateHost(host: String?): Boolean {
     }
     val numericIpv4 = parseStrictIpv4Octets(raw)
     if (numericIpv4 != null) {
-        val (a, b, _, _) = numericIpv4
-        return a == 127 ||
-            a == 10 ||
-            a == 0 ||
-            (a == 172 && b in 16..31) ||
-            (a == 192 && b == 168) ||
-            (a == 169 && b == 254) ||
-            (a == 100 && b in 64..127)
+        return isPrivateOrReservedIpv4Octets(numericIpv4[0], numericIpv4[1], includeZeroNet = true)
     }
     if (':' in raw) {
         val addr = parseStrictIpv6Address(raw) ?: return false
@@ -101,14 +94,7 @@ fun isAllowedLocalCleartextHost(host: String?): Boolean {
     if (raw == "::1") return true
     val numericIpv4 = parseStrictIpv4Octets(raw)
     if (numericIpv4 != null) {
-        val (a, b, _, _) = numericIpv4
-        if (a == 0) return false
-        return a == 127 ||
-            a == 10 ||
-            (a == 172 && b in 16..31) ||
-            (a == 192 && b == 168) ||
-            (a == 169 && b == 254) ||
-            (a == 100 && b in 64..127)
+        return isPrivateOrReservedIpv4Octets(numericIpv4[0], numericIpv4[1], includeZeroNet = false)
     }
     if (':' in raw) {
         val addr = parseStrictIpv6Address(raw) ?: return false
@@ -117,13 +103,7 @@ fun isAllowedLocalCleartextHost(host: String?): Boolean {
             val bytes = addr.address
             val a = bytes[0].toInt() and 0xFF
             val b = bytes[1].toInt() and 0xFF
-            if (a == 0) return false
-            return a == 127 ||
-                a == 10 ||
-                (a == 172 && b in 16..31) ||
-                (a == 192 && b == 168) ||
-                (a == 169 && b == 254) ||
-                (a == 100 && b in 64..127)
+            return isPrivateOrReservedIpv4Octets(a, b, includeZeroNet = false)
         }
         if (addr is Inet6Address) {
             if (addr.isLoopbackAddress || addr.isLinkLocalAddress) return true
@@ -165,13 +145,7 @@ fun isLocalOrPrivateInetAddress(address: InetAddress): Boolean {
         val bytes = address.address
         val a = bytes[0].toInt() and 0xFF
         val b = bytes[1].toInt() and 0xFF
-        return a == 127 ||
-            a == 10 ||
-            a == 0 ||
-            (a == 172 && b in 16..31) ||
-            (a == 192 && b == 168) ||
-            (a == 169 && b == 254) ||
-            (a == 100 && b in 64..127)
+        return isPrivateOrReservedIpv4Octets(a, b, includeZeroNet = true)
     }
     if (address is Inet6Address) {
         val bytes = address.address
@@ -181,6 +155,19 @@ fun isLocalOrPrivateInetAddress(address: InetAddress): Boolean {
     }
     return false
 }
+
+private fun isPrivateOrReservedIpv4Octets(
+    a: Int,
+    b: Int,
+    includeZeroNet: Boolean,
+): Boolean =
+    (includeZeroNet && a == 0) ||
+        a == 127 ||
+        a == 10 ||
+        (a == 172 && b in 16..31) ||
+        (a == 192 && b == 168) ||
+        (a == 169 && b == 254) ||
+        (a == 100 && b in 64..127)
 
 private fun normalizeHostCandidate(host: String?): String? {
     val trimmed = host?.trim()?.trimStart('[')?.trimEnd(']')?.lowercase(Locale.US)

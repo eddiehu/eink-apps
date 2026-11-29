@@ -1256,6 +1256,10 @@ class ContentDownloadManager(
             mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                val liveRow = documentDao.getById(doc.id)
+                if (liveRow?.isFullTextFetched == true && !isFullText) {
+                    return@withLock liveRow
+                }
                 val destHtmlFile = articleHtmlFile(doc.id)
                 val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
                 val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
@@ -1305,6 +1309,7 @@ class ContentDownloadManager(
             mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                if (documentDao.getById(doc.id) == null) return@withLock null
                 val destHtmlFile = articleHtmlFile(doc.id)
                 val htmlContent = capHtmlUtf8Bytes(extracted.htmlContent, MAX_HTML_BYTES)
                 val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
@@ -1320,7 +1325,12 @@ class ContentDownloadManager(
                 }
                 fetchAndCacheInlineImages(doc.id, remoteImageUrls, expectedGen, expectedTab, expectedTabGen)
                 currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
+                    documentDao.getById(doc.id) == null
+                ) {
+                    runCatching { articleImagesDir(doc.id).deleteRecursively() }
+                    return@withLock null
+                }
 
                 SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {

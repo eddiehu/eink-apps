@@ -1,5 +1,6 @@
 package com.epod.reader.backends.feedbin
 
+import com.epod.reader.backends.common.isSameOriginAs
 import java.util.Locale
 import okhttp3.HttpUrl
 
@@ -15,7 +16,7 @@ internal object FeedbinLinkHeaderParser {
                 val parsed = parseSegment(segment) ?: continue
                 if (!parsed.isRelNext) continue
                 val resolved = requestUrl.resolve(parsed.targetUrl) ?: return null
-                if (!isSameOrigin(resolved, baseOrigin)) {
+                if (!resolved.isSameOriginAs(baseOrigin)) {
                     return null
                 }
                 return resolved
@@ -23,11 +24,6 @@ internal object FeedbinLinkHeaderParser {
         }
         return null
     }
-
-    internal fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
-        a.scheme == b.scheme &&
-            a.host.equals(b.host, ignoreCase = true) &&
-            a.port == b.port
 
     private data class ParsedLinkSegment(
         val targetUrl: String,

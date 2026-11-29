@@ -4,12 +4,13 @@ import com.epod.reader.backends.common.isAllowedLocalCleartextHost
 import com.epod.reader.backends.common.isLocalOrPrivateHost
 import com.epod.reader.backends.common.isLocalOrPrivateInetAddress
 import com.epod.reader.backends.common.isLoopbackHost
+import com.epod.reader.backends.common.isSameOriginAs
 import java.io.IOException
 import java.net.InetSocketAddress
 import okhttp3.Interceptor
 import okhttp3.Response
 
-internal data class LocalCleartextAuthProbeTag(
+internal data class LocalOriginAuthProbeTag(
     val scheme: String,
     val host: String,
     val port: Int,
@@ -37,17 +38,27 @@ class StrictTransportGuardInterceptor(
             )
         }
 
-        // 2. Guard cleartext HTTP hops.
-        if (!hopUrl.isHttps) {
-            val allowedTestLoopback = allowLoopbackHttpForTest &&
-                peerAddress?.isLoopbackAddress == true &&
-                isLoopbackHost(initialUrl.host) &&
-                isLoopbackHost(hopUrl.host)
-            if (!allowedTestLoopback) {
+        val isAllowedTestLoopback = allowLoopbackHttpForTest &&
+            peerAddress?.isLoopbackAddress == true &&
+            isLoopbackHost(initialUrl.host) &&
+            isLoopbackHost(hopUrl.host)
+
+        val probeTag = initialRequest.tag(LocalOriginAuthProbeTag::class.java)
+        fun matchesProbeTag(scheme: String): Boolean =
+            probeTag != null &&
+                probeTag.scheme.equals(scheme, ignoreCase = true) &&
+                probeTag.host.equals(hopUrl.host, ignoreCase = true) &&
+                probeTag.port == hopUrl.port
+
+        // 2. Guard cleartext HTTP hops AND any http:// -> https:// redirect pivots.
+        if (!initialUrl.isHttps || !hopUrl.isHttps) {
+            if (!isAllowedTestLoopback) {
                 if (!initialUrl.scheme.equals("http", ignoreCase = true) ||
                     !hopUrl.scheme.equals("http", ignoreCase = true)
                 ) {
-                    throw IOException("Blocked non-HTTPS cleartext hop: ${hopUrl.scheme}://${hopUrl.host}")
+                    throw IOException(
+                        "Blocked cross-scheme or cleartext redirect: ${initialUrl.scheme}://${initialUrl.host} -> ${hopUrl.scheme}://${hopUrl.host}",
+                    )
                 }
                 if (!isAllowedLocalCleartextHost(initialUrl.host) ||
                     !isAllowedLocalCleartextHost(hopUrl.host)
@@ -56,21 +67,14 @@ class StrictTransportGuardInterceptor(
                         "Blocked cleartext HTTP request to non-local host: ${hopUrl.host}",
                     )
                 }
-                if (!initialUrl.host.equals(hopUrl.host, ignoreCase = true) ||
-                    initialUrl.port != hopUrl.port
-                ) {
+                if (!initialUrl.isSameOriginAs(hopUrl)) {
                     throw IOException(
                         "Blocked cleartext HTTP cross-origin redirect: " +
                             "${initialUrl.host}:${initialUrl.port} -> ${hopUrl.host}:${hopUrl.port}",
                     )
                 }
-                val probeTag = initialRequest.tag(LocalCleartextAuthProbeTag::class.java)
-                val matchesProbeTag = probeTag != null &&
-                    probeTag.scheme.equals("http", ignoreCase = true) &&
-                    probeTag.host.equals(hopUrl.host, ignoreCase = true) &&
-                    probeTag.port == hopUrl.port
                 val isRegisteredOrigin = isLocalCleartextOriginAllowed("http", hopUrl.host, hopUrl.port)
-                if (!isRegisteredOrigin && !matchesProbeTag) {
+                if (!isRegisteredOrigin && !matchesProbeTag("http")) {
                     throw IOException(
                         "Blocked unauthorized cleartext HTTP origin: http://${hopUrl.host}:${hopUrl.port}",
                     )
@@ -87,19 +91,34 @@ class StrictTransportGuardInterceptor(
             return chain.proceed(chain.request())
         }
 
-        // 3. SSRF / DNS-rebinding defense for public initial URLs.
-        val isAllowedTestLoopbackHttps = allowLoopbackHttpForTest &&
-            isLoopbackHost(initialUrl.host) &&
-            peerAddress?.isLoopbackAddress == true
-        if (!isAllowedLocalCleartextHost(initialUrl.host) && !isAllowedTestLoopbackHttps) {
-            if (isLocalOrPrivateHost(hopUrl.host)) {
+        // 3. SSRF / DNS-rebinding / untrusted local-HTTPS defense for HTTPS requests and redirects.
+        val touchesLocalOrPrivate = isLocalOrPrivateHost(initialUrl.host) ||
+            isLocalOrPrivateHost(hopUrl.host) ||
+            (peerAddress != null && isLocalOrPrivateInetAddress(peerAddress))
+        if (touchesLocalOrPrivate && !isAllowedTestLoopback) {
+            if (!isLocalOrPrivateHost(initialUrl.host)) {
                 throw IOException(
-                    "Blocked redirect from public origin ${initialUrl.host} to private host ${hopUrl.host}",
+                    "Blocked public HTTPS request targeting local/private host or IP: ${initialUrl.host} -> ${hopUrl.host}",
                 )
             }
-            if (peerAddress != null && isLocalOrPrivateInetAddress(peerAddress)) {
+            if (!initialUrl.isSameOriginAs(hopUrl)) {
                 throw IOException(
-                    "Blocked DNS rebinding/SSRF from public origin ${initialUrl.host} to private IP",
+                    "Blocked local HTTPS cross-origin redirect: " +
+                        "${initialUrl.host}:${initialUrl.port} -> ${hopUrl.host}:${hopUrl.port}",
+                )
+            }
+            val isRegisteredOrigin = isLocalCleartextOriginAllowed("https", hopUrl.host, hopUrl.port)
+            if (!isRegisteredOrigin && !matchesProbeTag("https")) {
+                throw IOException(
+                    "Blocked unauthorized local HTTPS origin: https://${hopUrl.host}:${hopUrl.port}",
+                )
+            }
+            if (peerAddress == null ||
+                peerAddress.isAnyLocalAddress ||
+                !isLocalOrPrivateInetAddress(peerAddress)
+            ) {
+                throw IOException(
+                    "Blocked local HTTPS host resolving to non-local address: ${hopUrl.host}",
                 )
             }
         }

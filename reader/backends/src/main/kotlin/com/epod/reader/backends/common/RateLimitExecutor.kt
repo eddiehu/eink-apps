@@ -130,3 +130,38 @@ internal class RateLimitExecutor(
         const val DEFAULT_MAX_AUTO_WAIT_MS = 10_000L
     }
 }
+
+internal suspend fun <T> RateLimitExecutor.executeMapped(
+    key: RateLimitKey?,
+    buildRequest: () -> Request,
+    callFactory: Call.Factory,
+    retryOn503: Boolean = false,
+    tooLargeMessage: String = "Response too large",
+    networkErrorMessage: String = "Network error",
+    onResponse: (Response) -> T,
+): T {
+    return try {
+        execute(
+            key = key,
+            buildRequest = buildRequest,
+            callFactory = callFactory,
+            retryOn503 = retryOn503,
+            onResponse = onResponse,
+        )
+    } catch (err: BackendException) {
+        throw err
+    } catch (err: ResponseTooLargeException) {
+        throw BackendException.PermanentProtocol(413, err.message ?: tooLargeMessage)
+    } catch (err: IOException) {
+        throw BackendException.Network(err.message ?: networkErrorMessage, err)
+    }
+}
+
+internal fun mapStandardHttpError(statusCode: Int, message: String): BackendException =
+    when {
+        statusCode == 401 || statusCode == 403 -> BackendException.Unauthorized(statusCode, message)
+        statusCode == 429 -> BackendException.RateLimited(null, message)
+        statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
+        statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
+        else -> BackendException.PermanentProtocol(statusCode, message)
+    }

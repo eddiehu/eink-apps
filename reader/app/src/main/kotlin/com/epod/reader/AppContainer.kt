@@ -81,9 +81,7 @@ class AppContainer(context: Context) {
             .retryOnConnectionFailure(true)
             .addNetworkInterceptor(
                 StrictTransportGuardInterceptor(
-                    isLocalCleartextOriginAllowed = { scheme, host, port ->
-                        accountStore.isLocalCleartextOriginAllowed(scheme, host, port)
-                    },
+                    isLocalCleartextOriginAllowed = accountStore::isLocalOriginAllowed,
                     allowLoopbackHttpForTest = false,
                 ),
             )

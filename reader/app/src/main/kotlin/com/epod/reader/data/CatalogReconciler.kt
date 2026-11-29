@@ -20,6 +20,7 @@ internal class CatalogReconciler(
         val existingById: Map<String, ReaderDocumentEntity>,
         val upserts: List<ReaderDocumentEntity>,
         val removedIds: List<String>,
+        val prunedContentDocIds: List<String> = emptyList(),
         val skippedCrossTabDocIds: Set<String> = emptySet(),
         val hasExpiredFeedItems: Boolean = false,
     )
@@ -39,6 +40,7 @@ internal class CatalogReconciler(
         feedCutoffMs: Long,
         fullSyncFeedQueryCutoffMs: Long? = null,
         supportsRemoteProgressSync: Boolean = true,
+        supportsManualFullTextFetch: Boolean = false,
     ): ReconcileOutcome {
         require(tabSlot == TabSlot.FEED || tabSlot == TabSlot.LATER) {
             "reconcileArticlesForTab requires FEED or LATER, got $tabSlot"
@@ -65,6 +67,7 @@ internal class CatalogReconciler(
         val remoteIdsSeen = HashSet<String>(syncResult.items.size)
         val expiredFeedIds = HashSet<String>()
         val skippedCrossTabDocIds = HashSet<String>()
+        val prunedContentDocIds = ArrayList<String>()
 
         for (remoteDoc in syncResult.items) {
             val localId = buildLocalDocId(account, remoteDoc.remoteId)
@@ -88,12 +91,20 @@ internal class CatalogReconciler(
                 local = local,
                 pending = pending,
                 supportsRemoteProgressSync = supportsRemoteProgressSync,
+                supportsManualFullTextFetch = supportsManualFullTextFetch,
                 authoritativeUnreadRemoteIds = authUnread,
                 authoritativeStarredRemoteIds = authStarred,
             )
             if (tabSlot == TabSlot.FEED && isExpiredFeedArticle(entity, feedCutoffMs)) {
                 expiredFeedIds.add(localId)
                 continue
+            }
+            if (tabSlot == TabSlot.LATER &&
+                local != null &&
+                local.location != DocumentLocations.ARCHIVE &&
+                entity.location == DocumentLocations.ARCHIVE
+            ) {
+                prunedContentDocIds.add(localId)
             }
             remoteIdsSeen.add(localId)
             upserts.add(entity)
@@ -157,6 +168,18 @@ internal class CatalogReconciler(
                 if (local.accountId != account.id.value || !local.isArticle) continue
                 val pending = pendingByDoc[id].orEmpty()
                 val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
+                val hasPendingLocationMutation = MutationTypes.ARCHIVE_ARTICLE in pendingTypes ||
+                    MutationTypes.MOVE_TO_LATER in pendingTypes
+                val resolvedLocation = if (tabSlot == TabSlot.LATER &&
+                    authUnread != null &&
+                    !hasPendingLocationMutation
+                ) {
+                    if (local.remoteId in authUnread) DocumentLocations.LATER else DocumentLocations.ARCHIVE
+                } else {
+                    local.location
+                }
+                val transitionedToArchive = local.location != DocumentLocations.ARCHIVE &&
+                    resolvedLocation == DocumentLocations.ARCHIVE
                 val latestSeenMutation = pending.lastOrNull {
                     it.mutationType == MutationTypes.MARK_SEEN || it.mutationType == MutationTypes.MARK_UNSEEN
                 }?.mutationType
@@ -164,6 +187,7 @@ internal class CatalogReconciler(
                     latestSeenMutation == MutationTypes.MARK_SEEN -> true
                     latestSeenMutation == MutationTypes.MARK_UNSEEN -> false
                     MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> true
+                    tabSlot == TabSlot.LATER && authUnread != null && MutationTypes.MOVE_TO_LATER in pendingTypes -> false
                     authUnread != null -> local.remoteId !in authUnread
                     else -> local.isSeen
                 }
@@ -181,11 +205,26 @@ internal class CatalogReconciler(
                     authStarred != null -> local.remoteId in authStarred
                     else -> local.isFavorite
                 }
-                if (resolvedSeen != local.isSeen || resolvedFavorite != local.isFavorite) {
+                if (transitionedToArchive) {
+                    prunedContentDocIds.add(id)
+                }
+                if (resolvedSeen != local.isSeen ||
+                    resolvedFavorite != local.isFavorite ||
+                    resolvedLocation != local.location
+                ) {
                     upserts.add(
                         local.copy(
+                            location = resolvedLocation,
                             isSeen = resolvedSeen,
                             isFavorite = resolvedFavorite,
+                            isDownloaded = if (transitionedToArchive) false else local.isDownloaded,
+                            localContentPath = if (transitionedToArchive) null else local.localContentPath,
+                            charCount = if (transitionedToArchive) 0 else local.charCount,
+                            isFullTextFetched = if (transitionedToArchive && supportsManualFullTextFetch) {
+                                false
+                            } else {
+                                local.isFullTextFetched
+                            },
                         ),
                     )
                 }
@@ -204,6 +243,7 @@ internal class CatalogReconciler(
             existingById = existingTabDocs,
             upserts = upserts,
             removedIds = removedIds,
+            prunedContentDocIds = prunedContentDocIds,
             skippedCrossTabDocIds = skippedCrossTabDocIds,
             hasExpiredFeedItems = expiredFeedIds.isNotEmpty(),
         )
@@ -271,6 +311,7 @@ internal class CatalogReconciler(
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity> = emptyList(),
         supportsRemoteProgressSync: Boolean = true,
+        supportsManualFullTextFetch: Boolean = false,
     ): ReaderDocumentEntity = reconcileArticleEntity(
         account = account,
         tabSlot = tabSlot,
@@ -278,6 +319,7 @@ internal class CatalogReconciler(
         local = local,
         pending = pending,
         supportsRemoteProgressSync = supportsRemoteProgressSync,
+        supportsManualFullTextFetch = supportsManualFullTextFetch,
     )
 
     private fun reconcileArticleEntity(
@@ -287,6 +329,7 @@ internal class CatalogReconciler(
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity>,
         supportsRemoteProgressSync: Boolean = true,
+        supportsManualFullTextFetch: Boolean = false,
         authoritativeUnreadRemoteIds: Set<String>? = null,
         authoritativeStarredRemoteIds: Set<String>? = null,
     ): ReaderDocumentEntity {
@@ -357,7 +400,8 @@ internal class CatalogReconciler(
             remote.isFullTextContent -> true
             preserveFullText -> true
             remote.htmlContent != null -> false
-            else -> local?.isFullTextFetched ?: true
+            transitionedToArchive -> !supportsManualFullTextFetch
+            else -> local?.isFullTextFetched ?: !supportsManualFullTextFetch
         }
 
         val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(remote.title)

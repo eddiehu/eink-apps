@@ -1,5 +1,7 @@
 package com.epod.reader.backends.common
 
+import kotlin.math.roundToInt
+
 object PlainTextSanitizer {
     const val MAX_SUMMARY_PRECAP_CHARS = 4096
     const val MAX_FIELD_PRECAP_CHARS = 2048
@@ -68,6 +70,25 @@ object PlainTextSanitizer {
         }
         return if (end <= 0) "" else text.substring(0, end)
     }
+
+    fun estimateWordCount(rawText: String?): Int {
+        val plain = sanitizePlainText(rawText, maxChars = 50_000, preCapChars = 50_000)
+        if (plain.isEmpty()) return 0
+        var count = 0
+        var inWord = false
+        for (ch in plain) {
+            if (ch.isWhitespace()) {
+                inWord = false
+            } else if (!inWord) {
+                inWord = true
+                count++
+            }
+        }
+        return count
+    }
+
+    fun estimateReadingMinutes(wordCount: Int, wordsPerMinute: Double = 220.0): Int =
+        if (wordCount > 0) (wordCount / wordsPerMinute).roundToInt().coerceAtLeast(1) else 0
 
     private fun stripHtmlTags(input: String, dropUnclosedTrailingTag: Boolean): String {
         val firstLt = input.indexOf('<')

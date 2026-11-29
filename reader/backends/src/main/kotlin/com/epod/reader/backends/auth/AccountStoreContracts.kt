@@ -67,6 +67,8 @@ interface AccountStore : AccountExtrasReader {
     fun accountsForProvider(provider: ProviderType): List<AccountRecord>
     fun hasAnyConfiguredTab(): Boolean
     fun isLocalCleartextOriginAllowed(scheme: String, host: String, port: Int): Boolean
+    fun isLocalOriginAllowed(scheme: String, host: String, port: Int): Boolean =
+        isLocalCleartextOriginAllowed(scheme, host, port)
     fun hasPendingLegacyResidualWipe(): Boolean
 
     suspend fun initializeAndMigrate(legacySource: LegacyReadwiseMigrationSource?)

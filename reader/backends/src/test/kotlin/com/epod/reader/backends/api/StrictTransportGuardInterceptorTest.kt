@@ -83,8 +83,8 @@ class StrictTransportGuardInterceptorTest {
         val probeReq = Request.Builder()
             .url(probeUrl)
             .tag(
-                LocalCleartextAuthProbeTag::class.java,
-                LocalCleartextAuthProbeTag("http", "freshrss.lan", server.port),
+                LocalOriginAuthProbeTag::class.java,
+                LocalOriginAuthProbeTag("http", "freshrss.lan", server.port),
             )
             .build()
         val probeCode = client.newCall(probeReq).execute().use { it.code }
@@ -246,6 +246,127 @@ class StrictTransportGuardInterceptorTest {
         assertEquals(200, okResp.code)
     }
 
+    @Test
+    fun `blocks untrusted local HTTPS and http-to-https redirect pivots while permitting registered same-origin local HTTPS`() {
+        val allowedOrigins = mutableSetOf<Triple<String, String, Int>>()
+        val guard = StrictTransportGuardInterceptor(
+            isLocalCleartextOriginAllowed = { s, h, p ->
+                Triple(s.lowercase(), h.lowercase(), p) in allowedOrigins
+            },
+            allowLoopbackHttpForTest = false,
+        )
+
+        // (a) Untrusted local/private HTTPS blocked when allowLoopbackHttpForTest=false
+        val untrustedLocalHttps = listOf(
+            "https://127.0.0.1/secret" to byteArrayOf(127, 0, 0, 1),
+            "https://localhost/secret" to byteArrayOf(127, 0, 0, 1),
+            "https://192.168.1.1/admin" to byteArrayOf(192.toByte(), 168.toByte(), 1, 1),
+            "https://evil.lan/payload" to byteArrayOf(10, 0, 0, 5),
+        )
+        for ((url, ip) in untrustedLocalHttps) {
+            val req = Request.Builder().url(url).build()
+            val err = runCatching {
+                guard.intercept(FakeInterceptorChain(initialRequest = req, hopRequest = req, peerIp = ip))
+            }.exceptionOrNull()
+            assertTrue("Expected block for untrusted local HTTPS $url", err is IOException)
+        }
+
+        // (b) Configured local HTTPS allowed strictly same-origin with probe tag or registered origin
+        val lanIp = byteArrayOf(192.toByte(), 168.toByte(), 1, 50)
+        val probeReq = Request.Builder()
+            .url("https://freshrss.lan:8443/accounts/ClientLogin")
+            .tag(
+                LocalOriginAuthProbeTag::class.java,
+                LocalOriginAuthProbeTag("https", "freshrss.lan", 8443),
+            )
+            .build()
+        assertEquals(
+            200,
+            guard.intercept(FakeInterceptorChain(probeReq, probeReq, lanIp)).code,
+        )
+
+        allowedOrigins.add(Triple("https", "freshrss.lan", 8443))
+        val registeredReq = Request.Builder().url("https://freshrss.lan:8443/reader/api/0/subscription/list").build()
+        assertEquals(
+            200,
+            guard.intercept(FakeInterceptorChain(registeredReq, registeredReq, lanIp)).code,
+        )
+
+        // Cross-origin redirects or DNS rebinding from registered local HTTPS must be blocked
+        val crossPublicRedirect = Request.Builder().url("https://attacker.example/steal").build()
+        assertTrue(
+            runCatching {
+                guard.intercept(
+                    FakeInterceptorChain(
+                        registeredReq,
+                        crossPublicRedirect,
+                        byteArrayOf(93, 184.toByte(), 216.toByte(), 34),
+                    ),
+                )
+            }.exceptionOrNull() is IOException,
+        )
+        val crossPortRedirect = Request.Builder().url("https://freshrss.lan:9443/other").build()
+        assertTrue(
+            runCatching {
+                guard.intercept(FakeInterceptorChain(registeredReq, crossPortRedirect, lanIp))
+            }.exceptionOrNull() is IOException,
+        )
+        assertTrue(
+            runCatching {
+                guard.intercept(FakeInterceptorChain(registeredReq, registeredReq, byteArrayOf(8, 8, 8, 8)))
+            }.exceptionOrNull() is IOException,
+        )
+
+        // (c) http -> https redirect pivots from registered local HTTP blocked (including 302/307/308)
+        allowedOrigins.add(Triple("http", "freshrss.lan", 8080))
+        val httpInitial = Request.Builder().url("http://freshrss.lan:8080/accounts/ClientLogin").build()
+        val pivotTargets = listOf(
+            "https://attacker.example/login" to byteArrayOf(93, 184.toByte(), 216.toByte(), 34),
+            "https://192.168.1.1:8443/login" to byteArrayOf(192.toByte(), 168.toByte(), 1, 1),
+            "https://freshrss.lan:8080/login" to lanIp,
+        )
+        for ((target, ip) in pivotTargets) {
+            val pivotHop = Request.Builder()
+                .url(target)
+                .post(okhttp3.FormBody.Builder().add("Email", "a").add("Passwd", "secret").build())
+                .build()
+            val chain = FakeInterceptorChain(httpInitial, pivotHop, ip)
+            val err = runCatching {
+                guard.intercept(chain)
+            }.exceptionOrNull()
+            assertTrue("Expected http -> https pivot block to $target", err is IOException)
+            assertEquals(0, chain.proceedCalls)
+        }
+
+        // Real OkHttp 307 POST redirect from http://freshrss.lan -> http://127.0.0.1 is aborted before sending POST credentials
+        val client = OkHttpClient.Builder()
+            .dns(LoopbackDns("freshrss.lan"))
+            .addNetworkInterceptor(
+                StrictTransportGuardInterceptor(
+                    isLocalCleartextOriginAllowed = { s, h, p ->
+                        s.equals("http", true) && h.equals("freshrss.lan", true) && p == server.port
+                    },
+                    allowLoopbackHttpForTest = false,
+                ),
+            )
+            .build()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(307)
+                .addHeader("Location", "http://127.0.0.1:${secondaryServer.port}/capture"),
+        )
+        val httpPivotErr = runCatching {
+            client.newCall(
+                Request.Builder()
+                    .url("http://freshrss.lan:${server.port}/accounts/ClientLogin")
+                    .post(okhttp3.FormBody.Builder().add("Email", "a").add("Passwd", "secret").build())
+                    .build(),
+            ).execute().use { it.code }
+        }.exceptionOrNull()
+        assertTrue(httpPivotErr is IOException)
+        assertEquals(0, secondaryServer.requestCount)
+    }
+
     private class LoopbackDns(private val aliasHost: String) : Dns {
         override fun lookup(hostname: String): List<InetAddress> =
             if (hostname.equals(aliasHost, ignoreCase = true)) {
@@ -260,6 +381,8 @@ class StrictTransportGuardInterceptorTest {
         private val hopRequest: Request,
         peerIp: ByteArray,
     ) : Interceptor.Chain {
+        var proceedCalls: Int = 0
+            private set
         private val fakeConnection = object : Connection {
             private val routeObj = Route(
                 okhttp3.Address(
@@ -298,12 +421,15 @@ class StrictTransportGuardInterceptorTest {
         }
 
         override fun request(): Request = hopRequest
-        override fun proceed(request: Request): Response = Response.Builder()
-            .request(request)
-            .protocol(Protocol.HTTP_1_1)
-            .code(200)
-            .message("OK")
-            .build()
+        override fun proceed(request: Request): Response {
+            proceedCalls++
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .build()
+        }
 
         override fun connection(): Connection = fakeConnection
         override fun call(): Call = fakeCall

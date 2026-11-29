@@ -5,6 +5,11 @@ import java.util.Locale
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+internal fun HttpUrl.isSameOriginAs(other: HttpUrl): Boolean =
+    scheme == other.scheme &&
+        host.equals(other.host, ignoreCase = true) &&
+        port == other.port
+
 private const val MAX_EXTERNAL_HTTP_URL_CHARS = 2048
 private val SCHEME_PREFIX_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
 

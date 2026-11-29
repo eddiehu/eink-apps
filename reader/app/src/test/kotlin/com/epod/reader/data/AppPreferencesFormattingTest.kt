@@ -598,4 +598,51 @@ class AppPreferencesFormattingTest {
         assertFalse(rawPrefs.contains("last_read_book_id"))
         assertNull(SharedPrefsAppPreferences(rawPrefs).lastReadBookIdFlow.value)
     }
+
+    @Test
+    fun saveAndClearTabSyncState_updateTargetPaginationFlowWithoutReadingSiblingTab() {
+        val backing = EphemeralMemorySharedPreferences()
+        var feedReads = 0
+        var laterReads = 0
+        val countingPrefs = object : android.content.SharedPreferences by backing {
+            override fun getString(key: String?, defValue: String?): String? {
+                if (key == "tab_sync_state_FEED") feedReads++
+                if (key == "tab_sync_state_LATER") laterReads++
+                return backing.getString(key, defValue)
+            }
+        }
+        val prefs = SharedPrefsAppPreferences(countingPrefs)
+        feedReads = 0
+        laterReads = 0
+
+        prefs.save(
+            com.epod.reader.backends.model.TabSlot.LATER,
+            com.epod.reader.backends.model.TabSyncState(
+                accountId = "acc_1",
+                historyPaginationInitialized = true,
+                historyExhausted = false,
+            ),
+        )
+        assertTrue(prefs.canLoadMoreArchiveFlow.value)
+        assertEquals(0, feedReads)
+        assertEquals(0, laterReads)
+
+        prefs.save(
+            com.epod.reader.backends.model.TabSlot.FEED,
+            com.epod.reader.backends.model.TabSyncState(
+                accountId = "acc_1",
+                historyExhausted = true,
+            ),
+        )
+        assertFalse(prefs.canLoadMoreFeedFlow.value)
+        assertEquals(0, feedReads)
+        assertEquals(0, laterReads)
+
+        prefs.clear(com.epod.reader.backends.model.TabSlot.LATER)
+        assertFalse(prefs.canLoadMoreArchiveFlow.value)
+        prefs.clear(com.epod.reader.backends.model.TabSlot.FEED)
+        assertTrue(prefs.canLoadMoreFeedFlow.value)
+        assertEquals(0, feedReads)
+        assertEquals(0, laterReads)
+    }
 }

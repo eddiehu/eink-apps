@@ -127,14 +127,18 @@ class InMemoryAccountStore(
     override fun hasPendingLegacyResidualWipe(): Boolean =
         _stateFlow.value.pendingLegacyResidualWipe
 
-    override fun isLocalCleartextOriginAllowed(scheme: String, host: String, port: Int): Boolean {
-        if (!scheme.equals("http", ignoreCase = true)) return false
-        val normalizedHost = host.trim().lowercase()
+    override fun isLocalCleartextOriginAllowed(scheme: String, host: String, port: Int): Boolean =
+        scheme.equals("http", ignoreCase = true) && isLocalOriginAllowed("http", host, port)
+
+    override fun isLocalOriginAllowed(scheme: String, host: String, port: Int): Boolean {
+        val normalizedScheme = scheme.trim().lowercase()
+        if (normalizedScheme != "http" && normalizedScheme != "https") return false
+        val normalizedHost = host.trim().trimStart('[').trimEnd(']').lowercase()
         if (!isLocalOrPrivateHost(normalizedHost)) return false
         return _stateFlow.value.accounts.any { record ->
             val creds = record.credentials as? AuthCredentials.GReaderAuth ?: return@any false
             val url = creds.serverBaseUrl.toHttpUrlOrNull() ?: return@any false
-            url.scheme.equals("http", ignoreCase = true) &&
+            url.scheme.equals(normalizedScheme, ignoreCase = true) &&
                 url.host.equals(normalizedHost, ignoreCase = true) &&
                 url.port == port
         }

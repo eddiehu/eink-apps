@@ -80,4 +80,6 @@ internal data class FeedbinTabSyncExtras(
     val initialized: Boolean = false,
     val lastUnreadIds: Set<Long> = emptySet(),
     val lastStarredIds: Set<Long> = emptySet(),
+    val unreadFloorId: Long? = null,
+    val starredFloorId: Long? = null,
 )

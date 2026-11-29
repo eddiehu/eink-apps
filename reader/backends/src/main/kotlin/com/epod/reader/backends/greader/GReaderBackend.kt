@@ -17,7 +17,6 @@ import com.epod.reader.backends.model.NormalizedFeed
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
-import kotlin.math.roundToInt
 import kotlinx.serialization.encodeToString
 
 internal class GReaderBackend(
@@ -202,9 +201,15 @@ internal class GReaderBackend(
         // without continuation, leave historyInitialized = false so Load More can still walk older read items.
         val initHistoryFromBootstrap = isBootstrapOrFull && !readStream.nextContinuation.isNullOrBlank()
 
+        val feedTruncated = isBootstrapOrFull && (unreadStream.truncated || readStream.truncated)
         return BackendSyncResult(
             items = normalized,
-            authoritativeLocations = if (isBootstrapOrFull && !unreadStream.truncated) {
+            authoritativeLocations = if (isBootstrapOrFull && !feedTruncated) {
+                setOf(NormalizedArticleLocation.FEED)
+            } else {
+                emptySet()
+            },
+            truncatedLocations = if (feedTruncated) {
                 setOf(NormalizedArticleLocation.FEED)
             } else {
                 emptySet()
@@ -244,7 +249,7 @@ internal class GReaderBackend(
                 account = account,
                 streamId = STATE_READ,
                 startContinuation = cursor,
-                countPerPage = GReaderApiClient.DEFAULT_IDS_PAGE_SIZE,
+                countPerPage = LOAD_MORE_PAGE_SIZE,
                 maxPages = 1,
             )
             pagesWalked++
@@ -415,8 +420,8 @@ internal class GReaderBackend(
         val cleanTitle = PlainTextSanitizer.sanitizeTitle(item.title).ifEmpty { "Untitled Article" }
         val cleanAuthor = PlainTextSanitizer.sanitizeAuthor(item.author)
         val cleanSummary = PlainTextSanitizer.sanitizeSummary(item.summary?.content ?: item.content?.content)
-        val approxWords = estimateWordCount(rawHtml ?: item.summary?.content)
-        val readingMinutes = if (approxWords > 0) (approxWords / 220.0).roundToInt().coerceAtLeast(1) else 0
+        val approxWords = PlainTextSanitizer.estimateWordCount(rawHtml ?: item.summary?.content)
+        val readingMinutes = PlainTextSanitizer.estimateReadingMinutes(approxWords)
 
         return NormalizedDocument(
             remoteId = canonicalId,
@@ -447,32 +452,33 @@ internal class GReaderBackend(
         )
     }
 
-    private fun estimateWordCount(rawText: String?): Int {
-        val plain = PlainTextSanitizer.sanitizePlainText(rawText, maxChars = 50_000, preCapChars = 50_000)
-        if (plain.isEmpty()) return 0
-        var count = 0
-        var inWord = false
-        for (ch in plain) {
-            if (ch.isWhitespace()) {
-                inWord = false
-            } else if (!inWord) {
-                inWord = true
-                count++
-            }
-        }
-        return count
-    }
-
     private fun decodeTabSyncExtras(rawJson: String?): GReaderTabSyncExtras {
         if (rawJson.isNullOrBlank() || rawJson.trim() == "{}") return GReaderTabSyncExtras()
-        return runCatching {
+        val decoded = runCatching {
             SharedJson.json.decodeFromString(GReaderTabSyncExtras.serializer(), rawJson)
-        }.getOrDefault(GReaderTabSyncExtras())
+        }.getOrNull() ?: return GReaderTabSyncExtras()
+        if (!decoded.initialized) return decoded
+        return decoded.copy(
+            lastUnreadIds = decoded.lastUnreadIds.mapNotNullTo(HashSet(decoded.lastUnreadIds.size)) {
+                GReaderIdCodec.tryCanonicalizeItemId(it)
+            },
+            lastStarredIds = decoded.lastStarredIds.mapNotNullTo(HashSet(decoded.lastStarredIds.size)) {
+                GReaderIdCodec.tryCanonicalizeItemId(it)
+            },
+        )
     }
 
     private fun encodeTabSyncExtras(unreadIds: Set<String>, starredIds: Set<String>): String {
-        val cappedUnread = unreadIds.take(MAX_STORED_EXTRA_IDS).toSet()
-        val cappedStarred = starredIds.take(MAX_STORED_EXTRA_IDS).toSet()
+        val cappedUnread = unreadIds
+            .asSequence()
+            .take(MAX_STORED_EXTRA_IDS)
+            .map { it.removePrefix(GReaderIdCodec.ITEM_PREFIX) }
+            .toSet()
+        val cappedStarred = starredIds
+            .asSequence()
+            .take(MAX_STORED_EXTRA_IDS)
+            .map { it.removePrefix(GReaderIdCodec.ITEM_PREFIX) }
+            .toSet()
         return SharedJson.json.encodeToString(
             GReaderTabSyncExtras.serializer(),
             GReaderTabSyncExtras(
@@ -495,6 +501,7 @@ internal class GReaderBackend(
         private const val MAX_STARRED_ID_PAGES = 5
         private const val MAX_READ_ID_PAGES = 3
         private const val MAX_HISTORY_CATCHUP_PAGES = 5
+        private const val LOAD_MORE_PAGE_SIZE = 100
         private const val MAX_STORED_EXTRA_IDS = 10_000
 
         val FEED_CAPABILITIES = BackendCapabilities(

@@ -228,6 +228,7 @@ class FeedbinBackendTest {
         assertTrue(p2.isFavorite)
         assertTrue(initial.authoritativeUnreadRemoteIds!!.contains("101"))
         assertEquals(setOf("102"), initial.authoritativeStarredRemoteIds)
+        assertEquals(setOf(NormalizedArticleLocation.FEED), initial.truncatedLocations)
 
         // Incremental sync uses lastWatermark - 2m and fetches newly unread/starred IDs even if missed by since=
         fakeNow += 300_000L // +5 minutes
@@ -498,5 +499,241 @@ class FeedbinBackendTest {
         val subs = api.listSubscriptions(testAccount())
         assertTrue(subs.isEmpty())
         assertEquals(listOf(1_000L), sleptDurations)
+    }
+
+    @Test
+    fun `syncLaterAndArchive excludes subscribed RSS unread IDs, marks LATER truncated past 500, omits ARCHIVE htmlContent, coalesces cycle reads, and supports incremental sync`() = runTest {
+        val account = testAccount()
+        extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":777,"is_authoritative":true}""")
+        var fakeNow = 1_704_067_200_000L
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { fakeNow },
+        )
+
+        // 1. Cycle coalescing across syncFeed + syncLaterAndArchive shares 4 account-level calls
+        val feedSubscribedEntryIds = (10_000L..10_050L).toList() // RSS unread IDs should be excluded or separated cleanly
+        val extraUnreadPages = (20_000L..20_504L).toList() // 505 unread IDs > MAX_MISSING_UNREAD_IDS (500)
+        val allUnreadIds = feedSubscribedEntryIds + extraUnreadPages + listOf(901L)
+        val expectedMissingPages = extraUnreadPages.sortedDescending().take(500)
+
+        var subCalls = 0
+        var iconCalls = 0
+        var unreadCalls = 0
+        var starredCalls = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/v2/subscriptions.json" -> {
+                        subCalls++
+                        MockResponse().setResponseCode(200).setBody(
+                            """[{"id":1,"feed_id":10,"title":"RSS Blog","feed_url":"https://rss.example/feed","site_url":"https://rss.example"}]""",
+                        )
+                    }
+                    path == "/v2/icons.json" -> {
+                        iconCalls++
+                        MockResponse().setResponseCode(200).setBody("[]")
+                    }
+                    path == "/v2/unread_entries.json" -> {
+                        unreadCalls++
+                        MockResponse().setResponseCode(200).setBody(allUnreadIds.joinToString(",", "[", "]"))
+                    }
+                    path == "/v2/starred_entries.json" -> {
+                        starredCalls++
+                        MockResponse().setResponseCode(200).setBody("[902]")
+                    }
+                    path.startsWith("/v2/feeds/777/entries.json") && !path.contains("since=") -> {
+                        val page = request.requestUrl?.queryParameter("page")?.toIntOrNull() ?: 1
+                        val body = if (page == 1) {
+                            """[
+                                {"id":901,"feed_id":777,"title":"Unread Page","content":"<p>Later HTML</p>","url":"https://site.test/later","published":"2024-01-01T00:00:00Z"},
+                                {"id":902,"feed_id":777,"title":"Archived Page","content":"<p>Archive HTML should be omitted</p>","url":"https://site.test/arch","published":"2024-01-01T00:00:00Z"}
+                            ]"""
+                        } else {
+                            "[]"
+                        }
+                        MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Link", """<${baseUrl()}/v2/feeds/777/entries.json?page=${page + 1}>; rel="next"""")
+                            .setBody(body)
+                    }
+                    path.startsWith("/v2/entries.json?ids=") -> {
+                        val idsParam = request.requestUrl!!.queryParameter("ids")!!
+                        val ids = idsParam.split(",").map { it.toLong() }
+                        val json = ids.joinToString(",", "[", "]") { id ->
+                            if (id in feedSubscribedEntryIds) {
+                                """{"id":$id,"feed_id":10,"title":"RSS $id"}"""
+                            } else {
+                                """{"id":$id,"feed_id":777,"title":"Page $id","content":"<p>Page $id</p>"}"""
+                            }
+                        }
+                        MockResponse().setResponseCode(200).setBody(json)
+                    }
+                    path.startsWith("/v2/entries.json?mode=extended&per_page=100&since=") -> {
+                        MockResponse().setResponseCode(200).setBody("[]")
+                    }
+                    path.startsWith("/v2/feeds/777/entries.json") && path.contains("since=") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """[{"id":950,"feed_id":777,"title":"New Incremental Page","content":"<p>Delta body</p>","url":"https://site.test/delta","published":"2024-01-01T00:04:00Z"}]""",
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("[]")
+                }
+            }
+        }
+
+        // First call syncFeed, then syncLaterAndArchive with SAME syncCycleId
+        backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+            syncCycleId = "cycle-1",
+        )
+        val pagesRes = backend.asLaterBackend().syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+            syncCycleId = "cycle-1",
+        )
+
+        // Coalesced shared endpoints called ONLY ONCE for cycle-1!
+        assertEquals(1, subCalls)
+        assertEquals(1, iconCalls)
+        assertEquals(1, unreadCalls)
+        assertEquals(1, starredCalls)
+
+        // LATER kept htmlContent; ARCHIVE omitted htmlContent while preserving wordCount/summary
+        val laterDoc = pagesRes.items.first { it.remoteId == "901" }
+        val archiveDoc = pagesRes.items.first { it.remoteId == "902" }
+        assertEquals("<p>Later HTML</p>", laterDoc.htmlContent)
+        assertNull(archiveDoc.htmlContent)
+        assertTrue(archiveDoc.wordCount > 0)
+
+        // Because 556 missing unread IDs > 500 AND hasMoreArchive == true, BOTH ARCHIVE and LATER are truncated!
+        assertTrue(NormalizedArticleLocation.ARCHIVE in pagesRes.truncatedLocations)
+        assertTrue(NormalizedArticleLocation.LATER in pagesRes.truncatedLocations)
+        assertEquals(expectedMissingPages.size + 2, pagesRes.items.size)
+
+        // 2. includeHtmlContent = false omits htmlContent even on LATER items
+        val noHtmlLater = backend.asLaterBackend().syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = false,
+            syncCycleId = "cycle-2",
+        )
+        assertNull(noHtmlLater.items.first { it.remoteId == "901" }.htmlContent)
+
+        // 3. Incremental syncLaterAndArchive uses since=<lastWatermark - 2m>, clears authoritativeLocations, sets historyInitialized=false
+        fakeNow += 300_000L
+        val prevLaterState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncWatermark = pagesRes.syncWatermarkIsoOrMs,
+            historyCursor = pagesRes.nextHistoryCursor,
+            historyPaginationInitialized = true,
+            historyExhausted = false,
+            backfillCompleted = true,
+            providerExtrasJson = pagesRes.updatedExtrasJson!!,
+        )
+        // Drain recorded requests before incremental sync
+        val beforeCount = server.requestCount
+        repeat(beforeCount) { server.takeRequest() }
+        val deltaLater = backend.asLaterBackend().syncLaterAndArchive(
+            account = account,
+            syncState = prevLaterState,
+            forceFullSync = false,
+            includeHtmlContent = true,
+            syncCycleId = "cycle-3",
+        )
+        assertTrue(deltaLater.authoritativeLocations.isEmpty())
+        assertFalse(deltaLater.historyInitialized)
+        assertNotNull(deltaLater.authoritativeUnreadRemoteIds)
+        assertNotNull(deltaLater.authoritativeStarredRemoteIds)
+        assertEquals(listOf("950"), deltaLater.items.map { it.remoteId })
+        val afterCount = server.requestCount - beforeCount
+        val deltaSinceReq = (0 until afterCount).map { server.takeRequest().path!! }
+        assertTrue(deltaSinceReq.any { it.contains("/v2/feeds/777/entries.json") && it.contains("since=") })
+    }
+
+    @Test
+    fun `5000+ unread and starred IDs persist floor IDs and prevent incremental re-fetch loops`() = runTest {
+        val account = testAccount()
+        var fakeNow = 1_704_067_200_000L
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { fakeNow },
+        )
+
+        // 5005 unread IDs (1..5005) and 5005 starred IDs (10001..15005); initial sync returns entries 1..5005/10001..15005
+        val unreadIds = (1L..5005L).toList()
+        val starredIds = (10001L..15005L).toList()
+        val initialEntries = (unreadIds + starredIds).joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"Entry $id","published":"2024-01-01T00:00:00Z"}"""
+        }
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(unreadIds.joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(starredIds.joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(initialEntries))
+
+        val initial = backend.syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+        )
+        val decodedExtras = com.epod.reader.backends.common.SharedJson.json.decodeFromString(
+            FeedbinTabSyncExtras.serializer(),
+            initial.updatedExtrasJson!!,
+        )
+        // Stored top 5000 -> unreadFloorId = 6, starredFloorId = 10006
+        assertEquals(6L, decodedExtras.unreadFloorId)
+        assertEquals(10006L, decodedExtras.starredFloorId)
+        assertEquals(5_000, decodedExtras.lastUnreadIds.size)
+        assertEquals(5_000, decodedExtras.lastStarredIds.size)
+
+        // Drain initial 5 requests
+        repeat(5) { server.takeRequest() }
+
+        // Next incremental sync: same 1..5 are still unread (below floor!), plus 6000 is newly unread, and 16000 is newly starred
+        fakeNow += 300_000L
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody((unreadIds + 6000L).joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody((starredIds + 16000L).joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[
+                    {"id":6000,"feed_id":10,"title":"New Unread"},
+                    {"id":16000,"feed_id":10,"title":"New Starred"}
+                ]""",
+            ),
+        )
+
+        val delta = backend.syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                lastSyncWatermark = initial.syncWatermarkIsoOrMs,
+                backfillCompleted = true,
+                providerExtrasJson = initial.updatedExtrasJson!!,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+        )
+        assertEquals(setOf("6000", "16000"), delta.items.map { it.remoteId }.toSet())
+        val deltaReqCount = server.requestCount - 5
+        val paths = (0 until deltaReqCount).map { server.takeRequest().path!! }
+        val idsReq = paths.single { it.contains("ids=") }
+        assertTrue(idsReq.contains("6000") && idsReq.contains("16000"))
+        assertFalse("Old IDs below unreadFloorId must NOT be re-fetched", idsReq.contains("ids=1,"))
+        assertFalse("Old IDs below starredFloorId must NOT be re-fetched", idsReq.contains("10001"))
     }
 }
