@@ -126,6 +126,12 @@ class EInkFormattersTest {
             "3.5 MB total (7 articles 1.5 MB · 2 books 1.5 MB · covers 0.5 MB)",
             EInkFormatters.formatStorageSummary(stats),
         )
+
+        val statsWithIcons = stats.copy(faviconBytes = (0.2 * 1024 * 1024).toLong())
+        assertEquals(
+            "3.7 MB total (7 articles 1.5 MB · 2 books 1.5 MB · covers 0.5 MB · icons 0.2 MB)",
+            EInkFormatters.formatStorageSummary(statsWithIcons),
+        )
     }
 
     @Test

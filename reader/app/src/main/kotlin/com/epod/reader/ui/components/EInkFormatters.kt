@@ -258,15 +258,30 @@ object EInkFormatters {
         val articlesMb = stats.articleBytes / (1024f * 1024f)
         val booksMb = stats.bookBytes / (1024f * 1024f)
         val coversMb = stats.coverBytes / (1024f * 1024f)
-        return String.format(
-            Locale.US,
-            "%.1f MB total (%d articles %.1f MB · %d books %.1f MB · covers %.1f MB)",
-            totalMb,
-            stats.cachedArticleCount,
-            articlesMb,
-            stats.cachedBookCount,
-            booksMb,
-            coversMb,
-        )
+        return if (stats.faviconBytes > 0L) {
+            val iconsMb = stats.faviconBytes / (1024f * 1024f)
+            String.format(
+                Locale.US,
+                "%.1f MB total (%d articles %.1f MB · %d books %.1f MB · covers %.1f MB · icons %.1f MB)",
+                totalMb,
+                stats.cachedArticleCount,
+                articlesMb,
+                stats.cachedBookCount,
+                booksMb,
+                coversMb,
+                iconsMb,
+            )
+        } else {
+            String.format(
+                Locale.US,
+                "%.1f MB total (%d articles %.1f MB · %d books %.1f MB · covers %.1f MB)",
+                totalMb,
+                stats.cachedArticleCount,
+                articlesMb,
+                stats.cachedBookCount,
+                booksMb,
+                coversMb,
+            )
+        }
     }
 }

@@ -26,6 +26,7 @@ import com.epod.reader.data.AndroidCredentialKeyValueStore
 import com.epod.reader.data.AndroidLegacyReadwiseMigrationSource
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
+import com.epod.reader.data.FaviconCacheRepository
 import com.epod.reader.data.FeedSyncScheduler
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
@@ -133,6 +134,19 @@ class AppContainer(context: Context) {
         )
     }
 
+    val faviconCacheRepository: FaviconCacheRepository by lazy {
+        FaviconCacheRepository(
+            faviconsDir = File(appContext.filesDir, "favicons"),
+            assetDownloader = assetDownloader,
+            accountStore = accountStore,
+            appPreferences = appPreferences,
+            networkMonitor = networkMonitor,
+            scope = appScope,
+            ioDispatcher = Dispatchers.IO,
+            colorModeProvider = { appPreferences.nonEInkModeFlow.value },
+        )
+    }
+
     val contentDownloadManager: ContentDownloadManager by lazy {
         ContentDownloadManager(
             filesRootDir = appContext.filesDir,
@@ -155,6 +169,7 @@ class AppContainer(context: Context) {
                 val net = networkMonitor.networkStateFlow.value
                 net.isConnected && (!appPreferences.wifiOnlyDownloadsFlow.value || net.isUnmeteredWifi)
             },
+            faviconCacheRepository = faviconCacheRepository,
         )
     }
 
@@ -194,6 +209,8 @@ class AppContainer(context: Context) {
             onAllTabsDisconnected = ::cancelBackgroundSync,
             runInTransaction = { block -> database.withTransaction { block() } },
             orphanCleanupScope = appScope,
+            faviconCacheRepository = faviconCacheRepository,
+            prefetchScope = appScope,
         )
     }
 
@@ -277,6 +294,7 @@ class AppContainer(context: Context) {
                 contentDownloadManager
                 runCatching {
                     File(appContext.filesDir, "covers").mkdirs()
+                    File(appContext.filesDir, "favicons").mkdirs()
                     contentDownloadManager.articlesDir.mkdirs()
                     contentDownloadManager.articleImagesRootDir.mkdirs()
                     contentDownloadManager.booksDir.mkdirs()

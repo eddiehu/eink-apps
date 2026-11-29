@@ -25,6 +25,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -81,6 +82,8 @@ class SyncCoordinator(
     private val onAllTabsDisconnected: (() -> Unit)? = null,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
     private val orphanCleanupScope: CoroutineScope? = null,
+    private val faviconCacheRepository: FaviconCacheRepository? = null,
+    private val prefetchScope: CoroutineScope? = null,
 ) {
     private val tabSyncMutexes = TabSlot.entries.associateWith { Mutex() }
     private val tabFlushMutexes = TabSlot.entries.associateWith { Mutex() }
@@ -90,6 +93,7 @@ class SyncCoordinator(
     private val tabStatusLock = Any()
     private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val activeTabJobs = ConcurrentHashMap<TabSlot, Job>()
+    private val activeFaviconPrefetchJobs = ConcurrentHashMap<TabSlot, Job>()
 
     internal val isOnline: Boolean
         get() = networkMonitor.isOnline
@@ -198,6 +202,8 @@ class SyncCoordinator(
             },
             onFeedDisconnected = onFeedDisconnected,
             onAllTabsDisconnected = onAllTabsDisconnected,
+            faviconCacheRepository = faviconCacheRepository,
+            activeFaviconPrefetchJobs = activeFaviconPrefetchJobs,
         )
     }
 
@@ -260,9 +266,11 @@ class SyncCoordinator(
                     ids.distinct()
                 }
                 accountStore.clearPendingLegacyResidualWipe()
+                faviconCacheRepository?.clearCache()
                 dispatchOrphanFileCleanup(
                     idsToPrune = legacyIds,
                     pruneBookCovers = true,
+                    pruneFavicons = false,
                 )
                 return@withLock false
             }
@@ -272,6 +280,7 @@ class SyncCoordinator(
             val expectedByTab = TabSlot.entries.associateWith { accountStore.bindingFor(it)?.value }
             val idsToPrune = HashSet<String>()
             var pruneBookCovers = false
+            var pruneFavicons = false
 
             outboxDbMutex.withLock {
                 val docPairs = documentDao.getDistinctTabAccountPairs()
@@ -305,6 +314,9 @@ class SyncCoordinator(
                         documentDao.deleteOrphanedAccountRows(validAccountIds)
                     }
                     pruneBookCovers = TabSlot.BOOKS.name in invalidDocTabs || hasInvalidDocAccount
+                    pruneFavicons = TabSlot.FEED.name in invalidDocTabs ||
+                        TabSlot.LATER.name in invalidDocTabs ||
+                        hasInvalidDocAccount
                 }
 
                 val outboxPairs = outboxDao.getDistinctTabAccountPairs()
@@ -356,6 +368,7 @@ class SyncCoordinator(
             dispatchOrphanFileCleanup(
                 idsToPrune = idsToPrune,
                 pruneBookCovers = pruneBookCovers && idsToPrune.isNotEmpty(),
+                pruneFavicons = pruneFavicons && idsToPrune.isNotEmpty(),
             )
             true
         }
@@ -364,8 +377,9 @@ class SyncCoordinator(
     private suspend fun dispatchOrphanFileCleanup(
         idsToPrune: Collection<String>,
         pruneBookCovers: Boolean,
+        pruneFavicons: Boolean = false,
     ) {
-        if (idsToPrune.isEmpty() && !pruneBookCovers) return
+        if (idsToPrune.isEmpty() && !pruneBookCovers && !pruneFavicons) return
         val idsSnapshot = idsToPrune.toList()
         val cleanup: suspend () -> Unit = {
             for (id in idsSnapshot) {
@@ -379,6 +393,14 @@ class SyncCoordinator(
                         documentDao.getAllBookIds().toHashSet()
                     }
                     artworkRepository.pruneOrphanedCovers(activeBookIds)
+                }
+            }
+            if (pruneFavicons) {
+                pruneOrphanedFaviconsSnapshot(
+                    faviconCacheRepository = faviconCacheRepository,
+                    outboxDbMutex = outboxDbMutex,
+                ) {
+                    documentDao.getAll()
                 }
             }
         }
@@ -481,7 +503,8 @@ class SyncCoordinator(
             activeTabJobs[tab] = currentJob
         }
         try {
-            tabSyncMutexes.getValue(tab).withLock {
+            var prefetchedOrderCandidates: List<ReaderDocumentEntity> = emptyList()
+            val syncedOk = tabSyncMutexes.getValue(tab).withLock {
                 if (!isTabValid(tab, startEpoch, initialAccountId) || !networkMonitor.isOnline) {
                     return@withLock false
                 }
@@ -643,6 +666,9 @@ class SyncCoordinator(
                             } ?: return@withLock false
                             reconcileOutcome = feedDbOutcome.first
                             nextSyncState = feedDbOutcome.second
+                            if (account.provider == ProviderType.GREADER) {
+                                faviconCacheRepository?.clearGReaderAuthCooldowns(account.id)
+                            }
                         }
 
                         TabSlot.LATER -> {
@@ -793,6 +819,15 @@ class SyncCoordinator(
                     }
                     if (tab == TabSlot.BOOKS && reconcileOutcome.removedIds.isNotEmpty()) {
                         artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                    } else if ((tab == TabSlot.FEED || tab == TabSlot.LATER) &&
+                        reconcileOutcome.removedIds.isNotEmpty()
+                    ) {
+                        pruneOrphanedFaviconsSnapshot(
+                            faviconCacheRepository = faviconCacheRepository,
+                            outboxDbMutex = outboxDbMutex,
+                        ) {
+                            documentDao.getAll()
+                        }
                     }
 
                     if (!isTabValid(tab, startEpoch, account.id)) {
@@ -867,6 +902,11 @@ class SyncCoordinator(
                         )
                     }
 
+                    if (faviconCacheRepository != null && (tab == TabSlot.FEED || tab == TabSlot.LATER)) {
+                        val tabDocs = outboxDbMutex.withLock { documentDao.getByTab(tab.name) }
+                        prefetchedOrderCandidates = buildFaviconPrefetchCandidates(tab, tabDocs)
+                    }
+
                     val canLoadMore = cacheHelper.computeCanLoadMore(tab, nextSyncState)
                     val outboxErr = preSyncOutbox.lastErrorMessage
                     updateTabStatus(tab) {
@@ -906,9 +946,96 @@ class SyncCoordinator(
                     false
                 }
             }
+            if (syncedOk &&
+                (tab == TabSlot.FEED || tab == TabSlot.LATER) &&
+                faviconCacheRepository != null &&
+                prefetchedOrderCandidates.isNotEmpty() &&
+                networkMonitor.isOnline &&
+                isTabValid(tab, startEpoch, initialAccountId)
+            ) {
+                launchTabFaviconPrefetch(
+                    tab = tab,
+                    startEpoch = startEpoch,
+                    initialAccountId = initialAccountId,
+                    candidates = prefetchedOrderCandidates,
+                )
+            }
+            syncedOk
         } finally {
             if (currentJob != null) {
                 activeTabJobs.remove(tab, currentJob)
+            }
+        }
+    }
+
+    private fun buildFaviconPrefetchCandidates(
+        tab: TabSlot,
+        tabDocs: List<ReaderDocumentEntity>,
+    ): List<ReaderDocumentEntity> = when (tab) {
+        TabSlot.FEED -> {
+            val feedDocs = tabDocs.filter { it.isArticle && it.location == DocumentLocations.FEED }
+            val unread = feedDocs
+                .filter { !it.isSeen }
+                .sortedWith(compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }.thenBy { it.id })
+            val seen = feedDocs
+                .filter { it.isSeen }
+                .sortedWith(compareByDescending<ReaderDocumentEntity> { it.feedPublishedAtMs }.thenBy { it.id })
+            unread + seen
+        }
+        TabSlot.LATER -> tabDocs
+            .filter {
+                it.isArticle &&
+                    (it.location == DocumentLocations.LATER || it.location == DocumentLocations.ARCHIVE)
+            }
+            .sortedWith(
+                compareBy<ReaderDocumentEntity> { it.location != DocumentLocations.LATER }
+                    .thenByDescending { it.sortTimestampMs }
+                    .thenBy { it.id },
+            )
+        TabSlot.BOOKS -> emptyList()
+    }
+
+    private suspend fun launchTabFaviconPrefetch(
+        tab: TabSlot,
+        startEpoch: Long,
+        initialAccountId: AccountId,
+        candidates: List<ReaderDocumentEntity>,
+    ) {
+        val repo = faviconCacheRepository ?: return
+        activeFaviconPrefetchJobs.remove(tab)?.cancel()
+        val scope = prefetchScope
+        if (scope != null) {
+            val launchContext = if (scope.coroutineContext[ContinuationInterceptor] != null) {
+                EmptyCoroutineContext
+            } else {
+                ioDispatcher
+            }
+            lateinit var job: Job
+            job = scope.launch(launchContext, start = CoroutineStart.LAZY) {
+                try {
+                    repo.prefetchForDocs(
+                        docs = candidates,
+                        maxCount = FaviconCacheRepository.MAX_SYNC_FAVICON_PREFETCH,
+                    ) {
+                        isTabValid(tab, startEpoch, initialAccountId) && networkMonitor.isOnline
+                    }
+                } finally {
+                    activeFaviconPrefetchJobs.remove(tab, job)
+                }
+            }
+            activeFaviconPrefetchJobs[tab] = job
+            if (!isTabValid(tab, startEpoch, initialAccountId)) {
+                activeFaviconPrefetchJobs.remove(tab, job)
+                job.cancel()
+            } else {
+                job.start()
+            }
+        } else {
+            repo.prefetchForDocs(
+                docs = candidates,
+                maxCount = FaviconCacheRepository.MAX_SYNC_FAVICON_PREFETCH,
+            ) {
+                isTabValid(tab, startEpoch, initialAccountId) && networkMonitor.isOnline
             }
         }
     }
@@ -1230,4 +1357,19 @@ class SyncCoordinator(
         const val RSS_FEED_CACHE_TTL_MS = SyncCacheAndAutoDownloadHelper.RSS_FEED_CACHE_TTL_MS
         const val MAX_CACHED_RSS_FEED_HTML_DOCS = SyncCacheAndAutoDownloadHelper.MAX_CACHED_RSS_FEED_HTML_DOCS
     }
+}
+
+internal suspend fun pruneOrphanedFaviconsSnapshot(
+    faviconCacheRepository: FaviconCacheRepository?,
+    outboxDbMutex: Mutex,
+    loadActiveDocs: suspend () -> List<ReaderDocumentEntity>,
+) {
+    if (faviconCacheRepository == null) return
+    val snapshotEpoch = faviconCacheRepository.currentWriteEpoch()
+    val activeDocs = outboxDbMutex.withLock { loadActiveDocs() }
+    val activeSafeStems = FaviconKeyResolver.extractAllActiveSafeStems(activeDocs)
+    faviconCacheRepository.pruneOrphanedFavicons(
+        activeSafeStems = activeSafeStems,
+        preserveEpochAfter = snapshotEpoch,
+    )
 }

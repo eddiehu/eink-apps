@@ -514,7 +514,7 @@ class FakeAssetDownloader(
     private fun statusException(status: Int, url: String): BackendException = when (status) {
         401 -> BackendException.Unauthorized(401, "Unauthorized ($status): $url")
         429 -> BackendException.RateLimited(null, "Rate limited ($status): $url")
-        400, 403, 404, 413 -> BackendException.PermanentProtocol(status, "Protocol error ($status): $url")
+        in 400..499 -> BackendException.PermanentProtocol(status, "Protocol error ($status): $url")
         else -> BackendException.TransientServer(status, "Server error ($status): $url")
     }
 

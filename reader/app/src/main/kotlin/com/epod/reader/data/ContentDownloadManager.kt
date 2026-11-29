@@ -49,9 +49,10 @@ data class StorageStats(
     val articleBytes: Long,
     val bookBytes: Long,
     val coverBytes: Long,
+    val faviconBytes: Long = 0L,
 ) {
     val totalBytes: Long
-        get() = articleBytes + bookBytes + coverBytes
+        get() = articleBytes + bookBytes + coverBytes + faviconBytes
 }
 
 internal data class PreparedInlineArticleFiles(
@@ -72,6 +73,7 @@ class ContentDownloadManager(
     private val maxAnimatedCacheTotalBytes: Long = MAX_ANIMATED_CACHE_TOTAL_BYTES,
     private val canAutoBackfill: () -> Boolean = { true },
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val faviconCacheRepository: FaviconCacheRepository? = null,
 ) {
     val articlesDir: File = File(filesRootDir, "articles")
     val articleImagesRootDir: File = File(filesRootDir, "article_images")
@@ -1034,6 +1036,7 @@ class ContentDownloadManager(
             epubAssetsCacheDir.listFiles()?.forEach { it.deleteRecursively() }
             animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
             artworkRepository.clearAllCovers()
+            faviconCacheRepository?.clearCache()
         }
     }
 
@@ -1044,6 +1047,7 @@ class ContentDownloadManager(
         val bookFiles = booksDir.listFiles()?.filter { it.isFile && it.name.endsWith(".epub") }.orEmpty()
         val epubBytes = bookFiles.sumOf { it.length() } + sumDirBytes(epubAssetsCacheDir)
         val coverBytes = artworkRepository.totalCoverBytes()
+        val faviconBytes = faviconCacheRepository?.totalDiskBytes() ?: 0L
 
         StorageStats(
             cachedArticleCount = articleFiles.size,
@@ -1051,6 +1055,7 @@ class ContentDownloadManager(
             articleBytes = htmlBytes + inlineImgBytes,
             bookBytes = epubBytes,
             coverBytes = coverBytes,
+            faviconBytes = faviconBytes,
         )
     }
 

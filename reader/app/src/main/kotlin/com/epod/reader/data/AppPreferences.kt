@@ -143,6 +143,9 @@ interface AppPreferences : TabSyncStateStore {
     fun setBookPinReadingFirst(enabled: Boolean)
     fun setBookStackSeries(enabled: Boolean)
     fun setLastReadBookId(docId: String?)
+    fun getDdgDefaultFaviconSha256(): String? = null
+    fun getDdgDefaultFaviconCheckedAtMs(): Long = 0L
+    fun setDdgDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
     fun resetSyncState()
     fun warmForStartup() {}
 
@@ -523,6 +526,28 @@ class SharedPrefsAppPreferences internal constructor(
         _lastReadBookIdFlow.value = cleaned
     }
 
+    override fun getDdgDefaultFaviconSha256(): String? =
+        prefs.getString(KEY_DDG_DEFAULT_FAVICON_SHA256, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    override fun getDdgDefaultFaviconCheckedAtMs(): Long =
+        prefs.getLong(KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS, 0L)
+
+    override fun setDdgDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {
+        val cleaned = sha256?.trim()?.takeIf { it.isNotEmpty() }
+        val editor = prefs.edit()
+        if (cleaned == null) {
+            editor.remove(KEY_DDG_DEFAULT_FAVICON_SHA256)
+        } else {
+            editor.putString(KEY_DDG_DEFAULT_FAVICON_SHA256, cleaned)
+        }
+        if (checkedAtMs > 0L) {
+            editor.putLong(KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS, checkedAtMs)
+        } else {
+            editor.remove(KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS)
+        }
+        editor.apply()
+    }
+
     override fun resetSyncState() {
         val editor = prefs.edit()
             .remove(KEY_POST_SESSIONS_TO_FEED)
@@ -859,6 +884,8 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_BOOK_PIN_READING_FIRST = "book_pin_reading_first"
         private const val KEY_BOOK_STACK_SERIES = "book_stack_series"
         private const val KEY_LAST_READ_BOOK_ID = "last_read_book_id"
+        private const val KEY_DDG_DEFAULT_FAVICON_SHA256 = "ddg_default_favicon_sha256"
+        private const val KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS = "ddg_default_favicon_checked_at_ms"
 
         val ALL_LEGACY_READWISE_PREF_KEYS: List<String> = listOf(
             KEY_SESSION_OWNER_TOKEN_HASH,

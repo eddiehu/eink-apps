@@ -745,4 +745,33 @@ class AppPreferencesFormattingTest {
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, third.footerMetricMode(HomeTabKey.LATER))
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, third.footerMetricMode(HomeTabKey.BOOKS))
     }
+
+    @Test
+    fun ddgDefaultFaviconCache_persistsReloadsClearsAndSurvivesResetSyncState() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertNull(prefs.getDdgDefaultFaviconSha256())
+        assertEquals(0L, prefs.getDdgDefaultFaviconCheckedAtMs())
+
+        prefs.setDdgDefaultFaviconCache("  abc123def456  ", 1_700_000_000_000L)
+        assertEquals("abc123def456", prefs.getDdgDefaultFaviconSha256())
+        assertEquals(1_700_000_000_000L, prefs.getDdgDefaultFaviconCheckedAtMs())
+        assertEquals("abc123def456", rawPrefs.getString("ddg_default_favicon_sha256", null))
+        assertEquals(1_700_000_000_000L, rawPrefs.getLong("ddg_default_favicon_checked_at_ms", -1L))
+
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals("abc123def456", reloaded.getDdgDefaultFaviconSha256())
+        assertEquals(1_700_000_000_000L, reloaded.getDdgDefaultFaviconCheckedAtMs())
+
+        reloaded.resetSyncState()
+        assertEquals("abc123def456", reloaded.getDdgDefaultFaviconSha256())
+        assertEquals(1_700_000_000_000L, reloaded.getDdgDefaultFaviconCheckedAtMs())
+
+        reloaded.setDdgDefaultFaviconCache(null, 0L)
+        assertNull(reloaded.getDdgDefaultFaviconSha256())
+        assertEquals(0L, reloaded.getDdgDefaultFaviconCheckedAtMs())
+        assertFalse(rawPrefs.contains("ddg_default_favicon_sha256"))
+        assertFalse(rawPrefs.contains("ddg_default_favicon_checked_at_ms"))
+    }
 }

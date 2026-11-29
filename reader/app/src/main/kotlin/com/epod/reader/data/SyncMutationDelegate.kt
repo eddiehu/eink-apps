@@ -56,6 +56,8 @@ internal class SyncMutationDelegate(
     private val flushOutboxIfIdleForTab: suspend (TabSlot, Long, AccountId) -> Boolean,
     private val onFeedDisconnected: (() -> Unit)?,
     private val onAllTabsDisconnected: (() -> Unit)?,
+    private val faviconCacheRepository: FaviconCacheRepository? = null,
+    private val activeFaviconPrefetchJobs: ConcurrentHashMap<TabSlot, Job> = ConcurrentHashMap(),
 ) {
     suspend fun flushOutboxForTab(tab: TabSlot): Boolean = withContext(ioDispatcher) {
         val callerEpoch = tabEpochs.getValue(tab).get()
@@ -776,6 +778,15 @@ internal class SyncMutationDelegate(
     suspend fun clearUnpinnedCache() = withContext(ioDispatcher) {
         val pinnedIds = documentDao.getPinnedDocIds().toHashSet()
         downloadManager.clearUnpinnedCache(pinnedIds)
+        faviconCacheRepository?.clearFailureMarkers()
+        pruneOrphanedFaviconsSnapshot(
+            faviconCacheRepository = faviconCacheRepository,
+            outboxDbMutex = outboxDbMutex,
+        ) {
+            documentDao.getByTab(TabSlot.LATER.name).filter {
+                it.location == DocumentLocations.LATER && it.kind == DocumentKinds.ARTICLE
+            }
+        }
     }
 
     suspend fun disconnectTab(tab: TabSlot) {
@@ -805,6 +816,7 @@ internal class SyncMutationDelegate(
         tabEpochs.getValue(tab).incrementAndGet()
         downloadManager.invalidateTabDownloads(tab)
         activeTabJobs.remove(tab)?.cancel()
+        activeFaviconPrefetchJobs.remove(tab)?.cancel()
 
         withContext(ioDispatcher) {
             tabSyncMutexes.getValue(tab).withLock {
@@ -844,6 +856,13 @@ internal class SyncMutationDelegate(
                     }
                     if (tab == TabSlot.BOOKS) {
                         artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                    } else if (tab == TabSlot.FEED || tab == TabSlot.LATER) {
+                        pruneOrphanedFaviconsSnapshot(
+                            faviconCacheRepository = faviconCacheRepository,
+                            outboxDbMutex = outboxDbMutex,
+                        ) {
+                            documentDao.getAll()
+                        }
                     }
 
                     updateTabStatus(tab) {
@@ -875,6 +894,13 @@ internal class SyncMutationDelegate(
         }
         if (tab == TabSlot.BOOKS) {
             artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+        } else if (tab == TabSlot.FEED || tab == TabSlot.LATER) {
+            pruneOrphanedFaviconsSnapshot(
+                faviconCacheRepository = faviconCacheRepository,
+                outboxDbMutex = outboxDbMutex,
+            ) {
+                documentDao.getAll()
+            }
         }
     }
 }

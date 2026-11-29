@@ -59,6 +59,7 @@ import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FaviconCacheRepository
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.InlineHtmlUpdate
 import com.epod.reader.data.LocalCoverUpdate
@@ -225,6 +226,8 @@ class InMemoryAppPreferences(
     private val _bookPinReadingFirstFlow = MutableStateFlow(bookPinReadingFirst)
     private val _bookStackSeriesFlow = MutableStateFlow(bookStackSeries)
     private val _lastReadBookIdFlow = MutableStateFlow(lastReadBookId?.trim()?.takeIf { it.isNotEmpty() })
+    private var _ddgDefaultFaviconSha256: String? = null
+    private var _ddgDefaultFaviconCheckedAtMs: Long = 0L
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -416,6 +419,18 @@ class InMemoryAppPreferences(
 
     override fun setLastReadBookId(docId: String?) {
         _lastReadBookIdFlow.value = docId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    @Synchronized
+    override fun getDdgDefaultFaviconSha256(): String? = _ddgDefaultFaviconSha256
+
+    @Synchronized
+    override fun getDdgDefaultFaviconCheckedAtMs(): Long = _ddgDefaultFaviconCheckedAtMs
+
+    @Synchronized
+    override fun setDdgDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {
+        _ddgDefaultFaviconSha256 = sha256?.trim()?.takeIf { it.isNotEmpty() }
+        _ddgDefaultFaviconCheckedAtMs = if (checkedAtMs > 0L) checkedAtMs else 0L
     }
 
     @Synchronized
@@ -1452,6 +1467,8 @@ class TestSyncHarness(
     onAllTabsDisconnected: (() -> Unit)? = null,
     onFeedDisconnected: (() -> Unit)? = null,
     orphanCleanupScope: CoroutineScope? = null,
+    val faviconCacheRepository: FaviconCacheRepository? = null,
+    prefetchScope: CoroutineScope? = null,
 ) {
     val filesDir: File = File(tempDir, "files").apply { mkdirs() }
     val cacheDir: File = File(tempDir, "cache").apply { mkdirs() }
@@ -1482,6 +1499,7 @@ class TestSyncHarness(
         artworkRepository = artworkRepository,
         ioDispatcher = ioDispatcher,
         nowMs = nowMs,
+        faviconCacheRepository = faviconCacheRepository,
     )
     val syncCoordinator = SyncCoordinator(
         accountStore = accountStore,
@@ -1499,5 +1517,7 @@ class TestSyncHarness(
         onAllTabsDisconnected = onAllTabsDisconnected,
         onFeedDisconnected = onFeedDisconnected,
         orphanCleanupScope = orphanCleanupScope,
+        faviconCacheRepository = faviconCacheRepository,
+        prefetchScope = prefetchScope,
     )
 }
