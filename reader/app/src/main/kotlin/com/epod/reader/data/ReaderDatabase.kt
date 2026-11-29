@@ -474,6 +474,9 @@ interface OutboxDao {
     @Query("DELETE FROM sync_outbox WHERE docId = :docId")
     suspend fun deleteByDocId(docId: String)
 
+    @Query("UPDATE sync_outbox SET tabSlot = :tabSlot, accountId = :accountId WHERE docId = :docId")
+    suspend fun rebindDocTabAndAccount(docId: String, tabSlot: String, accountId: String)
+
     @Query("DELETE FROM sync_outbox WHERE docId = :docId AND mutationType IN (:types)")
     suspend fun deleteByDocAndTypes(docId: String, types: List<String>)
 

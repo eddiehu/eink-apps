@@ -502,6 +502,11 @@ class ReaderDatabaseSqliteTest {
             val afterDeleteByDoc = outboxDao.getAllOrdered()
             assertTrue(afterDeleteByDoc.none { it.docId == "doc_del" })
             assertEquals(1, afterDeleteByDoc.count { it.docId == "doc_keep" })
+
+            outboxDao.rebindDocTabAndAccount("doc_keep", TabSlot.LATER.name, "readwise_later_2")
+            val reboundRow = outboxDao.getOrderedForTab(TabSlot.LATER.name).single { it.docId == "doc_keep" }
+            assertEquals("readwise_later_2", reboundRow.accountId)
+            assertEquals(MutationTypes.SET_FAVORITE, reboundRow.mutationType)
         } finally {
             db.close()
             executor.shutdownNow()

@@ -1,14 +1,21 @@
 package com.epod.reader.data
 
 import com.epod.eink.system.NetworkState
+import com.epod.reader.backends.api.AccountCredentialsUpdater
+import com.epod.reader.backends.api.DefaultBackendRegistry
 import com.epod.reader.backends.api.RangeBytesResult
+import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBook
 import com.epod.reader.backends.model.NormalizedBookShelf
+import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -29,12 +36,19 @@ import com.epod.reader.testutil.testNormalizedDocument
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -847,10 +861,9 @@ class CatalogReconcilerAndOutboxTest {
                     ),
                 ),
             )
-            val laterBackend = FakeLaterBackend(authoritativeLocationsOverride = emptySet())
+            val laterBackend = FakeLaterBackend()
             val booksBackend = FakeBooksBackend(
                 books = listOf(testNormalizedBook(remoteDocId = "book_keep", title = "Keep Book")),
-                isAuthoritativeOverride = true,
             )
             val harness = TestSyncHarness(
                 tempDir = tempDir,
@@ -863,6 +876,8 @@ class CatalogReconcilerAndOutboxTest {
             )
 
             assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false, reconcileBooksCatalog = true))
+            assertTrue("reconcileBooksCatalog=true must force full sweep on BOOKS", booksBackend.syncCalls.single().third)
+            assertFalse("reconcileBooksCatalog=true must keep LATER incremental", laterBackend.syncCalls.single().forceFullSync)
             assertNotNull(docDao.getById("book_keep"))
             assertNull("Deleted book must be pruned when authoritative snapshot arrives", docDao.getById("book_deleted_remotely"))
             assertNotNull("Incremental LATER article must remain intact", docDao.getById("later_unchanged"))
@@ -875,13 +890,23 @@ class CatalogReconcilerAndOutboxTest {
     fun syncAll_incrementalNewEpubInDeltaAutomaticallySweepsAndPrunesOldDuplicate() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("new_epub_delta_sweep_test").toFile()
+        val server = MockWebServer()
+        server.start()
         try {
-            val now = 1_760_400_000_000L
-            val accId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value
+            val now = System.currentTimeMillis()
+            val baseUrl = server.url("").toString().trimEnd('/')
+            val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accId = readwiseAcc.id.value
             val prefs = InMemoryAppPreferences(
                 wifiOnlyDownloads = false,
                 tabSyncStates = mapOf(
-                    TabSlot.BOOKS to TabSyncState(accountId = accId, lastFullSyncEpochMs = now - 3_600_000L, lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 3_600_000L)),
+                    TabSlot.BOOKS to TabSyncState(
+                        accountId = accId,
+                        lastSyncEpochMs = now - 3_600_000L,
+                        lastFullSyncEpochMs = now - 3_600_000L,
+                        lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 3_600_000L),
+                        backfillCompleted = true,
+                    ),
                 ),
             )
             val docDao = InMemoryReaderDocumentDao(
@@ -890,39 +915,91 @@ class CatalogReconcilerAndOutboxTest {
                         id = "old_dup",
                         tabSlot = TabSlot.BOOKS.name,
                         accountId = accId,
+                        remoteId = "old_dup",
                         kind = DocumentKinds.BOOK,
                         location = DocumentLocations.LATER,
                         title = "Old Duplicate",
                     ),
                 ),
             )
-            val booksBackend = FakeBooksBackend(
-                books = listOf(
-                    testNormalizedBook(
-                        remoteDocId = "new_replacement",
-                        title = "Wind and Truth",
-                        author = "Brandon Sanderson",
-                        shelf = NormalizedBookShelf.WANT_TO_READ,
-                        remoteUpdatedAtMs = now - 60_000L,
-                    ),
-                ),
-                deletedOrMovedOutIds = setOf("old_dup"),
-                isAuthoritativeOverride = false,
+
+            val listPaths = CopyOnWriteArrayList<String>()
+            val mcpSeq = AtomicInteger(0)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    return when {
+                        path.startsWith("/api/v3/list/") && path.contains("updatedAfter=") -> {
+                            listPaths.add(path)
+                            MockResponse().setResponseCode(200).setBody(
+                                """
+                                {
+                                  "count": 1,
+                                  "nextPageCursor": null,
+                                  "results": [
+                                    {"id":"new_replacement","url":"https://read.io/new","title":"Wind and Truth","author":"Brandon Sanderson","category":"epub","location":"later","raw_source_url":"https://s3.example.com/new.epub"}
+                                  ]
+                                }
+                                """.trimIndent(),
+                            )
+                        }
+                        path.startsWith("/api/v3/list/") && path.contains("category=epub") -> {
+                            listPaths.add(path)
+                            MockResponse().setResponseCode(200).setBody(
+                                """
+                                {
+                                  "count": 1,
+                                  "nextPageCursor": null,
+                                  "results": [
+                                    {"id":"new_replacement","url":"https://read.io/new","title":"Wind and Truth","author":"Brandon Sanderson","category":"epub","location":"later","raw_source_url":"https://s3.example.com/new.epub"}
+                                  ]
+                                }
+                                """.trimIndent(),
+                            )
+                        }
+                        path == "/mcp" -> {
+                            when (mcpSeq.getAndIncrement()) {
+                                0 -> MockResponse().setResponseCode(200)
+                                    .addHeader("Mcp-Session-Id", "sess_new_epub")
+                                    .setBody("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}""")
+                                1 -> MockResponse().setResponseCode(202)
+                                else -> MockResponse().setResponseCode(200)
+                                    .setBody("""{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"books":[{"id":"9002","reader_doc_id":"new_replacement","title":"Wind and Truth","author":"Brandon Sanderson","status":"want_to_read"}]}}}""")
+                            }
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+
+            val registry = DefaultBackendRegistry(
+                callFactory = OkHttpClient(),
+                credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
+                accountExtrasStore = object : AccountExtrasReader {
+                    override fun getAccountExtrasJson(accountId: AccountId): String = "{}"
+                    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) = Unit
+                },
+                readwiseBaseUrl = baseUrl,
+                readwiseMcpUrl = "$baseUrl/mcp",
             )
             val harness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore.singleAccount(InMemoryAccountStore.readwiseLegacyRecord(), TabSlot.BOOKS),
+                accountStore = InMemoryAccountStore.singleAccount(readwiseAcc, TabSlot.BOOKS),
                 documentDao = docDao,
                 preferences = prefs,
-                booksBackend = booksBackend,
+                backendRegistry = registry,
                 nowMs = { now },
             )
 
-            assertTrue(harness.syncCoordinator.syncTab(TabSlot.BOOKS, forceFullSync = false))
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false, reconcileBooksCatalog = false))
+            assertEquals(2, listPaths.size)
+            assertTrue(listPaths[0].contains("updatedAfter="))
+            assertTrue(listPaths[1].contains("category=epub"))
             assertNull(docDao.getById("old_dup"))
             assertNotNull(docDao.getById("new_replacement"))
         } finally {
+            server.shutdown()
             tempDir.deleteRecursively()
         }
     }
@@ -948,7 +1025,6 @@ class CatalogReconcilerAndOutboxTest {
             )
             val booksBackend = FakeBooksBackend(
                 books = listOf(testNormalizedBook(remoteDocId = "book_visible", title = "Visible Book")),
-                isAuthoritativeOverride = false,
                 isTruncatedOverride = true,
             )
             val harness = TestSyncHarness(
@@ -1693,6 +1769,257 @@ class CatalogReconcilerAndOutboxTest {
             assertTrue(harness.laterBackend.savedUrls.isEmpty())
             assertTrue(harness.syncCoordinator.lastSyncErrorFlow.value.orEmpty().contains("Invalid"))
         } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun moveArticleToLater_preservesPendingFavoriteAndProgressOutboxRowsRebindsToLaterAndRetainsAcrossReconcile() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("move_to_later_preserve_outbox_test").toFile()
+        try {
+            var now = 1_760_700_000_000L
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accId = acc.id.value
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "feed_fav_doc",
+                        tabSlot = TabSlot.FEED.name,
+                        accountId = accId,
+                        remoteId = "feed_fav_doc",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Feed Favorite Article",
+                        isSeen = false,
+                        isFavorite = false,
+                        readingProgress = 0f,
+                        tagsJson = """["tech"]""",
+                        addedAtMs = 1_000L,
+                    ),
+                ),
+            )
+            val outboxDao = InMemoryOutboxDao()
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                tabSyncStates = mapOf(
+                    TabSlot.LATER to TabSyncState(
+                        accountId = accId,
+                        lastFullSyncEpochMs = now - 60_000L,
+                        lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 60_000L),
+                        backfillCompleted = true,
+                    ),
+                ),
+            )
+            val laterBackend = FakeLaterBackend(
+                laterDocs = listOf(
+                    testNormalizedDocument(
+                        remoteId = "feed_fav_doc",
+                        tabSlot = TabSlot.LATER,
+                        location = NormalizedArticleLocation.FEED,
+                        title = "Feed Favorite Article",
+                        isFavorite = false,
+                        readingProgress = 0f,
+                        remoteUpdatedAtMs = now + 5_000L,
+                        opaqueTagsJson = """["tech"]""",
+                    ),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = prefs,
+                networkMonitor = network,
+                laterBackend = laterBackend,
+                nowMs = { now },
+            )
+
+            // Queue offline favorite, progress, and stale unseen in FEED
+            harness.syncCoordinator.setDocumentFavorite("feed_fav_doc", true)
+            now += 100L
+            harness.syncCoordinator.recordReadingProgress("feed_fav_doc", 0.45f, enqueueSync = true)
+            now += 100L
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.FEED.name,
+                    accountId = accId,
+                    docId = "feed_fav_doc",
+                    mutationType = MutationTypes.MARK_UNSEEN,
+                    payloadJson = "{}",
+                    createdAtMs = now,
+                ),
+            )
+
+            now += 100L
+            harness.syncCoordinator.moveArticleToLater("feed_fav_doc")
+
+            val movedDoc = docDao.getById("feed_fav_doc")!!
+            assertEquals(TabSlot.LATER.name, movedDoc.tabSlot)
+            assertEquals(DocumentLocations.LATER, movedDoc.location)
+            assertTrue(movedDoc.isFavorite)
+            assertEquals(0.45f, movedDoc.readingProgress, 0.001f)
+
+            val outboxAfterMove = outboxDao.getAllOrdered()
+            assertTrue(outboxAfterMove.all { it.tabSlot == TabSlot.LATER.name && it.accountId == accId })
+            val typesAfterMove = outboxAfterMove.map { it.mutationType }.toSet()
+            assertTrue(MutationTypes.SET_FAVORITE in typesAfterMove)
+            assertTrue(MutationTypes.UPDATE_PROGRESS in typesAfterMove)
+            assertTrue(MutationTypes.MOVE_TO_LATER in typesAfterMove)
+            assertTrue(MutationTypes.MARK_SEEN in typesAfterMove)
+            assertFalse(MutationTypes.MARK_UNSEEN in typesAfterMove)
+
+            // Even if pre-sync outbox fails transiently during syncTab(LATER), reconcile retains favorite & progress
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            laterBackend.failMoveOrArchiveException = BackendException.TransientServer(503, "Offline")
+            laterBackend.failBulkException = BackendException.TransientServer(503, "Offline")
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER, forceFullSync = false))
+
+            val afterReconcile = docDao.getById("feed_fav_doc")!!
+            assertTrue("isFavorite must survive LATER reconcile while SET_FAVORITE is pending", afterReconcile.isFavorite)
+            assertEquals(0.45f, afterReconcile.readingProgress, 0.001f)
+            assertEquals(DocumentLocations.LATER, afterReconcile.location)
+
+            // Recovery flushes all rebound mutations under LATER
+            laterBackend.failMoveOrArchiveException = null
+            laterBackend.failBulkException = null
+            assertTrue(harness.syncCoordinator.flushOutboxForTab(TabSlot.LATER))
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertTrue(laterBackend.favoriteCalls.any { it.first == "feed_fav_doc" && it.second })
+            assertTrue(laterBackend.progressUpdates.any { it.first == "feed_fav_doc" && kotlin.math.abs(it.second - 0.45f) < 0.001f })
+            assertTrue(laterBackend.movedToLaterCalls.any { it.first == "feed_fav_doc" })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun outboxProcessor_readwise403RestBulk207AndMcpShortCircuitZeroAttemptsZeroDropsAndSetNeedsReauth() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("outbox_403_reauth_test").toFile()
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("").toString().trimEnd('/')
+            val feedAcc = AccountRecord(
+                id = AccountId("rw_feed_403"),
+                provider = ProviderType.READWISE,
+                displayLabel = "Token ••••1111",
+                serverHost = server.hostName,
+                credentials = AuthCredentials.ReadwiseToken("tok_feed_1", sha256Hex("tok_feed_1")),
+                useBareLocalIds = true,
+            )
+            val laterAcc = AccountRecord(
+                id = AccountId("rw_later_403"),
+                provider = ProviderType.READWISE,
+                displayLabel = "Token ••••2222",
+                serverHost = server.hostName,
+                credentials = AuthCredentials.ReadwiseToken("tok_later_2", sha256Hex("tok_later_2")),
+                useBareLocalIds = true,
+            )
+            val booksAcc = AccountRecord(
+                id = AccountId("rw_books_403"),
+                provider = ProviderType.READWISE,
+                displayLabel = "Token ••••3333",
+                serverHost = server.hostName,
+                credentials = AuthCredentials.ReadwiseToken("tok_books_3", sha256Hex("tok_books_3")),
+                useBareLocalIds = true,
+            )
+            val accountStore = InMemoryAccountStore(
+                com.epod.reader.backends.auth.AccountStoreSnapshot(
+                    version = 1,
+                    legacyMigrationDone = true,
+                    accounts = listOf(feedAcc, laterAcc, booksAcc),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to feedAcc.id,
+                        TabSlot.LATER to laterAcc.id,
+                        TabSlot.BOOKS to booksAcc.id,
+                    ),
+                ),
+            )
+            val outboxDao = InMemoryOutboxDao()
+            outboxDao.insertAll(
+                listOf(
+                    OutboxMutationEntity(
+                        id = 1L,
+                        tabSlot = TabSlot.FEED.name,
+                        accountId = feedAcc.id.value,
+                        docId = "doc_feed_207",
+                        mutationType = MutationTypes.MARK_SEEN,
+                        payloadJson = "{}",
+                        createdAtMs = 1_000L,
+                        attemptCount = 3,
+                    ),
+                    OutboxMutationEntity(
+                        id = 2L,
+                        tabSlot = TabSlot.LATER.name,
+                        accountId = laterAcc.id.value,
+                        docId = "doc_later_403",
+                        mutationType = MutationTypes.ARCHIVE_ARTICLE,
+                        payloadJson = "{}",
+                        createdAtMs = 2_000L,
+                        attemptCount = 4,
+                    ),
+                    OutboxMutationEntity(
+                        id = 3L,
+                        tabSlot = TabSlot.BOOKS.name,
+                        accountId = booksAcc.id.value,
+                        docId = "doc_book_mcp_403",
+                        mutationType = MutationTypes.SET_BOOK_STATUS,
+                        payloadJson = """{"status":"FINISHED","targetProgress":1.0,"remoteBookId":"9001","title":"Book"}""",
+                        createdAtMs = 3_000L,
+                        attemptCount = 5,
+                    ),
+                ),
+            )
+            val registry = DefaultBackendRegistry(
+                callFactory = OkHttpClient(),
+                credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
+                accountExtrasStore = object : AccountExtrasReader {
+                    override fun getAccountExtrasJson(accountId: AccountId): String = "{}"
+                    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) = Unit
+                },
+                readwiseBaseUrl = baseUrl,
+                readwiseMcpUrl = "$baseUrl/mcp",
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                outboxDao = outboxDao,
+                backendRegistry = registry,
+            )
+
+            // 1. Bulk 207 sub-status 403 on FEED
+            server.enqueue(
+                MockResponse().setResponseCode(207).setBody(
+                    """{"results":[{"id":"doc_feed_207","status":403,"error":"Forbidden"}]}""",
+                ),
+            )
+            assertFalse(harness.syncCoordinator.flushOutboxForTab(TabSlot.FEED))
+            assertTrue(accountStore.accountFor(feedAcc.id)!!.needsReauth)
+            assertTrue(harness.syncCoordinator.tabStatusFlow.value.getValue(TabSlot.FEED).needsReauth)
+            assertEquals(3, outboxDao.getOrderedForTab(TabSlot.FEED.name).single().attemptCount)
+
+            // 2. REST 403 on LATER
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertFalse(harness.syncCoordinator.flushOutboxForTab(TabSlot.LATER))
+            assertTrue(accountStore.accountFor(laterAcc.id)!!.needsReauth)
+            assertTrue(harness.syncCoordinator.tabStatusFlow.value.getValue(TabSlot.LATER).needsReauth)
+            assertEquals(4, outboxDao.getOrderedForTab(TabSlot.LATER.name).single().attemptCount)
+
+            // 3. MCP 403 on BOOKS
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertFalse(harness.syncCoordinator.flushOutboxForTab(TabSlot.BOOKS))
+            assertTrue(accountStore.accountFor(booksAcc.id)!!.needsReauth)
+            assertTrue(harness.syncCoordinator.tabStatusFlow.value.getValue(TabSlot.BOOKS).needsReauth)
+            assertEquals(5, outboxDao.getOrderedForTab(TabSlot.BOOKS.name).single().attemptCount)
+
+            assertEquals(3, outboxDao.getAllOrdered().size)
+        } finally {
+            server.shutdown()
             tempDir.deleteRecursively()
         }
     }

@@ -1107,6 +1107,18 @@ class InMemoryOutboxDao : OutboxDao {
         }
     }
 
+    override suspend fun rebindDocTabAndAccount(docId: String, tabSlot: String, accountId: String) {
+        state.update { current ->
+            current.map { item ->
+                if (item.docId == docId) {
+                    item.copy(tabSlot = tabSlot, accountId = accountId)
+                } else {
+                    item
+                }
+            }
+        }
+    }
+
     override suspend fun deleteByDocAndTypes(docId: String, types: List<String>) {
         if (types.isEmpty()) return
         val typeSet = types.toHashSet()
@@ -2572,7 +2584,7 @@ class TestSyncHarness(
     val feedBackend: FakeFeedBackend = FakeFeedBackend(),
     val laterBackend: FakeLaterBackend = FakeLaterBackend(docById = feedBackend.docById),
     val booksBackend: FakeBooksBackend = FakeBooksBackend(docById = feedBackend.docById),
-    val backendRegistry: FakeBackendRegistry = FakeBackendRegistry.readwiseOnly(
+    val backendRegistry: BackendRegistry = FakeBackendRegistry.readwiseOnly(
         feedBackend = feedBackend,
         laterBackend = laterBackend,
         booksBackend = booksBackend,

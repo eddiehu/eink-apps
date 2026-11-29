@@ -6071,7 +6071,7 @@ class ReaderViewModelTest {
         )
         advanceUntilIdle()
 
-        harness.viewModel.syncTab(TabSlot.BOOKS, forceFull = true)
+        harness.viewModel.syncNow()
         advanceUntilIdle()
 
         assertEquals(listOf("book_keep"), harness.viewModel.uiState.value.books.map { it.id })
@@ -7297,6 +7297,158 @@ class ReaderViewModelTest {
         assertFalse(unconfiguredHarness.viewModel.uiState.value.isTabConfigured(TabSlot.FEED))
         assertFalse(unconfiguredHarness.viewModel.onVolumeDownPressed())
         assertFalse(unconfiguredHarness.viewModel.onVolumeUpPressed())
+    }
+
+    @Test
+    fun switchingBoundFeedTabToDifferentAccount_clearsSessionSeenIdsAndBumpsScrollResetGeneration() = runTest(testDispatcher) {
+        val acc1 = InMemoryAccountStore.readwiseLegacyRecord("tok_feed_1", AccountId("rw_feed_1"))
+        val accExisting = InMemoryAccountStore.readwiseLegacyRecord("tok_existing_4", AccountId("rw_existing_4"))
+        val accountStore = InMemoryAccountStore(
+            com.epod.reader.backends.auth.AccountStoreSnapshot(
+                version = 1,
+                legacyMigrationDone = true,
+                accounts = listOf(acc1, accExisting),
+                tabBindings = mapOf(
+                    TabSlot.FEED to acc1.id,
+                    TabSlot.LATER to null,
+                    TabSlot.BOOKS to null,
+                ),
+            ),
+        )
+        val feedBackend = FakeFeedBackend()
+        val laterBackend = FakeLaterBackend()
+        val booksBackend = FakeBooksBackend()
+        val registry = FakeBackendRegistry(
+            listOf(
+                FakeBackendProvider(
+                    descriptor = BackendDescriptor(
+                        provider = ProviderType.READWISE,
+                        displayName = "Readwise",
+                        supportedTabs = ProviderType.READWISE.supportedTabs,
+                        authSpec = AuthSpec.TokenAuth("ACCESS TOKEN", "help", true),
+                        capabilitiesByTab = mapOf(
+                            TabSlot.FEED to feedBackend.capabilities,
+                            TabSlot.LATER to laterBackend.capabilities,
+                            TabSlot.BOOKS to booksBackend.capabilities,
+                        ),
+                    ),
+                    feed = feedBackend,
+                    later = laterBackend,
+                    books = booksBackend,
+                    authHandler = { submission ->
+                        val tok = (submission as AuthSubmission.Token).rawToken
+                        AuthVerificationResult.Success(
+                            displayLabel = maskReadwiseToken(tok),
+                            serverHost = "readwise.io",
+                            credentials = AuthCredentials.ReadwiseToken(tok, sha256Hex(tok)),
+                        )
+                    },
+                ),
+            ),
+        )
+        val initialFeedDocs = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_sw_$idx",
+                tabSlot = TabSlot.FEED.name,
+                accountId = acc1.id.value,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Switch Item $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val harness = createHarness(
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            backendRegistry = registry,
+            initialDocs = initialFeedDocs,
+        )
+        advanceUntilIdle()
+
+        // Populate sessionSeenIds on FEED
+        harness.viewModel.setFeedUnseenPage(1)
+        advanceTimeBy(400L)
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isNotEmpty())
+        val genBeforeNewAccountReplace = harness.viewModel.uiState.value.feedUnseenScrollResetGeneration
+
+        // 1. New-account replace on bound FEED tab clears sessionSeenIds and bumps feedUnseenScrollResetGeneration
+        harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.FEED)
+        harness.viewModel.updateConnectSourceToken("tok_feed_new_2")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+        val acc2Id = harness.accountStore.bindingFor(TabSlot.FEED)!!
+        assertTrue(acc2Id != acc1.id)
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertTrue(harness.viewModel.uiState.value.feedUnseenScrollResetGeneration > genBeforeNewAccountReplace)
+
+        // Populate sessionSeenIds again under acc2
+        val acc2Docs = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_sw2_$idx",
+                tabSlot = TabSlot.FEED.name,
+                accountId = acc2Id.value,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Switch 2 Item $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        harness.documentDao.upsertAll(acc2Docs)
+        advanceUntilIdle()
+        harness.viewModel.setFeedUnseenPage(1)
+        advanceTimeBy(400L)
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isNotEmpty())
+        val genBeforeReauthSwitch = harness.viewModel.uiState.value.feedUnseenScrollResetGeneration
+
+        // 2. confirmReadwiseDifferentAccountReauth on bound FEED tab clears sessionSeenIds and bumps generation
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.READWISE,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = acc2Id,
+        )
+        harness.viewModel.updateConnectSourceToken("tok_feed_diff_3")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+        assertNotNull(harness.viewModel.uiState.value.connectSourceState?.readwiseMismatchPrompt)
+        harness.viewModel.confirmReadwiseDifferentAccountReauth()
+        advanceUntilIdle()
+        val acc3Id = harness.accountStore.bindingFor(TabSlot.FEED)!!
+        assertTrue(acc3Id != acc2Id)
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertTrue(harness.viewModel.uiState.value.feedUnseenScrollResetGeneration > genBeforeReauthSwitch)
+
+        // Populate sessionSeenIds again under acc3, then switch FEED to matchingExisting accExisting
+        val acc3Docs = (1..6).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_sw3_$idx",
+                tabSlot = TabSlot.FEED.name,
+                accountId = acc3Id.value,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed Switch 3 Item $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        harness.documentDao.upsertAll(acc3Docs)
+        advanceUntilIdle()
+        harness.viewModel.setFeedUnseenPage(1)
+        advanceTimeBy(400L)
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isNotEmpty())
+        val genBeforeMatchingSwitch = harness.viewModel.uiState.value.feedUnseenScrollResetGeneration
+
+        // 3. Matching-existing account switch on bound FEED tab clears sessionSeenIds and bumps generation
+        harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.FEED)
+        harness.viewModel.updateConnectSourceToken("tok_existing_4")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+        assertEquals(accExisting.id, harness.accountStore.bindingFor(TabSlot.FEED))
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+        assertTrue(harness.viewModel.uiState.value.feedUnseenScrollResetGeneration > genBeforeMatchingSwitch)
     }
 
     private data class Harness(

@@ -255,6 +255,7 @@ class SyncCoordinator(
         val (sharedReadwiseWatermarks, includeRawBookUrlsInDelta) = computeReadwiseCycleHints(
             boundTabs = boundTabs,
             forceFullSync = forceFullSync,
+            reconcileBooksCatalog = reconcileBooksCatalog,
         )
 
         val results = coroutineScope {
@@ -264,10 +265,10 @@ class SyncCoordinator(
                 async {
                     syncTab(
                         tab = tab,
-                        forceFullSync = forceFullSync,
+                        forceFullSync = forceFullSync || (tab == TabSlot.BOOKS && reconcileBooksCatalog),
                         syncCycleId = syncCycleId,
                         sharedMinWatermark = sharedWatermark,
-                        includeRawBookUrlsInDelta = includeRawBookUrlsInDelta || reconcileBooksCatalog,
+                        includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
                     )
                 }
             }.map { it.await() }
@@ -1187,8 +1188,16 @@ class SyncCoordinator(
                 )
                 documentDao.upsert(next)
                 if (wasFeed) {
-                    outboxDao.deleteByDocId(cleanId)
+                    outboxDao.deleteByDocAndTypes(
+                        docId = cleanId,
+                        types = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
+                    )
                 }
+                outboxDao.rebindDocTabAndAccount(
+                    docId = cleanId,
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = laterAccountId.value,
+                )
                 if (wasFeed && !existing.isSeen) {
                     outboxProcessor.enqueueMutationLocked(
                         tabSlot = TabSlot.LATER,
@@ -1984,17 +1993,21 @@ class SyncCoordinator(
     private suspend fun computeReadwiseCycleHints(
         boundTabs: List<TabSlot>,
         forceFullSync: Boolean,
+        reconcileBooksCatalog: Boolean,
     ): Pair<Map<AccountId, String>, Boolean> {
         val watermarksByAccount = HashMap<AccountId, Pair<Long, String>>()
-        val readwiseTabsByAccount = HashMap<AccountId, MutableList<TabSlot>>()
+        var booksRunningDelta = false
 
         for (tab in boundTabs) {
             val accId = accountStore.bindingFor(tab) ?: continue
             val acc = accountStore.accountFor(accId) ?: continue
             if (acc.provider != ProviderType.READWISE || acc.needsReauth) continue
-            readwiseTabsByAccount.getOrPut(accId) { ArrayList() }.add(tab)
 
-            if (!forceFullSync) {
+            val tabForcedFull = forceFullSync || (tab == TabSlot.BOOKS && reconcileBooksCatalog)
+            if (!tabForcedFull) {
+                if (tab == TabSlot.BOOKS) {
+                    booksRunningDelta = true
+                }
                 val st = tabSyncStateStore.get(tab) ?: continue
                 val wm = st.lastSyncWatermark?.takeIf { it.isNotBlank() } ?: continue
                 val parsedMs = IsoTimestamps.parseEpochMs(wm)
@@ -2005,7 +2018,7 @@ class SyncCoordinator(
             }
         }
 
-        val hasUnscannedBooks = if (TabSlot.BOOKS in boundTabs) {
+        val hasUnscannedBooks = if (booksRunningDelta) {
             documentDao.getUnscannedBookCandidates().isNotEmpty()
         } else {
             false

@@ -1047,11 +1047,13 @@ class ReaderViewModel(
             return
         }
 
+        val targetTab = connectState.targetTab
+        val prevBinding = targetTab?.let(accountStore::bindingFor)
         val matchingExisting = findMatchingExistingAccount(connectState.provider, result.credentials)
         val savedAccount = if (matchingExisting != null) {
-            val prevBinding = connectState.targetTab?.let(accountStore::bindingFor)
-            if (connectState.targetTab != null && prevBinding != null && prevBinding != matchingExisting.id) {
-                syncCoordinator.disconnectTab(connectState.targetTab)
+            if (targetTab != null && prevBinding != null && prevBinding != matchingExisting.id) {
+                syncCoordinator.disconnectTab(targetTab)
+                resetTabUiStateAfterDisconnect(targetTab)
             }
             accountStore.upsertAndBindAccount(
                 account = matchingExisting.copy(
@@ -1060,12 +1062,12 @@ class ReaderViewModel(
                     credentials = result.credentials,
                     needsReauth = false,
                 ),
-                bindToTab = connectState.targetTab,
+                bindToTab = targetTab,
             )
         } else {
-            val prevBinding = connectState.targetTab?.let(accountStore::bindingFor)
-            if (connectState.targetTab != null && prevBinding != null) {
-                syncCoordinator.disconnectTab(connectState.targetTab)
+            if (targetTab != null && prevBinding != null) {
+                syncCoordinator.disconnectTab(targetTab)
+                resetTabUiStateAfterDisconnect(targetTab)
             }
             val newId = AccountId("${connectState.provider.id}_${UUID.randomUUID()}")
             accountStore.upsertAndBindAccount(
@@ -1079,14 +1081,14 @@ class ReaderViewModel(
                     useBareLocalIds = false,
                     createdAtMs = nowMs(),
                 ),
-                bindToTab = connectState.targetTab,
+                bindToTab = targetTab,
             )
         }
 
         finishConnectSourceNavigation(connectState)
-        if (connectState.targetTab != null) {
+        if (targetTab != null) {
             viewModelScope.launch {
-                syncCoordinator.syncTab(connectState.targetTab)
+                syncCoordinator.syncTab(targetTab)
             }
         }
     }
@@ -1115,6 +1117,7 @@ class ReaderViewModel(
             val targetTab = connectState.targetTab
             if (targetTab != null && accountStore.bindingFor(targetTab) != null) {
                 syncCoordinator.disconnectTab(targetTab)
+                resetTabUiStateAfterDisconnect(targetTab)
             }
             val newId = AccountId("${ProviderType.READWISE.id}_${UUID.randomUUID()}")
             accountStore.upsertAndBindAccount(

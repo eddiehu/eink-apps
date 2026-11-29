@@ -376,8 +376,8 @@ internal class ReadwiseReaderApiClient(
                         ?: (obj["status_code"] as? JsonPrimitive)?.intOrNull
                         ?: (obj["code"] as? JsonPrimitive)?.intOrNull
                     val hasErrorField = obj["error"] != null && obj["error"] !is JsonNull
-                    if (status == 401) {
-                        throw BackendException.Unauthorized(401, "Readwise bulk_update returned 401 for $id")
+                    if (status == 401 || status == 403) {
+                        throw BackendException.Unauthorized(status, "Readwise bulk_update returned $status for $id")
                     }
                     handledInChunk.add(id)
                     when {
@@ -516,7 +516,7 @@ internal class ReadwiseReaderApiClient(
 
     private fun mapHttpError(statusCode: Int, message: String): BackendException =
         when {
-            statusCode == 401 -> BackendException.Unauthorized(401, message)
+            statusCode == 401 || statusCode == 403 -> BackendException.Unauthorized(statusCode, message)
             statusCode == 429 -> BackendException.RateLimited(null, message)
             statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
             statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
@@ -530,7 +530,7 @@ internal class ReadwiseReaderApiClient(
         const val DEFAULT_MAX_LIST_PAGES = 50
         const val MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
         const val MAX_ERROR_BODY_BYTES = 8 * 1024
-        private val PERMANENT_HTTP_CODES = setOf(400, 403, 404, 410, 422)
+        private val PERMANENT_HTTP_CODES = setOf(400, 404, 410, 422)
 
         suspend fun paginateBatch(
             startCursor: String?,

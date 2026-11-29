@@ -661,7 +661,7 @@ internal class ReadwiseMcpClient(
 
     private fun mapHttpError(statusCode: Int, message: String): BackendException =
         when {
-            statusCode == 401 -> BackendException.Unauthorized(401, message)
+            statusCode == 401 || statusCode == 403 -> BackendException.Unauthorized(statusCode, message)
             statusCode == 429 -> BackendException.RateLimited(null, message)
             statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
             statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
