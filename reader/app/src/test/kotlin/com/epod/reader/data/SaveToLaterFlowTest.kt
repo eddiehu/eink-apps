@@ -42,15 +42,29 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SaveToLaterFlowTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
 
     private fun createViewModel(
         harness: TestSyncHarness,
@@ -73,9 +87,8 @@ class SaveToLaterFlowTest {
     )
 
     @Test
-    fun unconfiguredLaterTab_showsToastAndDoesNotMutateActiveDocSessionSeenOrOutbox() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
+    fun unconfiguredLaterTab_showsToastAndDoesNotMutateActiveDocSessionSeenOrOutbox() = runTest(testDispatcher) {
+        val dispatcher = testDispatcher
         val tempDir = Files.createTempDirectory("save_later_unconfigured").toFile()
         try {
             val greaderAcc = testGReaderAccount("greader_feed")
@@ -157,15 +170,13 @@ class SaveToLaterFlowTest {
             assertFalse(vm.onVolumeUpPressed())
             assertFalse(vm.onVolumeDownPressed())
         } finally {
-            Dispatchers.resetMain()
             tempDir.deleteRecursively()
         }
     }
 
     @Test
-    fun crossBackendFeedToLater_preservesFeedDocSavesExternalUrlStrictlyScopedToLaterAccount() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
+    fun crossBackendFeedToLater_preservesFeedDocSavesExternalUrlStrictlyScopedToLaterAccount() = runTest(testDispatcher) {
+        val dispatcher = testDispatcher
         val tempDir = Files.createTempDirectory("save_later_cross_backend").toFile()
         try {
             val greaderAcc = testGReaderAccount("greader_1")
@@ -186,9 +197,6 @@ class SaveToLaterFlowTest {
                 ),
             )
             val feedDocId = buildLocalDocId(greaderAcc, "rss_1")
-            val htmlFile = tempDir.resolve("rss_1.html").apply {
-                writeText("<p>Summary snippet</p>")
-            }
             val feedEntity = ReaderDocumentEntity(
                 id = feedDocId,
                 tabSlot = TabSlot.FEED.name,
@@ -200,7 +208,7 @@ class SaveToLaterFlowTest {
                 title = "Cross Backend Feed Story",
                 sourceUrl = "https://news.example.com/story-1",
                 isDownloaded = true,
-                localContentPath = htmlFile.absolutePath,
+                isFullTextFetched = false,
                 isSeen = false,
             )
             // Orphan/other account row matching same URL in LATER must be ignored by strict accountId scoping!
@@ -278,9 +286,14 @@ class SaveToLaterFlowTest {
                 booksBackend = booksBackend,
                 backendRegistry = FakeBackendRegistry(listOf(greaderProvider, readwiseProvider)),
             )
+            val htmlFile = harness.downloadManager.articleHtmlFile(feedDocId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>Summary snippet</p>")
+            }
+            docDao.upsert(feedEntity.copy(localContentPath = htmlFile.absolutePath))
 
             val vm = createViewModel(harness, dispatcher, dispatcher)
-            vm.openDocument(feedEntity)
+            vm.openDocument(docDao.getById(feedDocId)!!)
             advanceUntilIdle()
 
             // Cross-backend Save Active Feed Article keeps activeDoc on FEED and saves URL to Readwise LATER
@@ -302,12 +315,15 @@ class SaveToLaterFlowTest {
             assertEquals(readwiseAcc.id.value, reconciledLater.accountId)
 
             // Offline check & transient failure check before successful full-article fetch
+            val initialHtmlCopy = htmlFile.readText()
             harness.networkMonitor.setState(isConnected = false)
             vm.fetchFullArticleForActiveDoc()
             advanceTimeBy(100L)
             runCurrent()
             assertEquals("Offline — showing saved feed excerpt", vm.uiState.value.readerToastMessage)
             assertTrue(feedBackend.fetchFullArticleCalls.isEmpty())
+            assertEquals(initialHtmlCopy, htmlFile.readText())
+            assertFalse(docDao.getById(feedDocId)!!.isFullTextFetched)
             advanceUntilIdle()
 
             harness.networkMonitor.setState(isConnected = true)
@@ -316,6 +332,8 @@ class SaveToLaterFlowTest {
             advanceTimeBy(100L)
             runCurrent()
             assertEquals("Full article unavailable — keeping feed copy", vm.uiState.value.readerToastMessage)
+            assertEquals(initialHtmlCopy, htmlFile.readText())
+            assertFalse(docDao.getById(feedDocId)!!.isFullTextFetched)
             advanceUntilIdle()
             feedBackend.failFetchIds.remove("rss_1")
 
@@ -332,15 +350,13 @@ class SaveToLaterFlowTest {
             advanceUntilIdle()
             assertNull(vm.uiState.value.readerToastMessage)
         } finally {
-            Dispatchers.resetMain()
             tempDir.deleteRecursively()
         }
     }
 
     @Test
-    fun readwiseRotatedTokenVsDifferentAccountPrompt_isolatesAccountsCorrectly() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
+    fun readwiseRotatedTokenVsDifferentAccountPrompt_isolatesAccountsCorrectly() = runTest(testDispatcher) {
+        val dispatcher = testDispatcher
         val tempDir = Files.createTempDirectory("readwise_reauth_mismatch").toFile()
         try {
             val expiredOld = InMemoryAccountStore.readwiseLegacyRecord(
@@ -426,7 +442,154 @@ class SaveToLaterFlowTest {
             assertTrue(newLaterAccId != expiredOld.id)
             assertEquals(expiredOld.id, accountStore.bindingFor(TabSlot.BOOKS))
         } finally {
-            Dispatchers.resetMain()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun feedbinFeedToFeedbinPagesLater_persistsInlinePageHtmlAndKeepsFeedArticleInFeed() = runTest(testDispatcher) {
+        val dispatcher = testDispatcher
+        val tempDir = Files.createTempDirectory("save_later_feedbin_pages").toFile()
+        try {
+            val feedbinAcc = com.epod.reader.backends.model.AccountRecord(
+                id = AccountId("fb_shared"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+                useBareLocalIds = false,
+            )
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(feedbinAcc),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to feedbinAcc.id,
+                        TabSlot.LATER to feedbinAcc.id,
+                        TabSlot.BOOKS to null,
+                    ),
+                ),
+            )
+            val feedDocId = buildLocalDocId(feedbinAcc, "1001")
+            val feedEntity = ReaderDocumentEntity(
+                id = feedDocId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = feedbinAcc.id.value,
+                remoteId = "1001",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feedbin RSS Entry",
+                sourceUrl = "https://blog.example.com/feedbin-entry",
+                isDownloaded = true,
+                isFullTextFetched = false,
+                isSeen = false,
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(feedEntity))
+            val feedBackend = FakeFeedBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    canMoveFromFeedInPlace = false,
+                    supportsManualFullTextFetch = true,
+                    supportsRemoteProgressSync = false,
+                ),
+            )
+            val pageDoc = testNormalizedDocument(
+                remoteId = "9001",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.LATER,
+                title = "Saved Feedbin Page",
+                sourceUrl = "https://blog.example.com/feedbin-entry",
+                htmlContent = "<p>Inline Feedbin Page body from POST /v2/pages.json</p>",
+                isFullTextContent = false,
+            )
+            var fetchArticleCalls = 0
+            val laterBackend = object : FakeLaterBackend(
+                capabilities = BackendCapabilities(
+                    supportsRemoteProgressSync = false,
+                    canMoveFromFeedInPlace = false,
+                    supportsManualFullTextFetch = true,
+                    supportsReadingSessions = false,
+                    supportsLoadMoreHistory = true,
+                    supportsArchive = true,
+                    supportsFavorites = true,
+                    supportsFavicons = false,
+                    supportsSaveUrl = true,
+                ),
+                saveUrlHandler = { url ->
+                    SavedRemoteDoc(
+                        remoteId = "9001",
+                        canonicalUrl = url,
+                        document = pageDoc,
+                    )
+                },
+            ) {
+                override suspend fun fetchArticleHtml(
+                    account: com.epod.reader.backends.model.AccountRecord,
+                    remoteId: String,
+                ): com.epod.reader.backends.model.NormalizedDocument? {
+                    fetchArticleCalls++
+                    return super.fetchArticleHtml(account, remoteId)
+                }
+            }
+            val feedbinProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.FEEDBIN,
+                    displayName = "Feedbin",
+                    supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                    authSpec = AuthSpec.BasicAuth(helperText = "Feedbin"),
+                    capabilitiesByTab = mapOf(
+                        TabSlot.FEED to feedBackend.capabilities,
+                        TabSlot.LATER to laterBackend.capabilities,
+                    ),
+                ),
+                feed = feedBackend,
+                later = laterBackend,
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = dispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                feedBackend = feedBackend,
+                laterBackend = laterBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider)),
+            )
+            harness.downloadManager.articleHtmlFile(feedDocId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>Feedbin RSS excerpt</p>")
+            }
+
+            val vm = createViewModel(harness, dispatcher, dispatcher)
+            vm.openDocument(feedEntity)
+            advanceUntilIdle()
+
+            vm.toggleReaderOverlay()
+            vm.saveActiveFeedArticleToLater()
+            advanceUntilIdle()
+
+            // Even with same Feedbin account bound to FEED & LATER, canMoveFromFeedInPlace=false keeps Feed article in FEED
+            val activeAfter = vm.uiState.value.activeDoc!!
+            assertEquals(TabSlot.FEED.name, activeAfter.tabSlot)
+            assertEquals(DocumentLocations.FEED, activeAfter.location)
+            assertTrue(activeAfter.isSeen)
+            assertEquals(listOf("1001" to true), feedBackend.bulkSetSeenCalls.map { it.first.single() to it.second })
+            assertEquals(listOf("https://blog.example.com/feedbin-entry"), laterBackend.savedUrls)
+            assertTrue(laterBackend.movedToLaterCalls.isEmpty())
+
+            // Inline SavedRemoteDoc.document persisted to LATER + disk HTML without extra fetchArticleHtml call
+            val pageLocalId = buildLocalDocId(feedbinAcc, "9001")
+            val savedLater = docDao.getById(pageLocalId)!!
+            assertEquals(TabSlot.LATER.name, savedLater.tabSlot)
+            assertEquals(DocumentLocations.LATER, savedLater.location)
+            assertTrue(savedLater.isDownloaded)
+            assertFalse(savedLater.isFullTextFetched)
+            assertEquals(
+                "<p>Inline Feedbin Page body from POST /v2/pages.json</p>",
+                harness.downloadManager.articleHtmlFile(pageLocalId).readText(),
+            )
+            assertEquals(0, fetchArticleCalls)
+        } finally {
             tempDir.deleteRecursively()
         }
     }

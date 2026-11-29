@@ -1236,4 +1236,327 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun rssFeedSync_cachesInlineHtmlWithoutImageStorm_partitionsArchiveBooksAnd14dTtl_andPreservesUpgradedFullText() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_e2e_partition_preserve_test").toFile()
+        try {
+            val dayMs = 24L * 3_600_000L
+            val now = 1_760_500_000_000L
+            val fbAcc = AccountRecord(
+                id = AccountId("fb_feed_e2e"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+            )
+            val rwAcc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(fbAcc, rwAcc),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to fbAcc.id,
+                        TabSlot.LATER to rwAcc.id,
+                        TabSlot.BOOKS to rwAcc.id,
+                    ),
+                ),
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val recentWatermark = IsoTimestamps.formatEpochMs(now - 60_000L)
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                tabSyncStates = mapOf(
+                    TabSlot.FEED to TabSyncState(
+                        accountId = fbAcc.id.value,
+                        lastFullSyncEpochMs = now - 60_000L,
+                        lastSyncWatermark = recentWatermark,
+                        backfillCompleted = true,
+                    ),
+                    TabSlot.LATER to TabSyncState(
+                        accountId = rwAcc.id.value,
+                        lastFullSyncEpochMs = now - 60_000L,
+                        lastSyncWatermark = recentWatermark,
+                        backfillCompleted = true,
+                    ),
+                    TabSlot.BOOKS to TabSyncState(
+                        accountId = rwAcc.id.value,
+                        lastFullSyncEpochMs = now - 60_000L,
+                        lastSyncWatermark = recentWatermark,
+                        backfillCompleted = true,
+                    ),
+                ),
+            )
+
+            val imgUrl = "https://cdn.example.com/rss_inline.png"
+            val assetDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(imgUrl to ReaderTestFixtures.makeValidPngHeader(80, 80)),
+            )
+            val liveFeedRemoteId = "live_rss_1"
+            val liveFeedLocalId = buildLocalDocId(fbAcc, liveFeedRemoteId)
+            val feedBackend = object : FakeFeedBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    supportsManualFullTextFetch = true,
+                    supportsRemoteProgressSync = false,
+                ),
+                feedDocs = listOf(
+                    testNormalizedDocument(
+                        remoteId = liveFeedRemoteId,
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        title = "Live RSS Story",
+                        htmlContent = """<p>RSS excerpt body</p><img src="$imgUrl"/>""",
+                        isFullTextContent = false,
+                        isSeen = false,
+                        isFavorite = false,
+                        publishedAtMs = now - 30_000L,
+                        addedAtMs = now - 30_000L,
+                        remoteUpdatedAtMs = now - 30_000L,
+                    ),
+                ),
+                fullArticleById = mutableMapOf(
+                    liveFeedRemoteId to ExtractedArticleContent(
+                        htmlContent = "<article><p>Complete fetched full text.</p></article>",
+                        wordCount = 220,
+                    ),
+                ),
+            ) {
+                var authUnread: Set<String>? = null
+                var authStarred: Set<String>? = null
+
+                override suspend fun syncFeed(
+                    account: AccountRecord,
+                    syncState: TabSyncState?,
+                    forceFullSync: Boolean,
+                    feedWindowCutoffMs: Long,
+                    syncCycleId: String?,
+                    sharedMinWatermark: String?,
+                    includeRawBookUrlsInDelta: Boolean,
+                    onProgress: ((loaded: Int, total: Int) -> Unit)?,
+                ): com.epod.reader.backends.model.BackendSyncResult<com.epod.reader.backends.model.NormalizedDocument> {
+                    val base = super.syncFeed(
+                        account,
+                        syncState,
+                        forceFullSync,
+                        feedWindowCutoffMs,
+                        syncCycleId,
+                        sharedMinWatermark,
+                        includeRawBookUrlsInDelta,
+                        onProgress,
+                    )
+                    return base.copy(
+                        authoritativeUnreadRemoteIds = authUnread,
+                        authoritativeStarredRemoteIds = authStarred,
+                    )
+                }
+            }
+            val rwRegistry = FakeBackendRegistry.readwiseOnly(feedBackend, FakeLaterBackend(), FakeBooksBackend())
+            val fbProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.FEEDBIN,
+                    displayName = ProviderType.FEEDBIN.displayName,
+                    supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                    authSpec = AuthSpec.BasicAuth(helperText = "Feedbin"),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                ),
+                feed = feedBackend,
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                preferences = prefs,
+                assetDownloader = assetDownloader,
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(
+                    listOf(fbProvider, rwRegistry.providerFor(ProviderType.READWISE)),
+                ),
+                nowMs = { now },
+            )
+
+            // Seed 503 RSS docs (502 seen + 1 8-day-old unseen survivor) + 1 15-day-old seen RSS TTL victim
+            // + 20 ARCHIVE docs (including 1 8-day-old standard TTL victim) + 5 unpinned WTR BOOKS
+            val seeded = ArrayList<ReaderDocumentEntity>(530)
+            for (i in 1..502) {
+                val id = buildLocalDocId(fbAcc, "rss_$i")
+                val f = harness.downloadManager.articleHtmlFile(id).apply {
+                    parentFile?.mkdirs()
+                    writeText("<p>RSS $i</p>")
+                }
+                seeded.add(
+                    ReaderDocumentEntity(
+                        id = id,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = fbAcc.id.value,
+                        remoteId = "rss_$i",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "RSS $i",
+                        isSeen = true,
+                        isFullTextFetched = false,
+                        isDownloaded = true,
+                        localContentPath = f.absolutePath,
+                        addedAtMs = now - (600 - i) * 1_000L,
+                        lastReadAtMs = now - (600 - i) * 1_000L,
+                    ),
+                )
+            }
+            val rss8dId = buildLocalDocId(fbAcc, "rss_8d")
+            val rss8dFile = harness.downloadManager.articleHtmlFile(rss8dId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>8d RSS kept</p>")
+            }
+            seeded.add(
+                ReaderDocumentEntity(
+                    id = rss8dId,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = fbAcc.id.value,
+                    remoteId = "rss_8d",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "8d RSS",
+                    isSeen = false, // unseen > seen in RSS eviction order so index < 500
+                    isFullTextFetched = false,
+                    isDownloaded = true,
+                    localContentPath = rss8dFile.absolutePath,
+                    addedAtMs = now - 8 * dayMs,
+                    lastReadAtMs = now - 8 * dayMs,
+                ),
+            )
+            val rss15dId = buildLocalDocId(fbAcc, "rss_15d")
+            val rss15dFile = harness.downloadManager.articleHtmlFile(rss15dId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>15d RSS expired</p>")
+            }
+            seeded.add(
+                ReaderDocumentEntity(
+                    id = rss15dId,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = fbAcc.id.value,
+                    remoteId = "rss_15d",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "15d RSS",
+                    isSeen = true,
+                    isFullTextFetched = false,
+                    isDownloaded = true,
+                    localContentPath = rss15dFile.absolutePath,
+                    addedAtMs = now - 15 * dayMs,
+                    lastReadAtMs = now - 15 * dayMs,
+                ),
+            )
+
+            val archiveDocs = (1..20).map { i ->
+                val ageMs = if (i == 1) 8 * dayMs else (21 - i) * 1_000L
+                val id = "arch_$i"
+                val f = harness.downloadManager.articleHtmlFile(id).apply {
+                    parentFile?.mkdirs()
+                    writeText("<p>Archive $i</p>")
+                }
+                ReaderDocumentEntity(
+                    id = id,
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = rwAcc.id.value,
+                    remoteId = id,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.ARCHIVE,
+                    title = "Archive $i",
+                    isDownloaded = true,
+                    localContentPath = f.absolutePath,
+                    addedAtMs = now - ageMs,
+                    lastReadAtMs = now - ageMs,
+                )
+            }
+            val bookDocs = (1..5).map { i ->
+                val id = "wtr_book_$i"
+                val f = harness.downloadManager.bookEpubFile(id).apply {
+                    parentFile?.mkdirs()
+                    writeBytes(ReaderTestFixtures.minimalEpubBytes("Book $i"))
+                }
+                ReaderDocumentEntity(
+                    id = id,
+                    tabSlot = TabSlot.BOOKS.name,
+                    accountId = rwAcc.id.value,
+                    remoteId = id,
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = BookStatus.WANT_TO_READ.mcpShelf,
+                    title = "Book $i",
+                    isDownloaded = true,
+                    localContentPath = f.absolutePath,
+                    seriesMetadataScanned = true,
+                    addedAtMs = now - (10 - i) * 1_000L,
+                    lastReadAtMs = now - (10 - i) * 1_000L,
+                )
+            }
+            docDao.upsertAll(seeded + archiveDocs + bookDocs)
+
+            // 1. First syncAll: caches live_rss_1 inline without image downloads, trims RSS to 500 + 14d TTL,
+            //    and leaves the 19 fresh ARCHIVE + 5 WTR BOOKS (<= 25) completely untouched while evicting 8d ARCHIVE (> 7d)
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
+
+            val liveEntity = docDao.getById(liveFeedLocalId)!!
+            assertTrue(liveEntity.isDownloaded)
+            assertFalse(liveEntity.isFullTextFetched)
+            assertTrue(harness.downloadManager.articleHtmlFile(liveFeedLocalId).exists())
+            assertTrue(
+                "FEED inline RSS sync must not eagerly fetch inline images",
+                assetDownloader.streamedBytesReadByUrl.isEmpty(),
+            )
+            assertTrue("8d RSS must survive 14d RSS TTL", rss8dFile.exists())
+            assertFalse("15d RSS must be evicted past 14d RSS TTL", rss15dFile.exists())
+            assertFalse("8d ARCHIVE must be evicted past 7d standard TTL", harness.downloadManager.articleHtmlFile("arch_1").exists())
+            assertTrue("Fresh ARCHIVE docs must NOT be evicted by RSS 500-doc budget", harness.downloadManager.articleHtmlFile("arch_2").exists())
+            assertTrue("Cached WTR BOOKS must NOT be evicted by RSS 500-doc budget", harness.downloadManager.bookEpubFile("wtr_book_1").exists())
+
+            val survivingRssCount = docDao.getByTab(TabSlot.FEED.name).count {
+                harness.downloadManager.articleHtmlFile(it.id).exists()
+            }
+            assertEquals(SyncCoordinator.MAX_CACHED_RSS_FEED_HTML_DOCS, survivingRssCount)
+
+            // 2. Upgrade live_rss_1 to full text and save local readingProgress = 0.45f
+            val upgraded = harness.syncCoordinator.fetchAndStoreFullArticle(liveFeedLocalId)!!
+            assertTrue(upgraded.isFullTextFetched)
+            docDao.updateLocalProgress(liveFeedLocalId, readingProgress = 0.45f, lastReadAtMs = now + 5_000L)
+
+            // 3. Subsequent RSS sync returns !isFullTextContent excerpt + authoritative unread/starred sets:
+            //    must NOT overwrite full-text disk HTML or clear isFullTextFetched, while updating seen/favorite & keeping progress
+            feedBackend.feedDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = liveFeedRemoteId,
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    title = "Live RSS Story",
+                    htmlContent = "<p>Shorter RSS excerpt on re-sync</p>",
+                    isFullTextContent = false,
+                    isSeen = false,
+                    isFavorite = false,
+                    readingProgress = 0f,
+                    publishedAtMs = now - 30_000L,
+                    addedAtMs = now - 30_000L,
+                    remoteUpdatedAtMs = now + 10_000L,
+                ),
+            )
+            feedBackend.authUnread = emptySet() // live_rss_1 is now seen remotely
+            feedBackend.authStarred = setOf(liveFeedRemoteId) // live_rss_1 is now starred remotely
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = false))
+
+            val afterResync = docDao.getById(liveFeedLocalId)!!
+            assertTrue(afterResync.isFullTextFetched)
+            assertTrue(afterResync.isSeen)
+            assertTrue(afterResync.isFavorite)
+            assertEquals(0.45f, afterResync.readingProgress, 0.0001f)
+            assertEquals(
+                "<article><p>Complete fetched full text.</p></article>",
+                harness.downloadManager.articleHtmlFile(liveFeedLocalId).readText(),
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

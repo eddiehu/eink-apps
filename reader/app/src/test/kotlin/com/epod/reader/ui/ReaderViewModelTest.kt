@@ -68,6 +68,7 @@ import com.epod.reader.ui.screens.countReaderBottomBarActions
 import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveReaderBottomBarButtonSpacingDp
+import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeAssetDownloader
@@ -7265,17 +7266,51 @@ class ReaderViewModelTest {
         harness.viewModel.dismissReaderToast()
         assertNull(harness.viewModel.uiState.value.readerToastMessage)
 
-        // 2. Fetch Full Article updates local HTML, flag, and parsedDocument
-        harness.viewModel.fetchFullArticleForActiveDoc()
+        // 2. Fetch Full Article button visibility & full-article reload
+        val supportedCaps = harness.viewModel.uiState.value.capabilitiesFor(TabSlot.FEED)
+        assertTrue(shouldShowFetchFullArticle(harness.viewModel.uiState.value.activeDoc, supportedCaps))
+        assertFalse(
+            shouldShowFetchFullArticle(
+                feedDoc.copy(kind = DocumentKinds.BOOK),
+                supportedCaps,
+            ),
+        )
+        assertFalse(
+            shouldShowFetchFullArticle(
+                feedDoc,
+                supportedCaps.copy(supportsManualFullTextFetch = false),
+            ),
+        )
+
+        harness.viewModel.paginateReaderViewport(420, 640, 1.5f, 1.5f, 64)
         advanceUntilIdle()
+        val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
+        assertNotNull(initialPaginated)
+
+        harness.viewModel.fetchFullArticleForActiveDoc()
+        advanceTimeBy(100L)
+        runCurrent()
         val afterFetch = harness.viewModel.uiState.value
         assertFalse(afterFetch.isFetchingFullArticle)
         assertTrue(afterFetch.activeDoc?.isFullTextFetched == true)
+        assertFalse(
+            "Button must hide after full text is fetched",
+            shouldShowFetchFullArticle(afterFetch.activeDoc, supportedCaps),
+        )
+        assertEquals("Full article loaded", afterFetch.readerToastMessage)
+        assertEquals(0, afterFetch.currentReaderPage)
+        assertEquals(0f, afterFetch.anchoredProgress, 0.0001f)
         assertEquals(listOf("art_feed_full" to null), feedBackend.fetchFullArticleCalls)
         val bodyText = afterFetch.parsedDocument?.blocks?.joinToString("\n") {
             (it as? com.epod.reader.engine.DocBlock.Paragraph)?.text?.plainText.orEmpty()
         }.orEmpty()
         assertTrue("Expected full text in parsedDocument, got: $bodyText", "Fetched complete article content" in bodyText)
+        assertTrue(
+            "PageLayoutEngine cache must be evicted & re-paginated for fetched content",
+            afterFetch.paginatedDocument !== initialPaginated,
+        )
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.readerToastMessage)
     }
 
     @Test

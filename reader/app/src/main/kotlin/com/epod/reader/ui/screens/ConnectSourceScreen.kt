@@ -698,6 +698,41 @@ private fun ConnectReadwiseKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
+private fun ConnectFeedbinKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        KompaktPreviewContainer(mode = KompaktPreviewMode.OFF, onExitPreview = {}) {
+            ConnectSourceScreen(
+                state = ConnectSourceUiState(
+                    provider = ProviderType.FEEDBIN,
+                    targetTab = TabSlot.FEED,
+                    email = "reader@example.com",
+                ),
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.FEEDBIN,
+                    displayName = "Feedbin",
+                    supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                    authSpec = AuthSpec.BasicAuth(
+                        helperText = "Authenticates via HTTPS with api.feedbin.com",
+                    ),
+                    capabilitiesByTab = emptyMap(),
+                ),
+                onTokenChanged = {},
+                onEmailChanged = {},
+                onUsernameChanged = {},
+                onPasswordChanged = {},
+                onSelectGReaderPreset = {},
+                onServerUrlChanged = {},
+                onSubmit = {},
+                onConfirmReadwiseRotatedToken = {},
+                onConfirmReadwiseDifferentAccount = {},
+                onBack = {},
+            )
+        }
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
 private fun ConnectGReaderKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         KompaktPreviewContainer(mode = KompaktPreviewMode.OFF, onExitPreview = {}) {

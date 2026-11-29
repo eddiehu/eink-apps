@@ -57,6 +57,7 @@ import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -331,6 +332,14 @@ internal fun ReaderTopOverlayBar(
     }
     EInkDivider(thickness = style.barDividerWidth)
 }
+
+internal fun shouldShowFetchFullArticle(
+    doc: ReaderDocumentEntity?,
+    capabilities: BackendCapabilities,
+): Boolean = doc != null &&
+    !doc.isBook &&
+    capabilities.supportsManualFullTextFetch &&
+    !doc.isFullTextFetched
 
 internal fun countReaderBottomBarActions(
     hasToc: Boolean,

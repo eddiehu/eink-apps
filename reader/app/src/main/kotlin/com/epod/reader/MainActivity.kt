@@ -72,6 +72,7 @@ import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
+import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 
 class MainActivity : ComponentActivity() {
 
@@ -501,9 +502,10 @@ private fun ReaderAppShell(
                             loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
                             loadAnimatedMediaFile = viewModel::loadAnimatedMediaFile,
                             showFetchFullArticle = state.activeDoc?.let { active ->
-                                !active.isBook &&
-                                    state.capabilitiesFor(active.resolvedTabSlot).supportsManualFullTextFetch &&
-                                    !active.isFullTextFetched
+                                shouldShowFetchFullArticle(
+                                    doc = active,
+                                    capabilities = state.capabilitiesFor(active.resolvedTabSlot),
+                                )
                             } == true,
                             isFetchingFullArticle = state.isFetchingFullArticle,
                             onFetchFullArticle = viewModel::fetchFullArticleForActiveDoc,
