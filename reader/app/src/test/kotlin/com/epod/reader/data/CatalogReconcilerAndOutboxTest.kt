@@ -14,10 +14,12 @@ import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBook
 import com.epod.reader.backends.model.NormalizedBookShelf
+import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeBooksBackend
@@ -2014,6 +2016,167 @@ class CatalogReconcilerAndOutboxTest {
             assertEquals(3, outboxDao.getAllOrdered().size)
         } finally {
             server.shutdown()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `reconciler preserves local progress when remote progress unsupported and applies authoritative unread and starred sets`() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("reconciler_auth_sets_test").toFile()
+        try {
+            val acc = AccountRecord(
+                id = AccountId("fb_reconcile"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+            )
+            val a1Id = buildLocalDocId(acc, "101")
+            val a2Id = buildLocalDocId(acc, "102")
+            val remainId = buildLocalDocId(acc, "103")
+            val pendingId = buildLocalDocId(acc, "104")
+
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = a1Id,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = acc.id.value,
+                        remoteId = "101",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "A1",
+                        isSeen = true,
+                        isFavorite = true,
+                        readingProgress = 0.65f,
+                        remoteUpdatedAtMs = 5_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = remainId,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = acc.id.value,
+                        remoteId = "103",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Omitted Local Row",
+                        isSeen = false,
+                        isFavorite = false,
+                        readingProgress = 0.30f,
+                        remoteUpdatedAtMs = 4_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = pendingId,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = acc.id.value,
+                        remoteId = "104",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Pending Outbox Row",
+                        isSeen = false,
+                        isFavorite = false,
+                        remoteUpdatedAtMs = 4_000L,
+                    ),
+                ),
+            )
+            val outboxDao = InMemoryOutboxDao()
+            outboxDao.insertAll(
+                listOf(
+                    OutboxMutationEntity(
+                        id = 1L,
+                        tabSlot = TabSlot.FEED.name,
+                        accountId = acc.id.value,
+                        docId = pendingId,
+                        mutationType = MutationTypes.MARK_UNSEEN,
+                        payloadJson = "{}",
+                        createdAtMs = 10_000L,
+                    ),
+                    OutboxMutationEntity(
+                        id = 2L,
+                        tabSlot = TabSlot.FEED.name,
+                        accountId = acc.id.value,
+                        docId = pendingId,
+                        mutationType = MutationTypes.SET_FAVORITE,
+                        payloadJson = """{"isFavorite":false}""",
+                        createdAtMs = 10_001L,
+                    ),
+                ),
+            )
+            val accountStore = InMemoryAccountStore(
+                com.epod.reader.backends.auth.AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(acc),
+                    tabBindings = mapOf(TabSlot.FEED to acc.id),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+            )
+            val reconciler = CatalogReconciler(
+                downloadManager = harness.downloadManager,
+                nowMs = harness.nowMs,
+            )
+
+            val incomingA1 = NormalizedDocument(
+                remoteId = "101",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
+                title = "A1 Updated",
+                readingProgress = 0f,
+                isSeen = true, // overridden by authoritativeUnreadRemoteIds
+                isFavorite = true, // overridden by authoritativeStarredRemoteIds
+                remoteUpdatedAtMs = 5_000L, // equal timestamp would normally not overwrite!
+            )
+            val incomingA2 = NormalizedDocument(
+                remoteId = "102",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
+                title = "A2 New",
+                isSeen = true,
+                isFavorite = true,
+                remoteUpdatedAtMs = 6_000L,
+            )
+
+            reconciler.reconcileArticlesForTab(
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                tabSlot = TabSlot.FEED,
+                account = acc,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = listOf(incomingA1, incomingA2),
+                    authoritativeLocations = emptySet(),
+                    authoritativeUnreadRemoteIds = setOf("101"),
+                    authoritativeStarredRemoteIds = setOf("102", "103", "104"),
+                ),
+                feedCutoffMs = 0L,
+                supportsRemoteProgressSync = false,
+            )
+
+            val savedA1 = docDao.getById(a1Id)!!
+            assertEquals(0.65f, savedA1.readingProgress, 0.0001f)
+            assertFalse(savedA1.isSeen)
+            assertFalse(savedA1.isFavorite)
+
+            val savedA2 = docDao.getById(a2Id)!!
+            assertTrue(savedA2.isSeen)
+            assertTrue(savedA2.isFavorite)
+
+            val savedRemain = docDao.getById(remainId)!!
+            assertTrue(savedRemain.isSeen)
+            assertTrue(savedRemain.isFavorite)
+            assertEquals(0.30f, savedRemain.readingProgress, 0.0001f)
+
+            val savedPending = docDao.getById(pendingId)!!
+            assertFalse(savedPending.isSeen) // pending MARK_UNSEEN preserved over authoritativeUnreadRemoteIds
+            assertFalse(savedPending.isFavorite) // pending SET_FAVORITE(false) preserved
+        } finally {
             tempDir.deleteRecursively()
         }
     }

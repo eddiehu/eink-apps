@@ -86,6 +86,30 @@ object HtmlEntities {
         "yuml" to "ÿ",
     )
 
+    fun escape(input: String): String {
+        if (input.isEmpty()) return ""
+        var needsEscape = false
+        for (ch in input) {
+            if (ch == '&' || ch == '<' || ch == '>' || ch == '"' || ch == '\'') {
+                needsEscape = true
+                break
+            }
+        }
+        if (!needsEscape) return input
+        val out = StringBuilder(input.length + 16)
+        for (ch in input) {
+            when (ch) {
+                '&' -> out.append("&amp;")
+                '<' -> out.append("&lt;")
+                '>' -> out.append("&gt;")
+                '"' -> out.append("&quot;")
+                '\'' -> out.append("&#39;")
+                else -> out.append(ch)
+            }
+        }
+        return out.toString()
+    }
+
     fun decode(input: String): String {
         val firstAmp = input.indexOf('&')
         if (firstAmp < 0) return input

@@ -2,7 +2,7 @@ package com.epod.reader.backends.auth
 
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.SharedJson
-import com.epod.reader.backends.common.isLocalOrPrivateHost
+import com.epod.reader.backends.common.isAllowedLocalCleartextHost
 import com.epod.reader.backends.common.maskReadwiseToken
 import com.epod.reader.backends.common.sanitizeReadwiseToken
 import com.epod.reader.backends.common.sha256Hex
@@ -54,15 +54,15 @@ class DefaultAccountStore(
 
     override fun isLocalCleartextOriginAllowed(scheme: String, host: String, port: Int): Boolean {
         if (!scheme.equals("http", ignoreCase = true)) return false
-        val normalizedHost = host.trim().lowercase()
-        if (!isLocalOrPrivateHost(normalizedHost)) return false
+        val normalizedHost = host.trim().trimStart('[').trimEnd(']').lowercase()
+        if (!isAllowedLocalCleartextHost(normalizedHost)) return false
         return currentSnapshot.accounts.any { record ->
             val creds = record.credentials as? AuthCredentials.GReaderAuth ?: return@any false
             val baseUrl = creds.serverBaseUrl.toHttpUrlOrNull() ?: return@any false
             baseUrl.scheme.equals("http", ignoreCase = true) &&
                 baseUrl.host.equals(normalizedHost, ignoreCase = true) &&
                 baseUrl.port == port &&
-                isLocalOrPrivateHost(baseUrl.host)
+                isAllowedLocalCleartextHost(baseUrl.host)
         }
     }
 

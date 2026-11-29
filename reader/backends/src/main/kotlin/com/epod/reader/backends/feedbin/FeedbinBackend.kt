@@ -1,0 +1,910 @@
+package com.epod.reader.backends.feedbin
+
+import com.epod.reader.backends.api.FeedBackend
+import com.epod.reader.backends.api.LaterBackend
+import com.epod.reader.backends.auth.AccountExtrasReader
+import com.epod.reader.backends.common.HtmlEntities
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.PlainTextSanitizer
+import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.BackendSyncResult
+import com.epod.reader.backends.model.BulkMutationOutcome
+import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.RemotePageBatch
+import com.epod.reader.backends.model.SavedRemoteDoc
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
+import java.io.IOException
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.encodeToString
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal class FeedbinBackend(
+    private val apiClient: FeedbinApiClient,
+    private val accountExtrasStore: AccountExtrasReader,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) {
+    fun feedCapabilities(): BackendCapabilities = FEED_CAPABILITIES
+    fun laterCapabilities(): BackendCapabilities = LATER_CAPABILITIES
+
+    fun asFeedBackend(): FeedBackend = object : FeedBackend {
+        override val capabilities: BackendCapabilities = FEED_CAPABILITIES
+
+        override suspend fun syncFeed(
+            account: AccountRecord,
+            syncState: TabSyncState?,
+            forceFullSync: Boolean,
+            feedWindowCutoffMs: Long,
+            syncCycleId: String?,
+            sharedMinWatermark: String?,
+            includeRawBookUrlsInDelta: Boolean,
+            onProgress: ((loaded: Int, total: Int) -> Unit)?,
+        ): BackendSyncResult<NormalizedDocument> =
+            this@FeedbinBackend.syncFeed(
+                account = account,
+                syncState = syncState,
+                forceFullSync = forceFullSync,
+                feedWindowCutoffMs = feedWindowCutoffMs,
+                onProgress = onProgress,
+            )
+
+        override suspend fun loadMoreFeedHistory(
+            account: AccountRecord,
+            syncState: TabSyncState,
+            knownRemoteIds: Set<String>,
+            localFeedCount: Int,
+        ): RemotePageBatch<NormalizedDocument> =
+            RemotePageBatch(items = emptyList(), nextCursor = null)
+
+        override suspend fun bulkSetSeen(
+            account: AccountRecord,
+            remoteIds: List<String>,
+            seen: Boolean,
+        ): BulkMutationOutcome =
+            this@FeedbinBackend.bulkSetSeen(account = account, remoteIds = remoteIds, seen = seen)
+
+        override suspend fun setFavorite(
+            account: AccountRecord,
+            remoteId: String,
+            isFavorite: Boolean,
+            knownOpaqueTagsJson: String,
+        ): String? =
+            this@FeedbinBackend.setFavorite(
+                account = account,
+                remoteId = remoteId,
+                isFavorite = isFavorite,
+                knownOpaqueTagsJson = knownOpaqueTagsJson,
+            )
+
+        override suspend fun fetchArticleHtml(
+            account: AccountRecord,
+            remoteId: String,
+        ): NormalizedDocument? =
+            this@FeedbinBackend.fetchArticleHtml(
+                account = account,
+                remoteId = remoteId,
+                tabSlot = TabSlot.FEED,
+            )
+
+        override suspend fun fetchFullArticleHtml(
+            account: AccountRecord,
+            remoteId: String,
+            cachedExtractedUrl: String?,
+        ): ExtractedArticleContent? =
+            this@FeedbinBackend.fetchFullArticleHtml(
+                account = account,
+                remoteId = remoteId,
+                cachedExtractedUrl = cachedExtractedUrl,
+            )
+    }
+
+    fun asLaterBackend(): LaterBackend = object : LaterBackend {
+        override val capabilities: BackendCapabilities = LATER_CAPABILITIES
+
+        override suspend fun syncLaterAndArchive(
+            account: AccountRecord,
+            syncState: TabSyncState?,
+            forceFullSync: Boolean,
+            includeHtmlContent: Boolean,
+            syncCycleId: String?,
+            sharedMinWatermark: String?,
+            includeRawBookUrlsInDelta: Boolean,
+            onProgress: ((loaded: Int, total: Int) -> Unit)?,
+        ): BackendSyncResult<NormalizedDocument> =
+            this@FeedbinBackend.syncLaterAndArchive(
+                account = account,
+                onProgress = onProgress,
+            )
+
+        override suspend fun loadMoreArchive(
+            account: AccountRecord,
+            syncState: TabSyncState,
+        ): RemotePageBatch<NormalizedDocument> =
+            this@FeedbinBackend.loadMoreArchive(account = account, syncState = syncState)
+
+        override suspend fun saveUrl(
+            account: AccountRecord,
+            url: String,
+            syncState: TabSyncState?,
+        ): SavedRemoteDoc =
+            this@FeedbinBackend.saveUrl(account = account, url = url)
+
+        override suspend fun moveToLater(
+            account: AccountRecord,
+            remoteId: String,
+            fromFeedInPlace: Boolean,
+        ) = this@FeedbinBackend.moveToLater(account = account, remoteId = remoteId)
+
+        override suspend fun archiveArticle(
+            account: AccountRecord,
+            remoteId: String,
+        ) = this@FeedbinBackend.archiveArticle(account = account, remoteId = remoteId)
+
+        override suspend fun bulkSetSeen(
+            account: AccountRecord,
+            remoteIds: List<String>,
+            seen: Boolean,
+        ): BulkMutationOutcome =
+            // Strict no-op for Later (Pages): unread == LATER, read == ARCHIVE
+            BulkMutationOutcome(succeededRemoteIds = remoteIds.toSet())
+
+        override suspend fun setFavorite(
+            account: AccountRecord,
+            remoteId: String,
+            isFavorite: Boolean,
+            knownOpaqueTagsJson: String,
+        ): String? =
+            this@FeedbinBackend.setFavorite(
+                account = account,
+                remoteId = remoteId,
+                isFavorite = isFavorite,
+                knownOpaqueTagsJson = knownOpaqueTagsJson,
+            )
+
+        override suspend fun fetchArticleHtml(
+            account: AccountRecord,
+            remoteId: String,
+        ): NormalizedDocument? =
+            this@FeedbinBackend.fetchArticleHtml(
+                account = account,
+                remoteId = remoteId,
+                tabSlot = TabSlot.LATER,
+            )
+
+        override suspend fun fetchFullArticleHtml(
+            account: AccountRecord,
+            remoteId: String,
+            cachedExtractedUrl: String?,
+        ): ExtractedArticleContent? =
+            this@FeedbinBackend.fetchFullArticleHtml(
+                account = account,
+                remoteId = remoteId,
+                cachedExtractedUrl = cachedExtractedUrl,
+            )
+    }
+
+    suspend fun syncFeed(
+        account: AccountRecord,
+        syncState: TabSyncState?,
+        forceFullSync: Boolean,
+        feedWindowCutoffMs: Long,
+        onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
+    ): BackendSyncResult<NormalizedDocument> {
+        val syncStartedMs = nowMs()
+        val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
+        val knownPagesFeedId = readAccountExtras(account.id).pagesFeedId
+
+        val subscriptions = apiClient.listSubscriptions(account)
+        val subscribedByFeedId = subscriptions.associateBy { it.feedId }
+        val iconIndex = buildIconIndex(apiClient.listIcons(account))
+        val unreadIds = apiClient.listUnreadEntryIds(account).toHashSet()
+        val starredIds = apiClient.listStarredEntryIds(account).toHashSet()
+
+        val isBootstrapOrFull = forceFullSync ||
+            syncState == null ||
+            !syncState.backfillCompleted ||
+            syncState.lastSyncWatermark.isNullOrBlank()
+
+        val entriesById = LinkedHashMap<Long, FeedbinEntryDto>()
+        if (isBootstrapOrFull) {
+            val cutoffMs = feedWindowCutoffMs.takeIf { it > 0L }
+                ?: (syncStartedMs - THIRTY_DAYS_MS).coerceAtLeast(0L)
+            val batch = apiClient.listEntriesSince(
+                account = account,
+                sinceIso = IsoTimestamps.formatEpochMs(cutoffMs),
+                maxPages = MAX_FEED_ENTRY_PAGES,
+                onProgress = onProgress,
+            )
+            for (entry in batch.entries) {
+                entriesById[entry.id] = entry
+            }
+            val missingUnread = unreadIds
+                .filter { it !in entriesById }
+                .sortedDescending()
+                .take(MAX_MISSING_UNREAD_IDS)
+            if (missingUnread.isNotEmpty()) {
+                for (entry in apiClient.fetchEntriesByIds(account, missingUnread)) {
+                    entriesById[entry.id] = entry
+                }
+            }
+        } else {
+            val prevWatermarkMs = IsoTimestamps.parseEpochMs(syncState.lastSyncWatermark)
+            val sinceMs = if (prevWatermarkMs > 0L) {
+                (prevWatermarkMs - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L)
+            } else {
+                (syncStartedMs - THIRTY_DAYS_MS).coerceAtLeast(0L)
+            }
+            val batch = apiClient.listEntriesSince(
+                account = account,
+                sinceIso = IsoTimestamps.formatEpochMs(sinceMs),
+                maxPages = MAX_FEED_ENTRY_PAGES,
+                onProgress = onProgress,
+            )
+            for (entry in batch.entries) {
+                entriesById[entry.id] = entry
+            }
+            val prevExtras = decodeTabSyncExtras(syncState.providerExtrasJson)
+            val missingCandidates = if (prevExtras.initialized) {
+                ((unreadIds - prevExtras.lastUnreadIds) + (starredIds - prevExtras.lastStarredIds))
+                    .filter { it !in entriesById }
+            } else {
+                (unreadIds + starredIds).filter { it !in entriesById }
+            }.sortedDescending().take(MAX_MISSING_UNREAD_IDS)
+            if (missingCandidates.isNotEmpty()) {
+                for (entry in apiClient.fetchEntriesByIds(account, missingCandidates)) {
+                    entriesById[entry.id] = entry
+                }
+            }
+        }
+
+        val normalized = entriesById.values
+            .asSequence()
+            .filter { entry ->
+                entry.feedId in subscribedByFeedId && entry.feedId != knownPagesFeedId
+            }
+            .map { entry ->
+                val sub = subscribedByFeedId[entry.feedId]
+                mapFeedEntry(
+                    entry = entry,
+                    subscription = sub,
+                    iconIndex = iconIndex,
+                    unreadIds = unreadIds,
+                    starredIds = starredIds,
+                )
+            }
+            .toList()
+
+        return BackendSyncResult(
+            items = normalized,
+            authoritativeLocations = if (isBootstrapOrFull) {
+                setOf(NormalizedArticleLocation.FEED)
+            } else {
+                emptySet()
+            },
+            updatedExtrasJson = encodeTabSyncExtras(unreadIds, starredIds),
+            syncWatermarkIsoOrMs = watermarkIso,
+            authoritativeUnreadRemoteIds = unreadIds.mapTo(HashSet(unreadIds.size)) { it.toString() },
+            authoritativeStarredRemoteIds = starredIds.mapTo(HashSet(starredIds.size)) { it.toString() },
+        )
+    }
+
+    suspend fun syncLaterAndArchive(
+        account: AccountRecord,
+        onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
+    ): BackendSyncResult<NormalizedDocument> {
+        val syncStartedMs = nowMs()
+        val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
+
+        // Always fetch subscriptions even when FEED uses another provider, so RSS unread IDs never leak into Pages.
+        val subscriptions = apiClient.listSubscriptions(account)
+        val subscribedFeedIds = subscriptions.mapTo(HashSet()) { it.feedId }
+        val iconIndex = buildIconIndex(apiClient.listIcons(account))
+        val unreadIds = apiClient.listUnreadEntryIds(account).toHashSet()
+        val starredIds = apiClient.listStarredEntryIds(account).toHashSet()
+
+        var pagesFeedId = readAccountExtras(account.id).pagesFeedId
+        if (pagesFeedId == null) {
+            pagesFeedId = discoverPagesFeedId(
+                account = account,
+                syncStartedMs = syncStartedMs,
+                subscribedFeedIds = subscribedFeedIds,
+                unreadIds = unreadIds,
+                onProgress = onProgress,
+            )
+            if (pagesFeedId == null) {
+                return BackendSyncResult(
+                    items = emptyList(),
+                    authoritativeLocations = emptySet(),
+                    historyInitialized = true,
+                    historyExhausted = true,
+                    syncWatermarkIsoOrMs = watermarkIso,
+                )
+            }
+        }
+
+        val feedBatch = apiClient.listEntriesSince(
+            account = account,
+            sinceIso = null,
+            feedId = pagesFeedId,
+            maxPages = MAX_PAGES_INITIAL_ARCHIVE_PAGES,
+            onProgress = onProgress,
+        )
+        val entriesById = LinkedHashMap<Long, FeedbinEntryDto>(feedBatch.entries.size)
+        for (entry in feedBatch.entries) {
+            if (entry.feedId == pagesFeedId) {
+                entriesById[entry.id] = entry
+            }
+        }
+
+        val hasMoreArchive = feedBatch.nextPageUrl != null
+        if (hasMoreArchive) {
+            val missingUnread = unreadIds
+                .filter { it !in entriesById }
+                .sortedDescending()
+                .take(MAX_MISSING_UNREAD_IDS)
+            if (missingUnread.isNotEmpty()) {
+                for (entry in apiClient.fetchEntriesByIds(account, missingUnread)) {
+                    if (entry.feedId == pagesFeedId) {
+                        entriesById[entry.id] = entry
+                    }
+                }
+            }
+        }
+
+        val normalized = entriesById.values.map { entry ->
+            mapPagesEntry(
+                entry = entry,
+                iconIndex = iconIndex,
+                unreadIds = unreadIds,
+                starredIds = starredIds,
+            )
+        }
+
+        val authLocations = if (hasMoreArchive) {
+            setOf(NormalizedArticleLocation.LATER)
+        } else {
+            setOf(NormalizedArticleLocation.LATER, NormalizedArticleLocation.ARCHIVE)
+        }
+        val truncatedLocations = if (hasMoreArchive) {
+            setOf(NormalizedArticleLocation.ARCHIVE)
+        } else {
+            emptySet()
+        }
+
+        return BackendSyncResult(
+            items = normalized,
+            authoritativeLocations = authLocations,
+            truncatedLocations = truncatedLocations,
+            nextHistoryCursor = feedBatch.nextPageUrl,
+            historyInitialized = true,
+            historyExhausted = !hasMoreArchive,
+            syncWatermarkIsoOrMs = watermarkIso,
+            authoritativeUnreadRemoteIds = unreadIds.mapTo(HashSet(unreadIds.size)) { it.toString() },
+            authoritativeStarredRemoteIds = starredIds.mapTo(HashSet(starredIds.size)) { it.toString() },
+        )
+    }
+
+    private suspend fun discoverPagesFeedId(
+        account: AccountRecord,
+        syncStartedMs: Long,
+        subscribedFeedIds: Set<Long>,
+        unreadIds: Set<Long>,
+        onProgress: ((loaded: Int, total: Int) -> Unit)?,
+    ): Long? {
+        val recentCutoffIso = IsoTimestamps.formatEpochMs((syncStartedMs - THIRTY_DAYS_MS).coerceAtLeast(0L))
+        val recentBatch = apiClient.listEntriesSince(
+            account = account,
+            sinceIso = recentCutoffIso,
+            maxPages = MAX_PAGES_DISCOVERY_PAGES,
+            onProgress = onProgress,
+        )
+        val entriesById = LinkedHashMap<Long, FeedbinEntryDto>(recentBatch.entries.size)
+        for (entry in recentBatch.entries) {
+            entriesById[entry.id] = entry
+        }
+        val missingUnread = unreadIds
+            .filter { it !in entriesById }
+            .sortedDescending()
+            .take(MAX_MISSING_UNREAD_IDS)
+        if (missingUnread.isNotEmpty()) {
+            for (entry in apiClient.fetchEntriesByIds(account, missingUnread)) {
+                entriesById[entry.id] = entry
+            }
+        }
+        val candidateFeedIds = entriesById.values
+            .asSequence()
+            .map { it.feedId }
+            .filter { it !in subscribedFeedIds }
+            .distinct()
+            .take(MAX_PAGES_DISCOVERY_FEED_PROBES)
+            .toList()
+
+        for (candidateId in candidateFeedIds) {
+            val feed = apiClient.getFeed(account, candidateId) ?: continue
+            if (isFeedbinPagesFeed(feed)) {
+                persistPagesFeedId(account.id, candidateId, isAuthoritative = true)
+                return candidateId
+            }
+        }
+        return null
+    }
+
+    suspend fun loadMoreArchive(
+        account: AccountRecord,
+        syncState: TabSyncState,
+    ): RemotePageBatch<NormalizedDocument> {
+        val cursor = syncState.historyCursor?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return RemotePageBatch(items = emptyList(), nextCursor = null)
+        val pagesFeedId = readAccountExtras(account.id).pagesFeedId
+        val unreadIds = apiClient.listUnreadEntryIds(account).toHashSet()
+        val starredIds = apiClient.listStarredEntryIds(account).toHashSet()
+        val iconIndex = buildIconIndex(apiClient.listIcons(account))
+
+        val page = apiClient.fetchEntriesPage(account, cursor)
+        val items = page.entries
+            .asSequence()
+            .filter { entry -> pagesFeedId == null || entry.feedId == pagesFeedId }
+            .map { entry ->
+                mapPagesEntry(
+                    entry = entry,
+                    iconIndex = iconIndex,
+                    unreadIds = unreadIds,
+                    starredIds = starredIds,
+                )
+            }
+            .toList()
+        return RemotePageBatch(
+            items = items,
+            nextCursor = page.nextPageUrl,
+        )
+    }
+
+    suspend fun saveUrl(
+        account: AccountRecord,
+        url: String,
+    ): SavedRemoteDoc {
+        val created = apiClient.createPage(account, url)
+        persistPagesFeedId(account.id, created.feedId, isAuthoritative = true)
+        val mapped = mapPagesEntry(
+            entry = created,
+            iconIndex = IconIndex.EMPTY,
+            unreadIds = setOf(created.id),
+            starredIds = emptySet(),
+        )
+        return SavedRemoteDoc(
+            remoteId = created.id.toString(),
+            canonicalUrl = PlainTextSanitizer.sanitizeHttpUrl(created.url),
+            document = mapped,
+        )
+    }
+
+    suspend fun moveToLater(
+        account: AccountRecord,
+        remoteId: String,
+    ) {
+        val id = remoteId.trim().toLongOrNull()
+            ?: throw BackendException.PermanentProtocol(400, "Invalid Feedbin entry id: $remoteId")
+        apiClient.markUnread(account, listOf(id))
+    }
+
+    suspend fun archiveArticle(
+        account: AccountRecord,
+        remoteId: String,
+    ) {
+        val id = remoteId.trim().toLongOrNull()
+            ?: throw BackendException.PermanentProtocol(400, "Invalid Feedbin entry id: $remoteId")
+        apiClient.markRead(account, listOf(id))
+    }
+
+    suspend fun bulkSetSeen(
+        account: AccountRecord,
+        remoteIds: List<String>,
+        seen: Boolean,
+    ): BulkMutationOutcome {
+        val succeededIds = LinkedHashSet<String>()
+        val permanentFailedIds = LinkedHashSet<String>()
+        val transientFailedIds = LinkedHashSet<String>()
+
+        val originalsByNumericId = LinkedHashMap<Long, MutableList<String>>()
+        for (raw in remoteIds) {
+            val trimmed = raw.trim()
+            val num = trimmed.toLongOrNull()
+            if (num == null) {
+                permanentFailedIds.add(raw)
+            } else {
+                originalsByNumericId.getOrPut(num) { ArrayList(1) }.add(raw)
+            }
+        }
+
+        for (chunk in originalsByNumericId.keys.chunked(FeedbinApiClient.MAX_WRITE_IDS_CHUNK_SIZE)) {
+            try {
+                val affected = if (seen) {
+                    apiClient.markRead(account, chunk)
+                } else {
+                    apiClient.markUnread(account, chunk)
+                }
+                for (id in chunk) {
+                    val targets = originalsByNumericId[id].orEmpty()
+                    if (id in affected) {
+                        succeededIds.addAll(targets)
+                    } else {
+                        permanentFailedIds.addAll(targets)
+                    }
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: BackendException.Unauthorized) {
+                throw err
+            } catch (err: BackendException.RateLimited) {
+                throw err
+            } catch (_: BackendException.PermanentProtocol) {
+                for (id in chunk) {
+                    permanentFailedIds.addAll(originalsByNumericId[id].orEmpty())
+                }
+            } catch (_: BackendException) {
+                for (id in chunk) {
+                    transientFailedIds.addAll(originalsByNumericId[id].orEmpty())
+                }
+            } catch (_: IOException) {
+                for (id in chunk) {
+                    transientFailedIds.addAll(originalsByNumericId[id].orEmpty())
+                }
+            }
+        }
+
+        return BulkMutationOutcome(
+            succeededRemoteIds = succeededIds,
+            permanentFailedRemoteIds = permanentFailedIds,
+            transientFailedRemoteIds = transientFailedIds,
+        )
+    }
+
+    suspend fun setFavorite(
+        account: AccountRecord,
+        remoteId: String,
+        isFavorite: Boolean,
+        knownOpaqueTagsJson: String,
+    ): String {
+        val id = remoteId.trim().toLongOrNull()
+            ?: throw BackendException.PermanentProtocol(400, "Invalid Feedbin entry id: $remoteId")
+        apiClient.setStarred(account, id, isFavorite)
+        return knownOpaqueTagsJson
+    }
+
+    suspend fun fetchArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+        tabSlot: TabSlot,
+    ): NormalizedDocument? {
+        val id = remoteId.trim().toLongOrNull() ?: return null
+        val entry = apiClient.fetchEntry(account, id) ?: return null
+        val html = buildEntryHtml(entry) ?: return null
+        val knownPagesFeedId = readAccountExtras(account.id).pagesFeedId
+        val location = when {
+            tabSlot == TabSlot.FEED -> NormalizedArticleLocation.FEED
+            knownPagesFeedId != null && entry.feedId == knownPagesFeedId -> NormalizedArticleLocation.LATER
+            else -> NormalizedArticleLocation.LATER
+        }
+        return mapEntryToNormalized(
+            entry = entry,
+            tabSlot = tabSlot,
+            location = location,
+            sourceName = if (tabSlot == TabSlot.LATER) {
+                entry.url?.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: "Feedbin Pages"
+            } else {
+                entry.url?.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: "Feedbin"
+            },
+            feedHomeUrl = null,
+            sourceIconUrl = null,
+            htmlContent = html,
+            isSeen = false,
+            isFavorite = false,
+        )
+    }
+
+    suspend fun fetchFullArticleHtml(
+        account: AccountRecord,
+        remoteId: String,
+        cachedExtractedUrl: String?,
+    ): ExtractedArticleContent? {
+        val id = remoteId.trim().toLongOrNull() ?: return null
+        val cachedClean = PlainTextSanitizer.sanitizeHttpUrl(cachedExtractedUrl)
+        val usedCachedUrl = cachedClean != null
+        var targetUrl = cachedClean ?: run {
+            val entry = apiClient.fetchEntry(account, id) ?: return null
+            PlainTextSanitizer.sanitizeHttpUrl(entry.extractedContentUrl) ?: return null
+        }
+
+        var fetchResult = apiClient.fetchExtractedContent(targetUrl)
+        if (fetchResult is FeedbinExtractedFetchResult.Expired && usedCachedUrl) {
+            val refreshedEntry = apiClient.fetchEntry(account, id) ?: return null
+            val freshUrl = PlainTextSanitizer.sanitizeHttpUrl(refreshedEntry.extractedContentUrl)
+                ?: return null
+            targetUrl = freshUrl
+            fetchResult = apiClient.fetchExtractedContent(freshUrl)
+        }
+
+        val dto = (fetchResult as? FeedbinExtractedFetchResult.Ok)?.content ?: return null
+        val content = dto.content?.takeIf { it.isNotBlank() } ?: return null
+        return ExtractedArticleContent(
+            htmlContent = content,
+            title = dto.title?.takeIf { it.isNotBlank() },
+            author = dto.author?.takeIf { it.isNotBlank() },
+            sourceUrl = PlainTextSanitizer.sanitizeHttpUrl(dto.url),
+            wordCount = dto.wordCount?.takeIf { it > 0 },
+            freshExtractedContentUrl = targetUrl,
+        )
+    }
+
+    private fun mapFeedEntry(
+        entry: FeedbinEntryDto,
+        subscription: FeedbinSubscriptionDto?,
+        iconIndex: IconIndex,
+        unreadIds: Set<Long>,
+        starredIds: Set<Long>,
+    ): NormalizedDocument {
+        val siteUrl = PlainTextSanitizer.sanitizeHttpUrl(subscription?.siteUrl)
+        val feedUrl = PlainTextSanitizer.sanitizeHttpUrl(subscription?.feedUrl)
+        val homeUrl = siteUrl ?: feedUrl
+        val iconUrl = iconIndex.resolveForUrls(siteUrl, feedUrl, entry.url)
+        val sourceName = PlainTextSanitizer.sanitizeSourceName(subscription?.title)
+            .ifEmpty {
+                homeUrl?.toHttpUrlOrNull()?.host?.removePrefix("www.")
+                    ?.let(PlainTextSanitizer::sanitizeSourceName).orEmpty()
+            }
+            .ifEmpty { "Feedbin" }
+        return mapEntryToNormalized(
+            entry = entry,
+            tabSlot = TabSlot.FEED,
+            location = NormalizedArticleLocation.FEED,
+            sourceName = sourceName,
+            feedHomeUrl = homeUrl,
+            sourceIconUrl = iconUrl,
+            htmlContent = buildEntryHtml(entry),
+            isSeen = entry.id !in unreadIds,
+            isFavorite = entry.id in starredIds,
+        )
+    }
+
+    private fun mapPagesEntry(
+        entry: FeedbinEntryDto,
+        iconIndex: IconIndex,
+        unreadIds: Set<Long>,
+        starredIds: Set<Long>,
+    ): NormalizedDocument {
+        val cleanSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.url)
+        val host = cleanSourceUrl?.toHttpUrlOrNull()?.host?.removePrefix("www.")
+        val sourceName = PlainTextSanitizer.sanitizeSourceName(host).ifEmpty { "Feedbin Pages" }
+        val isUnread = entry.id in unreadIds
+        return mapEntryToNormalized(
+            entry = entry,
+            tabSlot = TabSlot.LATER,
+            location = if (isUnread) NormalizedArticleLocation.LATER else NormalizedArticleLocation.ARCHIVE,
+            sourceName = sourceName,
+            feedHomeUrl = cleanSourceUrl?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" },
+            sourceIconUrl = iconIndex.resolveForUrls(cleanSourceUrl),
+            htmlContent = buildEntryHtml(entry),
+            isSeen = !isUnread,
+            isFavorite = entry.id in starredIds,
+        )
+    }
+
+    private fun mapEntryToNormalized(
+        entry: FeedbinEntryDto,
+        tabSlot: TabSlot,
+        location: NormalizedArticleLocation,
+        sourceName: String,
+        feedHomeUrl: String?,
+        sourceIconUrl: String?,
+        htmlContent: String?,
+        isSeen: Boolean,
+        isFavorite: Boolean,
+    ): NormalizedDocument {
+        val publishedMs = IsoTimestamps.parseEpochMs(entry.publishedIso)
+        val createdMs = IsoTimestamps.parseEpochMs(entry.createdAtIso)
+        val resolvedPublishedMs = publishedMs.takeIf { it > 0L } ?: createdMs
+        val resolvedAddedMs = createdMs.takeIf { it > 0L } ?: resolvedPublishedMs
+        val cleanTitle = PlainTextSanitizer.sanitizeTitle(entry.title).ifEmpty { "Untitled Article" }
+        val cleanAuthor = PlainTextSanitizer.sanitizeAuthor(entry.author)
+        val cleanSummary = PlainTextSanitizer.sanitizeSummary(entry.summary ?: entry.content)
+        val approxWords = estimateWordCount(htmlContent ?: entry.summary)
+        val readingMinutes = if (approxWords > 0) (approxWords / 220.0).roundToInt().coerceAtLeast(1) else 0
+        return NormalizedDocument(
+            remoteId = entry.id.toString(),
+            tabSlot = tabSlot,
+            location = location,
+            title = cleanTitle,
+            author = cleanAuthor,
+            sourceName = sourceName,
+            summary = cleanSummary,
+            wordCount = approxWords,
+            readingMinutes = readingMinutes,
+            coverUrl = null,
+            sourceUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.url),
+            htmlContent = htmlContent,
+            isFullTextContent = false,
+            extractedContentUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.extractedContentUrl),
+            isSeen = isSeen,
+            readingProgress = 0f,
+            isFavorite = isFavorite,
+            remoteUpdatedAtMs = maxOf(resolvedPublishedMs, resolvedAddedMs),
+            addedAtMs = resolvedAddedMs,
+            publishedAtMs = resolvedPublishedMs,
+            lastMovedAtMs = 0L,
+            opaqueTagsJson = "[]",
+            feedId = entry.feedId.toString(),
+            feedHomeUrl = feedHomeUrl,
+            sourceIconUrl = sourceIconUrl,
+        )
+    }
+
+    private fun buildEntryHtml(entry: FeedbinEntryDto): String? {
+        val content = entry.content?.takeIf { it.isNotBlank() }
+        if (content != null) return content
+        val summary = entry.summary?.takeIf { it.isNotBlank() } ?: return null
+        return "<p>${HtmlEntities.escape(summary)}</p>"
+    }
+
+    private fun estimateWordCount(rawText: String?): Int {
+        val plain = PlainTextSanitizer.sanitizePlainText(rawText, maxChars = 50_000, preCapChars = 50_000)
+        if (plain.isEmpty()) return 0
+        var count = 0
+        var inWord = false
+        for (ch in plain) {
+            if (ch.isWhitespace()) {
+                inWord = false
+            } else if (!inWord) {
+                inWord = true
+                count++
+            }
+        }
+        return count
+    }
+
+    private fun readAccountExtras(accountId: AccountId): FeedbinAccountExtras {
+        val raw = accountExtrasStore.getAccountExtrasJson(accountId)
+        return runCatching {
+            SharedJson.json.decodeFromString(FeedbinAccountExtras.serializer(), raw)
+        }.getOrDefault(FeedbinAccountExtras())
+    }
+
+    private suspend fun persistPagesFeedId(
+        accountId: AccountId,
+        pagesFeedId: Long,
+        isAuthoritative: Boolean,
+    ) {
+        val existing = readAccountExtras(accountId)
+        if (existing.pagesFeedId == pagesFeedId && (existing.isAuthoritative || !isAuthoritative)) return
+        val next = FeedbinAccountExtras(
+            pagesFeedId = pagesFeedId,
+            isAuthoritative = isAuthoritative || existing.isAuthoritative,
+        )
+        accountExtrasStore.setAccountExtrasJson(
+            accountId = accountId,
+            extrasJson = SharedJson.json.encodeToString(FeedbinAccountExtras.serializer(), next),
+        )
+    }
+
+    private fun decodeTabSyncExtras(rawJson: String?): FeedbinTabSyncExtras {
+        if (rawJson.isNullOrBlank() || rawJson.trim() == "{}") return FeedbinTabSyncExtras()
+        return runCatching {
+            SharedJson.json.decodeFromString(FeedbinTabSyncExtras.serializer(), rawJson)
+        }.getOrDefault(FeedbinTabSyncExtras())
+    }
+
+    private fun encodeTabSyncExtras(unreadIds: Set<Long>, starredIds: Set<Long>): String {
+        val cappedUnread = unreadIds.sortedDescending().take(MAX_STORED_EXTRA_IDS).toSet()
+        val cappedStarred = starredIds.sortedDescending().take(MAX_STORED_EXTRA_IDS).toSet()
+        return SharedJson.json.encodeToString(
+            FeedbinTabSyncExtras.serializer(),
+            FeedbinTabSyncExtras(
+                initialized = true,
+                lastUnreadIds = cappedUnread,
+                lastStarredIds = cappedStarred,
+            ),
+        )
+    }
+
+    private fun isFeedbinPagesFeed(feed: FeedbinFeedDto): Boolean {
+        val feedUrl = feed.feedUrl?.trim()
+        val siteUrl = feed.siteUrl?.trim()
+        if (isFeedbinPagesUrl(feedUrl) || isFeedbinPagesUrl(siteUrl)) {
+            return true
+        }
+        if (!feed.title?.trim().equals("Pages", ignoreCase = true)) {
+            return false
+        }
+        val host = (feedUrl ?: siteUrl)?.toHttpUrlOrNull()?.host?.lowercase(Locale.US)
+        return host == null ||
+            host == "feedbin.com" ||
+            host.endsWith(".feedbin.com") ||
+            host == "localhost" ||
+            host == "127.0.0.1"
+    }
+
+    private fun isFeedbinPagesUrl(rawUrl: String?): Boolean {
+        val parsed = rawUrl?.toHttpUrlOrNull() ?: return false
+        val host = parsed.host.lowercase(Locale.US)
+        val isFeedbinHost = host == "feedbin.com" ||
+            host.endsWith(".feedbin.com") ||
+            host == "localhost" ||
+            host == "127.0.0.1"
+        return isFeedbinHost && parsed.encodedPath.contains("/pages", ignoreCase = true)
+    }
+
+    private class IconIndex(
+        private val byExactHost: Map<String, String>,
+        private val byBareHost: Map<String, String>,
+    ) {
+        fun resolveForUrls(vararg urls: String?): String? {
+            for (rawUrl in urls) {
+                val host = rawUrl?.toHttpUrlOrNull()?.host?.trim()?.lowercase(Locale.US) ?: continue
+                byExactHost[host]?.let { return it }
+                val bare = host.removePrefix("www.")
+                byBareHost[bare]?.let { return it }
+            }
+            return null
+        }
+
+        companion object {
+            val EMPTY = IconIndex(emptyMap(), emptyMap())
+        }
+    }
+
+    private fun buildIconIndex(icons: List<FeedbinIconDto>): IconIndex {
+        if (icons.isEmpty()) return IconIndex.EMPTY
+        val exact = LinkedHashMap<String, String>(icons.size)
+        val bare = LinkedHashMap<String, String>(icons.size)
+        for (icon in icons) {
+            val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(icon.url) ?: continue
+            val host = icon.host.trim().lowercase(Locale.US)
+            if (host.isEmpty()) continue
+            exact.putIfAbsent(host, cleanUrl)
+            bare.putIfAbsent(host.removePrefix("www."), cleanUrl)
+        }
+        return IconIndex(exact, bare)
+    }
+
+    companion object {
+        private const val THIRTY_DAYS_MS = 30L * 24L * 3_600_000L
+        private const val INCREMENTAL_OVERLAP_MS = 120_000L
+        private const val MAX_FEED_ENTRY_PAGES = 20
+        private const val MAX_PAGES_INITIAL_ARCHIVE_PAGES = 5
+        private const val MAX_PAGES_DISCOVERY_PAGES = 5
+        private const val MAX_PAGES_DISCOVERY_FEED_PROBES = 5
+        private const val MAX_MISSING_UNREAD_IDS = 500
+        private const val MAX_STORED_EXTRA_IDS = 5_000
+
+        val FEED_CAPABILITIES = BackendCapabilities(
+            supportsRemoteProgressSync = false,
+            canMoveFromFeedInPlace = false,
+            supportsManualFullTextFetch = true,
+            supportsReadingSessions = false,
+            supportsLoadMoreHistory = false,
+            supportsArchive = false,
+            supportsFavorites = true,
+            supportsFavicons = true,
+            supportsSaveUrl = false,
+        )
+
+        val LATER_CAPABILITIES = BackendCapabilities(
+            supportsRemoteProgressSync = false,
+            canMoveFromFeedInPlace = false,
+            supportsManualFullTextFetch = true,
+            supportsReadingSessions = false,
+            supportsLoadMoreHistory = true,
+            supportsArchive = true,
+            supportsFavorites = true,
+            supportsFavicons = true,
+            supportsSaveUrl = true,
+        )
+    }
+}

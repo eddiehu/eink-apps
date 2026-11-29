@@ -82,7 +82,7 @@ class ReadwiseBackendTest {
     )
 
     @Test
-    fun `registry exposes only Readwise in Stage 1 and verifies capabilities and auth`() = runTest {
+    fun `registry exposes Readwise, Feedbin, and GReader and verifies capabilities and auth`() = runTest {
         val baseUrl = server.url("").toString().trimEnd('/')
         val registry = DefaultBackendRegistry(
             callFactory = okHttp,
@@ -94,12 +94,15 @@ class ReadwiseBackendTest {
             readwiseMcpUrl = "$baseUrl/mcp",
         )
 
-        assertEquals(listOf(ProviderType.READWISE), registry.allDescriptors().map { it.provider })
+        assertEquals(
+            listOf(ProviderType.READWISE, ProviderType.FEEDBIN, ProviderType.GREADER),
+            registry.allDescriptors().map { it.provider },
+        )
+        assertEquals(3, registry.descriptorsForTab(TabSlot.FEED).size)
+        assertEquals(2, registry.descriptorsForTab(TabSlot.LATER).size)
         assertEquals(1, registry.descriptorsForTab(TabSlot.BOOKS).size)
-        val feedbinFailure = runCatching { registry.providerFor(ProviderType.FEEDBIN) }
-        assertTrue(feedbinFailure.exceptionOrNull() is IllegalArgumentException)
-        val greaderFailure = runCatching { registry.providerFor(ProviderType.GREADER) }
-        assertTrue(greaderFailure.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(ProviderType.FEEDBIN, registry.providerFor(ProviderType.FEEDBIN).descriptor.provider)
+        assertEquals(ProviderType.GREADER, registry.providerFor(ProviderType.GREADER).descriptor.provider)
 
         val provider = registry.providerFor(ProviderType.READWISE)
         assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.FEED]!!.canMoveFromFeedInPlace)

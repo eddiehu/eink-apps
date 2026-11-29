@@ -301,7 +301,25 @@ class SaveToLaterFlowTest {
             assertEquals(TabSlot.LATER.name, reconciledLater.tabSlot)
             assertEquals(readwiseAcc.id.value, reconciledLater.accountId)
 
-            // Manual Fetch Full Article replaces active Reader content & preserves local progress
+            // Offline check & transient failure check before successful full-article fetch
+            harness.networkMonitor.setState(isConnected = false)
+            vm.fetchFullArticleForActiveDoc()
+            advanceTimeBy(100L)
+            runCurrent()
+            assertEquals("Offline — showing saved feed excerpt", vm.uiState.value.readerToastMessage)
+            assertTrue(feedBackend.fetchFullArticleCalls.isEmpty())
+            advanceUntilIdle()
+
+            harness.networkMonitor.setState(isConnected = true)
+            feedBackend.failFetchIds.add("rss_1")
+            vm.fetchFullArticleForActiveDoc()
+            advanceTimeBy(100L)
+            runCurrent()
+            assertEquals("Full article unavailable — keeping feed copy", vm.uiState.value.readerToastMessage)
+            advanceUntilIdle()
+            feedBackend.failFetchIds.remove("rss_1")
+
+            // Manual Fetch Full Article replaces active Reader content & resets to start
             vm.goToReaderPage(0)
             vm.fetchFullArticleForActiveDoc()
             advanceTimeBy(100L)
@@ -309,6 +327,8 @@ class SaveToLaterFlowTest {
             val afterFullText = docDao.getById(feedDocId)!!
             assertTrue(afterFullText.isFullTextFetched)
             assertEquals("Full article loaded", vm.uiState.value.readerToastMessage)
+            assertEquals(0, vm.uiState.value.currentReaderPage)
+            assertEquals(0f, vm.uiState.value.anchoredProgress, 0.0001f)
             advanceUntilIdle()
             assertNull(vm.uiState.value.readerToastMessage)
         } finally {

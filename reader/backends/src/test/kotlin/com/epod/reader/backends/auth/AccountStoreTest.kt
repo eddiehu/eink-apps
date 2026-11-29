@@ -11,6 +11,7 @@ import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
 import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -453,5 +454,47 @@ class AccountStoreTest {
         assertEquals("alice_new", updated.displayLabel)
         assertEquals("news.newdomain.org", updated.serverHost)
         assertEquals("tok2", (updated.credentials as AuthCredentials.GReaderAuth).authToken)
+    }
+
+    @Test
+    fun `isLocalCleartextOriginAllowed permits local and tailscale origins while rejecting public and unspecified hosts`() = runTest {
+        val kv = InMemoryCredentialKeyValueStore()
+        val store = DefaultAccountStore(kv)
+        store.initializeAndMigrate(null)
+
+        val localOriginConfigs = listOf(
+            "http://freshrss.lan:8080",
+            "http://rss.home.arpa",
+            "http://100.64.12.34:8080",
+            "http://[::1]:8080",
+        )
+        localOriginConfigs.forEachIndexed { idx, baseUrl ->
+            val host = baseUrl.toHttpUrl().host
+            store.upsertAndBindAccount(
+                AccountRecord(
+                    id = AccountId("gr_local_$idx"),
+                    provider = ProviderType.GREADER,
+                    displayLabel = "u$idx",
+                    serverHost = host,
+                    credentials = AuthCredentials.GReaderAuth(
+                        preset = GReaderPreset.CUSTOM,
+                        serverBaseUrl = baseUrl,
+                        username = "u$idx",
+                        password = "pw",
+                        authToken = "t$idx",
+                    ),
+                ),
+                TabSlot.FEED,
+            )
+        }
+
+        assertTrue(store.isLocalCleartextOriginAllowed("http", "freshrss.lan", 8080))
+        assertTrue(store.isLocalCleartextOriginAllowed("http", "rss.home.arpa", 80))
+        assertTrue(store.isLocalCleartextOriginAllowed("http", "100.64.12.34", 8080))
+        assertTrue(store.isLocalCleartextOriginAllowed("http", "::1", 8080))
+        assertFalse(store.isLocalCleartextOriginAllowed("https", "freshrss.lan", 8080))
+        assertFalse(store.isLocalCleartextOriginAllowed("http", "freshrss.lan", 9090))
+        assertFalse(store.isLocalCleartextOriginAllowed("http", "0.0.0.0", 80))
+        assertFalse(store.isLocalCleartextOriginAllowed("http", "::", 80))
     }
 }

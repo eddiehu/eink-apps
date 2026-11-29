@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
@@ -300,6 +301,7 @@ class ReaderViewModel(
     private val progressPersistDebounceMs: Long = PROGRESS_PERSIST_DEBOUNCE_MS,
     private val customFontStore: CustomFontStore? = null,
     private val isCoreReadyFlow: StateFlow<Boolean> = MutableStateFlow(true),
+    private val networkMonitor: NetworkMonitor? = null,
 ) : ViewModel() {
 
     private val feedSeenController = FeedSeenController(
@@ -2449,7 +2451,10 @@ class ReaderViewModel(
     fun fetchFullArticleForActiveDoc() {
         val doc = _uiState.value.activeDoc ?: return
         if (doc.isBook || _uiState.value.isFetchingFullArticle) return
-        val prevProgress = _uiState.value.anchoredProgress
+        if (!(networkMonitor?.isOnline ?: syncCoordinator.isOnline)) {
+            showReaderToast("Offline — showing saved feed excerpt")
+            return
+        }
         fetchFullArticleJob?.cancel()
         fetchFullArticleJob = viewModelScope.launch {
             _uiState.update { it.copy(isFetchingFullArticle = true) }
@@ -2474,7 +2479,9 @@ class ReaderViewModel(
                         null
                     }
                     if (parsed != null && _uiState.value.activeDoc?.id == doc.id) {
-                        anchoredCharOffset = null
+                        pageLayoutEngine.evictDocument(doc.id)
+                        lastPaginationRequestKey = null
+                        anchoredCharOffset = 0
                         _uiState.update { cur ->
                             if (cur.activeDoc?.id != doc.id) {
                                 cur
@@ -2482,7 +2489,8 @@ class ReaderViewModel(
                                 cur.copy(
                                     activeDoc = mergeLoadedActiveDoc(cur.activeDoc, updatedEntity),
                                     parsedDocument = parsed,
-                                    anchoredProgress = prevProgress,
+                                    anchoredProgress = 0f,
+                                    currentReaderPage = 0,
                                     isFetchingFullArticle = false,
                                 )
                             }
@@ -2490,10 +2498,10 @@ class ReaderViewModel(
                         repaginateLastViewportIfOpen()
                         showReaderToast("Full article loaded")
                     } else if (_uiState.value.activeDoc?.id == doc.id) {
-                        showReaderToast("Unable to load full article.")
+                        showReaderToast("Full article unavailable — keeping feed copy")
                     }
                 } else if (_uiState.value.activeDoc?.id == doc.id) {
-                    showReaderToast("Unable to fetch full article.")
+                    showReaderToast("Full article unavailable — keeping feed copy")
                 }
             } finally {
                 _uiState.update { it.copy(isFetchingFullArticle = false) }
@@ -3132,6 +3140,7 @@ class ReaderViewModel(
                 readingPaceTracker = container.readingPaceTracker,
                 customFontStore = container.customFontStore,
                 isCoreReadyFlow = container.isCoreReadyFlow,
+                networkMonitor = container.networkMonitor,
             ) as T
         }
 

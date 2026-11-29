@@ -44,6 +44,7 @@ internal class RateLimitExecutor(
         key: RateLimitKey?,
         buildRequest: () -> Request,
         callFactory: Call.Factory,
+        retryOn503: Boolean = false,
         onResponse: (Response) -> T,
     ): T {
         var attempt = 0
@@ -70,7 +71,9 @@ internal class RateLimitExecutor(
                 throw BackendException.Network(io.message ?: "Network error", io)
             }
 
-            if (response.code != 429) {
+            val code = response.code
+            val shouldBackoff503 = retryOn503 && code == 503
+            if (code != 429 && !shouldBackoff503) {
                 return response.use(onResponse)
             }
 
@@ -78,13 +81,19 @@ internal class RateLimitExecutor(
             response.close()
             val retryAfterMs = computeRetryAfterMs(retryAfterHeader, attempt)
 
-            if (key != null) {
+            if (code == 429 && key != null) {
                 val targetUntil = clockMs() + retryAfterMs
                 val slot = cooldownUntilByKey.computeIfAbsent(key) { AtomicLong(0L) }
                 slot.updateAndGet { prev -> maxOf(prev, targetUntil) }
             }
 
             if (attempt >= maxRateLimitRetries || retryAfterMs > maxAutoWaitMs) {
+                if (code == 503) {
+                    throw BackendException.TransientServer(
+                        statusCode = 503,
+                        message = "Service unavailable (HTTP 503; retry after ${retryAfterMs}ms)",
+                    )
+                }
                 throw BackendException.RateLimited(
                     retryAfterMs = retryAfterMs,
                     message = "Rate limited (HTTP 429; retry after ${retryAfterMs}ms)",

@@ -3,6 +3,9 @@ package com.epod.reader.backends.api
 import com.epod.reader.backends.common.HtmlEntities
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
+import com.epod.reader.backends.common.isAllowedLocalCleartextHost
+import com.epod.reader.backends.common.isLocalOrPrivateHost
+import com.epod.reader.backends.common.isLoopbackHost
 import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
@@ -18,6 +21,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -163,11 +167,37 @@ class AssetDownloaderAndCommonTest {
         assertEquals(0L, IsoTimestamps.parseEpochMs("null"))
 
         assertEquals("A & B — “hi” 🚀", HtmlEntities.decode("A &amp; B &mdash; &ldquo;hi&rdquo; &#x1F680;"))
+        assertEquals("&lt;a href=&quot;x&quot; data-a=&#39;1&#39;&gt;&amp;&lt;/a&gt;", HtmlEntities.escape("""<a href="x" data-a='1'>&</a>"""))
         assertEquals("Hello world", PlainTextSanitizer.sanitizeTitle("<p>Hello<br>world\u200E</p>"))
 
         assertEquals("https://example.com/a/b", resolveExternalHttpUrl("/a/b", "https://example.com/post"))
         assertEquals("https://cdn.example.com/x", resolveExternalHttpUrl("//cdn.example.com/x"))
         assertNull(resolveExternalHttpUrl("javascript:alert(1)"))
         assertNull(resolveExternalHttpUrl("data:text/html,hi"))
+
+        assertTrue(isLocalOrPrivateHost("freshrss.lan"))
+        assertTrue(isLocalOrPrivateHost("node.home.arpa"))
+        assertTrue(isLocalOrPrivateHost("100.64.0.1"))
+        assertTrue(isLocalOrPrivateHost("100.127.255.254"))
+        assertFalse(isLocalOrPrivateHost("100.128.0.1"))
+        assertTrue(isLocalOrPrivateHost("fc00::1"))
+        assertFalse(isLocalOrPrivateHost("not-a-valid-ip::host"))
+
+        assertTrue(isAllowedLocalCleartextHost("localhost"))
+        assertTrue(isAllowedLocalCleartextHost("nas.local"))
+        assertTrue(isAllowedLocalCleartextHost("nas.lan"))
+        assertTrue(isAllowedLocalCleartextHost("nas.home.arpa"))
+        assertTrue(isAllowedLocalCleartextHost("100.100.100.100"))
+        assertTrue(isAllowedLocalCleartextHost("::1"))
+        assertTrue(isAllowedLocalCleartextHost("fd12::1"))
+        assertFalse(isAllowedLocalCleartextHost("0.0.0.0"))
+        assertFalse(isAllowedLocalCleartextHost("0.1.2.3"))
+        assertFalse(isAllowedLocalCleartextHost("::"))
+        assertFalse(isAllowedLocalCleartextHost("8.8.8.8"))
+
+        assertTrue(isLoopbackHost("localhost"))
+        assertTrue(isLoopbackHost("127.0.0.1"))
+        assertTrue(isLoopbackHost("::1"))
+        assertFalse(isLoopbackHost("192.168.1.2"))
     }
 }

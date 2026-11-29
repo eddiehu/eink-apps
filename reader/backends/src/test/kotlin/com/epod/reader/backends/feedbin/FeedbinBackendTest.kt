@@ -1,0 +1,502 @@
+package com.epod.reader.backends.feedbin
+
+import com.epod.reader.backends.api.AuthSubmission
+import com.epod.reader.backends.api.AuthVerificationResult
+import com.epod.reader.backends.api.StrictTransportGuardInterceptor
+import com.epod.reader.backends.auth.AccountExtrasReader
+import com.epod.reader.backends.common.RateLimitExecutor
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+private class InMemoryAccountExtrasStore : AccountExtrasReader {
+    val map = ConcurrentHashMap<AccountId, String>()
+    var writeCount = 0
+
+    override fun getAccountExtrasJson(accountId: AccountId): String = map[accountId] ?: "{}"
+
+    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) {
+        writeCount++
+        map[accountId] = extrasJson
+    }
+}
+
+class FeedbinBackendTest {
+    private lateinit var server: MockWebServer
+    private lateinit var offOriginServer: MockWebServer
+    private lateinit var okHttp: OkHttpClient
+    private lateinit var extrasStore: InMemoryAccountExtrasStore
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        offOriginServer = MockWebServer()
+        server.start()
+        offOriginServer.start()
+        extrasStore = InMemoryAccountExtrasStore()
+        okHttp = OkHttpClient.Builder()
+            .addNetworkInterceptor(
+                StrictTransportGuardInterceptor(
+                    isLocalCleartextOriginAllowed = { _, _, _ -> false },
+                    allowLoopbackHttpForTest = true,
+                ),
+            )
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+        offOriginServer.shutdown()
+    }
+
+    private fun testAccount(id: String = "fb_1") = AccountRecord(
+        id = AccountId(id),
+        provider = ProviderType.FEEDBIN,
+        displayLabel = "reader@example.com",
+        serverHost = server.hostName,
+        credentials = AuthCredentials.FeedbinBasic("reader@example.com", "secret-pass"),
+    )
+
+    private fun baseUrl(): String = server.url("").toString().trimEnd('/')
+
+    @Test
+    fun `authenticate sends Basic Auth handles 200 and 401 and public createFeedbinProvider enforces same-origin Link header`() = runTest {
+        val provider = createFeedbinProvider(
+            callFactory = okHttp,
+            accountExtrasStore = extrasStore,
+            baseUrl = baseUrl(),
+        )
+        assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.FEED]!!.supportsManualFullTextFetch)
+        assertFalse(provider.descriptor.capabilitiesByTab[TabSlot.FEED]!!.supportsRemoteProgressSync)
+        assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.LATER]!!.supportsSaveUrl)
+        assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.LATER]!!.supportsArchive)
+
+        server.enqueue(MockResponse().setResponseCode(200))
+        val ok = provider.authenticate(AuthSubmission.Basic(" reader@example.com ", "secret-pass"))
+        assertTrue(ok is AuthVerificationResult.Success)
+        ok as AuthVerificationResult.Success
+        assertEquals("reader@example.com", ok.displayLabel)
+        val authReq = server.takeRequest()
+        assertEquals("/v2/authentication.json", authReq.path)
+        assertTrue(authReq.getHeader("Authorization")!!.startsWith("Basic "))
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        val bad = provider.authenticate(AuthSubmission.Basic("reader@example.com", "wrong"))
+        assertTrue(bad is AuthVerificationResult.Failure && bad.isUnauthorized)
+
+        // Link header off-origin URL must be rejected without leaking Authorization
+        val parsedSameOrigin = FeedbinLinkHeaderParser.parseNextSameOriginUrl(
+            linkHeaders = listOf("""<${baseUrl()}/v2/entries.json?page=2>; rel="next""""),
+            requestUrl = "${baseUrl()}/v2/entries.json".toHttpUrl(),
+            baseOrigin = baseUrl().toHttpUrl(),
+        )
+        assertNotNull(parsedSameOrigin)
+
+        val offOriginBase = offOriginServer.url("").toString().trimEnd('/')
+        val rejectedOffOrigin = FeedbinLinkHeaderParser.parseNextSameOriginUrl(
+            linkHeaders = listOf("""<$offOriginBase/v2/entries.json?page=2>; rel="next""""),
+            requestUrl = "${baseUrl()}/v2/entries.json".toHttpUrl(),
+            baseOrigin = baseUrl().toHttpUrl(),
+        )
+        assertNull(rejectedOffOrigin)
+
+        // Verify sync stops before hitting offOriginServer when Link header points off-origin
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // subscriptions
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // icons
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // unread
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // starred
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Link", """<$offOriginBase/v2/entries.json?page=2>; rel="next"""")
+                .setBody("[]"),
+        )
+        provider.feedBackend()!!.syncFeed(
+            account = testAccount(),
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_700_000_000_000L,
+        )
+        assertEquals(0, offOriginServer.requestCount)
+    }
+
+    @Test
+    fun `initial and incremental syncFeed normalize icons, paginate same-origin Link, cap and chunk missing unread IDs, and exclude Pages feed`() = runTest {
+        val account = testAccount()
+        extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":999,"is_authoritative":true}""")
+        var fakeNow = 1_704_067_200_000L
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { fakeNow },
+        )
+
+        val chunkPaths = mutableListOf<String>()
+        // 510 unread IDs (1000..1509), plus entry 101 in page 1, entry 102 in page 2, entry 9990 in Pages feed
+        val manyUnreadIds = (1000L..1509L).toList() + listOf(101L)
+        val expectedFetchedMissing = (1000L..1509L).sortedDescending().take(500) // 1509 down to 1010
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":1,"feed_id":10,"title":"Example Blog","feed_url":"https://www.example.com/feed.xml","site_url":"https://www.example.com"}]""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"host":"example.com","url":"https://cdn.example.com/favicon.png"}]""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(manyUnreadIds.joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[102]"))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Link", """<${baseUrl()}/v2/entries.json?page=2>; rel="next"""")
+                .setBody(
+                    """[
+                        {"id":101,"feed_id":10,"title":"A &amp; B","author":"Alice","summary":"Plain <summary>","url":"https://www.example.com/p1","published":"2024-01-01T00:00:00Z"},
+                        {"id":9990,"feed_id":999,"title":"Pages Doc","url":"https://saved.test/p9990","published":"2024-01-01T00:00:00Z"}
+                    ]""",
+                ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":102,"feed_id":10,"title":"Read Starred","content":"<p>Body</p>","url":"https://www.example.com/p2","published":"2024-01-01T01:00:00Z"}]""",
+            ),
+        )
+        // 500 missing unread IDs -> 5 chunks of 100
+        for (chunk in expectedFetchedMissing.chunked(100)) {
+            val entriesJson = chunk.joinToString(",", "[", "]") { id ->
+                """{"id":$id,"feed_id":10,"title":"Old Unread $id","summary":"Excerpt $id","published":"2023-12-01T00:00:00Z"}"""
+            }
+            server.enqueue(MockResponse().setResponseCode(200).setBody(entriesJson))
+        }
+
+        val initial = backend.syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+        )
+
+        // Check requests: missing chunks were capped at 500 descending & chunked <= 100
+        while (true) {
+            val req = runCatching { server.takeRequest(10, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
+                ?: break
+            if (req.path!!.contains("ids=")) {
+                chunkPaths.add(req.path!!)
+            }
+        }
+        assertEquals(5, chunkPaths.size)
+        assertTrue(chunkPaths.first().contains("ids=1509"))
+        assertFalse(chunkPaths.last().contains("1009"))
+
+        // Pages feed (9990) excluded; www.example.com normalized to bare icon host example.com
+        assertNull(initial.items.firstOrNull { it.remoteId == "9990" })
+        assertEquals(502, initial.items.size)
+        val p1 = initial.items.first { it.remoteId == "101" }
+        assertEquals("https://cdn.example.com/favicon.png", p1.sourceIconUrl)
+        assertFalse(p1.isSeen)
+        assertFalse(p1.isFavorite)
+        assertTrue(p1.htmlContent!!.contains("Plain &lt;summary&gt;"))
+
+        val p2 = initial.items.first { it.remoteId == "102" }
+        assertTrue(p2.isSeen)
+        assertTrue(p2.isFavorite)
+        assertTrue(initial.authoritativeUnreadRemoteIds!!.contains("101"))
+        assertEquals(setOf("102"), initial.authoritativeStarredRemoteIds)
+
+        // Incremental sync uses lastWatermark - 2m and fetches newly unread/starred IDs even if missed by since=
+        fakeNow += 300_000L // +5 minutes
+        val prevState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncWatermark = initial.syncWatermarkIsoOrMs,
+            backfillCompleted = true,
+            providerExtrasJson = initial.updatedExtrasJson!!,
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Example Blog"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[101, 2001]")) // 2001 newly unread
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[102, 2002]")) // 2002 newly starred
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since= empty
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[
+                    {"id":2001,"feed_id":10,"title":"Newly Unread","summary":"New","published":"2023-12-10T00:00:00Z"},
+                    {"id":2002,"feed_id":10,"title":"Newly Starred","summary":"Star","published":"2023-12-10T00:00:00Z"}
+                ]""",
+            ),
+        )
+
+        val delta = backend.syncFeed(
+            account = account,
+            syncState = prevState,
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+        )
+        // Drain requests to verify since= equals watermark - 120s (2024-01-01T00:00:00Z - 2m -> 2023-12-31T23:58:00Z)
+        val deltaPaths = mutableListOf<String>()
+        while (true) {
+            val req = runCatching { server.takeRequest(10, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
+                ?: break
+            deltaPaths.add(req.path!!)
+        }
+        assertTrue(deltaPaths.any { it.contains("since=2023-12-31T23%3A58%3A00Z") || it.contains("since=2023-12-31T23:58:00Z") })
+        assertEquals(setOf("2001", "2002"), delta.items.map { it.remoteId }.toSet())
+        assertTrue(delta.authoritativeUnreadRemoteIds!!.contains("2001"))
+        assertTrue(delta.authoritativeStarredRemoteIds!!.contains("2002"))
+    }
+
+    @Test
+    fun `bulkSetSeen chunks 1000+, requires Content-Type json, maps omitted IDs as permanent failures, and Later bulkSetSeen is zero-HTTP no-op`() = runTest {
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+        )
+        val feedBackend = backend.asFeedBackend()
+        val laterBackend = backend.asLaterBackend()
+
+        // 1. LaterBackend.bulkSetSeen is strict no-op (0 HTTP calls)
+        val laterOutcome = laterBackend.bulkSetSeen(account, listOf("10", "20"), seen = true)
+        assertEquals(setOf("10", "20"), laterOutcome.succeededRemoteIds)
+        assertEquals(0, server.requestCount)
+
+        // 2. FeedBackend.bulkSetSeen(seen=true) >1000 IDs chunks <=1000 and marks omitted IDs permanently failed
+        val ids = (1..1005).map { it.toString() }
+        val chunk1Succeeded = (1L..999L).joinToString(",", "[", "]") // ID 1000 omitted!
+        val chunk2Succeeded = (1001L..1005L).joinToString(",", "[", "]")
+        server.enqueue(MockResponse().setResponseCode(200).setBody(chunk1Succeeded))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(chunk2Succeeded))
+
+        val outcome = feedBackend.bulkSetSeen(account, ids, seen = true)
+        assertEquals(1004, outcome.succeededRemoteIds.size)
+        assertEquals(setOf("1000"), outcome.permanentFailedRemoteIds)
+
+        val req1 = server.takeRequest()
+        val req2 = server.takeRequest()
+        assertEquals("DELETE", req1.method)
+        assertEquals("/v2/unread_entries.json", req1.path)
+        assertTrue(req1.getHeader("Content-Type")!!.contains("application/json"))
+        assertTrue(req1.getHeader("Content-Type")!!.lowercase().contains("charset=utf-8"))
+        assertEquals("DELETE", req2.method)
+
+        // 3. setFavorite sends POST / DELETE with Content-Type: application/json; charset=utf-8
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[55]"))
+        feedBackend.setFavorite(account, "55", isFavorite = true, knownOpaqueTagsJson = "[]")
+        val starReq = server.takeRequest()
+        assertEquals("POST", starReq.method)
+        assertEquals("/v2/starred_entries.json", starReq.path)
+        assertTrue(starReq.getHeader("Content-Type")!!.contains("application/json"))
+        assertTrue(starReq.getHeader("Content-Type")!!.lowercase().contains("charset=utf-8"))
+
+        // 4. fetchArticleHtml fetches /v2/entries/{id}.json
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":55,"feed_id":10,"title":"Single","content":"<p>Single body</p>","url":"https://example.com/55","published":"2024-01-01T00:00:00Z"}""",
+            ),
+        )
+        val doc = feedBackend.fetchArticleHtml(account, "55")
+        assertNotNull(doc)
+        assertEquals("<p>Single body</p>", doc!!.htmlContent)
+    }
+
+    @Test
+    fun `Pages discovery, saveUrl 422, unread-Later vs read-Archive, zero-pages clean return, and full-text extraction 403-404-410 retry`() = runTest {
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+        )
+        val laterBackend = backend.asLaterBackend()
+
+        // 1. saveUrl 422 maps to PermanentProtocol(422)
+        server.enqueue(MockResponse().setResponseCode(422).setBody("""{"error":"Unprocessable Entity"}"""))
+        val err422 = runCatching {
+            laterBackend.saveUrl(account, "https://example.com/bad", syncState = null)
+        }.exceptionOrNull()
+        assertTrue(err422 is BackendException.PermanentProtocol && err422.statusCode == 422)
+        val badSaveReq = server.takeRequest()
+        assertEquals("POST", badSaveReq.method)
+        assertTrue(badSaveReq.getHeader("Content-Type")!!.contains("application/json"))
+        assertTrue(badSaveReq.getHeader("Content-Type")!!.lowercase().contains("charset=utf-8"))
+
+        // 2. Zero pages returns clean empty result when no candidate Pages feed is found
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // subscriptions
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // icons
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // unread
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // starred
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // recent entries
+        val emptyLater = laterBackend.syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+        assertTrue(emptyLater.items.isEmpty())
+        assertTrue(emptyLater.historyExhausted)
+
+        // Drain 5 requests
+        repeat(5) { server.takeRequest() }
+
+        // 3. Discovery skips 404/403 candidate feed probes, persists Pages feed id, splits unread Later vs read Archive
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Subscribed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // icons
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[901]")) // unread
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[902]")) // starred
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[
+                    {"id":801,"feed_id":404,"title":"Other unsubscribed"},
+                    {"id":802,"feed_id":403,"title":"Forbidden feed"},
+                    {"id":901,"feed_id":777,"title":"Saved Page"}
+                ]""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(404)) // /v2/feeds/404.json skipped
+        server.enqueue(MockResponse().setResponseCode(403)) // /v2/feeds/403.json skipped
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":777,"title":"Pages","feed_url":"https://feedbin.com/pages/secret-token","site_url":"https://feedbin.com"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Link", """<${baseUrl()}/v2/feeds/777/entries.json?page=2>; rel="next"""")
+                .setBody(
+                    """[
+                        {"id":901,"feed_id":777,"title":"Unread Page","url":"https://site.test/u","published":"2024-01-01T00:00:00Z"},
+                        {"id":902,"feed_id":777,"title":"Read Starred Page","url":"https://site.test/a","published":"2024-01-01T00:00:00Z"}
+                    ]""",
+                ),
+        )
+        // Remaining 4 of MAX_PAGES_INITIAL_ARCHIVE_PAGES (5) end with page=6 cursor for loadMoreArchive
+        for (p in 2..5) {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Link", """<${baseUrl()}/v2/feeds/777/entries.json?page=${p + 1}>; rel="next"""")
+                    .setBody("[]"),
+            )
+        }
+
+        val pagesSync = laterBackend.syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+        assertTrue(extrasStore.getAccountExtrasJson(account.id).contains("777"))
+        val laterDoc = pagesSync.items.first { it.remoteId == "901" }
+        val archiveDoc = pagesSync.items.first { it.remoteId == "902" }
+        assertEquals(NormalizedArticleLocation.LATER, laterDoc.location)
+        assertFalse(laterDoc.isSeen)
+        assertEquals(NormalizedArticleLocation.ARCHIVE, archiveDoc.location)
+        assertTrue(archiveDoc.isSeen)
+        assertTrue(archiveDoc.isFavorite)
+        assertNotNull(pagesSync.nextHistoryCursor)
+
+        // Drain discovery + entries requests, then test loadMoreArchive
+        while (server.requestCount > 0) {
+            runCatching { server.takeRequest(10, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull() ?: break
+        }
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[901]")) // unread
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // starred
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // icons
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":903,"feed_id":777,"title":"Older Archive","url":"https://site.test/old","published":"2023-12-01T00:00:00Z"}]""",
+            ),
+        )
+        val archivePage = laterBackend.loadMoreArchive(
+            account,
+            TabSyncState(accountId = account.id.value, historyCursor = pagesSync.nextHistoryCursor),
+        )
+        assertEquals(1, archivePage.items.size)
+        assertEquals(NormalizedArticleLocation.ARCHIVE, archivePage.items.first().location)
+        assertNull(archivePage.nextCursor)
+
+        // 4. saveUrl 200 persists pagesFeedId cleanly
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":904,"feed_id":888,"title":"Fresh Save","url":"https://site.test/fresh","content":"<p>Saved</p>"}""",
+            ),
+        )
+        val saved = laterBackend.saveUrl(account, "https://site.test/fresh", syncState = null)
+        assertEquals("904", saved.remoteId)
+        assertTrue(extrasStore.getAccountExtrasJson(account.id).contains("888"))
+
+        // 5. fetchFullArticleHtml sends ZERO Authorization header to offOriginServer & retries 1x on 403/404/410
+        val freshUrl = offOriginServer.url("/extract/fresh-tok").toString()
+        for (expiredCode in listOf(403, 404, 410)) {
+            val staleUrl = offOriginServer.url("/extract/stale-$expiredCode").toString()
+            offOriginServer.enqueue(MockResponse().setResponseCode(expiredCode))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"id":904,"feed_id":888,"extracted_content_url":"$freshUrl"}""",
+                ),
+            )
+            offOriginServer.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"title":"Full Title","content":"<article><p>Full body text</p></article>","author":"Bob","word_count":440,"url":"https://site.test/fresh"}""",
+                ),
+            )
+
+            val extracted = laterBackend.fetchFullArticleHtml(account, "904", cachedExtractedUrl = staleUrl)
+            assertNotNull(extracted)
+            assertEquals("<article><p>Full body text</p></article>", extracted!!.htmlContent)
+            assertEquals(freshUrl, extracted.freshExtractedContentUrl)
+
+            val staleExtractReq = offOriginServer.takeRequest()
+            assertNull("Never send Authorization to extracted_content_url", staleExtractReq.getHeader("Authorization"))
+            val freshExtractReq = offOriginServer.takeRequest()
+            assertNull("Never send Authorization to extracted_content_url", freshExtractReq.getHeader("Authorization"))
+            server.takeRequest() // consume /v2/entries/904.json
+        }
+    }
+
+    @Test
+    fun `503 triggers backoff retry via RateLimitExecutor`() = runTest {
+        val sleptDurations = mutableListOf<Long>()
+        val executor = RateLimitExecutor(
+            clockMs = { 10_000L },
+            sleepFn = { ms -> sleptDurations.add(ms) },
+            maxRateLimitRetries = 2,
+        )
+        val api = FeedbinApiClient(
+            callFactory = okHttp,
+            baseUrl = baseUrl(),
+            rateLimitExecutor = executor,
+        )
+        server.enqueue(MockResponse().setResponseCode(503).addHeader("Retry-After", "1"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+
+        val subs = api.listSubscriptions(testAccount())
+        assertTrue(subs.isEmpty())
+        assertEquals(listOf(1_000L), sleptDurations)
+    }
+}

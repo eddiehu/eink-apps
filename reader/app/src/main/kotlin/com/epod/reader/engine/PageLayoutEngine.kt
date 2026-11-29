@@ -398,6 +398,20 @@ class PageLayoutEngine(
         return computed
     }
 
+    fun evictDocument(docId: String) {
+        synchronized(lruCache) {
+            val iter = lruCache.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.key.docId == docId) {
+                    cachedCharsTotal -= entry.value.totalChars.coerceAtLeast(1).toLong()
+                    iter.remove()
+                }
+            }
+            if (lruCache.isEmpty()) cachedCharsTotal = 0L
+        }
+    }
+
     fun evictExcept(docId: String) {
         synchronized(lruCache) {
             val iter = lruCache.entries.iterator()

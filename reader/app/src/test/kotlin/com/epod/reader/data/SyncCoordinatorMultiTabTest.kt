@@ -6,9 +6,12 @@ import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -1094,6 +1097,141 @@ class SyncCoordinatorMultiTabTest {
             assertFalse(harness.downloadManager.articleHtmlFile("arch_ev_2").exists())
             assertTrue(harness.downloadManager.articleHtmlFile("arch_ev_3").exists())
             assertTrue(harness.downloadManager.articleHtmlFile("later_pinned").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rssFeedHtmlBudgetPartitions500Docs_keepsFullTextFirst_andFetchFullArticle401MarksNeedsReauth() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_budget_and_401_test").toFile()
+        try {
+            val now = 1_760_500_000_000L
+            val fbAcc = AccountRecord(
+                id = AccountId("fb_feed"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+            )
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(fbAcc),
+                    tabBindings = mapOf(TabSlot.FEED to fbAcc.id),
+                ),
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val prefs = InMemoryAppPreferences(
+                wifiOnlyDownloads = false,
+                tabSyncStates = mapOf(
+                    TabSlot.FEED to TabSyncState(
+                        accountId = fbAcc.id.value,
+                        lastFullSyncEpochMs = now - 60_000L,
+                        lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 60_000L),
+                        backfillCompleted = true,
+                    ),
+                ),
+            )
+            val feedBackend = object : FakeFeedBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    supportsManualFullTextFetch = true,
+                    supportsRemoteProgressSync = false,
+                ),
+            ) {
+                override suspend fun fetchFullArticleHtml(
+                    account: AccountRecord,
+                    remoteId: String,
+                    cachedExtractedUrl: String?,
+                ): ExtractedArticleContent? {
+                    throw BackendException.Unauthorized(401, "Feedbin session expired")
+                }
+            }
+            val fbProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.FEEDBIN,
+                    displayName = ProviderType.FEEDBIN.displayName,
+                    supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                    authSpec = AuthSpec.BasicAuth(helperText = "Feedbin test"),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                ),
+                feed = feedBackend,
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                preferences = prefs,
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(listOf(fbProvider)),
+                nowMs = { now },
+            )
+
+            // Seed 502 Feedbin FEED docs: 1 old full-text doc + 501 seen excerpts (limit = 500)
+            val seeded = ArrayList<ReaderDocumentEntity>(502)
+            val oldFullFile = harness.downloadManager.articleHtmlFile("fb_full_old").apply {
+                parentFile?.mkdirs()
+                writeText("<p>Full old</p>")
+            }
+            seeded.add(
+                ReaderDocumentEntity(
+                    id = "fb_full_old",
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = fbAcc.id.value,
+                    remoteId = "full_old",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Old Full Text",
+                    isSeen = true,
+                    isFullTextFetched = true,
+                    isDownloaded = true,
+                    localContentPath = oldFullFile.absolutePath,
+                    addedAtMs = now - 10 * 24 * 3_600_000L, // within 14d RSS TTL, older than all excerpts
+                    lastReadAtMs = now - 10 * 24 * 3_600_000L,
+                ),
+            )
+            for (i in 1..501) {
+                val id = "fb_ex_$i"
+                val f = harness.downloadManager.articleHtmlFile(id).apply {
+                    parentFile?.mkdirs()
+                    writeText("<p>Excerpt $i</p>")
+                }
+                seeded.add(
+                    ReaderDocumentEntity(
+                        id = id,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = fbAcc.id.value,
+                        remoteId = "ex_$i",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Excerpt $i",
+                        isSeen = true,
+                        isFullTextFetched = false,
+                        isDownloaded = true,
+                        localContentPath = f.absolutePath,
+                        addedAtMs = now - (600 - i) * 1_000L,
+                        lastReadAtMs = now - (600 - i) * 1_000L,
+                    ),
+                )
+            }
+            docDao.upsertAll(seeded)
+
+            assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
+
+            // 500 RSS docs kept (full-text doc kept despite older timestamp; oldest 2 excerpts evicted!)
+            assertTrue(harness.downloadManager.articleHtmlFile("fb_full_old").exists())
+            assertFalse(harness.downloadManager.articleHtmlFile("fb_ex_1").exists())
+            assertFalse(harness.downloadManager.articleHtmlFile("fb_ex_2").exists())
+            assertTrue(harness.downloadManager.articleHtmlFile("fb_ex_3").exists())
+
+            // Unauthorized on fetchAndStoreFullArticle marks needsReauth
+            assertNull(harness.syncCoordinator.fetchAndStoreFullArticle("fb_ex_3"))
+            assertTrue(accountStore.accountFor(fbAcc.id)!!.needsReauth)
+            assertTrue(harness.syncCoordinator.tabStatusFlow.value.getValue(TabSlot.FEED).needsReauth)
         } finally {
             tempDir.deleteRecursively()
         }

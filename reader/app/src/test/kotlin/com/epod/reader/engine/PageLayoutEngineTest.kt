@@ -2510,6 +2510,36 @@ class PageLayoutEngineTest {
         )
     }
 
+    @Test
+    fun `evictDocument removes all cached layouts for docId without touching other documents`() {
+        val docA = ParsedDocument(
+            docId = "doc-a",
+            title = "Doc A",
+            author = "Alice",
+            blocks = listOf(DocBlock.Paragraph(text = RichText.plain("Content A"))),
+            toc = emptyList(),
+            totalChars = 9,
+        )
+        val docB = ParsedDocument(
+            docId = "doc-b",
+            title = "Doc B",
+            author = "Bob",
+            blocks = listOf(DocBlock.Paragraph(text = RichText.plain("Content B"))),
+            toc = emptyList(),
+            totalChars = 9,
+        )
+        val fmt = ReaderFormatting()
+        val cachedA1 = engine.paginate(docA, 420, 700, fmt, finalPageFooterReservePx = 0)
+        val cachedB1 = engine.paginate(docB, 420, 700, fmt, finalPageFooterReservePx = 0)
+        assertSame(cachedA1, engine.paginate(docA, 420, 700, fmt, finalPageFooterReservePx = 0))
+
+        engine.evictDocument("doc-a")
+        val cachedA2 = engine.paginate(docA, 420, 700, fmt, finalPageFooterReservePx = 0)
+        val cachedB2 = engine.paginate(docB, 420, 700, fmt, finalPageFooterReservePx = 0)
+        assertFalse(cachedA1 === cachedA2)
+        assertSame(cachedB1, cachedB2)
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

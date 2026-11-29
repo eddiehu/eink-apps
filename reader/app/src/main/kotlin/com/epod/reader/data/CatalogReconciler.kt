@@ -38,6 +38,7 @@ internal class CatalogReconciler(
         syncResult: BackendSyncResult<NormalizedDocument>,
         feedCutoffMs: Long,
         fullSyncFeedQueryCutoffMs: Long? = null,
+        supportsRemoteProgressSync: Boolean = true,
     ): ReconcileOutcome {
         require(tabSlot == TabSlot.FEED || tabSlot == TabSlot.LATER) {
             "reconcileArticlesForTab requires FEED or LATER, got $tabSlot"
@@ -58,6 +59,8 @@ internal class CatalogReconciler(
             pendingAnyTab = emptyMap()
         }
 
+        val authUnread = syncResult.authoritativeUnreadRemoteIds
+        val authStarred = syncResult.authoritativeStarredRemoteIds
         val upserts = ArrayList<ReaderDocumentEntity>(syncResult.items.size)
         val remoteIdsSeen = HashSet<String>(syncResult.items.size)
         val expiredFeedIds = HashSet<String>()
@@ -84,6 +87,9 @@ internal class CatalogReconciler(
                 remote = remoteDoc,
                 local = local,
                 pending = pending,
+                supportsRemoteProgressSync = supportsRemoteProgressSync,
+                authoritativeUnreadRemoteIds = authUnread,
+                authoritativeStarredRemoteIds = authStarred,
             )
             if (tabSlot == TabSlot.FEED && isExpiredFeedArticle(entity, feedCutoffMs)) {
                 expiredFeedIds.add(localId)
@@ -142,6 +148,48 @@ internal class CatalogReconciler(
                 }
             }
             id
+        }
+
+        if (authUnread != null || authStarred != null) {
+            val removedSet = removedIds.toHashSet()
+            for ((id, local) in existingTabDocs) {
+                if (id in remoteIdsSeen || id in removedSet || id in skippedCrossTabDocIds) continue
+                if (local.accountId != account.id.value || !local.isArticle) continue
+                val pending = pendingByDoc[id].orEmpty()
+                val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
+                val latestSeenMutation = pending.lastOrNull {
+                    it.mutationType == MutationTypes.MARK_SEEN || it.mutationType == MutationTypes.MARK_UNSEEN
+                }?.mutationType
+                val resolvedSeen = when {
+                    latestSeenMutation == MutationTypes.MARK_SEEN -> true
+                    latestSeenMutation == MutationTypes.MARK_UNSEEN -> false
+                    MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> true
+                    authUnread != null -> local.remoteId !in authUnread
+                    else -> local.isSeen
+                }
+                val pendingFav = pending.lastOrNull { it.mutationType == MutationTypes.SET_FAVORITE }
+                val resolvedFavorite = when {
+                    pendingFav != null -> {
+                        val payload = runCatching {
+                            SharedJson.json.decodeFromString(
+                                SetFavoriteMutationPayload.serializer(),
+                                pendingFav.payloadJson,
+                            )
+                        }.getOrNull()
+                        payload?.isFavorite ?: local.isFavorite
+                    }
+                    authStarred != null -> local.remoteId in authStarred
+                    else -> local.isFavorite
+                }
+                if (resolvedSeen != local.isSeen || resolvedFavorite != local.isFavorite) {
+                    upserts.add(
+                        local.copy(
+                            isSeen = resolvedSeen,
+                            isFavorite = resolvedFavorite,
+                        ),
+                    )
+                }
+            }
         }
 
         if (removedIds.isNotEmpty()) {
@@ -222,12 +270,14 @@ internal class CatalogReconciler(
         remote: NormalizedDocument,
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity> = emptyList(),
+        supportsRemoteProgressSync: Boolean = true,
     ): ReaderDocumentEntity = reconcileArticleEntity(
         account = account,
         tabSlot = tabSlot,
         remote = remote,
         local = local,
         pending = pending,
+        supportsRemoteProgressSync = supportsRemoteProgressSync,
     )
 
     private fun reconcileArticleEntity(
@@ -236,6 +286,9 @@ internal class CatalogReconciler(
         remote: NormalizedDocument,
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity>,
+        supportsRemoteProgressSync: Boolean = true,
+        authoritativeUnreadRemoteIds: Set<String>? = null,
+        authoritativeStarredRemoteIds: Set<String>? = null,
     ): ReaderDocumentEntity {
         val localId = buildLocalDocId(account, remote.remoteId)
         val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
@@ -251,6 +304,7 @@ internal class CatalogReconciler(
 
         val resolvedProgress = when {
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> 1f
+            !supportsRemoteProgressSync -> local?.readingProgress ?: 0f
             hasPendingProgress && local != null -> local.readingProgress
             local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> {
                 remote.readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
@@ -265,6 +319,7 @@ internal class CatalogReconciler(
             latestSeenMutation == MutationTypes.MARK_SEEN -> true
             latestSeenMutation == MutationTypes.MARK_UNSEEN -> false
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> true
+            authoritativeUnreadRemoteIds != null -> remote.remoteId !in authoritativeUnreadRemoteIds
             local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remote.isSeen
             else -> local.isSeen
         }
@@ -283,7 +338,7 @@ internal class CatalogReconciler(
         val lastMovedMs = remote.lastMovedAtMs
         val lastReadMs = maxOf(
             local?.lastReadAtMs ?: 0L,
-            if (resolvedProgress > 0f) lastMovedMs else 0L,
+            if (supportsRemoteProgressSync && resolvedProgress > 0f) lastMovedMs else 0L,
         )
         val sortTs = maxOf(lastReadMs, addedMs)
 
@@ -319,11 +374,13 @@ internal class CatalogReconciler(
             ?: PlainTextSanitizer.sanitizeHttpUrl(local?.sourceUrl)
 
         val (resolvedFavorite, resolvedTagsJson) = resolveFavoriteAndTags(
+            remoteRemoteId = remote.remoteId,
             remoteFavorite = remote.isFavorite,
             remoteOpaqueTagsJson = remote.opaqueTagsJson,
             remoteUpdatedAtMs = remoteUpdatedMs,
             local = local,
             pending = pending,
+            authoritativeStarredRemoteIds = authoritativeStarredRemoteIds,
         )
 
         val resolvedWordCount = when {
@@ -482,6 +539,7 @@ internal class CatalogReconciler(
         val sanitizedAuthor = PlainTextSanitizer.sanitizeAuthor(remote.author)
             .ifEmpty { PlainTextSanitizer.sanitizeAuthor(local?.author) }
         val (resolvedFavorite, resolvedTagsJson) = resolveFavoriteAndTags(
+            remoteRemoteId = remote.remoteDocId,
             remoteFavorite = remote.isFavorite,
             remoteOpaqueTagsJson = remote.opaqueTagsJson,
             remoteUpdatedAtMs = remoteUpdatedMs,
@@ -524,11 +582,13 @@ internal class CatalogReconciler(
     }
 
     private fun resolveFavoriteAndTags(
+        remoteRemoteId: String,
         remoteFavorite: Boolean,
         remoteOpaqueTagsJson: String,
         remoteUpdatedAtMs: Long,
         local: ReaderDocumentEntity?,
         pending: List<OutboxMutationEntity>,
+        authoritativeStarredRemoteIds: Set<String>? = null,
     ): Pair<Boolean, String> {
         val pendingFav = pending.lastOrNull { it.mutationType == MutationTypes.SET_FAVORITE }
         val tagsJson = if (remoteOpaqueTagsJson.isNotBlank() && remoteOpaqueTagsJson != "[]") {
@@ -546,6 +606,7 @@ internal class CatalogReconciler(
                 }.getOrNull()
                 payload?.isFavorite ?: local?.isFavorite ?: remoteFavorite
             }
+            authoritativeStarredRemoteIds != null -> remoteRemoteId in authoritativeStarredRemoteIds
             local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedAtMs, local) -> remoteFavorite
             else -> local.isFavorite
         }

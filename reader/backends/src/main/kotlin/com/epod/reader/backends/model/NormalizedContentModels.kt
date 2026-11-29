@@ -99,6 +99,8 @@ data class BackendSyncResult<T>(
     val historyExhausted: Boolean = false,
     val updatedExtrasJson: String? = null,
     val syncWatermarkIsoOrMs: String? = null,
+    val authoritativeUnreadRemoteIds: Set<String>? = null,
+    val authoritativeStarredRemoteIds: Set<String>? = null,
 )
 
 data class RemotePageBatch<T>(

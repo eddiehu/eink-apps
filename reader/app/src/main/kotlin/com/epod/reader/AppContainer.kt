@@ -16,6 +16,7 @@ import com.epod.reader.backends.api.AssetDownloader
 import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.backends.api.DefaultBackendRegistry
 import com.epod.reader.backends.api.OkHttpAssetDownloader
+import com.epod.reader.backends.api.StrictTransportGuardInterceptor
 import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.auth.DefaultAccountStore
 import com.epod.reader.data.AndroidCredentialKeyValueStore
@@ -78,6 +79,14 @@ class AppContainer(context: Context) {
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .addNetworkInterceptor(
+                StrictTransportGuardInterceptor(
+                    isLocalCleartextOriginAllowed = { scheme, host, port ->
+                        accountStore.isLocalCleartextOriginAllowed(scheme, host, port)
+                    },
+                    allowLoopbackHttpForTest = false,
+                ),
+            )
             .build()
     }
 

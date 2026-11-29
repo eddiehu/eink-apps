@@ -87,6 +87,9 @@ class SyncCoordinator(
     private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val activeTabJobs = ConcurrentHashMap<TabSlot, Job>()
 
+    internal val isOnline: Boolean
+        get() = networkMonitor.isOnline
+
     private fun isTabValid(
         tab: TabSlot,
         callerEpoch: Long,
@@ -449,6 +452,8 @@ class SyncCoordinator(
                                 } else {
                                     null
                                 }
+                                val supportsRemoteProgressSync =
+                                    provider.descriptor.capabilitiesByTab[TabSlot.FEED]?.supportsRemoteProgressSync ?: true
                                 val reconciled = reconciler.reconcileArticlesForTab(
                                     documentDao = documentDao,
                                     outboxDao = outboxDao,
@@ -457,6 +462,7 @@ class SyncCoordinator(
                                     syncResult = result,
                                     feedCutoffMs = effectiveCutoff,
                                     fullSyncFeedQueryCutoffMs = fullSyncQueryCutoff,
+                                    supportsRemoteProgressSync = supportsRemoteProgressSync,
                                 )
                                 val wasFullSweep = NormalizedArticleLocation.FEED in result.authoritativeLocations
                                 val mergedState = (latestSyncState ?: TabSyncState(accountId = account.id.value)).copy(
@@ -526,6 +532,8 @@ class SyncCoordinator(
                             val laterDbOutcome = outboxDbMutex.withLock {
                                 if (!isTabValid(tab, startEpoch, account.id)) return@withLock null
                                 val latestSyncState = tabSyncStateStore.get(tab)
+                                val supportsRemoteProgressSync =
+                                    provider.descriptor.capabilitiesByTab[TabSlot.LATER]?.supportsRemoteProgressSync ?: true
                                 val reconciled = reconciler.reconcileArticlesForTab(
                                     documentDao = documentDao,
                                     outboxDao = outboxDao,
@@ -533,6 +541,7 @@ class SyncCoordinator(
                                     account = account,
                                     syncResult = result,
                                     feedCutoffMs = 0L,
+                                    supportsRemoteProgressSync = supportsRemoteProgressSync,
                                 )
                                 val wasFullSweep =
                                     NormalizedArticleLocation.LATER in result.authoritativeLocations
@@ -831,8 +840,17 @@ class SyncCoordinator(
                 }
                 val targetDbLocation = targetLocation.toDbLocation()
 
-                val appliedCount = outboxDbMutex.withLock {
-                    if (!isTabValid(tab, callerEpoch, accountId)) return@withLock 0
+                val preloadedHtmlById = HashMap<String, String>()
+                val preloadedInlineFlagsById = HashMap<String, Boolean>()
+                for (item in batch.items) {
+                    val html = item.htmlContent?.takeIf { it.isNotBlank() } ?: continue
+                    val localId = com.epod.reader.backends.model.buildLocalDocId(account, item.remoteId)
+                    preloadedHtmlById[localId] = html
+                    preloadedInlineFlagsById[localId] = item.isFullTextContent
+                }
+
+                val applyOutcome = outboxDbMutex.withLock {
+                    if (!isTabValid(tab, callerEpoch, accountId)) return@withLock null
                     val existingTab = documentDao.getByTab(tab.name).associateBy { it.id }
                     val pendingByDoc = outboxDao.getOrderedForTab(tab.name).groupBy { it.docId }
                     val candidateIds = batch.items.map {
@@ -885,6 +903,7 @@ class SyncCoordinator(
                         account = account,
                         syncResult = filteredResult,
                         feedCutoffMs = 0L,
+                        supportsRemoteProgressSync = caps.supportsRemoteProgressSync,
                     )
 
                     val latestState = tabSyncStateStore.get(tab) ?: currentState
@@ -910,11 +929,34 @@ class SyncCoordinator(
                     )
                     tabSyncStateStore.save(tab, nextState)
 
-                    reconciled.upserts.count { entity ->
+                    val newCount = reconciled.upserts.count { entity ->
                         entity.location == targetDbLocation &&
                             existingTab[entity.id]?.location != targetDbLocation
                     }
+                    Triple(newCount, reconciled.existingById, reconciled.upserts)
+                } ?: return@withLock 0
+
+                if (preloadedHtmlById.isNotEmpty()) {
+                    for (entity in applyOutcome.third) {
+                        if (!isTabValid(tab, callerEpoch, accountId)) break
+                        val rawHtml = preloadedHtmlById[entity.id] ?: continue
+                        val existingLocal = applyOutcome.second[entity.id]
+                        val isFullText = preloadedInlineFlagsById[entity.id] == true
+                        if (existingLocal?.isFullTextFetched == true && !isFullText) {
+                            continue
+                        }
+                        runCatching {
+                            downloadManager.persistInlineArticleHtml(
+                                doc = entity,
+                                rawHtmlContent = rawHtml,
+                                isFullText = isFullText,
+                                downloadInlineImages = false,
+                            )
+                        }.onFailure { if (it is CancellationException) throw it }
+                    }
                 }
+
+                val appliedCount = applyOutcome.first
                 val updatedState = tabSyncStateStore.get(tab)
                 updateTabStatus(tab) {
                     it.copy(
@@ -1379,10 +1421,11 @@ class SyncCoordinator(
         callerEpoch: Long,
     ) {
         if (!isTabValid(TabSlot.LATER, callerEpoch, account.id)) return
+        val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+        val supportsRemoteProgressSync =
+            provider?.descriptor?.capabilitiesByTab?.get(TabSlot.LATER)?.supportsRemoteProgressSync ?: true
         val normalized = savedDoc ?: run {
-            val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
-                ?: return
-            provider.laterBackend()?.fetchArticleHtml(account, savedRemoteId)
+            provider?.laterBackend()?.fetchArticleHtml(account, savedRemoteId)
         } ?: return
 
         if (!isTabValid(TabSlot.LATER, callerEpoch, account.id)) return
@@ -1398,6 +1441,7 @@ class SyncCoordinator(
                 remote = normalized.copy(location = NormalizedArticleLocation.LATER),
                 local = existing,
                 pending = pending,
+                supportsRemoteProgressSync = supportsRemoteProgressSync,
             )
             documentDao.upsert(next)
             next
@@ -1450,6 +1494,17 @@ class SyncCoordinator(
                 }
             } catch (err: CancellationException) {
                 throw err
+            } catch (err: BackendException.Unauthorized) {
+                accountStore.markNeedsReauth(account.id, true)
+                if (isTabBoundToAccount(tabSlot, callerEpoch, accountId)) {
+                    updateTabStatus(tabSlot) { st ->
+                        st.copy(
+                            needsReauth = true,
+                            errorMessage = err.message ?: "${account.provider.displayName} sign-in required",
+                        )
+                    }
+                }
+                null
             } catch (_: Throwable) {
                 null
             } ?: return@withContext null
@@ -1783,8 +1838,7 @@ class SyncCoordinator(
 
     private fun isRssFeedHtmlBudgetDoc(doc: ReaderDocumentEntity): Boolean =
         doc.tabSlot == TabSlot.FEED.name &&
-            doc.providerId != ProviderType.READWISE.id &&
-            !doc.isFullTextFetched
+            doc.providerId != ProviderType.READWISE.id
 
     private suspend fun evictStaleOrExcessUnpinnedCache(syncStartedMs: Long) {
         cacheEvictionMutex.withLock {
@@ -1797,11 +1851,12 @@ class SyncCoordinator(
 
             val candidatesToPrune = ArrayList<String>()
 
-            // Partition 1: RSS-inline FEED excerpts (Feedbin / GReader) -> 500 docs / 14d TTL
+            // Partition 1: RSS-inline FEED articles (Feedbin / GReader) -> 500 docs / 14d TTL
             val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
             val rssDocs = unpinned.filter(::isRssFeedHtmlBudgetDoc)
                 .sortedWith(
-                    compareBy<ReaderDocumentEntity> { it.isSeen }
+                    compareByDescending<ReaderDocumentEntity> { it.isFullTextFetched }
+                        .thenBy { it.isSeen }
                         .thenByDescending { maxOf(it.lastReadAtMs, it.addedAtMs) }
                         .thenBy { it.id },
                 )

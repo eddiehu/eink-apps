@@ -2,6 +2,8 @@ package com.epod.reader.backends.api
 
 import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.RateLimitExecutor
+import com.epod.reader.backends.feedbin.createFeedbinProviderInternal
+import com.epod.reader.backends.greader.createGReaderProviderInternal
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -10,13 +12,13 @@ import okhttp3.Call
 
 class DefaultBackendRegistry(
     callFactory: Call.Factory,
-    @Suppress("unused") credentialsUpdater: AccountCredentialsUpdater,
-    @Suppress("unused") accountExtrasStore: AccountExtrasReader,
+    credentialsUpdater: AccountCredentialsUpdater,
+    accountExtrasStore: AccountExtrasReader,
     deviceModel: String? = null,
     deviceVendor: String? = null,
     readwiseBaseUrl: String = "https://readwise.io",
     readwiseMcpUrl: String = "https://mcp2.readwise.io/mcp",
-    @Suppress("unused") feedbinBaseUrl: String = "https://api.feedbin.com",
+    feedbinBaseUrl: String = "https://api.feedbin.com",
 ) : BackendRegistry {
     private val sharedRateLimitExecutor = RateLimitExecutor()
 
@@ -30,6 +32,23 @@ class DefaultBackendRegistry(
                 deviceVendor = deviceVendor,
                 baseUrl = readwiseBaseUrl,
                 mcpUrl = readwiseMcpUrl,
+            ),
+        )
+        put(
+            ProviderType.FEEDBIN,
+            createFeedbinProviderInternal(
+                callFactory = callFactory,
+                accountExtrasStore = accountExtrasStore,
+                rateLimitExecutor = sharedRateLimitExecutor,
+                baseUrl = feedbinBaseUrl,
+            ),
+        )
+        put(
+            ProviderType.GREADER,
+            createGReaderProviderInternal(
+                callFactory = callFactory,
+                credentialsUpdater = credentialsUpdater,
+                rateLimitExecutor = sharedRateLimitExecutor,
             ),
         )
     }
