@@ -7,11 +7,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +39,7 @@ import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.KompaktPreviewContainer
+import com.epod.eink.ui.components.eInkPickerAnchor
 import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
@@ -52,7 +51,6 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendDescriptor
-import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.TabSyncStatus
@@ -281,6 +279,7 @@ fun AccountsScreen(
                                                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                                                 )
                                             } else if (tabDescriptors.isNotEmpty()) {
+                                                val connectPickerId = "connect_tab_${tab.name}"
                                                 EInkButton(
                                                     text = "Connect",
                                                     onClick = {
@@ -294,7 +293,7 @@ fun AccountsScreen(
                                                         )
                                                         pickerState.toggle(
                                                             EInkActivePicker(
-                                                                id = "connect_tab_${tab.name}",
+                                                                id = connectPickerId,
                                                                 title = "Connect ${tab.label}",
                                                                 items = options.map { option ->
                                                                     EInkPickerItem(
@@ -305,6 +304,7 @@ fun AccountsScreen(
                                                                 selectedIndex = -1,
                                                                 columns = 1,
                                                                 pageSize = options.size.coerceIn(1, 5),
+                                                                minWidthDp = 240f,
                                                                 onSelectIndex = { idx ->
                                                                     when (val chosen = options.getOrNull(idx)) {
                                                                         is TabConnectOption.UseAccount ->
@@ -332,6 +332,7 @@ fun AccountsScreen(
                                                     minHeight = 32.dp,
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                                    modifier = Modifier.eInkPickerAnchor(connectPickerId),
                                                 )
                                             }
                                         }
@@ -492,6 +493,7 @@ fun AccountsScreen(
                                                     selectedIndex = -1,
                                                     columns = 1,
                                                     pageSize = allDescriptors.size.coerceIn(1, 5),
+                                                    minWidthDp = 240f,
                                                     onSelectIndex = { idx ->
                                                         allDescriptors.getOrNull(idx)?.let { chosen ->
                                                             onConnectSource(chosen.provider, null, null, true)
@@ -502,7 +504,9 @@ fun AccountsScreen(
                                         },
                                         filled = false,
                                         minHeight = 38.dp,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .eInkPickerAnchor("add_account"),
                                     )
                                 }
                             }

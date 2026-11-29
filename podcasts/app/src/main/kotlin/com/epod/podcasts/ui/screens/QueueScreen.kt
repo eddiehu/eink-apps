@@ -161,7 +161,7 @@ fun QueueScreen(
                 .nestedScroll(barCollapseState.nestedScrollConnection),
         ) {
             EInkCollapsibleBar(
-                collapseFraction = barCollapseState.collapseFraction,
+                collapseFraction = { barCollapseState.collapseFraction },
                 collapseTowardTop = true,
             ) {
                 EInkTopBar(

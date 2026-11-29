@@ -778,8 +778,10 @@ fun ReaderScreen(
                         title = doc?.title.orEmpty(),
                         horizontalCutoutInset = symHorizontalCutoutDp,
                         showExternalLinkIndicator = articleOriginalUrl != null && canOpenExternalUrls,
-                        onTitleClick = articleOriginalUrl?.let { url ->
-                            { tryOpenExternalUrl(context, url) }
+                        onTitleClick = if (articleOriginalUrl != null && canOpenExternalUrls) {
+                            { tryOpenExternalUrl(context, articleOriginalUrl) }
+                        } else {
+                            null
                         },
                         onBack = onBack,
                     )

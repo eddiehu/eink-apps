@@ -341,4 +341,59 @@ class EInkScrollableTest {
         state.nestedScrollConnection.onPreScroll(Offset(0f, -50f), NestedScrollSource.UserInput)
         assertEquals(0f, state.collapseFraction, 0.001f)
     }
+
+    @Test
+    fun `EInkScrollBarCollapseState preserves active collapse on short overflow while still honoring disable and lock`() = runBlocking {
+        val state = EInkScrollBarCollapseState(
+            maxCollapsePx = 100f,
+            enabled = true,
+            lockExpanded = false,
+            canScroll = true,
+        )
+        // User begins collapsing while list can scroll
+        state.nestedScrollConnection.onPreScroll(Offset(0f, -60f), NestedScrollSource.UserInput)
+        assertEquals(0.6f, state.collapseFraction, 0.001f)
+
+        // Bar collapse grows the list viewport so content now fits (canScroll = false);
+        // with preserveCollapseWhenContentFits = true, collapse stays latched without snap oscillation
+        state.updateConditions(
+            enabled = true,
+            lockExpanded = false,
+            canScroll = false,
+            preserveCollapseWhenContentFits = true,
+        )
+        assertEquals(0.6f, state.collapseFraction, 0.001f)
+
+        // User can fling-complete or drag back up to expand while latched
+        state.nestedScrollConnection.onPreScroll(Offset(0f, 60f), NestedScrollSource.UserInput)
+        assertEquals(0f, state.collapseFraction, 0.001f)
+
+        // Once expanded back to 0f with canScroll = false, downward scroll cannot collapse
+        state.nestedScrollConnection.onPreScroll(Offset(0f, -40f), NestedScrollSource.UserInput)
+        assertEquals(0f, state.collapseFraction, 0.001f)
+
+        // Explicit lockExpanded or disabled still expands an actively latched bar cleanly
+        state.updateConditions(enabled = true, lockExpanded = false, canScroll = true, preserveCollapseWhenContentFits = true)
+        state.nestedScrollConnection.onPreScroll(Offset(0f, -70f), NestedScrollSource.UserInput)
+        state.updateConditions(enabled = true, lockExpanded = false, canScroll = false, preserveCollapseWhenContentFits = true)
+        assertEquals(0.7f, state.collapseFraction, 0.001f)
+
+        state.updateConditions(enabled = true, lockExpanded = true, canScroll = false, preserveCollapseWhenContentFits = true)
+        assertEquals(0f, state.collapseFraction, 0.001f)
+
+        state.updateConditions(enabled = true, lockExpanded = false, canScroll = true, preserveCollapseWhenContentFits = true)
+        state.nestedScrollConnection.onPreScroll(Offset(0f, -50f), NestedScrollSource.UserInput)
+        assertEquals(0.5f, state.collapseFraction, 0.001f)
+        state.updateConditions(enabled = false, lockExpanded = false, canScroll = true, preserveCollapseWhenContentFits = true)
+        assertEquals(0f, state.collapseFraction, 0.001f)
+    }
+
+    @Test
+    fun `clampCollapseFraction clamps bounds and handles non-finite inputs`() {
+        assertEquals(0f, clampCollapseFraction(-0.5f), 0.001f)
+        assertEquals(0.4f, clampCollapseFraction(0.4f), 0.001f)
+        assertEquals(1f, clampCollapseFraction(2.5f), 0.001f)
+        assertEquals(0f, clampCollapseFraction(Float.NaN), 0.001f)
+        assertEquals(0f, clampCollapseFraction(Float.POSITIVE_INFINITY), 0.001f)
+    }
 }

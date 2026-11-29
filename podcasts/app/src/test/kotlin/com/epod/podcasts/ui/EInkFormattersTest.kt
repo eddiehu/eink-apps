@@ -1,7 +1,5 @@
 package com.epod.podcasts.ui.components
 
-import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
-import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.screens.shouldUseExpandedMiniPlayerBar
@@ -218,28 +216,5 @@ class EInkFormattersTest {
         assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = Float.POSITIVE_INFINITY, maxHeightDp = 500f, isKompaktPreview = false))
         assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = 320f, maxHeightDp = Float.NEGATIVE_INFINITY, isKompaktPreview = false))
         assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = -450f, maxHeightDp = 0f, isKompaktPreview = false))
-    }
-
-    @Test
-    fun `QueueScreen responsive horizontal padding aligns across Kompakt, cutout phones, preview override, and unfolded screens`() {
-        // Kompakt 320x533: compact top bar (10dp) & rows (12dp)
-        assertEquals(10f, computeResponsiveTopBarHorizontalPaddingDp(320f, 320f, 0f, false), 0.01f)
-        assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(320f, 0f, false), 0.01f)
-
-        // Kompakt preview suppresses expanded outer gutter even on tablet host
-        assertEquals(10f, computeResponsiveTopBarHorizontalPaddingDp(704f, 704f, 0f, true), 0.01f)
-        assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, true), 0.01f)
-
-        // Compact phone with horizontal cutout (412dp, 24dp cutout already absorbed by MainActivity)
-        assertEquals(12f, computeResponsiveTopBarHorizontalPaddingDp(364f, 412f, 24f, false), 0.01f)
-        assertEquals(12f, computeResponsiveRowHorizontalPaddingDp(412f, 24f, false), 0.01f)
-
-        // Expanded tablet/foldable (>= 600dp smallest width): 48dp aligned keyline
-        assertEquals(48f, computeResponsiveTopBarHorizontalPaddingDp(704f, 704f, 0f, false), 0.01f)
-        assertEquals(48f, computeResponsiveRowHorizontalPaddingDp(704f, 0f, false), 0.01f)
-
-        // Expanded tablet with partial cutout absorption subtracts applied cutout from 36dp outer gutter
-        assertEquals(28f, computeResponsiveTopBarHorizontalPaddingDp(664f, 704f, 20f, false), 0.01f)
-        assertEquals(28f, computeResponsiveRowHorizontalPaddingDp(704f, 20f, false), 0.01f)
     }
 }

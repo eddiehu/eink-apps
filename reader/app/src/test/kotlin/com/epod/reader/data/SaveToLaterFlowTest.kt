@@ -4,13 +4,11 @@ import com.epod.reader.backends.api.AuthSubmission
 import com.epod.reader.backends.api.AuthVerificationResult
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
-import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ExtractedArticleContent
-import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.SavedRemoteDoc
@@ -30,6 +28,7 @@ import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.TestSyncHarness
+import com.epod.reader.testutil.testGReaderAccount
 import com.epod.reader.testutil.testNormalizedDocument
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
@@ -52,21 +51,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SaveToLaterFlowTest {
-
-    private fun greaderAccount(id: String = "greader_feed"): AccountRecord = AccountRecord(
-        id = AccountId(id),
-        provider = ProviderType.GREADER,
-        displayLabel = "reader (FreshRSS)",
-        serverHost = "rss.example.com",
-        credentials = AuthCredentials.GReaderAuth(
-            preset = GReaderPreset.FRESHRSS,
-            serverBaseUrl = "https://rss.example.com",
-            username = "reader",
-            password = "pw",
-            authToken = "auth_tok",
-        ),
-        useBareLocalIds = false,
-    )
 
     private fun createViewModel(
         harness: TestSyncHarness,
@@ -94,7 +78,7 @@ class SaveToLaterFlowTest {
         Dispatchers.setMain(dispatcher)
         val tempDir = Files.createTempDirectory("save_later_unconfigured").toFile()
         try {
-            val greaderAcc = greaderAccount()
+            val greaderAcc = testGReaderAccount("greader_feed")
             val accountStore = InMemoryAccountStore.singleAccount(greaderAcc, TabSlot.FEED)
             val feedDocId = buildLocalDocId(greaderAcc, "post_1")
             val htmlFile = tempDir.resolve("post_1.html").apply {
@@ -184,7 +168,7 @@ class SaveToLaterFlowTest {
         Dispatchers.setMain(dispatcher)
         val tempDir = Files.createTempDirectory("save_later_cross_backend").toFile()
         try {
-            val greaderAcc = greaderAccount("greader_1")
+            val greaderAcc = testGReaderAccount("greader_1")
             val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord(
                 token = "rw_tok",
                 id = AccountId("rw_later"),

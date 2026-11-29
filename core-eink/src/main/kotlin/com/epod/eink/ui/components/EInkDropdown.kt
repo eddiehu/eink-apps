@@ -146,6 +146,7 @@ data class EInkActivePicker(
     val selectedIndex: Int,
     val columns: Int = 1,
     val pageSize: Int = if (columns > 1) DEFAULT_GRID_PICKER_PAGE_SIZE else DEFAULT_PICKER_PAGE_SIZE,
+    val minWidthDp: Float? = null,
     val onSelectIndex: (Int) -> Unit,
 )
 
@@ -171,14 +172,36 @@ fun computeMinimumDropdownInkWidthDp(
     anchorWidthDp: Float,
     columns: Int = 1,
     hasTrailingSample: Boolean = false,
+    minWidthDp: Float? = null,
 ): Float {
     val safeAnchor = anchorWidthDp.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP
+    val safeMinWidth = minWidthDp?.takeIf { it.isFinite() && it > 0f } ?: 0f
     val floorDp = when {
         columns > 1 -> 248f
         hasTrailingSample -> 180f
         else -> 128f
     }
-    return maxOf(safeAnchor, floorDp)
+    return maxOf(safeAnchor, floorDp, safeMinWidth)
+}
+
+internal fun computeDropdownOuterWidthPx(
+    hostWidthPx: Int,
+    targetInkWidthDp: Float,
+    density: Float,
+    haloPx: Float,
+    edgeMarginPx: Float,
+): Int {
+    val safeHostWidth = hostWidthPx.coerceAtLeast(1)
+    val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeInkDp = targetInkWidthDp.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP
+    val safeHalo = haloPx.finiteOrZero()
+    val safeMargin = edgeMarginPx.finiteOrZero()
+    val maxAllowedOuterWidthPx = (
+        safeHostWidth - (2f * safeMargin - 2f * safeHalo).coerceAtLeast(0f)
+        ).roundToInt().coerceIn(1, safeHostWidth)
+    return (safeInkDp * safeDensity + 2f * safeHalo)
+        .roundToInt()
+        .coerceIn(1, maxAllowedOuterWidthPx)
 }
 
 fun computeAnchoredDropdownPlacement(
@@ -328,6 +351,22 @@ fun LauncherIconStyleSwatch(
 }
 
 @Composable
+fun Modifier.eInkPickerAnchor(pickerId: String?): Modifier {
+    if (pickerId == null) return this
+    val pickerState = LocalEInkPickerState.current
+    var lastCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    DisposableEffect(pickerState, pickerId) {
+        onDispose {
+            lastCoords?.let { pickerState?.unregisterAnchor(pickerId, it) }
+        }
+    }
+    return this.onGloballyPositioned { coords ->
+        lastCoords = coords
+        pickerState?.registerAnchor(pickerId, coords)
+    }
+}
+
+@Composable
 fun EInkSelectButton(
     selectedLabel: String,
     onClick: () -> Unit,
@@ -342,28 +381,11 @@ fun EInkSelectButton(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val pickerState = LocalEInkPickerState.current
-    var lastCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    if (pickerId != null) {
-        DisposableEffect(pickerState, pickerId) {
-            onDispose {
-                lastCoords?.let { pickerState?.unregisterAnchor(pickerId, it) }
-            }
-        }
-    }
-    val anchorModifier = if (pickerId != null) {
-        Modifier.onGloballyPositioned { coords ->
-            lastCoords = coords
-            pickerState?.registerAnchor(pickerId, coords)
-        }
-    } else {
-        Modifier
-    }
     val borderColor = if (isOpen) colors.accent else colors.border
 
     Box(
         modifier = modifier
-            .then(anchorModifier)
+            .eInkPickerAnchor(pickerId)
             .defaultMinSize(minHeight = minHeight)
             .clip(EInkButtonShape)
             .background(colors.surface, EInkButtonShape)
@@ -816,16 +838,18 @@ fun EInkPickerHost(
                         anchorWidthDp = anchorWidthDp,
                         columns = activePicker.columns,
                         hasTrailingSample = hasTrailingSample,
+                        minWidthDp = activePicker.minWidthDp,
                     )
                     val haloPx = with(density) { style.dropdownHaloWidth.toPx() }
                     val verticalGapPx = with(density) { 2.dp.toPx() }
                     val edgeMarginPx = with(density) { 8.dp.toPx() }
-                    val maxAllowedOuterWidthPx = (
-                        hostWidthPx - (2f * edgeMarginPx - 2f * haloPx).coerceAtLeast(0f)
-                        ).roundToInt().coerceIn(1, hostWidthPx)
-                    val targetOuterWidthPx = (
-                        with(density) { targetInkWidthDp.dp.toPx() } + 2f * haloPx
-                        ).roundToInt().coerceIn(1, maxAllowedOuterWidthPx)
+                    val targetOuterWidthPx = computeDropdownOuterWidthPx(
+                        hostWidthPx = hostWidthPx,
+                        targetInkWidthDp = targetInkWidthDp,
+                        density = density.density,
+                        haloPx = haloPx,
+                        edgeMarginPx = edgeMarginPx,
+                    )
                     val maxAllowedOuterHeightPx = (
                         hostHeightPx - (2f * edgeMarginPx - 2f * haloPx).coerceAtLeast(0f)
                         ).roundToInt().coerceIn(1, hostHeightPx)

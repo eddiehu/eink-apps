@@ -348,13 +348,16 @@ internal data class CollapsibleBarMetrics(
     val offsetYPx: Int,
 )
 
+internal fun clampCollapseFraction(collapseFraction: Float): Float =
+    if (collapseFraction.isFinite()) collapseFraction.coerceIn(0f, 1f) else 0f
+
 internal fun computeCollapsibleBarMetrics(
     fullHeightPx: Int,
     collapseFraction: Float,
     collapseTowardTop: Boolean,
 ): CollapsibleBarMetrics {
     val safeHeight = fullHeightPx.coerceAtLeast(0)
-    val clamped = if (collapseFraction.isFinite()) collapseFraction.coerceIn(0f, 1f) else 0f
+    val clamped = clampCollapseFraction(collapseFraction)
     if (clamped <= 0f || safeHeight == 0) {
         return CollapsibleBarMetrics(visibleHeightPx = safeHeight, offsetYPx = 0)
     }
@@ -373,10 +376,14 @@ class EInkScrollBarCollapseState internal constructor(
     private var enabledState by mutableStateOf(enabled)
     private var lockExpandedState by mutableStateOf(lockExpanded)
     private var canScrollState by mutableStateOf(canScroll)
+    private var preserveCollapseWhenFitsState by mutableStateOf(false)
     private var collapsePx by mutableFloatStateOf(0f)
 
+    private fun canAcceptOrMaintainCollapse(): Boolean =
+        canScrollState || (preserveCollapseWhenFitsState && collapsePx > 0f)
+
     val collapseFraction: Float
-        get() = if (!enabledState || lockExpandedState || !canScrollState || maxCollapsePx <= 0f) {
+        get() = if (!enabledState || lockExpandedState || !canAcceptOrMaintainCollapse() || maxCollapsePx <= 0f) {
             0f
         } else {
             (collapsePx / maxCollapsePx).coerceIn(0f, 1f)
@@ -386,11 +393,16 @@ class EInkScrollBarCollapseState internal constructor(
         enabled: Boolean,
         lockExpanded: Boolean,
         canScroll: Boolean,
+        preserveCollapseWhenContentFits: Boolean = false,
     ) {
         if (enabledState != enabled) enabledState = enabled
         if (lockExpandedState != lockExpanded) lockExpandedState = lockExpanded
         if (canScrollState != canScroll) canScrollState = canScroll
-        if ((!enabled || lockExpanded || !canScroll) && collapsePx != 0f) {
+        if (preserveCollapseWhenFitsState != preserveCollapseWhenContentFits) {
+            preserveCollapseWhenFitsState = preserveCollapseWhenContentFits
+        }
+        val shouldResetForScrollability = !canScroll && !(preserveCollapseWhenContentFits && collapsePx > 0f)
+        if ((!enabled || lockExpanded || shouldResetForScrollability) && collapsePx != 0f) {
             collapsePx = 0f
         }
     }
@@ -404,7 +416,7 @@ class EInkScrollBarCollapseState internal constructor(
             available: Offset,
             source: NestedScrollSource,
         ): Offset {
-            if (!enabledState || lockExpandedState || !canScrollState || source != NestedScrollSource.UserInput) {
+            if (!enabledState || lockExpandedState || !canAcceptOrMaintainCollapse() || source != NestedScrollSource.UserInput) {
                 return Offset.Zero
             }
             collapsePx = stepBarCollapsePx(
@@ -421,7 +433,7 @@ class EInkScrollBarCollapseState internal constructor(
             consumed: Velocity,
             available: Velocity,
         ): Velocity {
-            if (!enabledState || lockExpandedState || !canScrollState) {
+            if (!enabledState || lockExpandedState || !canAcceptOrMaintainCollapse()) {
                 return Velocity.Zero
             }
             collapsePx = snapBarCollapsePx(
@@ -443,6 +455,7 @@ fun rememberEInkScrollBarCollapseState(
     lockExpanded: Boolean = false,
     canScroll: Boolean = true,
     resetKey: Any? = Unit,
+    preserveCollapseWhenContentFits: Boolean = true,
 ): EInkScrollBarCollapseState {
     val density = LocalDensity.current
     val maxCollapsePx = with(density) { 56.dp.toPx() }.coerceAtLeast(1f)
@@ -458,9 +471,15 @@ fun rememberEInkScrollBarCollapseState(
         enabled = enabled,
         lockExpanded = lockExpanded,
         canScroll = canScroll,
+        preserveCollapseWhenContentFits = preserveCollapseWhenContentFits,
     )
-    LaunchedEffect(enabled, lockExpanded, canScroll, resetKey) {
+    LaunchedEffect(enabled, lockExpanded, resetKey) {
         state.expand()
+    }
+    if (!preserveCollapseWhenContentFits) {
+        LaunchedEffect(canScroll) {
+            state.expand()
+        }
     }
     return state
 }
@@ -471,12 +490,11 @@ fun rememberEInkScrollBarCollapseState(
  */
 @Composable
 fun EInkCollapsibleBar(
-    collapseFraction: Float,
+    collapseFraction: () -> Float,
     collapseTowardTop: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val clamped = if (collapseFraction.isFinite()) collapseFraction.coerceIn(0f, 1f) else 0f
     Layout(
         content = content,
         modifier = modifier.clipToBounds(),
@@ -484,6 +502,7 @@ fun EInkCollapsibleBar(
         if (measurables.isEmpty()) {
             return@Layout layout(constraints.minWidth, constraints.minHeight) {}
         }
+        val clamped = clampCollapseFraction(collapseFraction())
         val childConstraints = if (clamped <= 0f) constraints else constraints.copy(minHeight = 0)
         val placeables = measurables.map { it.measure(childConstraints) }
         val fullWidth = placeables.maxOf { it.width }.coerceIn(

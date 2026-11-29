@@ -4,7 +4,6 @@ import com.epod.eink.system.NetworkState
 import com.epod.reader.backends.api.AccountCredentialsUpdater
 import com.epod.reader.backends.api.DefaultBackendRegistry
 import com.epod.reader.backends.api.RangeBytesResult
-import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.sha256Hex
@@ -972,20 +971,18 @@ class CatalogReconcilerAndOutboxTest {
                 }
             }
 
+            val accountStore = InMemoryAccountStore.singleAccount(readwiseAcc, TabSlot.BOOKS)
             val registry = DefaultBackendRegistry(
                 callFactory = OkHttpClient(),
                 credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
-                accountExtrasStore = object : AccountExtrasReader {
-                    override fun getAccountExtrasJson(accountId: AccountId): String = "{}"
-                    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) = Unit
-                },
+                accountExtrasStore = accountStore,
                 readwiseBaseUrl = baseUrl,
                 readwiseMcpUrl = "$baseUrl/mcp",
             )
             val harness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore.singleAccount(readwiseAcc, TabSlot.BOOKS),
+                accountStore = accountStore,
                 documentDao = docDao,
                 preferences = prefs,
                 backendRegistry = registry,
@@ -1977,10 +1974,7 @@ class CatalogReconcilerAndOutboxTest {
             val registry = DefaultBackendRegistry(
                 callFactory = OkHttpClient(),
                 credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
-                accountExtrasStore = object : AccountExtrasReader {
-                    override fun getAccountExtrasJson(accountId: AccountId): String = "{}"
-                    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) = Unit
-                },
+                accountExtrasStore = accountStore,
                 readwiseBaseUrl = baseUrl,
                 readwiseMcpUrl = "$baseUrl/mcp",
             )

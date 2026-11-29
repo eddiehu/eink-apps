@@ -193,6 +193,37 @@ class EInkDropdownTest {
         assertEquals(128f, computeMinimumDropdownInkWidthDp(anchorWidthDp = Float.NaN), 0.001f)
         assertEquals(128f, computeMinimumDropdownInkWidthDp(anchorWidthDp = -10f), 0.001f)
         assertEquals(248f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 0f, columns = 2), 0.001f)
+
+        // Optional minWidthDp widens narrow 1-column action menus while respecting wider anchors and invalid values
+        assertEquals(240f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 80f, minWidthDp = 240f), 0.001f)
+        assertEquals(176f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 104f, minWidthDp = 176f), 0.001f)
+        assertEquals(300f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 300f, minWidthDp = 240f), 0.001f)
+        assertEquals(128f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 80f, minWidthDp = Float.NaN), 0.001f)
+        assertEquals(128f, computeMinimumDropdownInkWidthDp(anchorWidthDp = 80f, minWidthDp = -20f), 0.001f)
+    }
+
+    @Test
+    fun `computeDropdownOuterWidthPx honors wide minWidthDp and clamps safely inside Kompakt 320dp host`() {
+        // Mudita Kompakt: 480px wide at 1.5x density (320dp), 8dp edge margin (12px), 2dp halo (3px)
+        // maxAllowedOuterWidthPx = 480 - (24 - 6) = 462px
+        val wideConnectPx = computeDropdownOuterWidthPx(
+            hostWidthPx = 480,
+            targetInkWidthDp = computeMinimumDropdownInkWidthDp(anchorWidthDp = 76f, minWidthDp = 240f),
+            density = 1.5f,
+            haloPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        assertEquals(366, wideConnectPx) // 240 * 1.5 + 6 = 366px <= 462px
+
+        // Oversized width clamps cleanly to 462px without overflowing 320dp viewport
+        val clampedPx = computeDropdownOuterWidthPx(
+            hostWidthPx = 480,
+            targetInkWidthDp = computeMinimumDropdownInkWidthDp(anchorWidthDp = 80f, minWidthDp = 500f),
+            density = 1.5f,
+            haloPx = 3f,
+            edgeMarginPx = 12f,
+        )
+        assertEquals(462, clampedPx)
     }
 
     @Test

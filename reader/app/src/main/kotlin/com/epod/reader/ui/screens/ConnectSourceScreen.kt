@@ -187,10 +187,6 @@ fun ConnectSourceScreen(
                                     GReaderAuthFormSection(
                                         authSpec = authSpec,
                                         state = state,
-                                        onSelectPreset = { preset ->
-                                            pickerState.dismiss()
-                                            onSelectGReaderPreset(preset)
-                                        },
                                         onOpenPresetPicker = {
                                             val presets = authSpec.presets
                                             pickerState.toggle(
@@ -407,7 +403,6 @@ private fun BasicAuthFormSection(
 private fun GReaderAuthFormSection(
     authSpec: AuthSpec.GReaderLogin,
     state: ConnectSourceUiState,
-    onSelectPreset: (GReaderPreset) -> Unit,
     onOpenPresetPicker: () -> Unit,
     isPresetPickerOpen: Boolean,
     onServerUrlChanged: (String) -> Unit,

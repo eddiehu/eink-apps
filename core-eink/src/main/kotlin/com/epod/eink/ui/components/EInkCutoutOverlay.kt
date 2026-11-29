@@ -3,11 +3,17 @@ package com.epod.eink.ui.components
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
+import android.os.Build
 import android.view.View
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -28,7 +34,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import com.epod.eink.system.CutoutEdgeInsetsPx
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.DisplayCutoutSnapshot
@@ -49,6 +57,49 @@ private class HighWaterCutoutHolder(
     var snapshot: DisplayCutoutSnapshot? = null,
     var paths: List<Path> = emptyList(),
 )
+
+/**
+ * Configures edge-to-edge layout, display cutout rendering, and transparent system bars for E-Ink shells.
+ */
+fun ComponentActivity.enableEInkEdgeToEdge() {
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        window.isStatusBarContrastEnforced = false
+        window.isNavigationBarContrastEnforced = false
+    }
+}
+
+/**
+ * Returns shell [WindowInsets] combining system bars, display cutouts, and buffered high-water cutouts.
+ */
+@Composable
+fun rememberEInkShellCutoutInsets(
+    cutoutState: DisplayCutoutUiState = rememberDisplayCutoutState(),
+    bufferDp: Dp = 6.dp,
+): WindowInsets {
+    val density = LocalDensity.current
+    val nonImmersiveCutout = computeNonImmersiveCutoutInsetsPx(
+        effectiveEdgeInsets = cutoutState.snapshot.effectiveEdgeInsets,
+        bufferPx = with(density) { bufferDp.roundToPx() },
+    )
+    val detectedCutoutWindowInsets = WindowInsets(
+        left = nonImmersiveCutout.horizontalPx,
+        top = nonImmersiveCutout.topPx,
+        right = nonImmersiveCutout.horizontalPx,
+        bottom = nonImmersiveCutout.bottomPx,
+    )
+    return WindowInsets.statusBars
+        .union(WindowInsets.displayCutout)
+        .union(WindowInsets.navigationBars)
+        .union(detectedCutoutWindowInsets)
+}
 
 @Composable
 fun rememberDisplayCutoutState(): DisplayCutoutUiState {

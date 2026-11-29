@@ -475,7 +475,7 @@ fun HomeScreen(
                     .nestedScroll(barCollapseState.nestedScrollConnection),
             ) {
                 EInkCollapsibleBar(
-                    collapseFraction = barCollapseState.collapseFraction,
+                    collapseFraction = { barCollapseState.collapseFraction },
                     collapseTowardTop = true,
                 ) {
                     EInkTopBar(
@@ -1120,7 +1120,7 @@ fun HomeScreen(
                 }
 
             EInkCollapsibleBar(
-                collapseFraction = barCollapseState.collapseFraction,
+                collapseFraction = { barCollapseState.collapseFraction },
                 collapseTowardTop = false,
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {

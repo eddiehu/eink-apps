@@ -1330,4 +1330,114 @@ class ChapterExtractorAndShowNotesTest {
         val defaultStyled = buildShowNotesAnnotatedString(block)
         assertEquals(Color.Unspecified, defaultStyled.spanStyles.first().item.color)
     }
+
+    @Test
+    fun `parses ID3v2_3 and ID3v2_4 extended headers, skips compressed or encrypted frames, and decodes UTF-16BE`() {
+        // 1. ID3v2.3 extended header (flags = 0x40, 4-byte uint32 extSize=6 excluding itself -> 10 bytes total)
+        val v23ExtHeader = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.writeInt(6)
+            out.write(ByteArray(6))
+        }.toByteArray()
+        val utf16BeTitlePayload = byteArrayOf(2) + "UTF-16BE Chapter".toByteArray(StandardCharsets.UTF_16BE)
+        val v23ChapPayload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("c_be\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(5_000)
+            out.writeInt(25_000)
+            out.writeInt(-1)
+            out.writeInt(-1)
+            out.write(id3v23Frame("TIT2", utf16BeTitlePayload))
+        }.toByteArray()
+        val v23CompressedChap = id3v23FrameWithFlags("CHAP", flags = 0x0080, payload = ByteArray(16))
+        val v23EncryptedChap = id3v23FrameWithFlags("CHAP", flags = 0x0040, payload = ByteArray(16))
+        val v23Tag = buildId3Tag(
+            majorVersion = 3,
+            flags = 0x40,
+            frames = listOf(v23ExtHeader, v23CompressedChap, v23EncryptedChap, id3v23Frame("CHAP", v23ChapPayload)),
+        )
+
+        val v23Chapters = BinaryMediaChapterParser.parseBytes("ep-v23-ext", v23Tag)
+        assertEquals(1, v23Chapters.size)
+        assertEquals(5_000L, v23Chapters[0].startTimeMs)
+        assertEquals(25_000L, v23Chapters[0].endTimeMs)
+        assertEquals("UTF-16BE Chapter", v23Chapters[0].title)
+
+        // 2. ID3v2.4 extended header (flags = 0x40, synchsafe size=6 including itself) + compressed/encrypted skip
+        val v24ExtHeader = byteArrayOf(0x00, 0x00, 0x00, 0x06, 0x01, 0x00)
+        val v24CompressedChap = id3v24FrameWithFlags("CHAP", flags = 0x0008, payload = ByteArray(16))
+        val v24EncryptedChap = id3v24FrameWithFlags("CHAP", flags = 0x0004, payload = ByteArray(16))
+        val v24SubEncryptedPayload = ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write("c24_sub\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(10_000)
+            out.writeInt(40_000)
+            out.writeInt(-1)
+            out.writeInt(-1)
+            out.write(id3v24FrameWithFlags("TIT2", flags = 0x0004, payload = byteArrayOf(3, 'B'.code.toByte(), 'A'.code.toByte(), 'D'.code.toByte())))
+            out.write(id3v24Frame("TIT2", byteArrayOf(3) + "Real Title".toByteArray(StandardCharsets.UTF_8)))
+        }.toByteArray()
+        val v24Tag = buildId3Tag(
+            majorVersion = 4,
+            flags = 0x40,
+            frames = listOf(v24ExtHeader, v24CompressedChap, v24EncryptedChap, id3v24Frame("CHAP", v24SubEncryptedPayload)),
+        )
+
+        val v24Chapters = BinaryMediaChapterParser.parseBytes("ep-v24-ext", v24Tag)
+        assertEquals(1, v24Chapters.size)
+        assertEquals(10_000L, v24Chapters[0].startTimeMs)
+        assertEquals(40_000L, v24Chapters[0].endTimeMs)
+        assertEquals("Real Title", v24Chapters[0].title)
+    }
+
+    @Test
+    fun `ChapterTextDecoding handles UTF-8 BOM, rejects overlong and surrogate sequences, and supports trailing truncate`() {
+        // UTF-8 BOM (EF BB BF) stripped cleanly
+        val bomBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            "Caf\u00E9\u2014Notes".toByteArray(StandardCharsets.UTF_8)
+        assertEquals("Caf\u00E9\u2014Notes", ChapterTextDecoding.decodeUtf8OrWindows1252(bomBytes))
+
+        // Overlong 2-byte and 3-byte UTF-8 sequences fail validation and fall back cleanly
+        val overlong2 = byteArrayOf(0xC0.toByte(), 0xAF.toByte())
+        val overlong3 = byteArrayOf(0xE0.toByte(), 0x80.toByte(), 0xAF.toByte())
+        assertEquals(-1, ChapterTextDecoding.validUtf8PrefixLength(overlong2, 0, overlong2.size))
+        assertEquals(-1, ChapterTextDecoding.validUtf8PrefixLength(overlong3, 0, overlong3.size))
+        assertFalse(ChapterTextDecoding.decodeUtf8OrWindows1252(overlong3).contains('\uFFFD'))
+
+        // UTF-16 surrogate code point U+D800 (ED A0 80) fails validation
+        val surrogate = byteArrayOf(0xED.toByte(), 0xA0.toByte(), 0x80.toByte())
+        assertEquals(-1, ChapterTextDecoding.validUtf8PrefixLength(surrogate, 0, surrogate.size))
+        assertFalse(ChapterTextDecoding.decodeUtf8OrWindows1252(surrogate).contains('\uFFFD'))
+
+        // Truncated trailing UTF-8 sequence drops cleanly when allowTrailingTruncate = true
+        val truncated = "Hello ".toByteArray(StandardCharsets.UTF_8) +
+            byteArrayOf(0xE2.toByte(), 0x80.toByte()) // Incomplete U+2019
+        assertEquals(-1, ChapterTextDecoding.validUtf8PrefixLength(truncated, 0, truncated.size, allowTrailingTruncate = false))
+        assertEquals(6, ChapterTextDecoding.validUtf8PrefixLength(truncated, 0, truncated.size, allowTrailingTruncate = true))
+        assertEquals("Hello ", ChapterTextDecoding.decodeUtf8OrWindows1252(truncated, allowTrailingTruncate = true))
+    }
+
+    private fun id3v23FrameWithFlags(id: String, flags: Int, payload: ByteArray): ByteArray {
+        return ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write(id.toByteArray(StandardCharsets.ISO_8859_1))
+            out.writeInt(payload.size)
+            out.writeShort(flags)
+            out.write(payload)
+        }.toByteArray()
+    }
+
+    private fun id3v24FrameWithFlags(id: String, flags: Int, payload: ByteArray): ByteArray {
+        return ByteArrayOutputStream().apply {
+            val out = DataOutputStream(this)
+            out.write(id.toByteArray(StandardCharsets.ISO_8859_1))
+            val s = payload.size
+            out.writeByte((s ushr 21) and 0x7F)
+            out.writeByte((s ushr 14) and 0x7F)
+            out.writeByte((s ushr 7) and 0x7F)
+            out.writeByte(s and 0x7F)
+            out.writeShort(flags)
+            out.write(payload)
+        }.toByteArray()
+    }
 }

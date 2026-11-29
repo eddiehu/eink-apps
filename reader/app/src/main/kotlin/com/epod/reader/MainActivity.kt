@@ -1,10 +1,8 @@
 package com.epod.reader
 
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
-import android.view.WindowManager
 import android.view.autofill.AutofillManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -13,20 +11,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,7 +33,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -53,9 +48,11 @@ import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.computeNonImmersiveCutoutInsetsPx
+import com.epod.eink.ui.components.enableEInkEdgeToEdge
 import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
 import com.epod.eink.ui.components.rememberCustomFontFolderLauncher
 import com.epod.eink.ui.components.rememberDisplayCutoutState
+import com.epod.eink.ui.components.rememberEInkShellCutoutInsets
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
@@ -83,18 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val activityCreateRealtimeMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isStatusBarContrastEnforced = false
-            window.isNavigationBarContrastEnforced = false
-        }
+        enableEInkEdgeToEdge()
 
         val container = (application as ReaderApplication).container
         container.prewarmAsync()
@@ -189,14 +175,20 @@ private fun ReaderAppShell(
     val isScreenInteractive = rememberIsScreenInteractive()
     val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
     var wasOnConnectSource by remember { mutableStateOf(false) }
+    var lastCommittedSeq by remember { mutableLongStateOf(state.connectSourceAuthCommitSeq) }
 
-    LaunchedEffect(state.route) {
-        if (wasOnConnectSource && state.route !is AppRoute.ConnectSource) {
-            runCatching {
-                view.context.getSystemService(AutofillManager::class.java)?.commit()
+    LaunchedEffect(state.route, state.connectSourceAuthCommitSeq) {
+        val onConnectSource = state.route is AppRoute.ConnectSource
+        if (wasOnConnectSource && !onConnectSource) {
+            val autofillManager = view.context.getSystemService(AutofillManager::class.java)
+            if (state.connectSourceAuthCommitSeq != lastCommittedSeq) {
+                lastCommittedSeq = state.connectSourceAuthCommitSeq
+                runCatching { autofillManager?.commit() }
+            } else {
+                runCatching { autofillManager?.cancel() }
             }
         }
-        wasOnConnectSource = state.route is AppRoute.ConnectSource
+        wasOnConnectSource = onConnectSource
     }
 
     LaunchedEffect(isScreenInteractive) {
@@ -275,29 +267,16 @@ private fun ReaderAppShell(
             effectiveEdgeInsets = effCutout,
             bufferPx = nonImmersiveCutoutBufferPx,
         )
-        val symNonImmersiveHorizCutoutPx = nonImmersiveCutout.horizontalPx
-        val nonImmersiveTopCutoutPx = nonImmersiveCutout.topPx
-        val nonImmersiveBottomCutoutPx = nonImmersiveCutout.bottomPx
-        val appliedHorizontalCutoutDp = with(hostDensity) { symNonImmersiveHorizCutoutPx.toDp() }
+        val appliedHorizontalCutoutDp = with(hostDensity) { nonImmersiveCutout.horizontalPx.toDp() }
+        val shellCutoutInsets = rememberEInkShellCutoutInsets(cutoutState = cutoutState)
 
         val insetsModifier = if (immersive) {
             Modifier
                 .navigationBarsPadding()
                 .imePadding()
         } else {
-            val detectedCutoutWindowInsets = WindowInsets(
-                left = symNonImmersiveHorizCutoutPx,
-                top = nonImmersiveTopCutoutPx,
-                right = symNonImmersiveHorizCutoutPx,
-                bottom = nonImmersiveBottomCutoutPx,
-            )
             Modifier
-                .windowInsetsPadding(
-                    WindowInsets.statusBars
-                        .union(WindowInsets.displayCutout)
-                        .union(WindowInsets.navigationBars)
-                        .union(detectedCutoutWindowInsets),
-                )
+                .windowInsetsPadding(shellCutoutInsets)
                 .imePadding()
         }
 

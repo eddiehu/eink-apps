@@ -22,7 +22,6 @@ import com.epod.reader.backends.api.RangeBytesResult
 import com.epod.reader.backends.api.ReaderBackendProvider
 import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.auth.AccountStoreSnapshot
-import com.epod.reader.backends.auth.CredentialKeyValueStore
 import com.epod.reader.backends.auth.LegacyReadwiseMigrationSource
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
@@ -41,6 +40,7 @@ import com.epod.reader.backends.model.BackendSyncResult
 import com.epod.reader.backends.model.BookSessionRecord
 import com.epod.reader.backends.model.BulkMutationOutcome
 import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBook
 import com.epod.reader.backends.model.NormalizedBookShelf
@@ -96,18 +96,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-
-class InMemoryCredentialKeyValueStore : CredentialKeyValueStore {
-    private val map = LinkedHashMap<String, String>()
-
-    @Synchronized
-    override fun getString(key: String): String? = map[key]
-
-    @Synchronized
-    override fun putString(key: String, value: String?) {
-        if (value == null) map.remove(key) else map[key] = value
-    }
-}
 
 class InMemoryAccountStore(
     initialSnapshot: AccountStoreSnapshot = readwiseLegacySnapshot(),
@@ -1264,6 +1252,28 @@ class DeterministicTestMeasurer(
         override fun getLineCharEnd(line: Int): Int = ranges[line].last
     }
 }
+
+fun testGReaderAccount(
+    id: String = "greader_1",
+    needsReauth: Boolean = false,
+    preset: GReaderPreset = GReaderPreset.FRESHRSS,
+    username: String = "reader",
+    authToken: String = "greader_tok",
+): AccountRecord = AccountRecord(
+    id = AccountId(id),
+    provider = ProviderType.GREADER,
+    displayLabel = "$username (${preset.label})",
+    serverHost = "rss.example.com",
+    credentials = AuthCredentials.GReaderAuth(
+        preset = preset,
+        serverBaseUrl = "https://rss.example.com",
+        username = username,
+        password = "secret",
+        authToken = authToken,
+    ),
+    needsReauth = needsReauth,
+    useBareLocalIds = false,
+)
 
 fun testNormalizedDocument(
     remoteId: String,

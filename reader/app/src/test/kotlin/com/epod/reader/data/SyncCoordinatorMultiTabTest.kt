@@ -6,11 +6,9 @@ import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
-import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
-import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -29,6 +27,7 @@ import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.ReaderTestFixtures
 import com.epod.reader.testutil.TestSyncHarness
+import com.epod.reader.testutil.testGReaderAccount
 import com.epod.reader.testutil.testNormalizedBook
 import com.epod.reader.testutil.testNormalizedDocument
 import java.io.File
@@ -52,31 +51,12 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoordinatorMultiTabTest {
 
-    private fun greaderAccount(
-        id: String = "greader_1",
-        needsReauth: Boolean = false,
-    ): AccountRecord = AccountRecord(
-        id = AccountId(id),
-        provider = ProviderType.GREADER,
-        displayLabel = "alice (FreshRSS)",
-        serverHost = "rss.example.com",
-        credentials = AuthCredentials.GReaderAuth(
-            preset = GReaderPreset.FRESHRSS,
-            serverBaseUrl = "https://rss.example.com",
-            username = "alice",
-            password = "secret",
-            authToken = "greader_tok",
-        ),
-        needsReauth = needsReauth,
-        useBareLocalIds = false,
-    )
-
     @Test
     fun syncAll_isolatesFeed401AndLeavesLaterAndBooksHealthyWithCachedFeedIntact() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("multi_tab_401_isolation").toFile()
         try {
-            val greaderAcc = greaderAccount()
+            val greaderAcc = testGReaderAccount(username = "alice")
             val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord()
             val accountStore = InMemoryAccountStore(
                 AccountStoreSnapshot(
@@ -523,7 +503,7 @@ class SyncCoordinatorMultiTabTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("ensure_integrity_non_wipe").toFile()
         try {
-            val greaderAcc = greaderAccount("greader_keep")
+            val greaderAcc = testGReaderAccount(id = "greader_keep", username = "alice")
             val unboundRwAcc = InMemoryAccountStore.readwiseLegacyRecord(
                 token = "unbound_tok",
                 id = AccountId("rw_unbound"),
