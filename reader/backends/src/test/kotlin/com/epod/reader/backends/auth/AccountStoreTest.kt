@@ -268,4 +268,190 @@ class AccountStoreTest {
                 .startsWith("save_url:feedbin_a1b2c3d4:"),
         )
     }
+
+    @Test
+    fun `corrupted snapshot JSON recovers via re-migration or clean empty state`() = runTest {
+        val kv = InMemoryCredentialKeyValueStore()
+        kv.putString(DefaultAccountStore.SNAPSHOT_KEY, "{corrupted-json-payload")
+        val source = FakeLegacyMigrationSource(
+            LegacyReadwiseMigrationData(
+                rawToken = "Bearer rw_recovered_4321",
+                sessionOwnerTokenHash = sha256Hex("rw_recovered_4321"),
+                lastReaderSyncIso = null,
+                lastFullSyncEpochMs = 0L,
+                hasCompletedFeedBackfill = false,
+                archiveNextPageCursor = null,
+                archivePaginationInitialized = false,
+                archiveHistoryExhausted = false,
+                feedNextPageCursor = null,
+                feedPaginationInitialized = false,
+                feedHistoryExhausted = false,
+                oldestLoadedFeedCutoffMs = 0L,
+            ),
+        )
+
+        val store = DefaultAccountStore(kv)
+        store.initializeAndMigrate(source)
+
+        assertEquals(1, source.readCount)
+        assertEquals(1, source.clearedCount)
+        assertTrue(store.stateFlow.value.legacyMigrationDone)
+        assertNotNull(store.accountFor(AccountId("readwise_legacy")))
+        assertEquals(AccountId("readwise_legacy"), store.bindingFor(TabSlot.FEED))
+
+        // Corrupted snapshot without legacy source resets cleanly to empty migrated snapshot
+        val kv2 = InMemoryCredentialKeyValueStore()
+        kv2.putString(DefaultAccountStore.SNAPSHOT_KEY, "not json at all")
+        val store2 = DefaultAccountStore(kv2)
+        store2.initializeAndMigrate(null)
+        assertTrue(store2.stateFlow.value.legacyMigrationDone)
+        assertTrue(store2.accountsFlow.value.isEmpty())
+        assertFalse(store2.hasAnyConfiguredTab())
+    }
+
+    @Test
+    fun `normalizeSnapshot repairs missing hosts, blank hashes, invalid tabBindings, and orphaned extras`() = runTest {
+        val kv = InMemoryCredentialKeyValueStore()
+        val rwId = AccountId("rw_norm")
+        val fbId = AccountId("fb_norm")
+        val grId = AccountId("gr_norm")
+        val rawSnapshot = """
+            {
+              "version": 1,
+              "legacyMigrationDone": true,
+              "accounts": [
+                {
+                  "id": "rw_norm",
+                  "provider": "READWISE",
+                  "displayLabel": "Token ••••abcd",
+                  "serverHost": null,
+                  "credentials": {
+                    "type": "com.epod.reader.backends.model.AuthCredentials.ReadwiseToken",
+                    "token": "Token  rw_tok_abcd ",
+                    "tokenSha256": ""
+                  }
+                },
+                {
+                  "id": "fb_norm",
+                  "provider": "FEEDBIN",
+                  "displayLabel": "user@example.com",
+                  "serverHost": null,
+                  "credentials": {
+                    "type": "com.epod.reader.backends.model.AuthCredentials.FeedbinBasic",
+                    "email": "  user@example.com ",
+                    "password": "pw"
+                  }
+                },
+                {
+                  "id": "gr_norm",
+                  "provider": "GREADER",
+                  "displayLabel": "bob",
+                  "serverHost": null,
+                  "credentials": {
+                    "type": "com.epod.reader.backends.model.AuthCredentials.GReaderAuth",
+                    "preset": "FRESHRSS",
+                    "serverBaseUrl": " https://rss.example.com/ ",
+                    "username": " bob ",
+                    "password": "pw",
+                    "authToken": "tok"
+                  }
+                }
+              ],
+              "tabBindings": {
+                "FEED": "gr_norm",
+                "LATER": "ghost_missing",
+                "BOOKS": "gr_norm"
+              },
+              "accountExtras": {
+                "fb_norm": "{\"pagesFeedId\":7}",
+                "ghost_missing": "{\"stale\":true}"
+              }
+            }
+        """.trimIndent()
+        kv.putString(DefaultAccountStore.SNAPSHOT_KEY, rawSnapshot)
+
+        val store = DefaultAccountStore(kv)
+        store.initializeAndMigrate(null)
+
+        val rw = store.accountFor(rwId)!!
+        assertEquals("readwise.io", rw.serverHost)
+        val rwCreds = rw.credentials as AuthCredentials.ReadwiseToken
+        assertEquals("rw_tok_abcd", rwCreds.token)
+        assertEquals(sha256Hex("rw_tok_abcd"), rwCreds.tokenSha256)
+
+        val fb = store.accountFor(fbId)!!
+        assertEquals("api.feedbin.com", fb.serverHost)
+        assertEquals("user@example.com", (fb.credentials as AuthCredentials.FeedbinBasic).email)
+
+        val gr = store.accountFor(grId)!!
+        assertEquals("rss.example.com", gr.serverHost)
+        val grCreds = gr.credentials as AuthCredentials.GReaderAuth
+        assertEquals("https://rss.example.com", grCreds.serverBaseUrl)
+        assertEquals("bob", grCreds.username)
+
+        // Valid FEED binding preserved; ghost LATER & unsupported BOOKS->GReader cleared to null
+        assertEquals(grId, store.bindingFor(TabSlot.FEED))
+        assertNull(store.bindingFor(TabSlot.LATER))
+        assertNull(store.bindingFor(TabSlot.BOOKS))
+
+        // Orphaned extras removed while valid account extras preserved
+        assertEquals("""{"pagesFeedId":7}""", store.getAccountExtrasJson(fbId))
+        assertFalse("ghost_missing" in store.stateFlow.value.accountExtras)
+    }
+
+    @Test
+    fun `mutation guards reject unsupported tab binds and unknown accounts without partial state updates`() = runTest {
+        val kv = InMemoryCredentialKeyValueStore()
+        val store = DefaultAccountStore(kv)
+        store.initializeAndMigrate(null)
+
+        val greader = AccountRecord(
+            id = AccountId("gr_guard"),
+            provider = ProviderType.GREADER,
+            displayLabel = "alice",
+            serverHost = "rss.example.com",
+            credentials = AuthCredentials.GReaderAuth(
+                preset = GReaderPreset.FRESHRSS,
+                serverBaseUrl = "https://rss.example.com",
+                username = "alice",
+                password = "pw",
+                authToken = "tok1",
+            ),
+        )
+
+        // upsertAndBindAccount rejects unsupported tab before mutating accounts or bindings
+        val badUpsert = runCatching { store.upsertAndBindAccount(greader, TabSlot.BOOKS) }
+        assertTrue(badUpsert.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(store.accountsFlow.value.isEmpty())
+        assertNull(store.bindingFor(TabSlot.BOOKS))
+
+        // bindTab and updateCredentials throw IllegalArgumentException for unknown accountId
+        assertTrue(runCatching { store.bindTab(TabSlot.FEED, AccountId("unknown_id")) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(
+            runCatching {
+                store.updateCredentials(
+                    AccountId("unknown_id"),
+                    AuthCredentials.ReadwiseToken("abc", sha256Hex("abc")),
+                )
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
+
+        // updateCredentials updates GReaderAuth label, host, credentials, and clears needsReauth
+        store.upsertAndBindAccount(greader.copy(needsReauth = true), TabSlot.FEED)
+        store.updateCredentials(
+            greader.id,
+            AuthCredentials.GReaderAuth(
+                preset = GReaderPreset.CUSTOM,
+                serverBaseUrl = "https://news.newdomain.org/api/greader.php",
+                username = "alice_new",
+                password = "pw2",
+                authToken = "tok2",
+            ),
+        )
+        val updated = store.accountFor(greader.id)!!
+        assertFalse(updated.needsReauth)
+        assertEquals("alice_new", updated.displayLabel)
+        assertEquals("news.newdomain.org", updated.serverHost)
+        assertEquals("tok2", (updated.credentials as AuthCredentials.GReaderAuth).authToken)
+    }
 }

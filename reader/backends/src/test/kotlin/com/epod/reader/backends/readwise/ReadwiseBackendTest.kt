@@ -19,10 +19,14 @@ import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -162,6 +166,7 @@ class ReadwiseBackendTest {
         assertTrue(req2.path!!.contains("updatedAfter="))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `delta sync coalesces Feed, Later, and Books concurrently under shared syncCycleId into one list call`() = runTest {
         val baseUrl = server.url("").toString().trimEnd('/')
@@ -178,13 +183,15 @@ class ReadwiseBackendTest {
         )
 
         val deltaListRequests = CopyOnWriteArrayList<RecordedRequest>()
+        val firstRequestEntered = CompletableDeferred<Unit>()
+        val releaseResponse = CountDownLatch(1)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 if (path.startsWith("/api/v3/list/") && path.contains("updatedAfter=")) {
                     deltaListRequests.add(request)
-                    // Hold HTTP response briefly so concurrent async callers coalesce onto the in-flight Deferred
-                    Thread.sleep(40)
+                    firstRequestEntered.complete(Unit)
+                    assertTrue(releaseResponse.await(5, TimeUnit.SECONDS))
                     return MockResponse().setResponseCode(200).setBody(
                         """
                         {
@@ -214,6 +221,8 @@ class ReadwiseBackendTest {
                     includeRawBookUrlsInDelta = true,
                 )
             }
+            // Wait deterministically until the first request enters MockWebServer while deltaInFlight is active
+            firstRequestEntered.await()
             val laterDeferred = async {
                 backend.syncLaterAndArchive(
                     account = account,
@@ -235,6 +244,8 @@ class ReadwiseBackendTest {
                     includeRawBookUrlsInDelta = true,
                 )
             }
+            runCurrent()
+            releaseResponse.countDown()
             Triple(feedDeferred.await(), laterDeferred.await(), booksDeferred.await())
         }
 
@@ -344,6 +355,7 @@ class ReadwiseBackendTest {
         assertFalse("Full authoritative sweep must not pass updated_after to MCP", booksListCall.contains("updated_after"))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `delta coalescing upgrades withRawSourceUrl=true cleanly and never leaks failed in-flight Deferred`() = runTest {
         val baseUrl = server.url("").toString().trimEnd('/')
@@ -392,12 +404,15 @@ class ReadwiseBackendTest {
 
         // 2. Concurrent caller with includeRawBookUrlsInDelta=false followed/joined by includeRawBookUrlsInDelta=true upgrades cleanly
         val capturedPaths = CopyOnWriteArrayList<String>()
+        val firstRequestEntered = CompletableDeferred<Unit>()
+        val releaseResponse = CountDownLatch(1)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 if (path.startsWith("/api/v3/list/") && path.contains("updatedAfter=")) {
                     capturedPaths.add(path)
-                    Thread.sleep(30)
+                    firstRequestEntered.complete(Unit)
+                    assertTrue(releaseResponse.await(5, TimeUnit.SECONDS))
                     return MockResponse().setResponseCode(200).setBody(
                         """{"count":1,"nextPageCursor":null,"results":[{"id":"feed_u","url":"https://read.io/u","title":"Feed U","category":"rss","location":"feed"}]}""",
                     )
@@ -417,6 +432,7 @@ class ReadwiseBackendTest {
                     includeRawBookUrlsInDelta = false,
                 )
             }
+            firstRequestEntered.await()
             val b = async {
                 backend.syncBooks(
                     account = account,
@@ -426,6 +442,8 @@ class ReadwiseBackendTest {
                     includeRawBookUrlsInDelta = true,
                 )
             }
+            runCurrent()
+            releaseResponse.countDown()
             f.await() to b.await()
         }
         assertEquals(listOf("feed_u"), feedNoRaw.items.map { it.remoteId })

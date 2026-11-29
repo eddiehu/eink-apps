@@ -102,6 +102,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonPrimitive
@@ -7539,6 +7540,169 @@ class ReaderViewModelTest {
             documentDao = syncHarness.documentDao,
             outboxDao = syncHarness.outboxDao,
             preferences = preferences,
+        )
+    }
+
+    @Test
+    fun connectSource_cancelOrNavigateAwayMidAuth_abortsMutationsAndTracksAuthCommitSeqOnlyOnSuccess() = runTest(testDispatcher) {
+        val accOld = InMemoryAccountStore.readwiseLegacyRecord("old_tok", AccountId("rw_old"))
+        val accOther = InMemoryAccountStore.readwiseLegacyRecord("other_tok", AccountId("rw_other"))
+        val accountStore = InMemoryAccountStore(
+            com.epod.reader.backends.auth.AccountStoreSnapshot(
+                version = 1,
+                legacyMigrationDone = true,
+                accounts = listOf(accOld, accOther),
+                tabBindings = mapOf(
+                    TabSlot.FEED to accOld.id,
+                    TabSlot.LATER to null,
+                    TabSlot.BOOKS to null,
+                ),
+            ),
+        )
+        val feedBackend = FakeFeedBackend()
+        val laterBackend = FakeLaterBackend()
+        val booksBackend = FakeBooksBackend()
+        var authEntered = CompletableDeferred<Unit>()
+        var authResultGate = CompletableDeferred<AuthVerificationResult>()
+        val registry = FakeBackendRegistry.readwiseOnly(feedBackend, laterBackend, booksBackend) {
+            authEntered.complete(Unit)
+            authResultGate.await()
+        }
+        val harness = createHarness(
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            backendRegistry = registry,
+        )
+        advanceUntilIdle()
+        assertEquals(0L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
+
+        // 1. Navigate back mid-suspended authenticate(): cancels auth, keeps old binding, seq stays 0
+        harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.FEED, returnToAccounts = false)
+        harness.viewModel.updateConnectSourceToken("new_tok_1")
+        harness.viewModel.submitConnectSource()
+        authEntered.await()
+
+        harness.viewModel.navigateBack()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        authResultGate.complete(
+            AuthVerificationResult.Success(
+                displayLabel = "Token ••••ok_1",
+                serverHost = "readwise.io",
+                credentials = AuthCredentials.ReadwiseToken("new_tok_1", sha256Hex("new_tok_1")),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(accOld.id, harness.accountStore.bindingFor(TabSlot.FEED))
+        assertEquals(2, harness.accountStore.stateFlow.value.accounts.size)
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals(0L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
+
+        // 2. Switching via useAccountForTab mid-auth cancels in-flight auth and bumps sessionId
+        authEntered = CompletableDeferred()
+        authResultGate = CompletableDeferred()
+        harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.LATER, returnToAccounts = true)
+        harness.viewModel.updateConnectSourceToken("new_tok_2")
+        harness.viewModel.submitConnectSource()
+        authEntered.await()
+
+        harness.viewModel.useAccountForTab(TabSlot.LATER, accOther.id)
+        authResultGate.complete(
+            AuthVerificationResult.Success(
+                displayLabel = "Token ••••ok_2",
+                serverHost = "readwise.io",
+                credentials = AuthCredentials.ReadwiseToken("new_tok_2", sha256Hex("new_tok_2")),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(accOther.id, harness.accountStore.bindingFor(TabSlot.LATER))
+        assertEquals(2, harness.accountStore.stateFlow.value.accounts.size)
+        assertEquals(0L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
+
+        // 3. Re-opening ConnectSource mid-auth cancels old request and ignores stale result
+        authEntered = CompletableDeferred()
+        val staleGate = CompletableDeferred<AuthVerificationResult>()
+        authResultGate = staleGate
+        harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.BOOKS)
+        harness.viewModel.updateConnectSourceToken("stale_tok")
+        harness.viewModel.submitConnectSource()
+        authEntered.await()
+
+        harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.BOOKS)
+        staleGate.complete(
+            AuthVerificationResult.Success(
+                displayLabel = "Token ••••stale",
+                serverHost = "readwise.io",
+                credentials = AuthCredentials.ReadwiseToken("stale_tok", sha256Hex("stale_tok")),
+            ),
+        )
+        advanceUntilIdle()
+        assertNull(harness.accountStore.bindingFor(TabSlot.BOOKS))
+        assertEquals(0L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
+
+        // 4. Failed auth leaves connectSourceAuthCommitSeq unchanged; successful auth increments it to 1L
+        authResultGate = CompletableDeferred()
+        harness.viewModel.updateConnectSourceToken("bad_tok")
+        harness.viewModel.submitConnectSource()
+        authResultGate.complete(AuthVerificationResult.Failure("Unauthorized", isUnauthorized = true))
+        advanceUntilIdle()
+        assertEquals(0L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
+
+        authResultGate = CompletableDeferred()
+        harness.viewModel.updateConnectSourceToken("good_books_tok")
+        harness.viewModel.submitConnectSource()
+        authResultGate.complete(
+            AuthVerificationResult.Success(
+                displayLabel = "Token ••••_tok",
+                serverHost = "readwise.io",
+                credentials = AuthCredentials.ReadwiseToken("good_books_tok", sha256Hex("good_books_tok")),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertEquals(1L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
+        assertNotNull(harness.accountStore.bindingFor(TabSlot.BOOKS))
+    }
+
+    @Test
+    fun applyLibrarySnapshot_skipsBookReorganizationWhenBooksUnchanged() = runTest(testDispatcher) {
+        val initialBook = ReaderDocumentEntity(
+            id = "b_keep",
+            tabSlot = TabSlot.BOOKS.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "b_keep",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "The Way of Kings",
+            seriesName = "Stormlight",
+            seriesIndex = 1f,
+        )
+        val initialFeed = ReaderDocumentEntity(
+            id = "f_1",
+            tabSlot = TabSlot.FEED.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "f_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Story 1",
+        )
+        val harness = createHarness(initialDocs = listOf(initialBook, initialFeed))
+        advanceUntilIdle()
+
+        val initialOrganizedBooks = harness.viewModel.uiState.value.organizedBooks
+        assertEquals(1, initialOrganizedBooks.size)
+
+        // Mutate a FEED article only -> books list unchanged -> organizedBooks identity must be preserved!
+        harness.documentDao.upsert(
+            initialFeed.copy(id = "f_2", remoteId = "f_2", title = "Feed Story 2"),
+        )
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.feedUnseenArticles.size)
+        assertTrue(
+            "Unchanged books snapshot must reuse organizedBooks instance",
+            harness.viewModel.uiState.value.organizedBooks === initialOrganizedBooks,
         )
     }
 }

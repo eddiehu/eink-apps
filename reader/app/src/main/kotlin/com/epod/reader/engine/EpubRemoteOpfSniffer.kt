@@ -4,6 +4,7 @@ import com.epod.reader.backends.api.AssetDownloader
 import com.epod.reader.backends.api.RangeBytesResult
 import com.epod.reader.backends.model.BackendException
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.zip.Inflater
 import kotlinx.coroutines.CancellationException
@@ -16,22 +17,100 @@ import kotlinx.coroutines.CancellationException
 class EpubRemoteOpfSniffer(
     private val assetDownloader: AssetDownloader,
 ) {
-    suspend fun sniffSeriesMetadata(rawSourceUrl: String): EpubSeriesMetadata? {
-        val cleanUrl = rawSourceUrl.trim()
-        if (cleanUrl.isEmpty()) return null
+    sealed interface SeriesSniffOutcome {
+        data class Found(val metadata: EpubSeriesMetadata) : SeriesSniffOutcome
 
-        val tailResult = fetchRangeOrNull(
-            url = cleanUrl,
-            rangeHeader = "bytes=-$TAIL_RANGE_BYTES",
-            maxBytes = MAX_CD_BYTES,
-        ) ?: return null
+        data class PermanentNoMetadata(
+            val reason: String,
+            val statusCode: Int? = null,
+            val error: BackendException? = null,
+        ) : SeriesSniffOutcome
+
+        data class TransientFailure(
+            val reason: String,
+            val statusCode: Int? = null,
+            val error: BackendException? = null,
+        ) : SeriesSniffOutcome
+    }
+
+    private sealed interface RangeFetchOutcome {
+        data class Ok(val result: RangeBytesResult) : RangeFetchOutcome
+
+        data class PermanentFailure(
+            val reason: String,
+            val statusCode: Int? = null,
+            val error: BackendException? = null,
+        ) : RangeFetchOutcome
+
+        data class TransientFailure(
+            val reason: String,
+            val statusCode: Int? = null,
+            val error: BackendException? = null,
+        ) : RangeFetchOutcome
+    }
+
+    private sealed interface EntryReadOutcome {
+        data class Ok(val text: String) : EntryReadOutcome
+        data class PermanentFailure(val reason: String) : EntryReadOutcome
+        data class TransientFailure(
+            val reason: String,
+            val statusCode: Int? = null,
+            val error: BackendException? = null,
+        ) : EntryReadOutcome
+    }
+
+    suspend fun sniffSeriesMetadata(rawSourceUrl: String): EpubSeriesMetadata? =
+        when (val outcome = sniffSeriesMetadataOutcome(rawSourceUrl)) {
+            is SeriesSniffOutcome.Found -> outcome.metadata
+            is SeriesSniffOutcome.PermanentNoMetadata -> {
+                if ((outcome.statusCode == 400 || outcome.statusCode == 403) && outcome.error != null) {
+                    throw outcome.error
+                }
+                null
+            }
+            is SeriesSniffOutcome.TransientFailure -> {
+                if ((outcome.statusCode == 400 || outcome.statusCode == 403) && outcome.error != null) {
+                    throw outcome.error
+                }
+                null
+            }
+        }
+
+    suspend fun sniffSeriesMetadataOutcome(rawSourceUrl: String): SeriesSniffOutcome {
+        val cleanUrl = rawSourceUrl.trim()
+        if (cleanUrl.isEmpty()) {
+            return SeriesSniffOutcome.PermanentNoMetadata("Blank URL")
+        }
+
+        val tailResult = when (
+            val tailFetch = fetchRangeOutcome(
+                url = cleanUrl,
+                rangeHeader = "bytes=-$TAIL_RANGE_BYTES",
+                maxBytes = MAX_CD_BYTES,
+            )
+        ) {
+            is RangeFetchOutcome.Ok -> tailFetch.result
+            is RangeFetchOutcome.PermanentFailure -> {
+                return SeriesSniffOutcome.PermanentNoMetadata(tailFetch.reason, tailFetch.statusCode, tailFetch.error)
+            }
+            is RangeFetchOutcome.TransientFailure -> {
+                return SeriesSniffOutcome.TransientFailure(tailFetch.reason, tailFetch.statusCode, tailFetch.error)
+            }
+        }
 
         val tailBytes = tailResult.bytes
-        if (tailBytes.size < EOCD_MIN_SIZE) return null
+        if (tailBytes.size < EOCD_MIN_SIZE) {
+            return SeriesSniffOutcome.PermanentNoMetadata("Tail shorter than EOCD")
+        }
 
-        val eocd = findEocd(tailBytes) ?: return null
-        if (eocd.totalEntries > EpubParser.MAX_ZIP_ENTRIES) return null
-        if (eocd.cdSize <= 0L || eocd.cdSize > MAX_CD_BYTES) return null
+        val eocd = findEocd(tailBytes)
+            ?: return SeriesSniffOutcome.PermanentNoMetadata("Missing or ZIP64 EOCD")
+        if (eocd.totalEntries > EpubParser.MAX_ZIP_ENTRIES) {
+            return SeriesSniffOutcome.PermanentNoMetadata("Exceeds max ZIP entries")
+        }
+        if (eocd.cdSize <= 0L || eocd.cdSize > MAX_CD_BYTES) {
+            return SeriesSniffOutcome.PermanentNoMetadata("Invalid Central Directory size")
+        }
 
         val tailTotalLength = tailResult.totalLength
         val tailWindowStart: Long = when {
@@ -47,48 +126,65 @@ class EpubRemoteOpfSniffer(
             val localEnd = localStart + eocd.cdSize.toInt()
             tailBytes.copyOfRange(localStart, localEnd)
         } else {
-            if (tailResult.statusCode == 200) return null
-            val cdResult = fetchRangeOrNull(
-                url = cleanUrl,
-                rangeHeader = "bytes=${eocd.cdOffset}-${cdEnd - 1L}",
-                maxBytes = MAX_CD_BYTES,
-            ) ?: return null
-            if (cdResult.bytes.size < eocd.cdSize.toInt()) return null
+            if (tailResult.statusCode == 200) {
+                return SeriesSniffOutcome.PermanentNoMetadata("Truncated HTTP 200 archive")
+            }
+            val cdResult = when (
+                val cdFetch = fetchRangeOutcome(
+                    url = cleanUrl,
+                    rangeHeader = "bytes=${eocd.cdOffset}-${cdEnd - 1L}",
+                    maxBytes = MAX_CD_BYTES,
+                )
+            ) {
+                is RangeFetchOutcome.Ok -> cdFetch.result
+                is RangeFetchOutcome.PermanentFailure -> {
+                    return SeriesSniffOutcome.PermanentNoMetadata(cdFetch.reason, cdFetch.statusCode, cdFetch.error)
+                }
+                is RangeFetchOutcome.TransientFailure -> {
+                    return SeriesSniffOutcome.TransientFailure(cdFetch.reason, cdFetch.statusCode, cdFetch.error)
+                }
+            }
+            if (cdResult.bytes.size < eocd.cdSize.toInt()) {
+                return SeriesSniffOutcome.PermanentNoMetadata("Truncated Central Directory")
+            }
             if (cdResult.bytes.size == eocd.cdSize.toInt()) {
                 cdResult.bytes
             } else if (cdResult.statusCode == 200 && cdEnd <= cdResult.bytes.size) {
                 cdResult.bytes.copyOfRange(eocd.cdOffset.toInt(), cdEnd.toInt())
             } else {
-                return null
+                return SeriesSniffOutcome.PermanentNoMetadata("Unaligned Central Directory response")
             }
         }
 
-        val parsedDir = parseCentralDirectory(cdBytes, eocd.totalEntries) ?: return null
+        val parsedDir = parseCentralDirectory(cdBytes, eocd.totalEntries)
+            ?: return SeriesSniffOutcome.PermanentNoMetadata("Corrupt Central Directory")
         val fullFileBuffer = if (tailResult.statusCode == 200) tailBytes else null
         val knownTotalLength = tailResult.totalLength ?: if (tailResult.statusCode == 200) tailBytes.size.toLong() else null
 
-        suspend fun readEntryText(entry: CentralDirEntry): String? {
+        suspend fun readEntryText(entry: CentralDirEntry): EntryReadOutcome {
             if (entry.compressionMethod != ZIP_METHOD_STORED && entry.compressionMethod != ZIP_METHOD_DEFLATED) {
-                return null
+                return EntryReadOutcome.PermanentFailure("Unsupported ZIP compression method")
             }
             if (entry.compressedSize <= 0L || entry.compressedSize > MAX_ENTRY_COMPRESSED_BYTES) {
-                return null
+                return EntryReadOutcome.PermanentFailure("Invalid entry compressed size")
             }
             if (entry.uncompressedSize > MAX_ENTRY_UNCOMPRESSED_BYTES) {
-                return null
+                return EntryReadOutcome.PermanentFailure("Entry exceeds max uncompressed size")
             }
 
             val compLen = entry.compressedSize.toInt()
             val lfhOffset = entry.localHeaderOffset
 
             val compressedBytes: ByteArray = if (fullFileBuffer != null) {
-                if (lfhOffset < 0L || lfhOffset + LFH_FIXED_SIZE > fullFileBuffer.size) return null
+                if (lfhOffset < 0L || lfhOffset + LFH_FIXED_SIZE > fullFileBuffer.size) {
+                    return EntryReadOutcome.PermanentFailure("Invalid local header offset")
+                }
                 extractCompressedFromChunk(
                     chunk = fullFileBuffer,
                     chunkOffsetInFile = 0L,
                     localHeaderOffset = lfhOffset,
                     compressedSize = compLen,
-                ) ?: return null
+                ) ?: return EntryReadOutcome.PermanentFailure("Corrupt local file header")
             } else {
                 val neededEndEstimate = lfhOffset + LFH_FIXED_SIZE + compLen + LFH_FETCH_SLACK_BYTES
                 if (lfhOffset >= tailWindowStart && neededEndEstimate <= tailWindowEnd) {
@@ -101,71 +197,132 @@ class EpubRemoteOpfSniffer(
                     if (direct != null) {
                         direct
                     } else {
-                        fetchEntryCompressedBytes(
+                        when (
+                            val fetched = fetchEntryCompressedBytes(
+                                url = cleanUrl,
+                                localHeaderOffset = lfhOffset,
+                                compressedSize = compLen,
+                                knownTotalLength = knownTotalLength,
+                            )
+                        ) {
+                            is RangeFetchOutcome.Ok -> fetched.result.bytes
+                            is RangeFetchOutcome.PermanentFailure -> {
+                                return EntryReadOutcome.PermanentFailure(fetched.reason)
+                            }
+                            is RangeFetchOutcome.TransientFailure -> {
+                                return EntryReadOutcome.TransientFailure(fetched.reason, fetched.statusCode, fetched.error)
+                            }
+                        }
+                    }
+                } else {
+                    when (
+                        val fetched = fetchEntryCompressedBytes(
                             url = cleanUrl,
                             localHeaderOffset = lfhOffset,
                             compressedSize = compLen,
                             knownTotalLength = knownTotalLength,
-                        ) ?: return null
+                        )
+                    ) {
+                        is RangeFetchOutcome.Ok -> fetched.result.bytes
+                        is RangeFetchOutcome.PermanentFailure -> {
+                            return EntryReadOutcome.PermanentFailure(fetched.reason)
+                        }
+                        is RangeFetchOutcome.TransientFailure -> {
+                            return EntryReadOutcome.TransientFailure(fetched.reason, fetched.statusCode, fetched.error)
+                        }
                     }
-                } else {
-                    fetchEntryCompressedBytes(
-                        url = cleanUrl,
-                        localHeaderOffset = lfhOffset,
-                        compressedSize = compLen,
-                        knownTotalLength = knownTotalLength,
-                    ) ?: return null
                 }
             }
 
             val inflated = when (entry.compressionMethod) {
                 ZIP_METHOD_STORED -> {
-                    if (compressedBytes.size > MAX_ENTRY_UNCOMPRESSED_BYTES) return null
+                    if (compressedBytes.size > MAX_ENTRY_UNCOMPRESSED_BYTES) {
+                        return EntryReadOutcome.PermanentFailure("Stored entry exceeds uncompressed limit")
+                    }
                     compressedBytes
                 }
-                ZIP_METHOD_DEFLATED -> inflateBounded(compressedBytes, MAX_ENTRY_UNCOMPRESSED_BYTES) ?: return null
-                else -> return null
+                ZIP_METHOD_DEFLATED -> inflateBounded(compressedBytes, MAX_ENTRY_UNCOMPRESSED_BYTES)
+                    ?: return EntryReadOutcome.PermanentFailure("Corrupt deflated ZIP entry")
+                else -> return EntryReadOutcome.PermanentFailure("Unsupported compression method")
             }
-            return EpubParser.decodeUtf8StrippingBom(inflated)
+            return EntryReadOutcome.Ok(EpubParser.decodeUtf8StrippingBom(inflated))
         }
 
         val containerEntry = parsedDir.containerEntry
         var resolvedOpfEntry: CentralDirEntry? = null
         if (containerEntry != null) {
-            val containerXml = readEntryText(containerEntry)
-            val opfPath = containerXml?.let(EpubParser::findOpfPathInContainerXml)
-            if (opfPath != null) {
-                resolvedOpfEntry = parsedDir.findOpf(opfPath)
+            when (val containerOutcome = readEntryText(containerEntry)) {
+                is EntryReadOutcome.Ok -> {
+                    val opfPath = EpubParser.findOpfPathInContainerXml(containerOutcome.text)
+                    if (opfPath != null) {
+                        resolvedOpfEntry = parsedDir.findOpf(opfPath)
+                    }
+                }
+                is EntryReadOutcome.PermanentFailure -> Unit
+                is EntryReadOutcome.TransientFailure -> {
+                    return SeriesSniffOutcome.TransientFailure(
+                        containerOutcome.reason,
+                        containerOutcome.statusCode,
+                        containerOutcome.error,
+                    )
+                }
             }
         }
         if (resolvedOpfEntry == null) {
             resolvedOpfEntry = parsedDir.firstOpfEntry
         }
-        val opfEntry = resolvedOpfEntry ?: return null
-        val opfXml = readEntryText(opfEntry) ?: return null
-        return EpubParser.parseOpfSeriesMetadata(opfXml)
+        val opfEntry = resolvedOpfEntry
+            ?: return SeriesSniffOutcome.PermanentNoMetadata("Missing OPF entry")
+        return when (val opfOutcome = readEntryText(opfEntry)) {
+            is EntryReadOutcome.Ok -> SeriesSniffOutcome.Found(EpubParser.parseOpfSeriesMetadata(opfOutcome.text))
+            is EntryReadOutcome.PermanentFailure -> SeriesSniffOutcome.PermanentNoMetadata(opfOutcome.reason)
+            is EntryReadOutcome.TransientFailure -> SeriesSniffOutcome.TransientFailure(
+                opfOutcome.reason,
+                opfOutcome.statusCode,
+                opfOutcome.error,
+            )
+        }
     }
 
-    private suspend fun fetchRangeOrNull(
+    private suspend fun fetchRangeOutcome(
         url: String,
         rangeHeader: String,
         maxBytes: Int,
-    ): RangeBytesResult? = try {
-        assetDownloader.fetchRangeBytes(
+    ): RangeFetchOutcome = try {
+        val result = assetDownloader.fetchRangeBytes(
             url = url,
             rangeHeader = rangeHeader,
             maxBytes = maxBytes,
             account = null,
             includeAccountAuthIfSameOrigin = false,
         )
+        if (result == null) {
+            RangeFetchOutcome.PermanentFailure("Range unavailable or non-Range response >1 MB")
+        } else {
+            RangeFetchOutcome.Ok(result)
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: BackendException) {
-        // Propagate 400/403 so callers can refresh expired pre-signed S3 URLs once
-        if (e.statusCode == 400 || e.statusCode == 403) throw e
-        null
-    } catch (_: Throwable) {
-        null
+        when (e) {
+            is BackendException.Unauthorized,
+            is BackendException.RateLimited,
+            is BackendException.TransientServer,
+            is BackendException.Network,
+            -> RangeFetchOutcome.TransientFailure(e.message, e.statusCode, e)
+            is BackendException.Deleted -> RangeFetchOutcome.PermanentFailure(e.message, 404, e)
+            is BackendException.PermanentProtocol -> {
+                if (e.statusCode in PERMANENT_HTTP_STATUS_CODES) {
+                    RangeFetchOutcome.PermanentFailure(e.message, e.statusCode, e)
+                } else {
+                    RangeFetchOutcome.TransientFailure(e.message, e.statusCode, e)
+                }
+            }
+        }
+    } catch (e: IOException) {
+        RangeFetchOutcome.TransientFailure(e.message ?: "Network error")
+    } catch (t: Throwable) {
+        RangeFetchOutcome.TransientFailure(t.message ?: "Unexpected range sniff error")
     }
 
     private suspend fun fetchEntryCompressedBytes(
@@ -173,54 +330,75 @@ class EpubRemoteOpfSniffer(
         localHeaderOffset: Long,
         compressedSize: Int,
         knownTotalLength: Long?,
-    ): ByteArray? {
-        if (localHeaderOffset < 0L) return null
+    ): RangeFetchOutcome {
+        if (localHeaderOffset < 0L) {
+            return RangeFetchOutcome.PermanentFailure("Negative local header offset")
+        }
         val rawEnd = localHeaderOffset + LFH_FIXED_SIZE + compressedSize.toLong() + LFH_FETCH_SLACK_BYTES - 1L
         val boundedEnd = if (knownTotalLength != null && knownTotalLength > 0L) {
             minOf(rawEnd, knownTotalLength - 1L)
         } else {
             rawEnd
         }
-        if (boundedEnd < localHeaderOffset) return null
+        if (boundedEnd < localHeaderOffset) {
+            return RangeFetchOutcome.PermanentFailure("Invalid entry byte range")
+        }
 
-        val chunkResult = fetchRangeOrNull(
-            url = url,
-            rangeHeader = "bytes=$localHeaderOffset-$boundedEnd",
-            maxBytes = MAX_ENTRY_COMPRESSED_BYTES + LFH_MAX_HEADER_OVERHEAD_BYTES,
-        ) ?: return null
+        val chunkResult = when (
+            val chunkFetch = fetchRangeOutcome(
+                url = url,
+                rangeHeader = "bytes=$localHeaderOffset-$boundedEnd",
+                maxBytes = MAX_ENTRY_COMPRESSED_BYTES + LFH_MAX_HEADER_OVERHEAD_BYTES,
+            )
+        ) {
+            is RangeFetchOutcome.Ok -> chunkFetch.result
+            is RangeFetchOutcome.PermanentFailure -> return chunkFetch
+            is RangeFetchOutcome.TransientFailure -> return chunkFetch
+        }
 
         if (chunkResult.statusCode == 200) {
-            return extractCompressedFromChunk(
+            val extracted = extractCompressedFromChunk(
                 chunk = chunkResult.bytes,
                 chunkOffsetInFile = 0L,
                 localHeaderOffset = localHeaderOffset,
                 compressedSize = compressedSize,
-            )
+            ) ?: return RangeFetchOutcome.PermanentFailure("Missing entry in HTTP 200 chunk")
+            return RangeFetchOutcome.Ok(chunkResult.copy(bytes = extracted))
         }
 
         val chunk = chunkResult.bytes
-        if (chunk.size < LFH_FIXED_SIZE) return null
-        if (readInt32Le(chunk, 0) != SIG_LOCAL_FILE_HEADER) return null
+        if (chunk.size < LFH_FIXED_SIZE) {
+            return RangeFetchOutcome.PermanentFailure("Truncated local file header")
+        }
+        if (readInt32Le(chunk, 0) != SIG_LOCAL_FILE_HEADER) {
+            return RangeFetchOutcome.PermanentFailure("Invalid local file header signature")
+        }
         val nameLen = readUInt16Le(chunk, 26)
         val extraLen = readUInt16Le(chunk, 28)
         val dataStartInChunk = LFH_FIXED_SIZE + nameLen + extraLen
         val dataEndInChunk = dataStartInChunk + compressedSize
         if (dataEndInChunk <= chunk.size) {
-            return chunk.copyOfRange(dataStartInChunk, dataEndInChunk)
+            return RangeFetchOutcome.Ok(chunkResult.copy(bytes = chunk.copyOfRange(dataStartInChunk, dataEndInChunk)))
         }
 
         // Local file header had extra/name > slack; fetch exact compressed payload range
         val payloadStart = localHeaderOffset + dataStartInChunk.toLong()
         val payloadEnd = payloadStart + compressedSize.toLong() - 1L
-        val payloadResult = fetchRangeOrNull(
-            url = url,
-            rangeHeader = "bytes=$payloadStart-$payloadEnd",
-            maxBytes = MAX_ENTRY_COMPRESSED_BYTES,
-        ) ?: return null
+        val payloadResult = when (
+            val payloadFetch = fetchRangeOutcome(
+                url = url,
+                rangeHeader = "bytes=$payloadStart-$payloadEnd",
+                maxBytes = MAX_ENTRY_COMPRESSED_BYTES,
+            )
+        ) {
+            is RangeFetchOutcome.Ok -> payloadFetch.result
+            is RangeFetchOutcome.PermanentFailure -> return payloadFetch
+            is RangeFetchOutcome.TransientFailure -> return payloadFetch
+        }
         return if (payloadResult.statusCode == 206 && payloadResult.bytes.size >= compressedSize) {
-            payloadResult.bytes.copyOfRange(0, compressedSize)
+            RangeFetchOutcome.Ok(payloadResult.copy(bytes = payloadResult.bytes.copyOfRange(0, compressedSize)))
         } else {
-            null
+            RangeFetchOutcome.PermanentFailure("Truncated compressed payload range")
         }
     }
 
@@ -409,5 +587,7 @@ class EpubRemoteOpfSniffer(
         private const val SIG_EOCD = 0x06054b50
         private const val SIG_CENTRAL_DIR_HEADER = 0x02014b50
         private const val SIG_LOCAL_FILE_HEADER = 0x04034b50
+
+        private val PERMANENT_HTTP_STATUS_CODES = setOf(400, 403, 404, 405, 410, 413, 414, 416, 451)
     }
 }

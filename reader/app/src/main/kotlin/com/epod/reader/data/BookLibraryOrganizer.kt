@@ -29,6 +29,11 @@ object BookLibraryOrganizer {
         BookShelfFilter.DONE -> book.isDoneBook
     }
 
+    data class OrganizedLibraryResult(
+        val items: List<BookLibraryItem>,
+        val shelfCounts: Map<BookShelfFilter, Int>,
+    )
+
     /**
      * Returns the visible library item count per shelf (respecting [stackSeries] grouping when
      * `openedSeriesKey == null`, matching the displayed `Shelf (N)` count).
@@ -40,7 +45,51 @@ object BookLibraryOrganizer {
         if (books.isEmpty()) {
             return BookShelfFilter.entries.associateWith { 0 }
         }
+        return computeShelfCountsFromGroups(buildLibraryGroups(books, stackSeries))
+    }
+
+    fun organize(
+        books: List<ReaderDocumentEntity>,
+        shelf: BookShelfFilter,
+        sortOption: BookSortOption,
+        pinReadingFirst: Boolean,
+        stackSeries: Boolean,
+    ): List<BookLibraryItem> {
+        if (books.isEmpty()) return emptyList()
+        return organizeFromGroups(
+            grouped = buildLibraryGroups(books, stackSeries),
+            shelf = shelf,
+            sortOption = sortOption,
+            pinReadingFirst = pinReadingFirst,
+        )
+    }
+
+    fun organizeWithShelfCounts(
+        books: List<ReaderDocumentEntity>,
+        shelf: BookShelfFilter,
+        sortOption: BookSortOption,
+        pinReadingFirst: Boolean,
+        stackSeries: Boolean,
+    ): OrganizedLibraryResult {
+        if (books.isEmpty()) {
+            return OrganizedLibraryResult(
+                items = emptyList(),
+                shelfCounts = BookShelfFilter.entries.associateWith { 0 },
+            )
+        }
         val grouped = buildLibraryGroups(books, stackSeries)
+        return OrganizedLibraryResult(
+            items = organizeFromGroups(
+                grouped = grouped,
+                shelf = shelf,
+                sortOption = sortOption,
+                pinReadingFirst = pinReadingFirst,
+            ),
+            shelfCounts = computeShelfCountsFromGroups(grouped),
+        )
+    }
+
+    private fun computeShelfCountsFromGroups(grouped: GroupedBooks): Map<BookShelfFilter, Int> {
         val counts = LinkedHashMap<BookShelfFilter, Int>(BookShelfFilter.entries.size)
         for (shelf in BookShelfFilter.entries) {
             var count = grouped.standaloneBooks.count { matchesShelf(it, shelf) }
@@ -54,15 +103,12 @@ object BookLibraryOrganizer {
         return counts
     }
 
-    fun organize(
-        books: List<ReaderDocumentEntity>,
+    private fun organizeFromGroups(
+        grouped: GroupedBooks,
         shelf: BookShelfFilter,
         sortOption: BookSortOption,
         pinReadingFirst: Boolean,
-        stackSeries: Boolean,
     ): List<BookLibraryItem> {
-        if (books.isEmpty()) return emptyList()
-        val grouped = buildLibraryGroups(books, stackSeries)
         val items = ArrayList<BookLibraryItem>(grouped.standaloneBooks.size + grouped.seriesGroups.size)
 
         for (book in grouped.standaloneBooks) {
@@ -78,7 +124,7 @@ object BookLibraryOrganizer {
 
         for (seriesBooks in grouped.seriesGroups) {
             if (seriesBooks.none { matchesShelf(it, shelf) }) continue
-            val sortedSeries = seriesBooks.sortedWith(SERIES_BOOK_COMPARATOR)
+            val sortedSeries = sortSeriesBooks(seriesBooks)
             val representative = selectRepresentativeBook(sortedSeries, shelf)
             val displaySeriesName = sortedSeries.firstOrNull { it.seriesName.isNotBlank() }?.seriesName?.trim().orEmpty()
             val seriesKey = normalizeSeriesKey(displaySeriesName)
@@ -99,12 +145,25 @@ object BookLibraryOrganizer {
             )
         }
 
-        val comparator = buildItemComparator(
+        if (items.size <= 1) return items
+
+        val sortable = items.map { item ->
+            SortableLibraryItem(
+                item = item,
+                titleKey = itemTitleKey(item),
+                authorKey = itemAuthorKey(item),
+                seriesKey = itemSeriesKey(item),
+                seriesIndex = itemSeriesIndex(item),
+                statusRank = itemStatusRank(item),
+                isReadingPinned = isReadingPinned(item),
+            )
+        }
+        val comparator = buildSortableItemComparator(
             shelf = shelf,
             sortOption = sortOption,
             pinReadingFirst = pinReadingFirst,
         )
-        return items.sortedWith(comparator)
+        return sortable.sortedWith(comparator).map { it.item }
     }
 
     /**
@@ -117,9 +176,7 @@ object BookLibraryOrganizer {
     ): List<ReaderDocumentEntity> {
         val cleanKey = normalizeSeriesKey(seriesKey)
         if (cleanKey.isEmpty() || books.isEmpty()) return emptyList()
-        return books
-            .filter { normalizeSeriesKey(it.seriesName) == cleanKey }
-            .sortedWith(SERIES_BOOK_COMPARATOR)
+        return sortSeriesBooks(books.filter { normalizeSeriesKey(it.seriesName) == cleanKey })
     }
 
     fun resolveContinueReadingBook(
@@ -196,46 +253,76 @@ object BookLibraryOrganizer {
             ?: sortedSeries.first()
     }
 
-    private fun buildItemComparator(
+    private class SortableLibraryItem(
+        val item: BookLibraryItem,
+        val titleKey: String,
+        val authorKey: String,
+        val seriesKey: String,
+        val seriesIndex: Float?,
+        val statusRank: Int,
+        val isReadingPinned: Boolean,
+    )
+
+    private class SortableSeriesBook(
+        val book: ReaderDocumentEntity,
+        val seriesIndex: Float?,
+        val titleKey: String,
+    )
+
+    private fun sortSeriesBooks(books: List<ReaderDocumentEntity>): List<ReaderDocumentEntity> {
+        if (books.size <= 1) return books
+        return books
+            .map { book ->
+                SortableSeriesBook(
+                    book = book,
+                    seriesIndex = finiteSeriesIndexOrNull(book.seriesIndex),
+                    titleKey = normalizeTitleSortKey(book.title),
+                )
+            }
+            .sortedWith(SORTABLE_SERIES_BOOK_COMPARATOR)
+            .map { it.book }
+    }
+
+    private fun buildSortableItemComparator(
         shelf: BookShelfFilter,
         sortOption: BookSortOption,
         pinReadingFirst: Boolean,
-    ): Comparator<BookLibraryItem> {
-        val secondary = Comparator<BookLibraryItem> { a, b ->
+    ): Comparator<SortableLibraryItem> {
+        val secondary = Comparator<SortableLibraryItem> { a, b ->
             when (sortOption) {
                 BookSortOption.RECENT_ACTIVITY -> {
-                    val tsCmp = b.activityTimestampMs.compareTo(a.activityTimestampMs)
+                    val tsCmp = b.item.activityTimestampMs.compareTo(a.item.activityTimestampMs)
                     if (tsCmp != 0) tsCmp else compareTitleAndKey(a, b)
                 }
 
                 BookSortOption.TITLE -> {
-                    val titleCmp = itemTitleKey(a).compareTo(itemTitleKey(b))
+                    val titleCmp = a.titleKey.compareTo(b.titleKey)
                     if (titleCmp != 0) {
                         titleCmp
                     } else {
-                        val authorCmp = compareStringsEmptyLast(itemAuthorKey(a), itemAuthorKey(b))
-                        if (authorCmp != 0) authorCmp else a.stableKey.compareTo(b.stableKey)
+                        val authorCmp = compareStringsEmptyLast(a.authorKey, b.authorKey)
+                        if (authorCmp != 0) authorCmp else a.item.stableKey.compareTo(b.item.stableKey)
                     }
                 }
 
                 BookSortOption.AUTHOR -> {
-                    val authorCmp = compareStringsEmptyLast(itemAuthorKey(a), itemAuthorKey(b))
+                    val authorCmp = compareStringsEmptyLast(a.authorKey, b.authorKey)
                     if (authorCmp != 0) {
                         authorCmp
                     } else {
-                        val seriesCmp = itemSeriesKey(a).compareTo(itemSeriesKey(b))
+                        val seriesCmp = a.seriesKey.compareTo(b.seriesKey)
                         if (seriesCmp != 0) {
                             seriesCmp
                         } else {
-                            val idxCmp = compareSeriesIndexNullsLast(itemSeriesIndex(a), itemSeriesIndex(b))
+                            val idxCmp = compareSeriesIndexNullsLast(a.seriesIndex, b.seriesIndex)
                             if (idxCmp != 0) idxCmp else compareTitleAndKey(a, b)
                         }
                     }
                 }
 
                 BookSortOption.SERIES -> {
-                    val sa = itemSeriesKey(a)
-                    val sb = itemSeriesKey(b)
+                    val sa = a.seriesKey
+                    val sb = b.seriesKey
                     val aHasSeries = sa.isNotEmpty()
                     val bHasSeries = sb.isNotEmpty()
                     when {
@@ -245,7 +332,7 @@ object BookLibraryOrganizer {
                             if (seriesCmp != 0) {
                                 seriesCmp
                             } else {
-                                val idxCmp = compareSeriesIndexNullsLast(itemSeriesIndex(a), itemSeriesIndex(b))
+                                val idxCmp = compareSeriesIndexNullsLast(a.seriesIndex, b.seriesIndex)
                                 if (idxCmp != 0) idxCmp else compareTitleAndKey(a, b)
                             }
                         }
@@ -254,16 +341,16 @@ object BookLibraryOrganizer {
                 }
 
                 BookSortOption.DATE_ADDED -> {
-                    val addedCmp = b.addedAtMs.compareTo(a.addedAtMs)
+                    val addedCmp = b.item.addedAtMs.compareTo(a.item.addedAtMs)
                     if (addedCmp != 0) addedCmp else compareTitleAndKey(a, b)
                 }
 
                 BookSortOption.STATUS -> {
-                    val statusCmp = itemStatusRank(a).compareTo(itemStatusRank(b))
+                    val statusCmp = a.statusRank.compareTo(b.statusRank)
                     if (statusCmp != 0) {
                         statusCmp
                     } else {
-                        val tsCmp = b.activityTimestampMs.compareTo(a.activityTimestampMs)
+                        val tsCmp = b.item.activityTimestampMs.compareTo(a.item.activityTimestampMs)
                         if (tsCmp != 0) tsCmp else compareTitleAndKey(a, b)
                     }
                 }
@@ -274,10 +361,8 @@ object BookLibraryOrganizer {
             return secondary
         }
         return Comparator { a, b ->
-            val aPin = isReadingPinned(a)
-            val bPin = isReadingPinned(b)
-            if (aPin != bPin) {
-                if (aPin) -1 else 1
+            if (a.isReadingPinned != b.isReadingPinned) {
+                if (a.isReadingPinned) -1 else 1
             } else {
                 secondary.compare(a, b)
             }
@@ -319,9 +404,9 @@ object BookLibraryOrganizer {
         }
     }
 
-    private fun compareTitleAndKey(a: BookLibraryItem, b: BookLibraryItem): Int {
-        val titleCmp = itemTitleKey(a).compareTo(itemTitleKey(b))
-        return if (titleCmp != 0) titleCmp else a.stableKey.compareTo(b.stableKey)
+    private fun compareTitleAndKey(a: SortableLibraryItem, b: SortableLibraryItem): Int {
+        val titleCmp = a.titleKey.compareTo(b.titleKey)
+        return if (titleCmp != 0) titleCmp else a.item.stableKey.compareTo(b.item.stableKey)
     }
 
     private fun normalizeAuthorKey(raw: String): String =
@@ -342,6 +427,16 @@ object BookLibraryOrganizer {
         a != null -> -1
         b != null -> 1
         else -> 0
+    }
+
+    private val SORTABLE_SERIES_BOOK_COMPARATOR: Comparator<SortableSeriesBook> = Comparator { a, b ->
+        val idxCmp = compareSeriesIndexNullsLast(a.seriesIndex, b.seriesIndex)
+        if (idxCmp != 0) {
+            idxCmp
+        } else {
+            val titleCmp = a.titleKey.compareTo(b.titleKey)
+            if (titleCmp != 0) titleCmp else a.book.id.compareTo(b.book.id)
+        }
     }
 
     internal val SERIES_BOOK_COMPARATOR: Comparator<ReaderDocumentEntity> = Comparator { a, b ->

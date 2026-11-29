@@ -35,8 +35,10 @@ import com.epod.reader.testutil.ReaderTestFixtures
 import com.epod.reader.testutil.TestSyncHarness
 import com.epod.reader.testutil.testNormalizedBook
 import com.epod.reader.testutil.testNormalizedDocument
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1243,6 +1245,141 @@ class ReadingSessionAndSyncTest {
             assertEquals(2f, b2.seriesIndex!!, 0.001f)
             assertFalse("WTR book with >0% progress must NOT auto-download .epub", b1.isDownloaded)
             assertFalse(b2.isDownloaded)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun seriesSniffClassification_marksPermanentFailuresScannedPreservesTransientAndHandlesDeleted() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("series_sniff_classification_test").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accId = acc.id.value
+            val noOpfZipBytes = ByteArrayOutputStream().also { out ->
+                ReaderTestFixtures.writeZip(out, mapOf("mimetype" to "application/epub+zip".toByteArray(StandardCharsets.UTF_8)))
+            }.toByteArray()
+
+            val urlCorrupt = "https://s3.example.com/corrupt.epub"
+            val urlOversized200 = "https://s3.example.com/oversized200.epub"
+            val url410 = "https://s3.example.com/gone410.epub"
+            val url503 = "https://s3.example.com/flaky503.epub"
+            val urlIo = "https://s3.example.com/neterr.epub"
+            val url403Expired = "https://s3.example.com/expired403.epub"
+
+            val booksBackend = FakeBooksBackend(
+                rawDownloadUrlByDocId = mutableMapOf(
+                    "b_null_url" to null,
+                    "b_410_post_refresh" to url410,
+                    "b_503" to url503,
+                    "b_io" to urlIo,
+                    "b_403_no_refresh_url" to null,
+                ),
+                deletedRemoteIds = mutableSetOf("b_deleted"),
+                failFetchIds = mutableSetOf("b_refresh_503"),
+            )
+            val assetDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(urlCorrupt to "not-a-zip".toByteArray(StandardCharsets.UTF_8)),
+                serveRangeFromBinaryAssets = true,
+                fetchRangeHandler = { url, rangeHeader, maxBytes, account, includeAuth ->
+                    when (url) {
+                        urlOversized200 -> null
+                        url410 -> throw BackendException.PermanentProtocol(410, "Gone")
+                        url503 -> throw BackendException.TransientServer(503, "Unavailable")
+                        urlIo -> throw IOException("Connection reset")
+                        url403Expired -> throw BackendException.PermanentProtocol(403, "Expired")
+                        else -> FakeAssetDownloader(
+                            binaryAssets = mutableMapOf(urlCorrupt to "not-a-zip".toByteArray(StandardCharsets.UTF_8)),
+                            serveRangeFromBinaryAssets = true,
+                        ).fetchRangeBytes(url, rangeHeader, maxBytes, account, includeAuth)
+                    }
+                },
+            )
+            val localNoOpfFile = File(tempDir, "local_noopf.epub").apply { writeBytes(noOpfZipBytes) }
+
+            fun bookDoc(id: String, seriesName: String = "KeepSeries", seriesIndex: Float? = 4f, localPath: String? = null) =
+                ReaderDocumentEntity(
+                    id = id,
+                    tabSlot = TabSlot.BOOKS.name,
+                    accountId = accId,
+                    remoteId = id,
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "want_to_read",
+                    title = id,
+                    seriesName = seriesName,
+                    seriesIndex = seriesIndex,
+                    seriesMetadataScanned = false,
+                    isDownloaded = localPath != null,
+                    localContentPath = localPath,
+                )
+
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    bookDoc("b_null_url"),
+                    bookDoc("b_blank_preloaded"),
+                    bookDoc("b_corrupt_zip"),
+                    bookDoc("b_oversized_200"),
+                    bookDoc("b_410_post_refresh"),
+                    bookDoc("b_403_no_refresh_url"),
+                    bookDoc("b_local_no_opf", localPath = localNoOpfFile.absolutePath),
+                    bookDoc("b_503", seriesName = "", seriesIndex = null),
+                    bookDoc("b_io", seriesName = "", seriesIndex = null),
+                    bookDoc("b_refresh_503", seriesName = "", seriesIndex = null),
+                    bookDoc("b_deleted", seriesName = "", seriesIndex = null),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                assetDownloader = assetDownloader,
+                booksBackend = booksBackend,
+            )
+
+            // Permanent failures mark seriesMetadataScanned = true & preserve existing series metadata
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_null_url")!!))
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_blank_preloaded")!!, preloadedRawSourceUrl = "   "))
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_corrupt_zip")!!, preloadedRawSourceUrl = urlCorrupt))
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_oversized_200")!!, preloadedRawSourceUrl = urlOversized200))
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_410_post_refresh")!!, preloadedRawSourceUrl = url403Expired))
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_403_no_refresh_url")!!, preloadedRawSourceUrl = url403Expired))
+            assertNull(harness.downloadManager.scanLocalBookSeriesMetadata(docDao.getById("b_local_no_opf")!!))
+
+            for (permId in listOf(
+                "b_null_url",
+                "b_blank_preloaded",
+                "b_corrupt_zip",
+                "b_oversized_200",
+                "b_410_post_refresh",
+                "b_403_no_refresh_url",
+                "b_local_no_opf",
+            )) {
+                val entity = docDao.getById(permId)!!
+                assertTrue("$permId must be marked seriesMetadataScanned=true", entity.seriesMetadataScanned)
+                assertEquals("$permId must preserve seriesName", "KeepSeries", entity.seriesName)
+                assertEquals(4f, entity.seriesIndex!!, 0.001f)
+            }
+
+            // Transient failures keep seriesMetadataScanned = false for later retry
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_503")!!))
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_io")!!))
+            assertNull(harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_refresh_503")!!))
+            for (transId in listOf("b_503", "b_io", "b_refresh_503")) {
+                assertFalse("$transId must stay seriesMetadataScanned=false", docDao.getById(transId)!!.seriesMetadataScanned)
+            }
+
+            // BackendException.Deleted propagates from direct sniff and purges cleanly during SyncCoordinator syncTab
+            val directDelErr = runCatching {
+                harness.downloadManager.sniffRemoteBookSeriesMetadata(docDao.getById("b_deleted")!!)
+            }.exceptionOrNull()
+            assertTrue(directDelErr is BackendException.Deleted)
+
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.BOOKS, forceFullSync = false))
+            assertNull("Deleted book must be purged by SyncCoordinator series scan", docDao.getById("b_deleted"))
         } finally {
             tempDir.deleteRecursively()
         }

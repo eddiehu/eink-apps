@@ -8,7 +8,6 @@ import com.epod.reader.backends.api.LaterBackend
 import com.epod.reader.backends.api.ReaderBackendProvider
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.maskReadwiseToken
-import com.epod.reader.backends.common.sanitizeReadwiseToken
 import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
@@ -88,11 +87,10 @@ internal fun createReadwiseProviderInternal(
         override val descriptor: BackendDescriptor = descriptor
 
         override suspend fun authenticate(input: AuthSubmission): AuthVerificationResult {
-            val raw = when (input) {
-                is AuthSubmission.Token -> input.rawToken
+            val sanitized = when (val normalized = normalizeSubmission(input)) {
+                is AuthSubmission.Token -> normalized.rawToken
                 else -> return AuthVerificationResult.Failure("Readwise requires an access token")
             }
-            val sanitized = sanitizeReadwiseToken(raw)
             if (sanitized.isBlank()) {
                 return AuthVerificationResult.Failure("Access token cannot be empty")
             }

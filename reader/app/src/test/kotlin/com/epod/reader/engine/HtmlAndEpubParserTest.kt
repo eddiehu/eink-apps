@@ -14,6 +14,7 @@ import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.ReaderTestFixtures
 import com.epod.reader.testutil.testNormalizedDocument
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.zip.ZipEntry
@@ -1686,6 +1687,77 @@ class HtmlAndEpubParserTest {
         }.exceptionOrNull() as? BackendException.PermanentProtocol
         assertNotNull(caught403)
         assertEquals(403, caught403!!.statusCode)
+    }
+
+    @Test
+    fun `EpubRemoteOpfSniffer outcome distinguishes Found, PermanentNoMetadata, and TransientFailure`() = runTest {
+        val epubBytes = ReaderTestFixtures.minimalEpubBytes(
+            title = "Oathbringer",
+            seriesName = "Stormlight Archive",
+            seriesIndex = 3f,
+            useEpub3Series = true,
+        )
+        val noOpfZipBytes = java.io.ByteArrayOutputStream().also { out ->
+            ReaderTestFixtures.writeZip(out, mapOf("mimetype" to "application/epub+zip".toByteArray()))
+        }.toByteArray()
+
+        val validUrl = "https://s3.example.com/books/valid.epub"
+        val corruptUrl = "https://s3.example.com/books/corrupt.epub"
+        val noOpfUrl = "https://s3.example.com/books/noopf.epub"
+
+        val sniffer = EpubRemoteOpfSniffer(
+            FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    validUrl to epubBytes,
+                    corruptUrl to "not-a-zip".toByteArray(StandardCharsets.UTF_8),
+                    noOpfUrl to noOpfZipBytes,
+                ),
+                serveRangeFromBinaryAssets = true,
+            ),
+        )
+
+        val found = sniffer.sniffSeriesMetadataOutcome(validUrl)
+        assertTrue(found is EpubRemoteOpfSniffer.SeriesSniffOutcome.Found)
+        assertEquals(EpubSeriesMetadata("Stormlight Archive", 3f), (found as EpubRemoteOpfSniffer.SeriesSniffOutcome.Found).metadata)
+
+        assertTrue(sniffer.sniffSeriesMetadataOutcome("   ") is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata)
+        assertTrue(sniffer.sniffSeriesMetadataOutcome(corruptUrl) is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata)
+        assertTrue(sniffer.sniffSeriesMetadataOutcome(noOpfUrl) is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata)
+
+        // Null result (non-Range 200 > 1 MB or 416) -> PermanentNoMetadata
+        val oversized200Sniffer = EpubRemoteOpfSniffer(
+            FakeAssetDownloader(fetchRangeHandler = { _, _, _, _, _ -> null }),
+        )
+        assertTrue(oversized200Sniffer.sniffSeriesMetadataOutcome(validUrl) is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata)
+
+        // 404 / 410 / 413 -> PermanentNoMetadata
+        for (code in listOf(404, 410, 413)) {
+            val permSniffer = EpubRemoteOpfSniffer(
+                FakeAssetDownloader(fetchRangeHandler = { _, _, _, _, _ -> throw BackendException.PermanentProtocol(code, "HTTP $code") }),
+            )
+            assertTrue(
+                "Expected PermanentNoMetadata for $code",
+                permSniffer.sniffSeriesMetadataOutcome(validUrl) is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata,
+            )
+        }
+
+        // 503, 429, 401, Network, IOException -> TransientFailure
+        val transientExceptions = listOf(
+            BackendException.TransientServer(503, "503"),
+            BackendException.RateLimited(1_000L, "429"),
+            BackendException.Unauthorized(401, "401"),
+            BackendException.Network("Timeout"),
+            IOException("Socket reset"),
+        )
+        for (ex in transientExceptions) {
+            val transSniffer = EpubRemoteOpfSniffer(
+                FakeAssetDownloader(fetchRangeHandler = { _, _, _, _, _ -> throw ex }),
+            )
+            assertTrue(
+                "Expected TransientFailure for ${ex::class.simpleName}",
+                transSniffer.sniffSeriesMetadataOutcome(validUrl) is EpubRemoteOpfSniffer.SeriesSniffOutcome.TransientFailure,
+            )
+        }
     }
 
     @Test

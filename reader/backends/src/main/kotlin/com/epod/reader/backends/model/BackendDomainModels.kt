@@ -1,5 +1,6 @@
 package com.epod.reader.backends.model
 
+import com.epod.reader.backends.common.sanitizeReadwiseToken
 import com.epod.reader.backends.common.sha256Hex
 import kotlinx.serialization.Serializable
 
@@ -54,17 +55,42 @@ enum class GReaderPreset(
 
 @Serializable
 sealed interface AuthCredentials {
+    fun matchesAccountIdentity(other: AuthCredentials): Boolean
+
+    fun hasTokenIdentityMismatch(other: AuthCredentials): Boolean = false
+
     @Serializable
     data class ReadwiseToken(
         val token: String,
         val tokenSha256: String = "",
-    ) : AuthCredentials
+    ) : AuthCredentials {
+        fun resolvedTokenSha256(): String =
+            tokenSha256.takeIf { it.isNotBlank() }
+                ?: sanitizeReadwiseToken(token).takeIf { it.isNotEmpty() }?.let(::sha256Hex).orEmpty()
+
+        override fun matchesAccountIdentity(other: AuthCredentials): Boolean {
+            if (other !is ReadwiseToken) return false
+            val a = resolvedTokenSha256()
+            val b = other.resolvedTokenSha256()
+            return a.isNotEmpty() && a.equals(b, ignoreCase = true)
+        }
+
+        override fun hasTokenIdentityMismatch(other: AuthCredentials): Boolean {
+            if (other !is ReadwiseToken) return false
+            val a = resolvedTokenSha256()
+            val b = other.resolvedTokenSha256()
+            return a.isNotEmpty() && b.isNotEmpty() && !a.equals(b, ignoreCase = true)
+        }
+    }
 
     @Serializable
     data class FeedbinBasic(
         val email: String,
         val password: String,
-    ) : AuthCredentials
+    ) : AuthCredentials {
+        override fun matchesAccountIdentity(other: AuthCredentials): Boolean =
+            other is FeedbinBasic && email.trim().equals(other.email.trim(), ignoreCase = true)
+    }
 
     @Serializable
     data class GReaderAuth(
@@ -73,7 +99,12 @@ sealed interface AuthCredentials {
         val username: String,
         val password: String,
         val authToken: String,
-    ) : AuthCredentials
+    ) : AuthCredentials {
+        override fun matchesAccountIdentity(other: AuthCredentials): Boolean =
+            other is GReaderAuth &&
+                serverBaseUrl.trim().trimEnd('/').equals(other.serverBaseUrl.trim().trimEnd('/'), ignoreCase = true) &&
+                username.trim() == other.username.trim()
+    }
 }
 
 @Serializable

@@ -1,5 +1,6 @@
 package com.epod.reader.backends.api
 
+import com.epod.reader.backends.common.sanitizeReadwiseToken
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -209,6 +210,10 @@ interface BooksBackend {
 interface ReaderBackendProvider {
     val descriptor: BackendDescriptor
 
+    fun normalizeSubmission(input: AuthSubmission): AuthSubmission = input.normalized()
+    fun matchesCredentialsForTabReuse(existing: AuthCredentials, verified: AuthCredentials): Boolean =
+        existing.matchesAccountIdentity(verified)
+
     suspend fun authenticate(input: AuthSubmission): AuthVerificationResult
     fun feedBackend(): FeedBackend? = null
     fun laterBackend(): LaterBackend? = null
@@ -216,14 +221,50 @@ interface ReaderBackendProvider {
 }
 
 sealed interface AuthSubmission {
-    data class Token(val rawToken: String) : AuthSubmission
-    data class Basic(val email: String, val password: String) : AuthSubmission
+    fun normalized(): AuthSubmission
+
+    fun validationErrorOrNull(): String?
+
+    data class Token(val rawToken: String) : AuthSubmission {
+        override fun normalized(): Token = Token(sanitizeReadwiseToken(rawToken))
+
+        override fun validationErrorOrNull(): String? =
+            if (normalized().rawToken.isBlank()) "Enter a Readwise access token." else null
+    }
+
+    data class Basic(val email: String, val password: String) : AuthSubmission {
+        override fun normalized(): Basic = Basic(email = email.trim(), password = password)
+
+        override fun validationErrorOrNull(): String? =
+            if (email.trim().isBlank() || password.isEmpty()) {
+                "Enter your Feedbin email and password."
+            } else {
+                null
+            }
+    }
+
     data class GReader(
         val preset: GReaderPreset,
         val serverUrl: String,
         val username: String,
         val password: String,
-    ) : AuthSubmission
+    ) : AuthSubmission {
+        override fun normalized(): GReader = GReader(
+            preset = preset,
+            serverUrl = (preset.defaultBaseUrl ?: serverUrl).trim(),
+            username = username.trim(),
+            password = password,
+        )
+
+        override fun validationErrorOrNull(): String? {
+            val norm = normalized()
+            return if (norm.serverUrl.isBlank() || norm.username.isBlank() || norm.password.isEmpty()) {
+                "Enter server URL, username, and password."
+            } else {
+                null
+            }
+        }
+    }
 }
 
 sealed interface AuthVerificationResult {

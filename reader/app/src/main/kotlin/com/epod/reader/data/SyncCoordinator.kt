@@ -31,7 +31,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -80,10 +79,11 @@ class SyncCoordinator(
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
 ) {
     private val tabSyncMutexes = TabSlot.entries.associateWith { Mutex() }
-    private val tabLoadMoreMutexes = TabSlot.entries.associateWith { Mutex() }
     private val tabFlushMutexes = TabSlot.entries.associateWith { Mutex() }
     private val outboxDbMutex = Mutex()
+    private val cacheEvictionMutex = Mutex()
     private val integrityMutex = Mutex()
+    private val tabStatusLock = Any()
     private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val activeTabJobs = ConcurrentHashMap<TabSlot, Job>()
 
@@ -150,17 +150,18 @@ class SyncCoordinator(
         get() = preferences.canLoadMoreFeedFlow
 
     private fun updateTabStatus(tab: TabSlot, transform: (TabSyncStatus) -> TabSyncStatus) {
-        _tabStatusFlow.update { current ->
+        synchronized(tabStatusLock) {
+            val current = _tabStatusFlow.value
             val prev = current[tab] ?: TabSyncStatus(tab = tab)
             val next = transform(prev)
-            current + (tab to next)
+            val snapshot = current + (tab to next)
+            _tabStatusFlow.value = snapshot
+            _isSyncingFlow.value = snapshot.values.any { it.isSyncing }
+            val activeProgress = snapshot.values.firstOrNull { it.syncProgress.active }?.syncProgress
+                ?: SyncProgress()
+            _syncProgressFlow.value = activeProgress
+            _lastSyncErrorFlow.value = snapshot.values.firstNotNullOfOrNull { it.errorMessage }
         }
-        val snapshot = _tabStatusFlow.value
-        _isSyncingFlow.value = snapshot.values.any { it.isSyncing }
-        val activeProgress = snapshot.values.firstOrNull { it.syncProgress.active }?.syncProgress
-            ?: SyncProgress()
-        _syncProgressFlow.value = activeProgress
-        _lastSyncErrorFlow.value = snapshot.values.firstNotNullOfOrNull { it.errorMessage }
     }
 
     suspend fun ensureIntegrity(): Boolean = withContext(ioDispatcher) {
@@ -206,8 +207,20 @@ class SyncCoordinator(
                     }
                 }
 
+                if (idsToPrune.isNotEmpty()) {
+                    documentDao.deleteByIds(idsToPrune.toList())
+                }
                 documentDao.deleteOrphanedAccountRows(validAccountIds)
                 outboxDao.deleteOrphanedAccountMutations(validAccountIds)
+
+                val mismatchedOutboxIds = outboxDao.getAllOrdered().mapNotNull { mutation ->
+                    val slot = TabSlot.entries.firstOrNull { it.name == mutation.tabSlot }
+                    val boundId = slot?.let(accountStore::bindingFor)?.value
+                    if (boundId == null || mutation.accountId != boundId) mutation.id else null
+                }
+                if (mismatchedOutboxIds.isNotEmpty()) {
+                    outboxDao.deleteByIds(mismatchedOutboxIds)
+                }
 
                 for (tab in TabSlot.entries) {
                     val boundId = accountStore.bindingFor(tab)
@@ -263,16 +276,18 @@ class SyncCoordinator(
                 val accountId = accountStore.bindingFor(tab)
                 val sharedWatermark = accountId?.let { sharedReadwiseWatermarks[it] }
                 async {
-                    syncTab(
+                    syncTabInternal(
                         tab = tab,
                         forceFullSync = forceFullSync || (tab == TabSlot.BOOKS && reconcileBooksCatalog),
                         syncCycleId = syncCycleId,
                         sharedMinWatermark = sharedWatermark,
                         includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
+                        runCacheEviction = false,
                     )
                 }
             }.map { it.await() }
         }
+        evictStaleOrExcessUnpinnedCache(syncStartedMs = nowMs())
         results.all { it }
     }
 
@@ -282,6 +297,22 @@ class SyncCoordinator(
         syncCycleId: String? = null,
         sharedMinWatermark: String? = null,
         includeRawBookUrlsInDelta: Boolean = true,
+    ): Boolean = syncTabInternal(
+        tab = tab,
+        forceFullSync = forceFullSync,
+        syncCycleId = syncCycleId,
+        sharedMinWatermark = sharedMinWatermark,
+        includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
+        runCacheEviction = true,
+    )
+
+    private suspend fun syncTabInternal(
+        tab: TabSlot,
+        forceFullSync: Boolean = false,
+        syncCycleId: String? = null,
+        sharedMinWatermark: String? = null,
+        includeRawBookUrlsInDelta: Boolean = true,
+        runCacheEviction: Boolean = true,
     ): Boolean = withContext(ioDispatcher) {
         val currentJob = currentCoroutineContext()[Job]
         val startEpoch = tabEpochs.getValue(tab).get()
@@ -401,10 +432,11 @@ class SyncCoordinator(
                             preloadedHtmlById = htmlMap
                             preloadedInlineFlagsById = fullTextMap
 
-                            reconcileOutcome = outboxDbMutex.withLock {
+                            val feedDbOutcome = outboxDbMutex.withLock {
                                 if (!isTabValid(tab, startEpoch, account.id)) return@withLock null
-                                val paginationInit = previousSyncState?.historyPaginationInitialized == true
-                                val oldestHorizon = previousSyncState?.oldestFeedCutoffMs ?: 0L
+                                val latestSyncState = tabSyncStateStore.get(tab)
+                                val paginationInit = latestSyncState?.historyPaginationInitialized == true
+                                val oldestHorizon = latestSyncState?.oldestFeedCutoffMs ?: 0L
                                 val effectiveCutoff = when {
                                     !paginationInit -> feedWindowCutoffMs
                                     oldestHorizon > 0L -> minOf(feedWindowCutoffMs, oldestHorizon)
@@ -417,7 +449,7 @@ class SyncCoordinator(
                                 } else {
                                     null
                                 }
-                                reconciler.reconcileArticlesForTab(
+                                val reconciled = reconciler.reconcileArticlesForTab(
                                     documentDao = documentDao,
                                     outboxDao = outboxDao,
                                     tabSlot = TabSlot.FEED,
@@ -426,35 +458,39 @@ class SyncCoordinator(
                                     feedCutoffMs = effectiveCutoff,
                                     fullSyncFeedQueryCutoffMs = fullSyncQueryCutoff,
                                 )
+                                val wasFullSweep = NormalizedArticleLocation.FEED in result.authoritativeLocations
+                                val mergedState = (latestSyncState ?: TabSyncState(accountId = account.id.value)).copy(
+                                    accountId = account.id.value,
+                                    lastSyncEpochMs = syncStartedMs,
+                                    lastFullSyncEpochMs = if (wasFullSweep || forceFullSync) {
+                                        syncStartedMs
+                                    } else {
+                                        latestSyncState?.lastFullSyncEpochMs ?: syncStartedMs
+                                    },
+                                    lastSyncWatermark = result.syncWatermarkIsoOrMs ?: latestSyncState?.lastSyncWatermark,
+                                    backfillCompleted = true,
+                                    historyCursor = if (result.historyInitialized) {
+                                        result.nextHistoryCursor
+                                    } else {
+                                        latestSyncState?.historyCursor
+                                    },
+                                    historyPaginationInitialized = result.historyInitialized ||
+                                        (latestSyncState?.historyPaginationInitialized == true),
+                                    historyExhausted = if (result.historyInitialized) {
+                                        result.historyExhausted
+                                    } else {
+                                        latestSyncState?.historyExhausted == true
+                                    },
+                                    oldestFeedCutoffMs = latestSyncState?.oldestFeedCutoffMs ?: 0L,
+                                    providerExtrasJson = result.updatedExtrasJson
+                                        ?: latestSyncState?.providerExtrasJson
+                                        ?: "{}",
+                                )
+                                tabSyncStateStore.save(tab, mergedState)
+                                reconciled to mergedState
                             } ?: return@withLock false
-
-                            val wasFullSweep = NormalizedArticleLocation.FEED in result.authoritativeLocations
-                            nextSyncState = (previousSyncState ?: TabSyncState(accountId = account.id.value)).copy(
-                                accountId = account.id.value,
-                                lastSyncEpochMs = syncStartedMs,
-                                lastFullSyncEpochMs = if (wasFullSweep || forceFullSync) {
-                                    syncStartedMs
-                                } else {
-                                    previousSyncState?.lastFullSyncEpochMs ?: syncStartedMs
-                                },
-                                lastSyncWatermark = result.syncWatermarkIsoOrMs ?: previousSyncState?.lastSyncWatermark,
-                                backfillCompleted = true,
-                                historyCursor = if (result.historyInitialized) {
-                                    result.nextHistoryCursor
-                                } else {
-                                    previousSyncState?.historyCursor
-                                },
-                                historyPaginationInitialized = result.historyInitialized ||
-                                    (previousSyncState?.historyPaginationInitialized == true),
-                                historyExhausted = if (result.historyInitialized) {
-                                    result.historyExhausted
-                                } else {
-                                    previousSyncState?.historyExhausted == true
-                                },
-                                providerExtrasJson = result.updatedExtrasJson
-                                    ?: previousSyncState?.providerExtrasJson
-                                    ?: "{}",
-                            )
+                            reconcileOutcome = feedDbOutcome.first
+                            nextSyncState = feedDbOutcome.second
                         }
 
                         TabSlot.LATER -> {
@@ -487,9 +523,10 @@ class SyncCoordinator(
                             preloadedHtmlById = htmlMap
                             preloadedInlineFlagsById = fullTextMap
 
-                            reconcileOutcome = outboxDbMutex.withLock {
+                            val laterDbOutcome = outboxDbMutex.withLock {
                                 if (!isTabValid(tab, startEpoch, account.id)) return@withLock null
-                                reconciler.reconcileArticlesForTab(
+                                val latestSyncState = tabSyncStateStore.get(tab)
+                                val reconciled = reconciler.reconcileArticlesForTab(
                                     documentDao = documentDao,
                                     outboxDao = outboxDao,
                                     tabSlot = TabSlot.LATER,
@@ -497,36 +534,39 @@ class SyncCoordinator(
                                     syncResult = result,
                                     feedCutoffMs = 0L,
                                 )
+                                val wasFullSweep =
+                                    NormalizedArticleLocation.LATER in result.authoritativeLocations
+                                val mergedState = (latestSyncState ?: TabSyncState(accountId = account.id.value)).copy(
+                                    accountId = account.id.value,
+                                    lastSyncEpochMs = syncStartedMs,
+                                    lastFullSyncEpochMs = if (wasFullSweep || forceFullSync) {
+                                        syncStartedMs
+                                    } else {
+                                        latestSyncState?.lastFullSyncEpochMs ?: syncStartedMs
+                                    },
+                                    lastSyncWatermark = result.syncWatermarkIsoOrMs ?: latestSyncState?.lastSyncWatermark,
+                                    backfillCompleted = true,
+                                    historyCursor = if (result.historyInitialized) {
+                                        result.nextHistoryCursor
+                                    } else {
+                                        latestSyncState?.historyCursor
+                                    },
+                                    historyPaginationInitialized = result.historyInitialized ||
+                                        (latestSyncState?.historyPaginationInitialized == true),
+                                    historyExhausted = if (result.historyInitialized) {
+                                        result.historyExhausted
+                                    } else {
+                                        latestSyncState?.historyExhausted == true
+                                    },
+                                    providerExtrasJson = result.updatedExtrasJson
+                                        ?: latestSyncState?.providerExtrasJson
+                                        ?: "{}",
+                                )
+                                tabSyncStateStore.save(tab, mergedState)
+                                reconciled to mergedState
                             } ?: return@withLock false
-
-                            val wasFullSweep =
-                                NormalizedArticleLocation.LATER in result.authoritativeLocations
-                            nextSyncState = (previousSyncState ?: TabSyncState(accountId = account.id.value)).copy(
-                                accountId = account.id.value,
-                                lastSyncEpochMs = syncStartedMs,
-                                lastFullSyncEpochMs = if (wasFullSweep || forceFullSync) {
-                                    syncStartedMs
-                                } else {
-                                    previousSyncState?.lastFullSyncEpochMs ?: syncStartedMs
-                                },
-                                lastSyncWatermark = result.syncWatermarkIsoOrMs ?: previousSyncState?.lastSyncWatermark,
-                                backfillCompleted = true,
-                                historyCursor = if (result.historyInitialized) {
-                                    result.nextHistoryCursor
-                                } else {
-                                    previousSyncState?.historyCursor
-                                },
-                                historyPaginationInitialized = result.historyInitialized ||
-                                    (previousSyncState?.historyPaginationInitialized == true),
-                                historyExhausted = if (result.historyInitialized) {
-                                    result.historyExhausted
-                                } else {
-                                    previousSyncState?.historyExhausted == true
-                                },
-                                providerExtrasJson = result.updatedExtrasJson
-                                    ?: previousSyncState?.providerExtrasJson
-                                    ?: "{}",
-                            )
+                            reconcileOutcome = laterDbOutcome.first
+                            nextSyncState = laterDbOutcome.second
                         }
 
                         TabSlot.BOOKS -> {
@@ -553,30 +593,34 @@ class SyncCoordinator(
                             }
                             preloadedRawUrlsById = rawUrls
 
-                            reconcileOutcome = outboxDbMutex.withLock {
+                            val booksDbOutcome = outboxDbMutex.withLock {
                                 if (!isTabValid(tab, startEpoch, account.id)) return@withLock null
-                                reconciler.reconcileBooks(
+                                val latestSyncState = tabSyncStateStore.get(tab)
+                                val reconciled = reconciler.reconcileBooks(
                                     documentDao = documentDao,
                                     outboxDao = outboxDao,
                                     account = account,
                                     syncResult = result,
                                 )
+                                val mergedState = (latestSyncState ?: TabSyncState(accountId = account.id.value)).copy(
+                                    accountId = account.id.value,
+                                    lastSyncEpochMs = syncStartedMs,
+                                    lastFullSyncEpochMs = if (result.isAuthoritativeBookSnapshot || forceFullSync) {
+                                        syncStartedMs
+                                    } else {
+                                        latestSyncState?.lastFullSyncEpochMs ?: syncStartedMs
+                                    },
+                                    lastSyncWatermark = result.syncWatermarkIsoOrMs ?: latestSyncState?.lastSyncWatermark,
+                                    backfillCompleted = true,
+                                    providerExtrasJson = result.updatedExtrasJson
+                                        ?: latestSyncState?.providerExtrasJson
+                                        ?: "{}",
+                                )
+                                tabSyncStateStore.save(tab, mergedState)
+                                reconciled to mergedState
                             } ?: return@withLock false
-
-                            nextSyncState = (previousSyncState ?: TabSyncState(accountId = account.id.value)).copy(
-                                accountId = account.id.value,
-                                lastSyncEpochMs = syncStartedMs,
-                                lastFullSyncEpochMs = if (result.isAuthoritativeBookSnapshot || forceFullSync) {
-                                    syncStartedMs
-                                } else {
-                                    previousSyncState?.lastFullSyncEpochMs ?: syncStartedMs
-                                },
-                                lastSyncWatermark = result.syncWatermarkIsoOrMs ?: previousSyncState?.lastSyncWatermark,
-                                backfillCompleted = true,
-                                providerExtrasJson = result.updatedExtrasJson
-                                    ?: previousSyncState?.providerExtrasJson
-                                    ?: "{}",
-                            )
+                            reconcileOutcome = booksDbOutcome.first
+                            nextSyncState = booksDbOutcome.second
                         }
                     }
 
@@ -594,7 +638,6 @@ class SyncCoordinator(
                         return@withLock false
                     }
 
-                    tabSyncStateStore.save(tab, nextSyncState)
                     preferences.setLastSyncEpochMs(syncStartedMs)
 
                     // Persist inline RSS/excerpt HTML immediately with preserve-full-text check
@@ -621,7 +664,9 @@ class SyncCoordinator(
                     }
 
                     // Run partitioned eviction
-                    evictStaleOrExcessUnpinnedCache(syncStartedMs = syncStartedMs)
+                    if (runCacheEviction) {
+                        evictStaleOrExcessUnpinnedCache(syncStartedMs = syncStartedMs)
+                    }
 
                     // Auto-downloads and book series sniffing
                     if (canAutoDownload && isTabValid(tab, startEpoch, account.id)) {
@@ -724,7 +769,7 @@ class SyncCoordinator(
         val caps = provider.descriptor.capabilitiesByTab[tab] ?: return@withContext 0
         if (!caps.supportsLoadMoreHistory) return@withContext 0
 
-        tabLoadMoreMutexes.getValue(tab).withLock {
+        tabSyncMutexes.getValue(tab).withLock {
             if (!isTabValid(tab, callerEpoch, accountId) || !networkMonitor.isOnline) {
                 return@withLock 0
             }
@@ -734,7 +779,10 @@ class SyncCoordinator(
                 (currentState.historyExhausted || currentState.historyCursor == null)
             ) {
                 if (!currentState.historyExhausted) {
-                    tabSyncStateStore.save(tab, currentState.copy(historyExhausted = true))
+                    outboxDbMutex.withLock {
+                        val latest = tabSyncStateStore.get(tab) ?: currentState
+                        tabSyncStateStore.save(tab, latest.copy(historyExhausted = true))
+                    }
                 }
                 return@withLock 0
             }
@@ -839,7 +887,8 @@ class SyncCoordinator(
                         feedCutoffMs = 0L,
                     )
 
-                    var nextHorizon = currentState.oldestFeedCutoffMs
+                    val latestState = tabSyncStateStore.get(tab) ?: currentState
+                    var nextHorizon = latestState.oldestFeedCutoffMs
                     if (tab == TabSlot.FEED) {
                         var minHorizon = Long.MAX_VALUE
                         for (e in reconciled.upserts + existingTab.values) {
@@ -853,7 +902,7 @@ class SyncCoordinator(
                         nextHorizon = if (nextHorizon > 0L) minOf(nextHorizon, candidate) else candidate
                     }
 
-                    val nextState = currentState.copy(
+                    val nextState = latestState.copy(
                         historyCursor = batch.nextCursor,
                         historyPaginationInitialized = true,
                         historyExhausted = batch.nextCursor == null,
@@ -880,16 +929,18 @@ class SyncCoordinator(
                     accountStore.markNeedsReauth(account.id, true)
                 }
                 if (err is BackendException.PermanentProtocol && err.statusCode == 400) {
-                    val staleState = tabSyncStateStore.get(tab)
-                    if (staleState != null) {
-                        tabSyncStateStore.save(
-                            tab,
-                            staleState.copy(
-                                historyCursor = null,
-                                historyPaginationInitialized = false,
-                                historyExhausted = false,
-                            ),
-                        )
+                    outboxDbMutex.withLock {
+                        val staleState = tabSyncStateStore.get(tab)
+                        if (staleState != null) {
+                            tabSyncStateStore.save(
+                                tab,
+                                staleState.copy(
+                                    historyCursor = null,
+                                    historyPaginationInitialized = false,
+                                    historyExhausted = false,
+                                ),
+                            )
+                        }
                     }
                 }
                 if (isTabBoundToAccount(tab, callerEpoch, accountId)) {
@@ -1654,48 +1705,46 @@ class SyncCoordinator(
 
         withContext(ioDispatcher) {
             tabSyncMutexes.getValue(tab).withLock {
-                tabLoadMoreMutexes.getValue(tab).withLock {
-                    tabFlushMutexes.getValue(tab).withLock {
-                        val idsToDelete = outboxDbMutex.withLock {
-                            val ids = documentDao.getIdsByTab(tab.name)
-                            documentDao.deleteByTab(tab.name)
-                            outboxDao.deleteByTab(tab.name)
-                            tabSyncStateStore.clear(tab)
-                            if (tab == TabSlot.BOOKS) {
-                                sessionTracker.clearAndDiscard()
-                                preferences.persistedBookSessionJson = null
-                                preferences.setLastReadBookId(null)
-                                if (prevAccountId != null) {
-                                    val prov = accountStore.accountFor(prevAccountId)?.provider
-                                    if (prov != null) {
-                                        runCatching {
-                                            backendRegistry.providerFor(prov).booksBackend()?.clearSessionCache(prevAccountId)
-                                        }
+                tabFlushMutexes.getValue(tab).withLock {
+                    val idsToDelete = outboxDbMutex.withLock {
+                        val ids = documentDao.getIdsByTab(tab.name)
+                        documentDao.deleteByTab(tab.name)
+                        outboxDao.deleteByTab(tab.name)
+                        tabSyncStateStore.clear(tab)
+                        if (tab == TabSlot.BOOKS) {
+                            sessionTracker.clearAndDiscard()
+                            preferences.persistedBookSessionJson = null
+                            preferences.setLastReadBookId(null)
+                            if (prevAccountId != null) {
+                                val prov = accountStore.accountFor(prevAccountId)?.provider
+                                if (prov != null) {
+                                    runCatching {
+                                        backendRegistry.providerFor(prov).booksBackend()?.clearSessionCache(prevAccountId)
                                     }
                                 }
                             }
-                            if (unbindInAccountStore) {
-                                accountStore.unbindTab(tab)
-                            }
-                            ids
                         }
+                        if (unbindInAccountStore) {
+                            accountStore.unbindTab(tab)
+                        }
+                        ids
+                    }
 
-                        if (tab == TabSlot.FEED) {
-                            runCatching { onFeedDisconnected?.invoke() }
-                        }
+                    if (tab == TabSlot.FEED) {
+                        runCatching { onFeedDisconnected?.invoke() }
+                    }
 
-                        for (id in idsToDelete) {
-                            if (documentDao.getById(id) == null) {
-                                downloadManager.pruneDocumentContent(id, clearCover = true)
-                            }
+                    for (id in idsToDelete) {
+                        if (documentDao.getById(id) == null) {
+                            downloadManager.pruneDocumentContent(id, clearCover = true)
                         }
-                        if (tab == TabSlot.BOOKS) {
-                            artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
-                        }
+                    }
+                    if (tab == TabSlot.BOOKS) {
+                        artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                    }
 
-                        updateTabStatus(tab) {
-                            TabSyncStatus(tab = tab)
-                        }
+                    updateTabStatus(tab) {
+                        TabSyncStatus(tab = tab)
                     }
                 }
             }
@@ -1738,38 +1787,53 @@ class SyncCoordinator(
             !doc.isFullTextFetched
 
     private suspend fun evictStaleOrExcessUnpinnedCache(syncStartedMs: Long) {
-        val allDocs = documentDao.getAll()
-        val unpinned = allDocs.filter { doc ->
-            !isPinnedDocument(doc) && (doc.isDownloaded || !doc.localContentPath.isNullOrBlank())
-        }
-        if (unpinned.isEmpty()) return
-
-        // Partition 1: RSS-inline FEED excerpts (Feedbin / GReader) -> 500 docs / 14d TTL
-        val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
-        val rssDocs = unpinned.filter(::isRssFeedHtmlBudgetDoc)
-            .sortedWith(
-                compareBy<ReaderDocumentEntity> { it.isSeen }
-                    .thenByDescending { maxOf(it.lastReadAtMs, it.addedAtMs) }
-                    .thenBy { it.id },
-            )
-        for ((index, doc) in rssDocs.withIndex()) {
-            val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
-            if (index >= MAX_CACHED_RSS_FEED_HTML_DOCS || activityMs < rssTtlCutoffMs) {
-                downloadManager.pruneDocumentContent(doc.id, clearCover = false)
+        cacheEvictionMutex.withLock {
+            val unpinned = outboxDbMutex.withLock {
+                documentDao.getAll().filter { doc ->
+                    !isPinnedDocument(doc) && (doc.isDownloaded || !doc.localContentPath.isNullOrBlank())
+                }
             }
-        }
+            if (unpinned.isEmpty()) return@withLock
 
-        // Partition 2: LATER (ARCHIVE) + BOOKS (!READING) + Readwise FEED -> 25 docs / 7d TTL
-        val standardTtlCutoffMs = syncStartedMs - UNPINNED_CACHE_TTL_MS
-        val standardDocs = unpinned.filterNot(::isRssFeedHtmlBudgetDoc)
-            .sortedWith(
-                compareByDescending<ReaderDocumentEntity> { maxOf(it.lastReadAtMs, it.addedAtMs) }
-                    .thenBy { it.id },
-            )
-        for ((index, doc) in standardDocs.withIndex()) {
-            val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
-            if (index >= MAX_UNPINNED_CACHED_DOCS || activityMs < standardTtlCutoffMs) {
-                downloadManager.pruneDocumentContent(doc.id, clearCover = false)
+            val candidatesToPrune = ArrayList<String>()
+
+            // Partition 1: RSS-inline FEED excerpts (Feedbin / GReader) -> 500 docs / 14d TTL
+            val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
+            val rssDocs = unpinned.filter(::isRssFeedHtmlBudgetDoc)
+                .sortedWith(
+                    compareBy<ReaderDocumentEntity> { it.isSeen }
+                        .thenByDescending { maxOf(it.lastReadAtMs, it.addedAtMs) }
+                        .thenBy { it.id },
+                )
+            for ((index, doc) in rssDocs.withIndex()) {
+                val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
+                if (index >= MAX_CACHED_RSS_FEED_HTML_DOCS || activityMs < rssTtlCutoffMs) {
+                    candidatesToPrune.add(doc.id)
+                }
+            }
+
+            // Partition 2: LATER (ARCHIVE) + BOOKS (!READING) + Readwise FEED -> 25 docs / 7d TTL
+            val standardTtlCutoffMs = syncStartedMs - UNPINNED_CACHE_TTL_MS
+            val standardDocs = unpinned.filterNot(::isRssFeedHtmlBudgetDoc)
+                .sortedWith(
+                    compareByDescending<ReaderDocumentEntity> { maxOf(it.lastReadAtMs, it.addedAtMs) }
+                        .thenBy { it.id },
+                )
+            for ((index, doc) in standardDocs.withIndex()) {
+                val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
+                if (index >= MAX_UNPINNED_CACHED_DOCS || activityMs < standardTtlCutoffMs) {
+                    candidatesToPrune.add(doc.id)
+                }
+            }
+
+            for (docId in candidatesToPrune) {
+                val stillUnpinned = outboxDbMutex.withLock {
+                    val current = documentDao.getById(docId)
+                    current != null && !isPinnedDocument(current)
+                }
+                if (stillUnpinned) {
+                    downloadManager.pruneDocumentContent(docId, clearCover = false)
+                }
             }
         }
     }
@@ -1949,12 +2013,18 @@ class SyncCoordinator(
                                 downloadManager.scanLocalBookSeriesMetadata(current)
                             }.onFailure { if (it is CancellationException) throw it }
                         } else {
-                            runCatching {
+                            try {
                                 downloadManager.sniffRemoteBookSeriesMetadata(
                                     doc = current,
                                     preloadedRawSourceUrl = preloadedRawUrlById[book.id],
                                 )
-                            }.onFailure { if (it is CancellationException) throw it }
+                            } catch (err: CancellationException) {
+                                throw err
+                            } catch (_: BackendException.Deleted) {
+                                purgeRemoteDeletedDocument(current.id, TabSlot.BOOKS, callerEpoch, accountId)
+                            } catch (_: Throwable) {
+                                null
+                            }
                         }
                     }
                     scannedWork++

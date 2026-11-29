@@ -16,18 +16,13 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.AppContainer
-import com.epod.reader.backends.api.AuthSubmission
-import com.epod.reader.backends.api.AuthVerificationResult
 import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.backends.api.capabilitiesFor
 import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.common.resolveExternalHttpUrl
-import com.epod.reader.backends.common.sanitizeReadwiseToken
-import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
-import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.GReaderPreset
@@ -63,7 +58,6 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
 import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -166,6 +160,7 @@ data class ReaderUiState(
     val readerToastMessage: String? = null,
     val isFetchingFullArticle: Boolean = false,
     val connectSourceState: ConnectSourceUiState? = null,
+    val connectSourceAuthCommitSeq: Long = 0L,
     val selectedTab: HomeTab = HomeTab.FEED,
     val feedFilter: FeedFilter = FeedFilter.UNSEEN,
     val articleFilter: ArticleFilter = ArticleFilter.LATER,
@@ -335,6 +330,7 @@ class ReaderViewModel(
         preferences = preferences,
         customFontStore = customFontStore,
     )
+    private lateinit var accountController: AccountConnectionController
 
     private val initialSnapshot = accountStore.stateFlow.value
     private val initialTab = preferences.selectedHomeTabFlow.value.toHomeTab()
@@ -452,6 +448,16 @@ class ReaderViewModel(
     }
 
     init {
+        accountController = AccountConnectionController(
+            scope = viewModelScope,
+            accountStore = accountStore,
+            backendRegistry = backendRegistry,
+            syncCoordinator = syncCoordinator,
+            currentState = { _uiState.value },
+            updateState = _uiState::update,
+            nowMs = nowMs,
+            onTabUiReset = ::resetTabUiStateAfterDisconnect,
+        )
         observeAccountAndTabState()
         observeDocumentsAndSync()
         observePreferences()
@@ -647,17 +653,23 @@ class ReaderViewModel(
         ),
         updatedActiveDoc: ReaderDocumentEntity? = cur.activeDoc,
     ): ReaderUiState {
-        val withOrganized = cur.copy(
+        val booksUnchanged = snap.books === cur.books || snap.books == cur.books
+        val updated = cur.copy(
             feedUnseenArticles = resolvedFeed.feedUnseen,
             feedSeenArticles = resolvedFeed.feedSeen,
             sessionSeenIds = resolvedFeed.effectiveSessionSeen,
             laterArticles = snap.later,
             archiveArticles = snap.archive,
-            books = snap.books,
+            books = if (booksUnchanged) cur.books else snap.books,
             activeDownloads = snap.downloads,
             isSyncing = snap.syncing,
             activeDoc = updatedActiveDoc,
-        ).withOrganizedBooks(snap.books).withResolvedReaderModes()
+        )
+        val withOrganized = if (booksUnchanged) {
+            updated.withResolvedReaderModes()
+        } else {
+            updated.withOrganizedBooks(snap.books).withResolvedReaderModes()
+        }
         return HomePaginationHelper.clampAllPages(
             state = withOrganized,
             feedUnseenCount = resolvedFeed.feedUnseen.size,
@@ -789,448 +801,47 @@ class ReaderViewModel(
         repaginateLastViewportIfOpen()
     }
 
-    fun openAccounts() {
-        _uiState.update {
-            it.copy(
-                route = AppRoute.Accounts,
-                connectSourceState = null,
-            )
-        }
-    }
+    fun openAccounts() = accountController.openAccounts()
 
     fun openConnectSource(
         provider: ProviderType,
         targetTab: TabSlot? = null,
         reauthAccountId: AccountId? = null,
         returnToAccounts: Boolean = false,
-    ) {
-        val existing = reauthAccountId?.let(accountStore::accountFor)
-        val resolvedProvider = existing?.provider ?: provider
-        val existingBasic = existing?.credentials as? AuthCredentials.FeedbinBasic
-        val existingGReader = existing?.credentials as? AuthCredentials.GReaderAuth
-        val defaultPreset = existingGReader?.preset ?: GReaderPreset.FRESHRSS
-        val initialConnectState = ConnectSourceUiState(
-            provider = resolvedProvider,
-            targetTab = targetTab,
-            reauthAccountId = existing?.id ?: reauthAccountId,
-            returnToAccounts = returnToAccounts,
-            isIdentityLocked = existing != null,
-            token = "",
-            email = existingBasic?.email.orEmpty(),
-            username = existingGReader?.username.orEmpty(),
-            password = "",
-            gReaderPreset = defaultPreset,
-            serverUrl = existingGReader?.serverBaseUrl ?: defaultPreset.defaultBaseUrl.orEmpty(),
-        )
-        _uiState.update {
-            it.copy(
-                route = AppRoute.ConnectSource(
-                    provider = resolvedProvider,
-                    targetTab = targetTab,
-                    reauthAccountId = existing?.id ?: reauthAccountId,
-                    returnToAccounts = returnToAccounts,
-                ),
-                connectSourceState = initialConnectState,
-            )
-        }
-    }
+    ) = accountController.openConnectSource(
+        provider = provider,
+        targetTab = targetTab,
+        reauthAccountId = reauthAccountId,
+        returnToAccounts = returnToAccounts,
+    )
 
-    fun clearConnectSourceError() {
-        val cur = _uiState.value.connectSourceState ?: return
-        if (cur.errorMessage != null || cur.readwiseMismatchPrompt != null) {
-            updateConnectSourceState {
-                it.copy(errorMessage = null, readwiseMismatchPrompt = null)
-            }
-        }
-    }
+    fun clearConnectSourceError() = accountController.clearConnectSourceError()
 
-    fun updateConnectSourceToken(token: String) {
-        updateConnectSourceState {
-            it.copy(token = token, errorMessage = null, readwiseMismatchPrompt = null)
-        }
-    }
+    fun updateConnectSourceToken(token: String) = accountController.updateConnectSourceToken(token)
 
-    fun updateConnectSourceEmail(email: String) {
-        updateConnectSourceState { cur ->
-            if (cur.isIdentityLocked) cur else cur.copy(
-                email = email,
-                errorMessage = null,
-                readwiseMismatchPrompt = null,
-            )
-        }
-    }
+    fun updateConnectSourceEmail(email: String) = accountController.updateConnectSourceEmail(email)
 
-    fun updateConnectSourceUsername(username: String) {
-        updateConnectSourceState { cur ->
-            if (cur.isIdentityLocked) cur else cur.copy(
-                username = username,
-                errorMessage = null,
-                readwiseMismatchPrompt = null,
-            )
-        }
-    }
+    fun updateConnectSourceUsername(username: String) = accountController.updateConnectSourceUsername(username)
 
-    fun updateConnectSourcePassword(password: String) {
-        updateConnectSourceState {
-            it.copy(password = password, errorMessage = null, readwiseMismatchPrompt = null)
-        }
-    }
+    fun updateConnectSourcePassword(password: String) = accountController.updateConnectSourcePassword(password)
 
-    fun selectConnectSourceGReaderPreset(preset: GReaderPreset) {
-        updateConnectSourceState { cur ->
-            if (cur.isIdentityLocked) {
-                cur
-            } else {
-                val nextUrl = preset.defaultBaseUrl ?: if (cur.gReaderPreset.defaultBaseUrl != null) {
-                    ""
-                } else {
-                    cur.serverUrl
-                }
-                cur.copy(
-                    gReaderPreset = preset,
-                    serverUrl = nextUrl,
-                    errorMessage = null,
-                    readwiseMismatchPrompt = null,
-                )
-            }
-        }
-    }
+    fun selectConnectSourceGReaderPreset(preset: GReaderPreset) =
+        accountController.selectConnectSourceGReaderPreset(preset)
 
-    fun updateConnectSourceServerUrl(serverUrl: String) {
-        updateConnectSourceState { cur ->
-            if (cur.isIdentityLocked) cur else cur.copy(
-                serverUrl = serverUrl,
-                errorMessage = null,
-                readwiseMismatchPrompt = null,
-            )
-        }
-    }
+    fun updateConnectSourceServerUrl(serverUrl: String) = accountController.updateConnectSourceServerUrl(serverUrl)
 
-    private fun updateConnectSourceState(
-        transform: (ConnectSourceUiState) -> ConnectSourceUiState,
-    ) {
-        _uiState.update { state ->
-            val current = state.connectSourceState ?: return@update state
-            state.copy(connectSourceState = transform(current))
-        }
-    }
+    fun submitConnectSource() = accountController.submitConnectSource()
 
-    fun submitConnectSource() {
-        val connectState = _uiState.value.connectSourceState ?: return
-        if (connectState.isSubmitting) return
+    fun confirmReadwiseRotatedTokenReauth() = accountController.confirmReadwiseRotatedTokenReauth()
 
-        val submission = when (connectState.provider) {
-            ProviderType.READWISE -> {
-                val cleaned = sanitizeReadwiseToken(connectState.token)
-                if (cleaned.isBlank()) {
-                    updateConnectSourceState {
-                        it.copy(isSubmitting = false, errorMessage = "Enter a Readwise access token.")
-                    }
-                    return
-                }
-                AuthSubmission.Token(cleaned)
-            }
-            ProviderType.FEEDBIN -> {
-                val email = connectState.email.trim()
-                val password = connectState.password
-                if (email.isBlank() || password.isEmpty()) {
-                    updateConnectSourceState {
-                        it.copy(isSubmitting = false, errorMessage = "Enter your Feedbin email and password.")
-                    }
-                    return
-                }
-                AuthSubmission.Basic(email = email, password = password)
-            }
-            ProviderType.GREADER -> {
-                val serverUrl = (connectState.gReaderPreset.defaultBaseUrl ?: connectState.serverUrl).trim()
-                val username = connectState.username.trim()
-                val password = connectState.password
-                if (serverUrl.isBlank() || username.isBlank() || password.isEmpty()) {
-                    updateConnectSourceState {
-                        it.copy(
-                            isSubmitting = false,
-                            errorMessage = "Enter server URL, username, and password.",
-                        )
-                    }
-                    return
-                }
-                AuthSubmission.GReader(
-                    preset = connectState.gReaderPreset,
-                    serverUrl = serverUrl,
-                    username = username,
-                    password = password,
-                )
-            }
-        }
+    fun confirmReadwiseDifferentAccountReauth() = accountController.confirmReadwiseDifferentAccountReauth()
 
-        updateConnectSourceState {
-            it.copy(isSubmitting = true, errorMessage = null, readwiseMismatchPrompt = null)
-        }
+    fun useAccountForTab(tab: TabSlot, accountId: AccountId) =
+        accountController.useAccountForTab(tab, accountId)
 
-        viewModelScope.launch {
-            val providerImpl = runCatching { backendRegistry.providerFor(connectState.provider) }.getOrNull()
-            if (providerImpl == null) {
-                updateConnectSourceState {
-                    it.copy(
-                        isSubmitting = false,
-                        errorMessage = "${connectState.provider.displayName} is not available yet.",
-                    )
-                }
-                return@launch
-            }
-            val result = try {
-                providerImpl.authenticate(submission)
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                AuthVerificationResult.Failure(
-                    message = err.message ?: "Unable to verify credentials. Check connection.",
-                )
-            }
+    fun disconnectTab(tab: TabSlot) = accountController.disconnectTab(tab)
 
-            when (result) {
-                is AuthVerificationResult.Failure -> {
-                    updateConnectSourceState {
-                        it.copy(isSubmitting = false, errorMessage = result.message)
-                    }
-                }
-                is AuthVerificationResult.Success -> {
-                    handleConnectSourceSuccess(connectState, result)
-                }
-            }
-        }
-    }
-
-    private suspend fun handleConnectSourceSuccess(
-        connectState: ConnectSourceUiState,
-        result: AuthVerificationResult.Success,
-    ) {
-        val reauthId = connectState.reauthAccountId
-        val existingForReauth = reauthId?.let(accountStore::accountFor)
-        if (existingForReauth != null) {
-            if (existingForReauth.provider == ProviderType.READWISE) {
-                val existingHash = (existingForReauth.credentials as? AuthCredentials.ReadwiseToken)
-                    ?.tokenSha256
-                    .orEmpty()
-                val newToken = result.credentials as? AuthCredentials.ReadwiseToken
-                val newHash = newToken?.tokenSha256?.takeIf { it.isNotEmpty() }
-                    ?: newToken?.token?.let(::sanitizeReadwiseToken)?.let(::sha256Hex).orEmpty()
-                if (existingHash.isNotEmpty() && newHash.isNotEmpty() && existingHash != newHash) {
-                    updateConnectSourceState {
-                        it.copy(
-                            isSubmitting = false,
-                            errorMessage = null,
-                            readwiseMismatchPrompt = ReadwiseTokenMismatchPrompt(
-                                existingAccountId = existingForReauth.id,
-                                existingDisplayLabel = existingForReauth.displayLabel,
-                                verifiedAccount = AccountRecord(
-                                    id = AccountId("pending"),
-                                    provider = ProviderType.READWISE,
-                                    displayLabel = result.displayLabel,
-                                    serverHost = result.serverHost,
-                                    credentials = result.credentials,
-                                    needsReauth = false,
-                                ),
-                            ),
-                        )
-                    }
-                    return
-                }
-            }
-            completeAccountReauthInPlace(
-                existing = existingForReauth,
-                displayLabel = result.displayLabel,
-                serverHost = result.serverHost,
-                credentials = result.credentials,
-                connectState = connectState,
-            )
-            return
-        }
-
-        val targetTab = connectState.targetTab
-        val prevBinding = targetTab?.let(accountStore::bindingFor)
-        val matchingExisting = findMatchingExistingAccount(connectState.provider, result.credentials)
-        val savedAccount = if (matchingExisting != null) {
-            if (targetTab != null && prevBinding != null && prevBinding != matchingExisting.id) {
-                syncCoordinator.disconnectTab(targetTab)
-                resetTabUiStateAfterDisconnect(targetTab)
-            }
-            accountStore.upsertAndBindAccount(
-                account = matchingExisting.copy(
-                    displayLabel = result.displayLabel,
-                    serverHost = result.serverHost,
-                    credentials = result.credentials,
-                    needsReauth = false,
-                ),
-                bindToTab = targetTab,
-            )
-        } else {
-            if (targetTab != null && prevBinding != null) {
-                syncCoordinator.disconnectTab(targetTab)
-                resetTabUiStateAfterDisconnect(targetTab)
-            }
-            val newId = AccountId("${connectState.provider.id}_${UUID.randomUUID()}")
-            accountStore.upsertAndBindAccount(
-                account = AccountRecord(
-                    id = newId,
-                    provider = connectState.provider,
-                    displayLabel = result.displayLabel,
-                    serverHost = result.serverHost,
-                    credentials = result.credentials,
-                    needsReauth = false,
-                    useBareLocalIds = false,
-                    createdAtMs = nowMs(),
-                ),
-                bindToTab = targetTab,
-            )
-        }
-
-        finishConnectSourceNavigation(connectState)
-        if (targetTab != null) {
-            viewModelScope.launch {
-                syncCoordinator.syncTab(targetTab)
-            }
-        }
-    }
-
-    fun confirmReadwiseRotatedTokenReauth() {
-        val connectState = _uiState.value.connectSourceState ?: return
-        val prompt = connectState.readwiseMismatchPrompt ?: return
-        val existing = accountStore.accountFor(prompt.existingAccountId) ?: return
-        updateConnectSourceState { it.copy(isSubmitting = true, errorMessage = null) }
-        viewModelScope.launch {
-            completeAccountReauthInPlace(
-                existing = existing,
-                displayLabel = prompt.verifiedAccount.displayLabel,
-                serverHost = prompt.verifiedAccount.serverHost,
-                credentials = prompt.verifiedAccount.credentials,
-                connectState = connectState,
-            )
-        }
-    }
-
-    fun confirmReadwiseDifferentAccountReauth() {
-        val connectState = _uiState.value.connectSourceState ?: return
-        val prompt = connectState.readwiseMismatchPrompt ?: return
-        updateConnectSourceState { it.copy(isSubmitting = true, errorMessage = null) }
-        viewModelScope.launch {
-            val targetTab = connectState.targetTab
-            if (targetTab != null && accountStore.bindingFor(targetTab) != null) {
-                syncCoordinator.disconnectTab(targetTab)
-                resetTabUiStateAfterDisconnect(targetTab)
-            }
-            val newId = AccountId("${ProviderType.READWISE.id}_${UUID.randomUUID()}")
-            accountStore.upsertAndBindAccount(
-                account = AccountRecord(
-                    id = newId,
-                    provider = ProviderType.READWISE,
-                    displayLabel = prompt.verifiedAccount.displayLabel,
-                    serverHost = prompt.verifiedAccount.serverHost,
-                    credentials = prompt.verifiedAccount.credentials,
-                    needsReauth = false,
-                    useBareLocalIds = false,
-                    createdAtMs = nowMs(),
-                ),
-                bindToTab = targetTab,
-            )
-            finishConnectSourceNavigation(connectState)
-            if (targetTab != null) {
-                syncCoordinator.syncTab(targetTab)
-            }
-        }
-    }
-
-    private suspend fun completeAccountReauthInPlace(
-        existing: AccountRecord,
-        displayLabel: String,
-        serverHost: String?,
-        credentials: AuthCredentials,
-        connectState: ConnectSourceUiState,
-    ) {
-        val updated = accountStore.upsertAndBindAccount(
-            account = existing.copy(
-                displayLabel = displayLabel,
-                serverHost = serverHost,
-                credentials = credentials,
-                needsReauth = false,
-            ),
-            bindToTab = null,
-        )
-        val targetTab = connectState.targetTab
-        if (targetTab != null && accountStore.bindingFor(targetTab) == null) {
-            accountStore.bindTab(targetTab, updated.id)
-        }
-        finishConnectSourceNavigation(connectState)
-        val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == updated.id }
-        viewModelScope.launch {
-            for (tab in boundTabs) {
-                syncCoordinator.syncTab(tab)
-            }
-        }
-    }
-
-    private fun finishConnectSourceNavigation(connectState: ConnectSourceUiState) {
-        val dest = if (connectState.returnToAccounts) AppRoute.Accounts else AppRoute.Home
-        _uiState.update {
-            it.copy(
-                route = dest,
-                connectSourceState = null,
-            )
-        }
-    }
-
-    private fun findMatchingExistingAccount(
-        provider: ProviderType,
-        credentials: AuthCredentials,
-    ): AccountRecord? = accountStore.accountsForProvider(provider).firstOrNull { existing ->
-        when (credentials) {
-            is AuthCredentials.ReadwiseToken -> {
-                val other = existing.credentials as? AuthCredentials.ReadwiseToken ?: return@firstOrNull false
-                other.tokenSha256.isNotEmpty() && other.tokenSha256 == credentials.tokenSha256
-            }
-            is AuthCredentials.FeedbinBasic -> {
-                val other = existing.credentials as? AuthCredentials.FeedbinBasic ?: return@firstOrNull false
-                other.email.equals(credentials.email, ignoreCase = true)
-            }
-            is AuthCredentials.GReaderAuth -> {
-                val other = existing.credentials as? AuthCredentials.GReaderAuth ?: return@firstOrNull false
-                other.serverBaseUrl.trimEnd('/').equals(credentials.serverBaseUrl.trimEnd('/'), ignoreCase = true) &&
-                    other.username == credentials.username
-            }
-        }
-    }
-
-    fun useAccountForTab(tab: TabSlot, accountId: AccountId) {
-        viewModelScope.launch {
-            val currentBound = accountStore.bindingFor(tab)
-            if (currentBound != null && currentBound != accountId) {
-                syncCoordinator.disconnectTab(tab)
-            }
-            accountStore.bindTab(tab, accountId)
-            resetTabUiStateAfterDisconnect(tab)
-            if (_uiState.value.route is AppRoute.ConnectSource) {
-                _uiState.update { it.copy(route = AppRoute.Home, connectSourceState = null) }
-            }
-            syncCoordinator.syncTab(tab)
-        }
-    }
-
-    fun disconnectTab(tab: TabSlot) {
-        viewModelScope.launch {
-            syncCoordinator.disconnectTab(tab)
-            resetTabUiStateAfterDisconnect(tab)
-        }
-    }
-
-    fun signOutAccount(accountId: AccountId) {
-        viewModelScope.launch {
-            val affectedTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == accountId }
-            syncCoordinator.signOutAccount(accountId)
-            for (tab in affectedTabs) {
-                resetTabUiStateAfterDisconnect(tab)
-            }
-        }
-    }
+    fun signOutAccount(accountId: AccountId) = accountController.signOutAccount(accountId)
 
     private fun resetTabUiStateAfterDisconnect(tab: TabSlot) {
         if (tab == TabSlot.FEED) {
@@ -3061,11 +2672,8 @@ class ReaderViewModel(
                 else -> Unit
             }
             AppRoute.Settings -> _uiState.update { it.copy(route = AppRoute.Home) }
-            AppRoute.Accounts -> _uiState.update { it.copy(route = AppRoute.Settings) }
-            is AppRoute.ConnectSource -> {
-                val dest = if (r.returnToAccounts) AppRoute.Accounts else AppRoute.Home
-                _uiState.update { it.copy(route = dest, connectSourceState = null) }
-            }
+            AppRoute.Accounts -> accountController.navigateBackFromAccounts()
+            is AppRoute.ConnectSource -> accountController.navigateBackFromConnectSource(r.returnToAccounts)
             AppRoute.UiFontPicker -> _uiState.update { it.copy(route = AppRoute.Settings) }
             AppRoute.DevSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
             is AppRoute.Toc -> {
@@ -3298,17 +2906,15 @@ class ReaderViewModel(
     private fun ReaderUiState.withOrganizedBooks(
         books: List<ReaderDocumentEntity> = this.books,
     ): ReaderUiState {
-        val shelfCounts = BookLibraryOrganizer.computeShelfCounts(
-            books = books,
-            stackSeries = bookStackSeries,
-        )
-        val organized = BookLibraryOrganizer.organize(
+        val organizedResult = BookLibraryOrganizer.organizeWithShelfCounts(
             books = books,
             shelf = bookShelfFilter,
             sortOption = bookSortOption,
             pinReadingFirst = bookPinReadingFirst,
             stackSeries = bookStackSeries,
         )
+        val shelfCounts = organizedResult.shelfCounts
+        val organized = organizedResult.items
         val expanded = openedSeriesKey?.let { key ->
             BookLibraryOrganizer.expandSeries(books, key)
         }.orEmpty()

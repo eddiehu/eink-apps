@@ -282,4 +282,39 @@ class BookLibraryOrganizerTest {
             BookLibraryOrganizer.resolveContinueReadingBook(listOf(tieIdB, tieIdA), null)?.id,
         )
     }
+
+    @Test
+    fun organizeWithShelfCounts_matchesSeparateCallsAcrossAllShelvesAndSortModes() {
+        val books = listOf(
+            book("exp_2", "Caliban's War", author = "James S. A. Corey", shelf = "currently_reading", progress = 0.4f, lastReadAtMs = 9_000L, addedAtMs = 200L, seriesName = "The Expanse", seriesIndex = 2f),
+            book("exp_1", "Leviathan Wakes", author = "James S. A. Corey", shelf = "finished", location = DocumentLocations.ARCHIVE, progress = 1f, lastReadAtMs = 5_000L, addedAtMs = 100L, seriesName = "The Expanse", seriesIndex = 1f),
+            book("a_1", "The Way of Kings", author = "Brandon Sanderson", shelf = "want_to_read", addedAtMs = 3_000L, seriesName = "Stormlight", seriesIndex = 1f),
+            book("a_2", "Words of Radiance", author = "Brandon Sanderson", shelf = "want_to_read", addedAtMs = 4_000L, seriesName = "Stormlight", seriesIndex = 2f),
+            book("solo_1", "An Echo", author = "Alice", shelf = "want_to_read", addedAtMs = 6_000L),
+            book("dnf_1", "Abandoned", author = "", shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, progress = 0.2f, lastReadAtMs = 1_500L),
+        )
+        for (shelf in BookShelfFilter.entries) {
+            for (sortOption in BookSortOption.entries) {
+                for (pin in listOf(true, false)) {
+                    for (stack in listOf(true, false)) {
+                        val combined = BookLibraryOrganizer.organizeWithShelfCounts(
+                            books = books,
+                            shelf = shelf,
+                            sortOption = sortOption,
+                            pinReadingFirst = pin,
+                            stackSeries = stack,
+                        )
+                        assertEquals(
+                            BookLibraryOrganizer.computeShelfCounts(books, stack),
+                            combined.shelfCounts,
+                        )
+                        assertEquals(
+                            BookLibraryOrganizer.organize(books, shelf, sortOption, pin, stack).map { it.stableKey },
+                            combined.items.map { it.stableKey },
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
