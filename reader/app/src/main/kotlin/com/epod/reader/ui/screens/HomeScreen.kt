@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
@@ -31,12 +32,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.epod.eink.ui.components.EInkButton
-import com.epod.eink.ui.components.EInkCollapsibleBar
+import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkScrollableGrid
@@ -44,6 +46,7 @@ import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.components.isExposingTopContentPadding
 import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
@@ -440,91 +443,132 @@ fun HomeScreen(
                     }
                 }
             }.value
+            val useScrollableList = isTabConfigured && nonEInkMode && !currentListIsEmpty
+            val showErrorBanner = isTabConfigured &&
+                (tabNeedsReauth || (!tabSyncError.isNullOrBlank() && !currentListIsEmpty))
+            val activeIsNearTopState = remember(activeScrollState) {
+                derivedStateOf {
+                    when (activeScrollState) {
+                        is LazyListState -> activeScrollState.isExposingTopContentPadding()
+                        is LazyGridState -> activeScrollState.isExposingTopContentPadding()
+                        else -> true
+                    }
+                }
+            }
             val barCollapseState = rememberEInkScrollBarCollapseState(
-                enabled = nonEInkMode && isTabConfigured,
+                enabled = useScrollableList,
                 lockExpanded = !isTabConfigured ||
                     pickerState.activePicker != null ||
                     showTopSyncBanner ||
                     selectedBookForDetails != null ||
                     showBooksSortSheet,
                 canScroll = activeCanScroll,
-                resetKey = listOf(selectedTab, feedFilter, articleFilter, openedSeriesKey, activeSliceItemCount == 0, isTabConfigured),
+                isNearTop = { activeIsNearTopState.value },
+                resetKey = listOf(
+                    selectedTab,
+                    feedFilter,
+                    articleFilter,
+                    openedSeriesKey,
+                    bookViewMode,
+                    activeSliceItemCount == 0,
+                    isTabConfigured,
+                ),
             )
+            val latestOnArticlesPerPageChange by rememberUpdatedState(onArticlesPerPageChange)
 
-            Column(
+            EInkCollapsibleChromeLayout(
+                overlayBars = useScrollableList,
+                collapseFraction = { barCollapseState.collapseFraction },
                 modifier = Modifier
                     .fillMaxSize()
                     .nestedScroll(barCollapseState.nestedScrollConnection),
-            ) {
-                EInkCollapsibleBar(
-                    collapseFraction = { barCollapseState.collapseFraction },
-                    collapseTowardTop = true,
-                ) {
-                    HomeTopHeaderBar(
-                        isTabConfigured = isTabConfigured,
-                        activeTabSlot = activeTabSlot,
-                        selectedTab = selectedTab,
-                        feedFilter = feedFilter,
-                        articleFilter = articleFilter,
-                        feedUnseenArticles = feedUnseenArticles,
-                        feedSeenArticles = feedSeenArticles,
-                        sessionSeenIds = sessionSeenIds,
-                        isInsideSeriesStack = isInsideSeriesStack,
-                        openedSeriesBooks = openedSeriesBooks,
-                        bookShelfFilter = bookShelfFilter,
-                        bookShelfCounts = bookShelfCounts,
-                        showBooksSortSheet = showBooksSortSheet,
-                        nonEInkMode = nonEInkMode,
-                        activePage = activePage,
-                        activeTotalPages = activeTotalPages,
-                        useEqualToggleWeights = useEqualToggleWeights,
-                        topBarHorizPadDp = topBarHorizPadDp,
-                        pickerState = pickerState,
-                        onSelectFeedFilter = onSelectFeedFilter,
-                        onSelectArticleFilter = onSelectArticleFilter,
-                        onCloseSeriesStack = onCloseSeriesStack,
-                        onSelectBookShelfFilter = onSelectBookShelfFilter,
-                        onSetBooksSortSheetVisible = onSetBooksSortSheetVisible,
-                        onResetPageToZero = onResetPageToZero,
-                        onOpenSettings = onOpenSettings,
-                    )
-                }
+                topBar = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.background),
+                    ) {
+                        HomeTopHeaderBar(
+                            isTabConfigured = isTabConfigured,
+                            activeTabSlot = activeTabSlot,
+                            selectedTab = selectedTab,
+                            feedFilter = feedFilter,
+                            articleFilter = articleFilter,
+                            feedUnseenArticles = feedUnseenArticles,
+                            feedSeenArticles = feedSeenArticles,
+                            sessionSeenIds = sessionSeenIds,
+                            isInsideSeriesStack = isInsideSeriesStack,
+                            openedSeriesBooks = openedSeriesBooks,
+                            bookShelfFilter = bookShelfFilter,
+                            bookShelfCounts = bookShelfCounts,
+                            showBooksSortSheet = showBooksSortSheet,
+                            nonEInkMode = nonEInkMode,
+                            activePage = activePage,
+                            activeTotalPages = activeTotalPages,
+                            useEqualToggleWeights = useEqualToggleWeights,
+                            topBarHorizPadDp = topBarHorizPadDp,
+                            pickerState = pickerState,
+                            onSelectFeedFilter = onSelectFeedFilter,
+                            onSelectArticleFilter = onSelectArticleFilter,
+                            onCloseSeriesStack = onCloseSeriesStack,
+                            onSelectBookShelfFilter = onSelectBookShelfFilter,
+                            onSetBooksSortSheetVisible = onSetBooksSortSheetVisible,
+                            onResetPageToZero = onResetPageToZero,
+                            onOpenSettings = onOpenSettings,
+                        )
+                        if (showErrorBanner) {
+                            HomeTabErrorBanner(
+                                message = tabSyncError?.takeIf { it.isNotBlank() }
+                                    ?: "${activeProviderLabel ?: activeTabSlot.label} sign-in required.",
+                                needsReauth = tabNeedsReauth,
+                                horizontalPadding = rowHorizPadDp,
+                                onReauth = reauthAction,
+                            )
+                        }
+                    }
+                },
+                bottomBar = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.background),
+                    ) {
+                        if (isTabConfigured && selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
+                            EInkDivider(thickness = style.subtleBorderWidth)
+                            HomeContinueReadingBar(
+                                book = continueReadingBook,
+                                isDownloading = continueReadingBook.id in activeDownloads,
+                                horizontalPadding = rowHorizPadDp,
+                                onOpenBook = { onOpenDocument(continueReadingBook) },
+                                onOpenBookDetails = { onOpenBookDetails(continueReadingBook.id) },
+                            )
+                        }
 
-            val latestOnArticlesPerPageChange by rememberUpdatedState(onArticlesPerPageChange)
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                val density = LocalDensity.current
-                val effectiveBookGridWidthDp = (maxWidth.value - expandedOuterHorizPadDp.value * 2f).coerceAtLeast(0f)
-                val bookScrollColumns = computeScrollableBookColumns(effectiveBookGridWidthDp)
-                val measuredArticlesPerPage = computeArticleItemsPerPage(
-                    availableHeightDp = maxHeight.value,
-                    fontScale = density.fontScale,
-                )
-                LaunchedEffect(measuredArticlesPerPage) {
-                    latestOnArticlesPerPageChange(measuredArticlesPerPage)
-                }
-
-                val useScrollableList = isTabConfigured && nonEInkMode && !currentListIsEmpty
-                val showErrorBanner = isTabConfigured &&
-                    (tabNeedsReauth || (!tabSyncError.isNullOrBlank() && !currentListIsEmpty))
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (showErrorBanner) {
-                        HomeTabErrorBanner(
-                            message = tabSyncError?.takeIf { it.isNotBlank() }
-                                ?: "${activeProviderLabel ?: activeTabSlot.label} sign-in required.",
-                            needsReauth = tabNeedsReauth,
-                            horizontalPadding = rowHorizPadDp,
-                            onReauth = reauthAction,
+                        EInkDivider(thickness = style.barDividerWidth)
+                        HomeBottomTabBar(
+                            selectedTab = selectedTab,
+                            onSelectTab = onSelectTab,
                         )
                     }
+                },
+            ) { chromePadding, visibleTopBarBottomPx ->
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val density = LocalDensity.current
+                    val effectiveBookGridWidthDp = (maxWidth.value - expandedOuterHorizPadDp.value * 2f).coerceAtLeast(0f)
+                    val bookScrollColumns = computeScrollableBookColumns(effectiveBookGridWidthDp)
+                    val chromeVerticalDp =
+                        chromePadding.calculateTopPadding().value + chromePadding.calculateBottomPadding().value
+                    val measuredArticlesPerPage = computeArticleItemsPerPage(
+                        availableHeightDp = (maxHeight.value - chromeVerticalDp).coerceAtLeast(0f),
+                        fontScale = density.fontScale,
+                    )
+                    LaunchedEffect(measuredArticlesPerPage) {
+                        latestOnArticlesPerPageChange(measuredArticlesPerPage)
+                    }
+
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
+                            .fillMaxSize()
                             .then(
                                 if (!isTabConfigured || useScrollableList) {
                                     Modifier
@@ -631,9 +675,11 @@ fun HomeScreen(
                                                 EInkScrollableList(
                                                     items = activeFeedItems,
                                                     state = listState,
+                                                    contentPadding = chromePadding,
                                                     key = { _, doc -> doc.id },
                                                     onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
+                                                    refreshBarTopOffsetPx = visibleTopBarBottomPx,
                                                     onNearEnd = scrollableNearEnd,
                                                     isLoadingMore = feedFilter == FeedFilter.SEEN && isLoadingMoreFeed,
                                                     footerContent = footerContent,
@@ -729,9 +775,11 @@ fun HomeScreen(
                                                 EInkScrollableList(
                                                     items = activeArticles,
                                                     state = listState,
+                                                    contentPadding = chromePadding,
                                                     key = { _, doc -> doc.id },
                                                     onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
+                                                    refreshBarTopOffsetPx = visibleTopBarBottomPx,
                                                     onNearEnd = if (!tabNeedsReauth && tabSyncError == null) swipePastEndHandler else null,
                                                     isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
                                                     modifier = Modifier.fillMaxSize(),
@@ -819,9 +867,11 @@ fun HomeScreen(
                                                 EInkScrollableList(
                                                     items = activeBookLibraryItems,
                                                     state = listState,
+                                                    contentPadding = chromePadding,
                                                     key = { _, item -> item.stableKey },
                                                     onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
+                                                    refreshBarTopOffsetPx = visibleTopBarBottomPx,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, item ->
                                                     BookListRow(
@@ -848,12 +898,18 @@ fun HomeScreen(
                                                     items = activeBookLibraryItems,
                                                     columns = bookScrollColumns,
                                                     state = gridState,
-                                                    contentPadding = PaddingValues(horizontal = topBarHorizPadDp, vertical = 8.dp),
+                                                    contentPadding = PaddingValues(
+                                                        start = topBarHorizPadDp,
+                                                        end = topBarHorizPadDp,
+                                                        top = chromePadding.calculateTopPadding() + 8.dp,
+                                                        bottom = chromePadding.calculateBottomPadding() + 8.dp,
+                                                    ),
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                                     key = { _, item -> item.stableKey },
                                                     onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
+                                                    refreshBarTopOffsetPx = visibleTopBarBottomPx,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, item ->
                                                     key(item.stableKey, nonEInkMode) {
@@ -935,7 +991,9 @@ fun HomeScreen(
                             HomeSyncProgressBanner(
                                 progress = displayedSyncProgress,
                                 horizontalPadding = rowHorizPadDp,
-                                modifier = Modifier.align(Alignment.TopCenter),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .offset { IntOffset(0, visibleTopBarBottomPx()) },
                             )
                         }
 
@@ -948,33 +1006,8 @@ fun HomeScreen(
                             )
                         }
                     }
-                    }
-                }
-
-            EInkCollapsibleBar(
-                collapseFraction = { barCollapseState.collapseFraction },
-                collapseTowardTop = false,
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (isTabConfigured && selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
-                        EInkDivider(thickness = style.subtleBorderWidth)
-                        HomeContinueReadingBar(
-                            book = continueReadingBook,
-                            isDownloading = continueReadingBook.id in activeDownloads,
-                            horizontalPadding = rowHorizPadDp,
-                            onOpenBook = { onOpenDocument(continueReadingBook) },
-                            onOpenBookDetails = { onOpenBookDetails(continueReadingBook.id) },
-                        )
-                    }
-
-                    EInkDivider(thickness = style.barDividerWidth)
-                    HomeBottomTabBar(
-                        selectedTab = selectedTab,
-                        onSelectTab = onSelectTab,
-                    )
                 }
             }
-        }
 
         if (selectedTab == HomeTab.BOOKS && showBooksSortSheet && !isInsideSeriesStack) {
             BooksSortAndViewSheet(

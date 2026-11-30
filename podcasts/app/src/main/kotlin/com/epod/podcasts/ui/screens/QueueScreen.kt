@@ -46,7 +46,7 @@ import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.DownloadArrowGlyph
 import com.epod.eink.ui.components.EInkButton
-import com.epod.eink.ui.components.EInkCollapsibleBar
+import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkScrollableList
@@ -61,6 +61,7 @@ import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkVerticalSwipe
+import com.epod.eink.ui.components.isExposingTopContentPadding
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
@@ -131,9 +132,15 @@ fun QueueScreen(
             useScrollableList && (queueListState.canScrollForward || queueListState.canScrollBackward)
         }
     }.value
+    val queueIsNearTopState = remember(queueListState, useScrollableList) {
+        derivedStateOf {
+            !useScrollableList || queueListState.isExposingTopContentPadding()
+        }
+    }
     val barCollapseState = rememberEInkScrollBarCollapseState(
         enabled = useScrollableList,
         canScroll = canScroll,
+        isNearTop = { queueIsNearTopState.value },
         resetKey = upNextEpisodes.isEmpty(),
     )
 
@@ -156,233 +163,237 @@ fun QueueScreen(
         )
 
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(barCollapseState.nestedScrollConnection),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            EInkCollapsibleBar(
+            EInkCollapsibleChromeLayout(
+                overlayBars = useScrollableList,
                 collapseFraction = { barCollapseState.collapseFraction },
-                collapseTowardTop = true,
-            ) {
-                EInkTopBar(
-                    horizontalPadding = topBarHorizPadDp,
-                    leftContent = {
-                        BasicText(
-                            text = "Up Next (${upNextEpisodes.size})",
-                            style = EInkTypography.headerTitle.copy(
-                                color = colors.ink,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 2.dp),
-                        )
-                    },
-                    rightContent = {
-                        if (!nonEInkMode && upNextEpisodes.isNotEmpty() && totalPages > 1) {
-                            val safePage = currentPage.coerceIn(0, totalPages - 1)
-                            EInkButton(
-                                text = "${safePage + 1} / $totalPages",
-                                onClick = { if (currentPage > 0) currentPage = 0 },
-                                minHeight = 32.dp,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                contentDescription = if (safePage > 0) {
-                                    "Page ${safePage + 1} of $totalPages, tap to return to page 1"
-                                } else {
-                                    "Page 1 of $totalPages"
-                                },
-                                textStyle = EInkTypography.caption.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                            )
-                        }
-                        EInkIconButton(
-                            contentDescription = "Settings",
-                            onClick = onOpenSettings,
-                            buttonSize = 32.dp,
-                            modifier = Modifier.size(32.dp),
-                        ) { fgColor ->
-                            SettingsGearGlyph(
-                                color = fgColor,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                    },
-                )
-            }
-
-            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .then(
-                        if (useScrollableList) {
-                            Modifier
-                        } else {
-                            Modifier.eInkVerticalSwipe(
-                                onSwipeUp = if (nowPlaying != null) onOpenNowPlaying else null,
-                                onSwipeDown = {
-                                    if (!nonEInkMode) {
-                                        refreshToastTrigger++
-                                    }
-                                    onSyncNow()
-                                },
+                    .nestedScroll(barCollapseState.nestedScrollConnection),
+                topBar = {
+                    EInkTopBar(
+                        horizontalPadding = topBarHorizPadDp,
+                        leftContent = {
+                            BasicText(
+                                text = "Up Next (${upNextEpisodes.size})",
+                                style = EInkTypography.headerTitle.copy(
+                                    color = colors.ink,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 2.dp),
                             )
                         },
-                    ),
-            ) {
-                if (nowPlaying == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        BasicText(
-                            text = "Your Up Next queue is empty.",
-                            style = EInkTypography.body.copy(
-                                color = colors.inkSecondary,
-                                textAlign = TextAlign.Center,
-                            ),
-                        )
-                    }
-                } else if (upNextEpisodes.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        BasicText(
-                            text = "No more episodes up next.",
-                            style = EInkTypography.body.copy(
-                                color = colors.inkSecondary,
-                                textAlign = TextAlign.Center,
-                            ),
-                        )
-                    }
-                } else if (nonEInkMode) {
-                    EInkScrollableList(
-                        items = upNextEpisodes,
-                        state = queueListState,
-                        key = { _, ep -> ep.uuid },
-                        onPullToRefresh = onSyncNow,
-                        isRefreshing = isSyncing,
-                        modifier = Modifier.fillMaxSize(),
-                    ) { index, episode ->
-                        val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (index + 1)
-                        QueueEpisodeRow(
-                            episode = episode,
-                            displayPosition = displayPosition,
-                            titleMaxLines = 2,
-                            verticalPadding = 10.dp,
-                            rowGap = 3.dp,
-                            horizontalPadding = rowHorizPadDp,
-                            onClick = { onEpisodeClicked(episode) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                } else {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val minCellHeightDp = with(density) { 57.sp.toDp() } + 10.5.dp
-                        val minCellHeightPx = with(density) { minCellHeightDp.roundToPx() }.coerceAtLeast(1)
-                        val dividerPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1)
-                        val rowsPerPage = EInkFormatters.computeQueueRowsPerPage(
-                            availableHeightPx = constraints.maxHeight,
-                            minCellHeightPx = minCellHeightPx,
-                            dividerPx = dividerPx,
-                        )
-                        val computedTotalPages = EInkFormatters.computeUniformPageCount(
-                            itemCount = upNextEpisodes.size,
-                            rowsPerPage = rowsPerPage,
-                        )
-
-                        LaunchedEffect(computedTotalPages) {
-                            totalPages = computedTotalPages
-                        }
-                        val clampedPage = currentPage.coerceIn(0, computedTotalPages - 1)
-                        LaunchedEffect(currentPage, computedTotalPages) {
-                            if (clampedPage != currentPage) {
-                                currentPage = clampedPage
-                            }
-                        }
-
-                        val slotHeight = (maxHeight - (rowsPerPage - 1).dp) / rowsPerPage
-                        val textBlockHeight = with(density) { 58.sp.toDp() }
-                        val spareHeight = slotHeight - textBlockHeight
-                        val titleMaxLines = if (rowsPerPage == 1 && spareHeight < 10.dp) 1 else 2
-                        val verticalPadding = when {
-                            spareHeight >= 15.dp -> 6.dp
-                            spareHeight >= 12.dp -> 5.dp
-                            else -> 4.dp
-                        }
-                        val rowGap = if (spareHeight >= 15.dp) 3.dp else 2.dp
-
-                        InstantPageFlipContainer(
-                            currentPage = clampedPage,
-                            totalPages = computedTotalPages,
-                            onPageChange = { currentPage = it },
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            val startIdx = clampedPage * rowsPerPage
-                            val pageItems = upNextEpisodes.subList(
-                                startIdx,
-                                minOf(startIdx + rowsPerPage, upNextEpisodes.size),
-                            )
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                for (slot in 0 until rowsPerPage) {
-                                    if (slot > 0) {
-                                        if (slot <= pageItems.size) {
-                                            EInkDivider(thickness = 1.dp)
-                                        } else {
-                                            Spacer(modifier = Modifier.height(1.dp))
-                                        }
-                                    }
-                                    val episode = pageItems.getOrNull(slot)
-                                    if (episode != null) {
-                                        val globalIdx = startIdx + slot
-                                        val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (globalIdx + 1)
-                                        QueueEpisodeRow(
-                                            episode = episode,
-                                            displayPosition = displayPosition,
-                                            titleMaxLines = titleMaxLines,
-                                            verticalPadding = verticalPadding,
-                                            rowGap = rowGap,
-                                            horizontalPadding = rowHorizPadDp,
-                                            onClick = { onEpisodeClicked(episode) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxWidth(),
-                                        )
+                        rightContent = {
+                            if (!nonEInkMode && upNextEpisodes.isNotEmpty() && totalPages > 1) {
+                                val safePage = currentPage.coerceIn(0, totalPages - 1)
+                                EInkButton(
+                                    text = "${safePage + 1} / $totalPages",
+                                    onClick = { if (currentPage > 0) currentPage = 0 },
+                                    minHeight = 32.dp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    contentDescription = if (safePage > 0) {
+                                        "Page ${safePage + 1} of $totalPages, tap to return to page 1"
                                     } else {
-                                        Spacer(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxWidth(),
-                                        )
+                                        "Page 1 of $totalPages"
+                                    },
+                                    textStyle = EInkTypography.caption.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                            }
+                            EInkIconButton(
+                                contentDescription = "Settings",
+                                onClick = onOpenSettings,
+                                buttonSize = 32.dp,
+                                modifier = Modifier.size(32.dp),
+                            ) { fgColor ->
+                                SettingsGearGlyph(
+                                    color = fgColor,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        },
+                    )
+                },
+            ) { chromePadding, visibleTopBarBottomPx ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (useScrollableList) {
+                                Modifier
+                            } else {
+                                Modifier.eInkVerticalSwipe(
+                                    onSwipeUp = if (nowPlaying != null) onOpenNowPlaying else null,
+                                    onSwipeDown = {
+                                        if (!nonEInkMode) {
+                                            refreshToastTrigger++
+                                        }
+                                        onSyncNow()
+                                    },
+                                )
+                            },
+                        ),
+                ) {
+                    if (nowPlaying == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = "Your Up Next queue is empty.",
+                                style = EInkTypography.body.copy(
+                                    color = colors.inkSecondary,
+                                    textAlign = TextAlign.Center,
+                                ),
+                            )
+                        }
+                    } else if (upNextEpisodes.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = "No more episodes up next.",
+                                style = EInkTypography.body.copy(
+                                    color = colors.inkSecondary,
+                                    textAlign = TextAlign.Center,
+                                ),
+                            )
+                        }
+                    } else if (nonEInkMode) {
+                        EInkScrollableList(
+                            items = upNextEpisodes,
+                            state = queueListState,
+                            contentPadding = chromePadding,
+                            key = { _, ep -> ep.uuid },
+                            onPullToRefresh = onSyncNow,
+                            isRefreshing = isSyncing,
+                            refreshBarTopOffsetPx = visibleTopBarBottomPx,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { index, episode ->
+                            val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (index + 1)
+                            QueueEpisodeRow(
+                                episode = episode,
+                                displayPosition = displayPosition,
+                                titleMaxLines = 2,
+                                verticalPadding = 10.dp,
+                                rowGap = 3.dp,
+                                horizontalPadding = rowHorizPadDp,
+                                onClick = { onEpisodeClicked(episode) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    } else {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val minCellHeightDp = with(density) { 57.sp.toDp() } + 10.5.dp
+                            val minCellHeightPx = with(density) { minCellHeightDp.roundToPx() }.coerceAtLeast(1)
+                            val dividerPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1)
+                            val rowsPerPage = EInkFormatters.computeQueueRowsPerPage(
+                                availableHeightPx = constraints.maxHeight,
+                                minCellHeightPx = minCellHeightPx,
+                                dividerPx = dividerPx,
+                            )
+                            val computedTotalPages = EInkFormatters.computeUniformPageCount(
+                                itemCount = upNextEpisodes.size,
+                                rowsPerPage = rowsPerPage,
+                            )
+
+                            LaunchedEffect(computedTotalPages) {
+                                totalPages = computedTotalPages
+                            }
+                            val clampedPage = currentPage.coerceIn(0, computedTotalPages - 1)
+                            LaunchedEffect(currentPage, computedTotalPages) {
+                                if (clampedPage != currentPage) {
+                                    currentPage = clampedPage
+                                }
+                            }
+
+                            val slotHeight = (maxHeight - (rowsPerPage - 1).dp) / rowsPerPage
+                            val textBlockHeight = with(density) { 58.sp.toDp() }
+                            val spareHeight = slotHeight - textBlockHeight
+                            val titleMaxLines = if (rowsPerPage == 1 && spareHeight < 10.dp) 1 else 2
+                            val verticalPadding = when {
+                                spareHeight >= 15.dp -> 6.dp
+                                spareHeight >= 12.dp -> 5.dp
+                                else -> 4.dp
+                            }
+                            val rowGap = if (spareHeight >= 15.dp) 3.dp else 2.dp
+
+                            InstantPageFlipContainer(
+                                currentPage = clampedPage,
+                                totalPages = computedTotalPages,
+                                onPageChange = { currentPage = it },
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                val startIdx = clampedPage * rowsPerPage
+                                val pageItems = upNextEpisodes.subList(
+                                    startIdx,
+                                    minOf(startIdx + rowsPerPage, upNextEpisodes.size),
+                                )
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    for (slot in 0 until rowsPerPage) {
+                                        if (slot > 0) {
+                                            if (slot <= pageItems.size) {
+                                                EInkDivider(thickness = 1.dp)
+                                            } else {
+                                                Spacer(modifier = Modifier.height(1.dp))
+                                            }
+                                        }
+                                        val episode = pageItems.getOrNull(slot)
+                                        if (episode != null) {
+                                            val globalIdx = startIdx + slot
+                                            val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (globalIdx + 1)
+                                            QueueEpisodeRow(
+                                                episode = episode,
+                                                displayPosition = displayPosition,
+                                                titleMaxLines = titleMaxLines,
+                                                verticalPadding = verticalPadding,
+                                                rowGap = rowGap,
+                                                horizontalPadding = rowHorizPadDp,
+                                                onClick = { onEpisodeClicked(episode) },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxWidth(),
+                                            )
+                                        } else {
+                                            Spacer(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxWidth(),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                if (nonEInkMode && !useScrollableList && isSyncing) {
-                    EInkTopRefreshBar(
-                        pullProgress = 0f,
-                        isRefreshing = true,
-                        modifier = Modifier.align(Alignment.TopCenter),
-                    )
-                }
+                    if (nonEInkMode && !useScrollableList && isSyncing) {
+                        EInkTopRefreshBar(
+                            pullProgress = 0f,
+                            isRefreshing = true,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
 
-                if (!nonEInkMode && showRefreshingToast) {
-                    EInkToastBanner(
-                        text = "Refreshing…",
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp),
-                    )
+                    if (!nonEInkMode && showRefreshingToast) {
+                        EInkToastBanner(
+                            text = "Refreshing…",
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 12.dp),
+                        )
+                    }
                 }
             }
 
