@@ -226,8 +226,8 @@ class InMemoryAppPreferences(
     private val _bookPinReadingFirstFlow = MutableStateFlow(bookPinReadingFirst)
     private val _bookStackSeriesFlow = MutableStateFlow(bookStackSeries)
     private val _lastReadBookIdFlow = MutableStateFlow(lastReadBookId?.trim()?.takeIf { it.isNotEmpty() })
-    private var _ddgDefaultFaviconSha256: String? = null
-    private var _ddgDefaultFaviconCheckedAtMs: Long = 0L
+    private var _googleDefaultFaviconSha256: String? = null
+    private var _googleDefaultFaviconCheckedAtMs: Long = 0L
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -422,15 +422,15 @@ class InMemoryAppPreferences(
     }
 
     @Synchronized
-    override fun getDdgDefaultFaviconSha256(): String? = _ddgDefaultFaviconSha256
+    override fun getGoogleDefaultFaviconSha256(): String? = _googleDefaultFaviconSha256
 
     @Synchronized
-    override fun getDdgDefaultFaviconCheckedAtMs(): Long = _ddgDefaultFaviconCheckedAtMs
+    override fun getGoogleDefaultFaviconCheckedAtMs(): Long = _googleDefaultFaviconCheckedAtMs
 
     @Synchronized
-    override fun setDdgDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {
-        _ddgDefaultFaviconSha256 = sha256?.trim()?.takeIf { it.isNotEmpty() }
-        _ddgDefaultFaviconCheckedAtMs = if (checkedAtMs > 0L) checkedAtMs else 0L
+    override fun setGoogleDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {
+        _googleDefaultFaviconSha256 = sha256?.trim()?.takeIf { it.isNotEmpty() }
+        _googleDefaultFaviconCheckedAtMs = if (checkedAtMs > 0L) checkedAtMs else 0L
     }
 
     @Synchronized

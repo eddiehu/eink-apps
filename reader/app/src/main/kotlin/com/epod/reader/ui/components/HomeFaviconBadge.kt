@@ -47,6 +47,7 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.FaviconBitmap
 import com.epod.reader.data.FaviconMonogram
 
 internal const val FAVICON_BADGE_SIZE_DP_VALUE = 18f
@@ -107,11 +108,12 @@ internal fun resolveMonogramTypographyMetrics(density: Density): Pair<TextUnit, 
 
 @Composable
 fun HomeFaviconBadge(
-    bitmap: Bitmap?,
+    favicon: FaviconBitmap?,
     monogram: FaviconMonogram,
     nonEInkMode: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val bitmap = favicon?.bitmap
     val colors = EInkTheme.colors
     val spec = resolveFaviconBadgeVisualSpec(
         hasBitmap = bitmap != null,
@@ -212,17 +214,17 @@ private fun FaviconBadgeSampleRow(nonEInkMode: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HomeFaviconBadge(
-            bitmap = sampleBitmap,
+            favicon = FaviconBitmap(sampleBitmap),
             monogram = FaviconMonogram('S'),
             nonEInkMode = nonEInkMode,
         )
         HomeFaviconBadge(
-            bitmap = null,
+            favicon = null,
             monogram = FaviconMonogram('N'),
             nonEInkMode = nonEInkMode,
         )
         HomeFaviconBadge(
-            bitmap = null,
+            favicon = null,
             monogram = FaviconMonogram(null),
             nonEInkMode = nonEInkMode,
         )

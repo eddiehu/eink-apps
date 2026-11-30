@@ -38,6 +38,7 @@ import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FaviconBitmap
 import com.epod.reader.data.FaviconCacheRepository
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
@@ -1532,13 +1533,13 @@ class ReaderViewModel(
     fun peekCachedCoverBitmap(docId: String): Bitmap? =
         artworkRepository.peekCachedBitmapOrNull(docId)
 
-    fun peekCachedFavicon(doc: ReaderDocumentEntity): Bitmap? =
+    fun peekCachedFavicon(doc: ReaderDocumentEntity): FaviconBitmap? =
         faviconCacheRepository?.peekCachedBitmap(doc)
 
-    suspend fun loadFaviconBitmap(doc: ReaderDocumentEntity): Bitmap? =
+    suspend fun loadFaviconBitmap(doc: ReaderDocumentEntity): FaviconBitmap? =
         faviconCacheRepository?.getOrLoadFavicon(doc)
 
-    suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, Bitmap?> =
+    suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, FaviconBitmap?> =
         faviconCacheRepository?.loadFaviconsForPage(docs) ?: emptyMap()
 
     fun peekLocalFileBitmap(filePath: String): Bitmap? =

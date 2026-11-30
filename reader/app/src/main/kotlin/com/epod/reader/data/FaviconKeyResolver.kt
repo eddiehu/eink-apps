@@ -20,12 +20,12 @@ sealed interface FaviconSource {
         val isLocalOrPrivateOrigin: Boolean = false,
     ) : FaviconSource
 
-    data class DuckDuckGoHost(
+    data class GoogleFaviconHost(
         val asciiHost: String,
         override val cacheKey: String,
     ) : FaviconSource {
-        fun buildUrl(ddgBaseUrl: String = FaviconKeyResolver.DEFAULT_DDG_BASE_URL): String =
-            "${ddgBaseUrl.trimEnd('/')}/ip3/$asciiHost.ico"
+        fun buildUrl(googleBaseUrl: String = FaviconKeyResolver.DEFAULT_GOOGLE_FAVICON_BASE_URL): String =
+            "${googleBaseUrl.trimEnd('/')}/s2/favicons?domain=$asciiHost&sz=${FaviconImageTranscoder.FAVICON_TARGET_SIZE_PX}"
     }
 }
 
@@ -35,7 +35,7 @@ data class FaviconMonogram(
 
 data class FaviconSpec(
     val tier1: FaviconSource.RemoteUrl?,
-    val tier2: FaviconSource.DuckDuckGoHost?,
+    val tier2: FaviconSource.GoogleFaviconHost?,
     val monogram: FaviconMonogram,
 ) {
     /** Every disk/RAM cache key that may hold cached pixels or a .fail marker for this document. */
@@ -53,11 +53,11 @@ data class FaviconSpec(
 }
 
 /**
- * Pure-Kotlin 3-tier favicon resolver (`sourceIconUrl` -> DuckDuckGo `/ip3/<host>.ico` -> monogram)
+ * Pure-Kotlin 3-tier favicon resolver (`sourceIconUrl` -> Google `s2/favicons` -> monogram)
  * with strict URL sanitization, userinfo blocking, SSRF/local-origin guards, and IDN normalization.
  */
 object FaviconKeyResolver {
-    const val DEFAULT_DDG_BASE_URL = "https://icons.duckduckgo.com"
+    const val DEFAULT_GOOGLE_FAVICON_BASE_URL = "https://www.google.com"
 
     private val GENERIC_SOURCE_NAMES = setOf(
         "article",
@@ -163,17 +163,17 @@ object FaviconKeyResolver {
         )
     }
 
-    internal fun resolveTier2(doc: ReaderDocumentEntity): FaviconSource.DuckDuckGoHost? {
-        val asciiHost = normalizePublicDdgHost(doc.feedHomeUrl, doc.providerId)
-            ?: normalizePublicDdgHost(doc.sourceUrl, doc.providerId)
+    internal fun resolveTier2(doc: ReaderDocumentEntity): FaviconSource.GoogleFaviconHost? {
+        val asciiHost = normalizePublicFallbackHost(doc.feedHomeUrl, doc.providerId)
+            ?: normalizePublicFallbackHost(doc.sourceUrl, doc.providerId)
             ?: return null
-        return FaviconSource.DuckDuckGoHost(
+        return FaviconSource.GoogleFaviconHost(
             asciiHost = asciiHost,
-            cacheKey = "ddg:$asciiHost",
+            cacheKey = "gfav:$asciiHost",
         )
     }
 
-    internal fun normalizePublicDdgHost(rawUrl: String?, providerId: String): String? {
+    internal fun normalizePublicFallbackHost(rawUrl: String?, providerId: String): String? {
         val rawHost = PlainTextSanitizer.sanitizeHttpUrl(rawUrl)
             ?.toHttpUrlOrNull()
             ?.host

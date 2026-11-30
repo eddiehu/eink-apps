@@ -58,6 +58,7 @@ import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.FaviconBitmap
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -165,9 +166,9 @@ fun HomeScreen(
     peekCachedCover: (String) -> Bitmap?,
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     faviconCacheVersion: Int = 0,
-    peekCachedFavicon: (ReaderDocumentEntity) -> Bitmap? = { null },
-    loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, Bitmap?> = { emptyMap() },
-    loadFaviconBitmap: suspend (ReaderDocumentEntity) -> Bitmap? = { null },
+    peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap? = { null },
+    loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, FaviconBitmap?> = { emptyMap() },
+    loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap? = { null },
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {

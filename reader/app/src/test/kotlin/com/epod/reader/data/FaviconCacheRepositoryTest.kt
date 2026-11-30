@@ -114,12 +114,12 @@ class FaviconCacheRepositoryTest {
     )
 
     @Test
-    fun tier1ToTier2FallbackWithMockWebServer_ignoresBooksAndValidatesDdgGlobeFilter() = runTest {
+    fun tier1ToTier2FallbackWithMockWebServer_ignoresBooksAndValidatesGoogleGlobeFilter() = runTest {
         val tempDir = Files.createTempDirectory("fav_mws").toFile()
         val server = MockWebServer()
         try {
             server.start()
-            val ddgGlobePng = makeDistinctPng(100)
+            val googleGlobePng = makeDistinctPng(100)
             val realSitePng = makeDistinctPng(200)
             val tier1IconPng = makeDistinctPng(300)
             val probeCalls = AtomicInteger(0)
@@ -127,14 +127,14 @@ class FaviconCacheRepositoryTest {
             server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
                     return when (request.path) {
-                        "/ip3/nxdomain.invalid.ico" -> {
+                        "/s2/favicons?domain=nxdomain.invalid&sz=64" -> {
                             probeCalls.incrementAndGet()
-                            MockResponse().setResponseCode(200).setBody(Buffer().write(ddgGlobePng))
+                            MockResponse().setResponseCode(200).setBody(Buffer().write(googleGlobePng))
                         }
-                        "/ip3/missing-globe.com.ico" -> {
-                            MockResponse().setResponseCode(200).setBody(Buffer().write(ddgGlobePng))
+                        "/s2/favicons?domain=missing-globe.com&sz=64" -> {
+                            MockResponse().setResponseCode(200).setBody(Buffer().write(googleGlobePng))
                         }
-                        "/ip3/realsite.com.ico" -> {
+                        "/s2/favicons?domain=realsite.com&sz=64" -> {
                             MockResponse().setResponseCode(200).setBody(Buffer().write(realSitePng))
                         }
                         "/tier1.png" -> {
@@ -197,7 +197,7 @@ class FaviconCacheRepositoryTest {
                 scope = backgroundScope,
                 ioDispatcher = Dispatchers.IO,
                 nowMs = { now },
-                ddgBaseUrl = serverRootUrl,
+                googleFaviconBaseUrl = serverRootUrl,
                 bitmapDecoder = decoder,
             )
 
@@ -207,7 +207,7 @@ class FaviconCacheRepositoryTest {
             assertNull(repo.getOrLoadFavicon(book))
             assertNull(repo.peekCachedBitmap(book))
 
-            // Tier 1 hit succeeds on same-origin GReader MockWebServer without touching DDG
+            // Tier 1 hit succeeds on same-origin GReader MockWebServer without touching Google Favicons
             val docTier1 = articleDoc(
                 id = "d_tier1",
                 providerId = ProviderType.GREADER.id,
@@ -220,7 +220,7 @@ class FaviconCacheRepositoryTest {
             assertSame(bmp1, repo.peekCachedBitmap(docTier1))
             assertEquals(0, probeCalls.get())
 
-            // Tier 1 410 Gone writes .fail and falls through to Tier 2 DDG realsite.com
+            // Tier 1 410 Gone writes .fail and falls through to Tier 2 Google Favicons realsite.com
             val docFallback = articleDoc(
                 id = "d_fallback",
                 providerId = ProviderType.GREADER.id,
@@ -232,20 +232,20 @@ class FaviconCacheRepositoryTest {
             assertNotNull(bmp2)
             assertNotSame(bmp1, bmp2)
             assertEquals(1, probeCalls.get())
-            assertEquals(sha256Hex(ddgGlobePng), prefs.getDdgDefaultFaviconSha256())
-            assertEquals(now, prefs.getDdgDefaultFaviconCheckedAtMs())
+            assertEquals(sha256Hex(googleGlobePng), prefs.getGoogleDefaultFaviconSha256())
+            assertEquals(now, prefs.getGoogleDefaultFaviconCheckedAtMs())
             assertTrue(SafeKey.resolveChildFile(favDir, "greader:gr_mws:${server.url("/tier1-gone.png")}", ".fail").exists())
             // peekCachedBitmap hits tier2 in RAM since tier1 is knownFailedTier1Keys
             assertSame(bmp2, repo.peekCachedBitmap(docFallback))
 
-            // DDG default globe match is rejected and writes .fail for missing-globe.com without re-probing
+            // Google default globe match is rejected and writes .fail for missing-globe.com without re-probing
             val docGlobe = articleDoc(
                 id = "d_globe",
                 sourceUrl = "https://missing-globe.com/post",
             )
             assertNull(repo.getOrLoadFavicon(docGlobe))
             assertEquals(1, probeCalls.get())
-            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:missing-globe.com", ".fail").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:missing-globe.com", ".fail").exists())
         } finally {
             server.shutdown()
             tempDir.deleteRecursively()
@@ -279,18 +279,18 @@ class FaviconCacheRepositoryTest {
             )
             val sameOriginIcon = "http://192.168.1.10:8080/i/feed.png"
             val otherLanIcon = "http://192.168.1.99:8080/i/evil.png"
-            val publicIcon = "https://icons.duckduckgo.com/ip3/stratechery.com.ico"
-            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
+            val publicIcon = "https://www.google.com/s2/favicons?domain=stratechery.com&sz=64"
+            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
 
             val localPng = makeDistinctPng(11)
-            val ddgPng = makeDistinctPng(12)
+            val googlePng = makeDistinctPng(12)
             val globePng = makeDistinctPng(13)
 
             val downloader = FakeAssetDownloader(
                 binaryAssets = mutableMapOf(
                     sameOriginIcon to localPng,
                     otherLanIcon to makeDistinctPng(99),
-                    publicIcon to ddgPng,
+                    publicIcon to googlePng,
                     globeUrl to globePng,
                 ),
             )
@@ -311,7 +311,7 @@ class FaviconCacheRepositoryTest {
                 bitmapDecoder = deterministicDecoder(),
             )
 
-            // Cross-origin LAN icon is NEVER fetched (falls back to Tier 2 DDG)
+            // Cross-origin LAN icon is NEVER fetched (falls back to Tier 2 Google)
             val evilDoc = articleDoc(
                 id = "evil",
                 providerId = ProviderType.GREADER.id,
@@ -319,8 +319,8 @@ class FaviconCacheRepositoryTest {
                 sourceIconUrl = otherLanIcon,
                 sourceUrl = "https://stratechery.com/p1",
             )
-            val ddgBmp = repo.getOrLoadFavicon(evilDoc)
-            assertNotNull(ddgBmp)
+            val googleBmp = repo.getOrLoadFavicon(evilDoc)
+            assertNotNull(googleBmp)
             assertFalse(downloader.lastFetchIncludeAuthByUrl.containsKey(otherLanIcon))
             assertEquals(false, downloader.lastFetchIncludeAuthByUrl[publicIcon])
 
@@ -333,23 +333,23 @@ class FaviconCacheRepositoryTest {
                 sourceIconUrl = sameOriginIcon,
                 sourceUrl = "https://stratechery.com/p2",
             )
-            // Falls back to Tier 2 (already cached ddgBmp) during Tier 1 401 cooldown!
+            // Falls back to Tier 2 (already cached googleBmp) during Tier 1 401 cooldown!
             val fallbackDuring401 = repo.getOrLoadFavicon(localDoc)
-            assertSame(ddgBmp, fallbackDuring401)
+            assertSame(googleBmp, fallbackDuring401)
             assertEquals(true, downloader.lastFetchIncludeAuthByUrl[sameOriginIcon])
             assertTrue(accountStore.markNeedsReauthCalls.isEmpty())
             assertFalse(SafeKey.resolveChildFile(favDir, "greader:gr_local:$sameOriginIcon", ".fail").exists())
             // peekCachedBitmap hits Tier 2 RAM immediately during 60s Tier 1 transient cooldown
-            assertSame(ddgBmp, repo.peekCachedBitmap(localDoc))
+            assertSame(googleBmp, repo.peekCachedBitmap(localDoc))
 
             // Fix 401 remotely: still blocked until cooldown expires OR clearGReaderAuthCooldowns runs
             downloader.failDownloadStatusByUrl.remove(sameOriginIcon)
-            assertSame(ddgBmp, repo.getOrLoadFavicon(localDoc))
+            assertSame(googleBmp, repo.getOrLoadFavicon(localDoc))
 
             repo.clearGReaderAuthCooldowns(greaderAcc.id)
             val recoveredLocalBmp = repo.getOrLoadFavicon(localDoc)
             assertNotNull(recoveredLocalBmp)
-            assertNotSame(ddgBmp, recoveredLocalBmp)
+            assertNotSame(googleBmp, recoveredLocalBmp)
 
             // Removing account prevents Tier 1 unauthenticated network probes for remaining docs
             accountStore.removeAccount(greaderAcc.id)
@@ -362,7 +362,7 @@ class FaviconCacheRepositoryTest {
                 sourceIconUrl = anotherLocalUrl,
                 sourceUrl = "https://stratechery.com/p3",
             )
-            assertSame(ddgBmp, repo.getOrLoadFavicon(postSignoutDoc))
+            assertSame(googleBmp, repo.getOrLoadFavicon(postSignoutDoc))
             assertFalse(downloader.lastFetchIncludeAuthByUrl.containsKey(anotherLocalUrl))
         } finally {
             tempDir.deleteRecursively()
@@ -370,11 +370,11 @@ class FaviconCacheRepositoryTest {
     }
 
     @Test
-    fun ddgProbe_singleFlightValidatesPayloadRespectsBackoffAndPreservesValidHashOnFailure() = runTest {
+    fun googleProbe_singleFlightValidatesPayloadRespectsBackoffAndPreservesValidHashOnFailure() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("fav_probe").toFile()
         try {
-            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
+            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
             val globePng = makeDistinctPng(501)
             val siteAPng = makeDistinctPng(502)
             val siteBPng = makeDistinctPng(503)
@@ -384,8 +384,8 @@ class FaviconCacheRepositoryTest {
 
             val delegateDownloader = FakeAssetDownloader(
                 binaryAssets = mutableMapOf(
-                    "https://icons.duckduckgo.com/ip3/a.com.ico" to siteAPng,
-                    "https://icons.duckduckgo.com/ip3/b.com.ico" to siteBPng,
+                    "https://www.google.com/s2/favicons?domain=a.com&sz=64" to siteAPng,
+                    "https://www.google.com/s2/favicons?domain=b.com&sz=64" to siteBPng,
                 ),
             )
             val gatingDownloader = object : AssetDownloader by delegateDownloader {
@@ -420,7 +420,7 @@ class FaviconCacheRepositoryTest {
                 bitmapDecoder = deterministicDecoder(),
             )
 
-            // 1. Concurrent DDG lookups share a single probe flight
+            // 1. Concurrent Google lookups share a single probe flight
             val aJob = async { repo.getOrLoadFavicon(articleDoc("a", sourceUrl = "https://a.com/1")) }
             val bJob = async { repo.getOrLoadFavicon(articleDoc("b", sourceUrl = "https://b.com/1")) }
             runCurrent()
@@ -430,31 +430,31 @@ class FaviconCacheRepositoryTest {
             assertNotNull(bJob.await())
             assertEquals(1, probeRequests.get())
             val storedSha = sha256Hex(globePng)
-            assertEquals(storedSha, prefs.getDdgDefaultFaviconSha256())
+            assertEquals(storedSha, prefs.getGoogleDefaultFaviconSha256())
 
             // 2. Advance past 30d TTL and return HTML error on probe -> 24h backoff, existing SHA-256 preserved!
-            now += FaviconCacheRepository.DDG_DEFAULT_GLOBE_TTL_MS + 1_000L
+            now += FaviconCacheRepository.GOOGLE_DEFAULT_GLOBE_TTL_MS + 1_000L
             probeResponse = { "<!DOCTYPE html><html>error</html>".toByteArray(StandardCharsets.UTF_8) }
-            delegateDownloader.binaryAssets["https://icons.duckduckgo.com/ip3/c.com.ico"] = siteAPng
+            delegateDownloader.binaryAssets["https://www.google.com/s2/favicons?domain=c.com&sz=64"] = siteAPng
             assertNotNull(repo.getOrLoadFavicon(articleDoc("c", sourceUrl = "https://c.com/1")))
             assertEquals(2, probeRequests.get())
-            assertEquals(storedSha, prefs.getDdgDefaultFaviconSha256())
+            assertEquals(storedSha, prefs.getGoogleDefaultFaviconSha256())
 
             // Within 24h backoff, probe is NOT retried, and stale SHA-256 still rejects matching globe!
             now += 60_000L
-            delegateDownloader.binaryAssets["https://icons.duckduckgo.com/ip3/d.com.ico"] = globePng
+            delegateDownloader.binaryAssets["https://www.google.com/s2/favicons?domain=d.com&sz=64"] = globePng
             assertNull(repo.getOrLoadFavicon(articleDoc("d", sourceUrl = "https://d.com/1")))
             assertEquals(2, probeRequests.get())
-            assertEquals(storedSha, prefs.getDdgDefaultFaviconSha256())
+            assertEquals(storedSha, prefs.getGoogleDefaultFaviconSha256())
 
             // After 24h backoff expires and probe recovers, SHA-256 refreshes
             now += FaviconCacheRepository.INVALID_PROBE_BACKOFF_MS
             val newGlobePng = makeDistinctPng(599)
             probeResponse = { newGlobePng }
-            delegateDownloader.binaryAssets["https://icons.duckduckgo.com/ip3/e.com.ico"] = siteBPng
+            delegateDownloader.binaryAssets["https://www.google.com/s2/favicons?domain=e.com&sz=64"] = siteBPng
             assertNotNull(repo.getOrLoadFavicon(articleDoc("e", sourceUrl = "https://e.com/1")))
             assertEquals(3, probeRequests.get())
-            assertEquals(sha256Hex(newGlobePng), prefs.getDdgDefaultFaviconSha256())
+            assertEquals(sha256Hex(newGlobePng), prefs.getGoogleDefaultFaviconSha256())
         } finally {
             tempDir.deleteRecursively()
         }
@@ -855,7 +855,7 @@ class FaviconCacheRepositoryTest {
     }
 
     @Test
-    fun ddgProbe_404IoExceptionAndNullTranscoderRespectBackoffWithoutOverwritingValidSha() = runTest {
+    fun googleProbe_404IoExceptionAndNullTranscoderRespectBackoffWithoutOverwritingValidSha() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("fav_probe_err").toFile()
         try {
@@ -863,10 +863,10 @@ class FaviconCacheRepositoryTest {
             val prefs = InMemoryAppPreferences()
             val net = FakeNetworkMonitor()
             var now = DEFAULT_TEST_NOW_MS
-            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
+            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
             val validGlobe = makeDistinctPng(910)
             val validSha = sha256Hex(validGlobe)
-            prefs.setDdgDefaultFaviconCache(validSha, now)
+            prefs.setGoogleDefaultFaviconCache(validSha, now)
 
             val probeRequests = AtomicInteger(0)
             var probeBehavior: () -> ByteArray = { validGlobe }
@@ -874,12 +874,12 @@ class FaviconCacheRepositoryTest {
 
             val baseDownloader = FakeAssetDownloader(
                 binaryAssets = mutableMapOf(
-                    "https://icons.duckduckgo.com/ip3/site1.com.ico" to makeDistinctPng(911),
-                    "https://icons.duckduckgo.com/ip3/site2.com.ico" to makeDistinctPng(912),
-                    "https://icons.duckduckgo.com/ip3/site3.com.ico" to makeDistinctPng(913),
-                    "https://icons.duckduckgo.com/ip3/site4.com.ico" to makeDistinctPng(914),
-                    "https://icons.duckduckgo.com/ip3/site5.com.ico" to makeDistinctPng(915),
-                    "https://icons.duckduckgo.com/ip3/site6.com.ico" to makeDistinctPng(916),
+                    "https://www.google.com/s2/favicons?domain=site1.com&sz=64" to makeDistinctPng(911),
+                    "https://www.google.com/s2/favicons?domain=site2.com&sz=64" to makeDistinctPng(912),
+                    "https://www.google.com/s2/favicons?domain=site3.com&sz=64" to makeDistinctPng(913),
+                    "https://www.google.com/s2/favicons?domain=site4.com&sz=64" to makeDistinctPng(914),
+                    "https://www.google.com/s2/favicons?domain=site5.com&sz=64" to makeDistinctPng(915),
+                    "https://www.google.com/s2/favicons?domain=site6.com&sz=64" to makeDistinctPng(916),
                 ),
             )
             val customDownloader = object : AssetDownloader by baseDownloader {
@@ -913,11 +913,11 @@ class FaviconCacheRepositoryTest {
             )
 
             // 1. Advance past 30d TTL and simulate HTTP 404 -> 24h backoff, valid SHA-256 preserved
-            now += FaviconCacheRepository.DDG_DEFAULT_GLOBE_TTL_MS + 1_000L
+            now += FaviconCacheRepository.GOOGLE_DEFAULT_GLOBE_TTL_MS + 1_000L
             probeBehavior = { throw BackendException.PermanentProtocol(404, "Not found") }
             assertNotNull(repo.getOrLoadFavicon(articleDoc("s1", sourceUrl = "https://site1.com/a")))
             assertEquals(1, probeRequests.get())
-            assertEquals(validSha, prefs.getDdgDefaultFaviconSha256())
+            assertEquals(validSha, prefs.getGoogleDefaultFaviconSha256())
 
             // Within 24h backoff, probe is suppressed
             now += 60_000L
@@ -929,7 +929,7 @@ class FaviconCacheRepositoryTest {
             probeBehavior = { throw IOException("Timed out") }
             assertNotNull(repo.getOrLoadFavicon(articleDoc("s3", sourceUrl = "https://site3.com/a")))
             assertEquals(2, probeRequests.get())
-            assertEquals(validSha, prefs.getDdgDefaultFaviconSha256())
+            assertEquals(validSha, prefs.getGoogleDefaultFaviconSha256())
 
             now += 30_000L
             assertNotNull(repo.getOrLoadFavicon(articleDoc("s4", sourceUrl = "https://site4.com/a")))
@@ -941,7 +941,7 @@ class FaviconCacheRepositoryTest {
             probeBehavior = { makeDistinctPng(919) }
             assertNull(repo.getOrLoadFavicon(articleDoc("s5", sourceUrl = "https://site5.com/a")))
             assertEquals(3, probeRequests.get())
-            assertEquals(validSha, prefs.getDdgDefaultFaviconSha256())
+            assertEquals(validSha, prefs.getGoogleDefaultFaviconSha256())
 
             now += 60_000L
             allowTranscode = true
@@ -969,10 +969,10 @@ class FaviconCacheRepositoryTest {
             val goneFailUrl = "https://cdn.example.com/gone_fail.png"
             val gone410Tier1 = "https://cdn.example.com/gone_t1.png"
             val flaky503Url = "https://cdn.example.com/flaky_503.png"
-            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
-            val tier2HostA = "https://icons.duckduckgo.com/ip3/htmlfallback.com.ico"
-            val tier2HostB = "https://icons.duckduckgo.com/ip3/svgfallback.com.ico"
-            val tier2HostC = "https://icons.duckduckgo.com/ip3/prunekept.com.ico"
+            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
+            val tier2HostA = "https://www.google.com/s2/favicons?domain=htmlfallback.com&sz=64"
+            val tier2HostB = "https://www.google.com/s2/favicons?domain=svgfallback.com&sz=64"
+            val tier2HostC = "https://www.google.com/s2/favicons?domain=prunekept.com&sz=64"
 
             val okPng = makeDistinctPng(950)
             val hostAPng = makeDistinctPng(951)
@@ -1051,12 +1051,12 @@ class FaviconCacheRepositoryTest {
             val docHtml = articleDoc("dhtml", sourceIconUrl = htmlTier1Url, sourceUrl = "https://htmlfallback.com/post")
             assertNotNull(repo.getOrLoadFavicon(docHtml))
             assertTrue(SafeKey.resolveChildFile(favDir, "url:$htmlTier1Url", ".fail").exists())
-            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:htmlfallback.com", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:htmlfallback.com", ".mono.png").exists())
 
             val docSvg = articleDoc("dsvg", sourceIconUrl = svgTier1Url, sourceUrl = "https://svgfallback.com/post")
             assertNotNull(repo.getOrLoadFavicon(docSvg))
             assertTrue(SafeKey.resolveChildFile(favDir, "url:$svgTier1Url", ".fail").exists())
-            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:svgfallback.com", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:svgfallback.com", ".mono.png").exists())
 
             // 4. pruneOrphanedFavicons removes deleted stems from knownFailedTier1Keys & transientCooldownUntilMs
             val docTier1FailKeepTier2 = articleDoc(
@@ -1072,7 +1072,7 @@ class FaviconCacheRepositoryTest {
             assertNull(repo.getOrLoadFavicon(doc503))
             assertEquals(1, fetchCounts[flaky503Url])
 
-            val keptTier2Stem = SafeKey.toSafeFileStem("ddg:prunekept.com")
+            val keptTier2Stem = SafeKey.toSafeFileStem("gfav:prunekept.com")
             repo.pruneOrphanedFavicons(activeSafeStems = setOf(keptTier2Stem))
             // knownFailedTier1Keys cleared for pruned Tier 1 stem -> Tier 2 no longer peekable via Tier 1 failure!
             assertNull(repo.peekCachedBitmap(docTier1FailKeepTier2))
@@ -1124,6 +1124,112 @@ class FaviconCacheRepositoryTest {
             assertTrue(SafeKey.resolveChildFile(evictDir, "url:$live1Url", ".mono.png").exists())
             assertTrue(SafeKey.resolveChildFile(evictDir, "url:$live2Url", ".mono.png").exists())
             assertTrue(SafeKey.resolveChildFile(evictDir, "url:$live3Url", ".mono.png").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun darkPlateDetector_runsOffMainInColorModeAndAlwaysFalseInEInkMode() = runTest {
+        assertEquals(1024 * 1024, FaviconCacheRepository.MAX_FAVICON_MEMORY_BYTES)
+
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("fav_dark_plate").toFile()
+        try {
+            val favDir = File(tempDir, "favicons").apply { mkdirs() }
+            val prefs = InMemoryAppPreferences()
+            val net = FakeNetworkMonitor()
+            val darkIconUrl = "https://cdn.example.com/dark-silhouette.png"
+            val opaqueIconUrl = "https://cdn.example.com/opaque.png"
+            val darkPng = makeDistinctPng(1201, 64, 64)
+            val opaquePng = makeDistinctPng(1202, 64, 64)
+
+            val darkBitmap = allocateTestBitmap()
+            val opaqueBitmap = allocateTestBitmap()
+            val detectorCalls = AtomicInteger(0)
+            var isColorMode = false
+
+            val downloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    darkIconUrl to darkPng,
+                    opaqueIconUrl to opaquePng,
+                ),
+            )
+            val decoder: (ByteArray, Boolean) -> Bitmap? = { bytes, _ ->
+                when {
+                    bytes.contentEquals(darkPng) -> darkBitmap
+                    bytes.contentEquals(opaquePng) -> opaqueBitmap
+                    else -> null
+                }
+            }
+            val detector: (Bitmap) -> Boolean = { bmp ->
+                detectorCalls.incrementAndGet()
+                bmp === darkBitmap
+            }
+
+            val repo = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = downloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { DEFAULT_TEST_NOW_MS },
+                colorModeProvider = { isColorMode },
+                bitmapDecoder = decoder,
+                darkPlateDetector = detector,
+            )
+
+            val darkDoc = articleDoc("dark_1", sourceIconUrl = darkIconUrl, sourceUrl = null)
+            val opaqueDoc = articleDoc("opaque_1", sourceIconUrl = opaqueIconUrl, sourceUrl = null)
+
+            // 1. E-Ink mode (colorMode = false): detector is skipped and needsLightPlateOnDark is always false
+            val eInkDark = repo.getOrLoadFavicon(darkDoc)
+            assertNotNull(eInkDark)
+            assertSame(darkBitmap, eInkDark!!.bitmap)
+            assertFalse(eInkDark.needsLightPlateOnDark)
+            assertEquals(0, detectorCalls.get())
+
+            // Offline sibling fallback from .mono.png in color mode evaluates detector
+            isColorMode = true
+            net.setState(isConnected = false)
+            val siblingDark = repo.getOrLoadFavicon(darkDoc)
+            assertNotNull(siblingDark)
+            assertTrue(siblingDark!!.needsLightPlateOnDark)
+            assertEquals(1, detectorCalls.get())
+
+            // 2. Online color mode: network fetch evaluates detector once and caches FaviconBitmap in RAM
+            net.setState(isConnected = true)
+            val colorDark = repo.getOrLoadFavicon(darkDoc)
+            assertNotNull(colorDark)
+            assertTrue(colorDark!!.needsLightPlateOnDark)
+            assertSame(colorDark, repo.peekCachedBitmap(darkDoc))
+            assertEquals(2, detectorCalls.get())
+
+            val colorOpaque = repo.getOrLoadFavicon(opaqueDoc)
+            assertNotNull(colorOpaque)
+            assertFalse(colorOpaque!!.needsLightPlateOnDark)
+            assertEquals(3, detectorCalls.get())
+
+            // 3. Fresh repository disk hit in color mode re-evaluates detector off-Main
+            val diskRepo = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = downloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { DEFAULT_TEST_NOW_MS },
+                colorModeProvider = { true },
+                bitmapDecoder = decoder,
+                darkPlateDetector = detector,
+            )
+            val diskDark = diskRepo.getOrLoadFavicon(darkDoc)
+            assertNotNull(diskDark)
+            assertTrue(diskDark!!.needsLightPlateOnDark)
+            assertEquals(4, detectorCalls.get())
         } finally {
             tempDir.deleteRecursively()
         }

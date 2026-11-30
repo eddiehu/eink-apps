@@ -171,10 +171,11 @@ class ReaderViewModelFaviconTest : ReaderViewModelTestBase() {
             advanceUntilIdle()
 
             assertNotNull(loaded)
+            assertFalse(loaded!!.needsLightPlateOnDark)
             assertEquals(1, assetDownloader.rawFetchCounts[iconUrl]?.get() ?: 0)
             assertEquals(1, harness.viewModel.uiState.value.faviconCacheVersion)
 
-            // Subsequent peek returns the exact RAM bitmap with zero network or disk I/O
+            // Subsequent peek returns the exact RAM FaviconBitmap with zero network or disk I/O
             assetDownloader.binaryAssets.clear()
             val peeked = harness.viewModel.peekCachedFavicon(article)
             assertSame(loaded, peeked)

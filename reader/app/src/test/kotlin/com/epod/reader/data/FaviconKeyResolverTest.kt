@@ -150,7 +150,7 @@ class FaviconKeyResolverTest {
     }
 
     @Test
-    fun tier2_normalizesPublicDdgHostsRejectsPrivateReservedReadwiseAndEnforcesDnsSyntax() {
+    fun tier2_normalizesPublicFallbackHostsRejectsPrivateReservedReadwiseAndEnforcesDnsSyntax() {
         // feedHomeUrl invalid/private/local/Readwise-internal falls back cleanly to public sourceUrl
         val privateHomePublicSource = FaviconKeyResolver.resolve(
             doc(
@@ -159,8 +159,15 @@ class FaviconKeyResolverTest {
                 sourceUrl = "https://lwn.net/Articles/1000/",
             ),
         )
-        assertEquals("ddg:lwn.net", privateHomePublicSource.tier2?.cacheKey)
-        assertEquals("https://icons.duckduckgo.com/ip3/lwn.net.ico", privateHomePublicSource.tier2?.buildUrl())
+        assertEquals("gfav:lwn.net", privateHomePublicSource.tier2?.cacheKey)
+        assertEquals(
+            "https://www.google.com/s2/favicons?domain=lwn.net&sz=64",
+            privateHomePublicSource.tier2?.buildUrl(),
+        )
+        assertEquals(
+            "https://mock.local/s2/favicons?domain=lwn.net&sz=64",
+            privateHomePublicSource.tier2?.buildUrl("https://mock.local/"),
+        )
 
         val readwiseInternalHome = FaviconKeyResolver.resolve(
             doc(
@@ -169,7 +176,7 @@ class FaviconKeyResolverTest {
                 sourceUrl = "https://arstechnica.com/story",
             ),
         )
-        assertEquals("ddg:arstechnica.com", readwiseInternalHome.tier2?.cacheKey)
+        assertEquals("gfav:arstechnica.com", readwiseInternalHome.tier2?.cacheKey)
 
         // Readwise internal hosts rejected on Readwise docs, allowed on Feedbin docs
         assertNull(
@@ -189,7 +196,7 @@ class FaviconKeyResolverTest {
             ).tier2,
         )
         assertEquals(
-            "ddg:readwise.io",
+            "gfav:readwise.io",
             FaviconKeyResolver.resolve(
                 doc(
                     providerId = ProviderType.FEEDBIN.id,
@@ -205,7 +212,11 @@ class FaviconKeyResolverTest {
             ),
         )
         assertEquals("xn--mnchen-3ya.de", idnDoc.tier2?.asciiHost)
-        assertEquals("ddg:xn--mnchen-3ya.de", idnDoc.tier2?.cacheKey)
+        assertEquals("gfav:xn--mnchen-3ya.de", idnDoc.tier2?.cacheKey)
+        assertEquals(
+            "xn--mnchen-3ya.de",
+            FaviconKeyResolver.normalizePublicFallbackHost("https://münchen.de/artikel", ProviderType.FEEDBIN.id),
+        )
 
         val punyTldDoc = FaviconKeyResolver.resolve(
             doc(
@@ -338,8 +349,8 @@ class FaviconKeyResolverTest {
         assertEquals(
             setOf(
                 SafeKey.toSafeFileStem("greader:gr_1:https://rss.example.com/i/1.png"),
-                SafeKey.toSafeFileStem("ddg:example.org"),
-                SafeKey.toSafeFileStem("ddg:lwn.net"),
+                SafeKey.toSafeFileStem("gfav:example.org"),
+                SafeKey.toSafeFileStem("gfav:lwn.net"),
             ),
             stems,
         )

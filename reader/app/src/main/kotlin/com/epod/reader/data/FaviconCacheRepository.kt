@@ -44,9 +44,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /**
  * Favicon memory + disk cache coordinator:
  * - Isolated `filesDir/favicons/` directory with `.mono.png`, `.color_icon.png`, and `.fail` markers
- * - `512 KB` RAM LRU (`BoundedMemoryCache`), `<= 1,000` disk files with deterministic LRU eviction
+ * - `1 MB` RAM LRU (`BoundedMemoryCache`), `<= 1,000` disk files with deterministic LRU eviction
  * - Single-flight cancellation-isolated `Deferred` coalescing + `Semaphore(4)` network cap
- * - DuckDuckGo default-globe self-healing probe (30d TTL, `24h` invalid / `60s` transient backoff)
+ * - Google `s2/favicons` default-globe self-healing probe (30d TTL, `24h` invalid / `60s` transient backoff)
  * - Offline sibling fallback, `24h` permanent `.fail` vs `60s` reconnect-cleared transient cooldown
  * - Race-free monotonic `writeEpoch` orphan pruning
  */
@@ -60,9 +60,10 @@ class FaviconCacheRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val colorModeProvider: () -> Boolean = { false },
-    private val ddgBaseUrl: String = FaviconKeyResolver.DEFAULT_DDG_BASE_URL,
+    private val googleFaviconBaseUrl: String = FaviconKeyResolver.DEFAULT_GOOGLE_FAVICON_BASE_URL,
     private val faviconTranscoder: (ByteArray, Boolean) -> ByteArray? = FaviconImageTranscoder::transcodeToFaviconPng,
     private val bitmapDecoder: (ByteArray, Boolean) -> Bitmap? = FaviconImageTranscoder.DEFAULT_BITMAP_DECODER,
+    private val darkPlateDetector: (Bitmap) -> Boolean = FaviconImageTranscoder::needsLightPlateOnDark,
     private val maxDiskFiles: Int = MAX_FAVICON_DISK_FILES,
 ) {
     init {
@@ -82,7 +83,7 @@ class FaviconCacheRepository(
     )
 
     private data class SourceOutcome(
-        val bitmap: Bitmap?,
+        val favicon: FaviconBitmap?,
         val hasCachedEntry: Boolean,
         val newlyCached: Boolean = false,
         val permanentFailed: Boolean = false,
@@ -102,16 +103,16 @@ class FaviconCacheRepository(
 
     private val cacheGeneration = AtomicLong(0L)
     private val writeEpoch = AtomicLong(0L)
-    private val memoryBitmapCache = BoundedMemoryCache<String, Bitmap>(
+    private val memoryBitmapCache = BoundedMemoryCache<String, FaviconBitmap>(
         maxBytes = MAX_FAVICON_MEMORY_BYTES,
-    ) { bmp ->
-        runCatching { bmp.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
+    ) { entry ->
+        runCatching { entry.bitmap.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
     }
 
     private val inFlightLock = Any()
     private val inFlight = HashMap<InFlightKey, Deferred<SourceOutcome>>()
     private val fetchSemaphore = Semaphore(MAX_CONCURRENT_FAVICON_FETCHES)
-    private val ddgProbeMutex = Mutex()
+    private val googleProbeMutex = Mutex()
     private var probeBackoffUntilMs: Long = 0L
 
     private val diskWriteMutex = Mutex()
@@ -135,14 +136,14 @@ class FaviconCacheRepository(
             if (file.isFile && !file.name.endsWith(".tmp")) file.length() else 0L
         } ?: 0L
 
-    fun peekCachedBitmap(doc: ReaderDocumentEntity): Bitmap? {
+    fun peekCachedBitmap(doc: ReaderDocumentEntity): FaviconBitmap? {
         if (doc.kind != DocumentKinds.ARTICLE) return null
         val colorMode = isColorMode
         val spec = FaviconKeyResolver.resolve(doc)
         return peekCachedBitmapForSpec(spec, colorMode)
     }
 
-    private fun peekCachedBitmapForSpec(spec: FaviconSpec, colorMode: Boolean): Bitmap? {
+    private fun peekCachedBitmapForSpec(spec: FaviconSpec, colorMode: Boolean): FaviconBitmap? {
         val tier1 = spec.tier1
         if (tier1 != null) {
             memoryBitmapCache.get(memoryKey(tier1.cacheKey, colorMode))?.let { return it }
@@ -158,26 +159,26 @@ class FaviconCacheRepository(
         }
     }
 
-    suspend fun getOrLoadFavicon(doc: ReaderDocumentEntity): Bitmap? {
+    suspend fun getOrLoadFavicon(doc: ReaderDocumentEntity): FaviconBitmap? {
         if (doc.kind != DocumentKinds.ARTICLE) return null
         val colorMode = isColorMode
         val spec = FaviconKeyResolver.resolve(doc)
         if (spec.orderedCacheKeys.isEmpty()) return null
         peekCachedBitmapForSpec(spec, colorMode)?.let { return it }
-        val (bitmap, newlyCached) = resolveSpecInternal(spec, colorMode)
+        val (favicon, newlyCached) = resolveSpecInternal(spec, colorMode)
         if (newlyCached) {
             _cacheVersionFlow.update { it + 1 }
         }
-        return bitmap
+        return favicon
     }
 
-    suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, Bitmap?> {
+    suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, FaviconBitmap?> {
         val articles = docs.filter { it.kind == DocumentKinds.ARTICLE }
         if (articles.isEmpty()) return emptyMap()
 
         val colorMode = isColorMode
         val specByDocId = LinkedHashMap<String, FaviconSpec>(articles.size)
-        val result = LinkedHashMap<String, Bitmap?>(articles.size)
+        val result = LinkedHashMap<String, FaviconBitmap?>(articles.size)
         val missingSpecsByBatchKey = LinkedHashMap<String, FaviconSpec>()
 
         for (doc in articles) {
@@ -197,8 +198,8 @@ class FaviconCacheRepository(
             val resolvedByBatchKey = coroutineScope {
                 missingSpecsByBatchKey.values.map { spec ->
                     async {
-                        val (bmp, _) = resolveSpecInternal(spec, colorMode)
-                        spec.stableBatchKey to bmp
+                        val (favicon, _) = resolveSpecInternal(spec, colorMode)
+                        spec.stableBatchKey to favicon
                     }
                 }.awaitAll().toMap()
             }
@@ -394,7 +395,7 @@ class FaviconCacheRepository(
     private suspend fun resolveSpecInternal(
         spec: FaviconSpec,
         colorMode: Boolean,
-    ): Pair<Bitmap?, Boolean> {
+    ): Pair<FaviconBitmap?, Boolean> {
         refreshConnectivityEdge()
         val expectedGen = cacheGeneration.get()
         var newlyCached = false
@@ -411,7 +412,7 @@ class FaviconCacheRepository(
                 )
                 newlyCached = newlyCached || outcome.newlyCached
                 if (outcome.hasCachedEntry) {
-                    return outcome.bitmap to newlyCached
+                    return outcome.favicon to newlyCached
                 }
                 if (outcome.permanentFailed) {
                     markTier1FailedIfCurrent(tier1.cacheKey, expectedGen)
@@ -430,7 +431,7 @@ class FaviconCacheRepository(
             expectedGen = expectedGen,
         )
         newlyCached = newlyCached || tier2Outcome.newlyCached
-        return tier2Outcome.bitmap to newlyCached
+        return tier2Outcome.favicon to newlyCached
     }
 
     private data class Tier1AccountCheck(
@@ -471,11 +472,11 @@ class FaviconCacheRepository(
         expectedGen: Long,
     ): SourceOutcome {
         if (cacheGeneration.get() != expectedGen) {
-            return SourceOutcome(bitmap = null, hasCachedEntry = false)
+            return SourceOutcome(favicon = null, hasCachedEntry = false)
         }
         val memKey = memoryKey(source.cacheKey, colorMode)
         memoryBitmapCache.get(memKey)?.let { cached ->
-            return SourceOutcome(bitmap = cached, hasCachedEntry = true, newlyCached = false)
+            return SourceOutcome(favicon = cached, hasCachedEntry = true, newlyCached = false)
         }
 
         val key = InFlightKey(
@@ -514,7 +515,7 @@ class FaviconCacheRepository(
             deferred.await()
         } catch (ce: CancellationException) {
             currentCoroutineContext().ensureActive()
-            SourceOutcome(bitmap = null, hasCachedEntry = false)
+            SourceOutcome(favicon = null, hasCachedEntry = false)
         }
     }
 
@@ -525,58 +526,59 @@ class FaviconCacheRepository(
         expectedGen: Long,
     ): SourceOutcome {
         if (cacheGeneration.get() != expectedGen) {
-            return SourceOutcome(bitmap = null, hasCachedEntry = false)
+            return SourceOutcome(favicon = null, hasCachedEntry = false)
         }
         val memKey = memoryKey(source.cacheKey, colorMode)
         memoryBitmapCache.get(memKey)?.let { cached ->
-            return SourceOutcome(bitmap = cached, hasCachedEntry = true, newlyCached = false)
+            return SourceOutcome(favicon = cached, hasCachedEntry = true, newlyCached = false)
         }
 
         val activeFile = runCatching { cachedFileFor(source.cacheKey, colorMode) }.getOrNull()
-            ?: return SourceOutcome(bitmap = null, hasCachedEntry = false)
+            ?: return SourceOutcome(favicon = null, hasCachedEntry = false)
         val failFile = runCatching { failMarkerFileFor(source.cacheKey) }.getOrNull()
-            ?: return SourceOutcome(bitmap = null, hasCachedEntry = false)
+            ?: return SourceOutcome(favicon = null, hasCachedEntry = false)
 
         val existingBytes = readBoundedFileBytes(activeFile)
         if (existingBytes != null) {
             val decoded = bitmapDecoder(existingBytes, colorMode)
             if (decoded != null) {
+                val favicon = wrapFaviconBitmap(decoded, colorMode)
                 touchDiskFileIfStale(activeFile)
-                putMemoryBitmapIfCurrent(memKey, decoded, expectedGen)
-                return SourceOutcome(bitmap = decoded, hasCachedEntry = true, newlyCached = false)
+                putMemoryBitmapIfCurrent(memKey, favicon, expectedGen)
+                return SourceOutcome(favicon = favicon, hasCachedEntry = true, newlyCached = false)
             }
             if (!FaviconImageTranscoder.isAndroidBitmapRuntimeAvailable &&
                 usesDefaultBitmapDecoder &&
                 FaviconImageTranscoder.isLikelySupportedPayload(existingBytes)
             ) {
                 touchDiskFileIfStale(activeFile)
-                return SourceOutcome(bitmap = null, hasCachedEntry = true, newlyCached = false)
+                return SourceOutcome(favicon = null, hasCachedEntry = true, newlyCached = false)
             }
             deleteCorruptActiveFile(activeFile, expectedGen)
         }
 
         val now = nowMs()
         if (CacheFailureMarkers.isFresh(failFile, now, FAILURE_MARKER_TTL_MS)) {
-            return SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
+            return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
         }
 
         if (isInTransientCooldown(source.cacheKey, now) || !refreshConnectivityEdge()) {
-            val siblingBmp = tryDecodeSiblingFallback(source.cacheKey, colorMode, expectedGen)
+            val siblingFavicon = tryDecodeSiblingFallback(source.cacheKey, colorMode, expectedGen)
             return SourceOutcome(
-                bitmap = siblingBmp,
-                hasCachedEntry = siblingBmp != null,
+                favicon = siblingFavicon,
+                hasCachedEntry = siblingFavicon != null,
                 newlyCached = false,
             )
         }
 
-        val defaultGlobeSha256 = if (source is FaviconSource.DuckDuckGoHost) {
-            ensureDdgDefaultGlobeSha256(colorMode)
+        val defaultGlobeSha256 = if (source is FaviconSource.GoogleFaviconHost) {
+            ensureGoogleDefaultGlobeSha256(colorMode)
         } else {
             null
         }
         currentCoroutineContext().ensureActive()
         if (cacheGeneration.get() != expectedGen) {
-            return SourceOutcome(bitmap = null, hasCachedEntry = false)
+            return SourceOutcome(favicon = null, hasCachedEntry = false)
         }
 
         val fetchOutcome = fetchSemaphore.withPermit {
@@ -589,58 +591,58 @@ class FaviconCacheRepository(
             }
             val targetUrl = when (source) {
                 is FaviconSource.RemoteUrl -> source.url
-                is FaviconSource.DuckDuckGoHost -> source.buildUrl(ddgBaseUrl)
+                is FaviconSource.GoogleFaviconHost -> source.buildUrl(googleFaviconBaseUrl)
             }
             fetchSourceBytes(
                 source = source,
                 targetUrl = targetUrl,
                 resolvedAccount = resolvedAccount,
             )
-        } ?: return SourceOutcome(bitmap = null, hasCachedEntry = false)
+        } ?: return SourceOutcome(favicon = null, hasCachedEntry = false)
 
         currentCoroutineContext().ensureActive()
         if (cacheGeneration.get() != expectedGen) {
-            return SourceOutcome(bitmap = null, hasCachedEntry = false)
+            return SourceOutcome(favicon = null, hasCachedEntry = false)
         }
 
         return when (fetchOutcome) {
             FetchOutcome.TransientFailure -> {
-                val siblingBmp = tryDecodeSiblingFallback(source.cacheKey, colorMode, expectedGen)
+                val siblingFavicon = tryDecodeSiblingFallback(source.cacheKey, colorMode, expectedGen)
                 SourceOutcome(
-                    bitmap = siblingBmp,
-                    hasCachedEntry = siblingBmp != null,
+                    favicon = siblingFavicon,
+                    hasCachedEntry = siblingFavicon != null,
                     newlyCached = false,
                 )
             }
 
             FetchOutcome.PermanentFailure -> {
                 writeFailMarkerLocked(failFile, expectedGen)
-                SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
+                SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
             }
 
             is FetchOutcome.Success -> {
                 val rawBytes = fetchOutcome.rawBytes
                 if (rawBytes.isEmpty()) {
                     writeFailMarkerLocked(failFile, expectedGen)
-                    return SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
+                    return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
                 }
-                if (source is FaviconSource.DuckDuckGoHost && defaultGlobeSha256 != null) {
+                if (source is FaviconSource.GoogleFaviconHost && defaultGlobeSha256 != null) {
                     val rawSha256 = sha256Hex(rawBytes)
                     if (rawSha256 == defaultGlobeSha256) {
                         writeFailMarkerLocked(failFile, expectedGen)
-                        return SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
+                        return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
                     }
                 }
                 if (rawBytes.size > MAX_FAVICON_DOWNLOAD_BYTES ||
                     IcoDecoder.isXmlOrTextMarkupPrefix(rawBytes)
                 ) {
                     writeFailMarkerLocked(failFile, expectedGen)
-                    return SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
+                    return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
                 }
                 val pngBytes = faviconTranscoder(rawBytes, colorMode)
                 if (pngBytes == null || pngBytes.isEmpty() || pngBytes.size > MAX_FAVICON_DOWNLOAD_BYTES) {
                     writeFailMarkerLocked(failFile, expectedGen)
-                    return SourceOutcome(bitmap = null, hasCachedEntry = false, permanentFailed = true)
+                    return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
                 }
 
                 val written = writeFaviconBytesLocked(
@@ -650,18 +652,19 @@ class FaviconCacheRepository(
                     expectedGen = expectedGen,
                 )
                 if (!written) {
-                    return SourceOutcome(bitmap = null, hasCachedEntry = false)
+                    return SourceOutcome(favicon = null, hasCachedEntry = false)
                 }
 
                 knownFailedTier1Keys.remove(source.cacheKey)
                 transientCooldownUntilMs.remove(source.cacheKey)
 
                 val decoded = bitmapDecoder(pngBytes, colorMode)
-                if (decoded != null) {
-                    putMemoryBitmapIfCurrent(memKey, decoded, expectedGen)
+                val favicon = decoded?.let { wrapFaviconBitmap(it, colorMode) }
+                if (favicon != null) {
+                    putMemoryBitmapIfCurrent(memKey, favicon, expectedGen)
                 }
                 SourceOutcome(
-                    bitmap = decoded,
+                    favicon = favicon,
                     hasCachedEntry = true,
                     newlyCached = true,
                 )
@@ -709,24 +712,24 @@ class FaviconCacheRepository(
         }
     }
 
-    private suspend fun ensureDdgDefaultGlobeSha256(colorMode: Boolean): String? {
+    private suspend fun ensureGoogleDefaultGlobeSha256(colorMode: Boolean): String? {
         val nowFast = nowMs()
-        val fastSha = appPreferences.getDdgDefaultFaviconSha256()
-        val fastCheckedAt = appPreferences.getDdgDefaultFaviconCheckedAtMs()
+        val fastSha = appPreferences.getGoogleDefaultFaviconSha256()
+        val fastCheckedAt = appPreferences.getGoogleDefaultFaviconCheckedAtMs()
         if (!fastSha.isNullOrBlank() &&
             fastCheckedAt > 0L &&
-            (nowFast - fastCheckedAt) in 0L until DDG_DEFAULT_GLOBE_TTL_MS
+            (nowFast - fastCheckedAt) in 0L until GOOGLE_DEFAULT_GLOBE_TTL_MS
         ) {
             return fastSha
         }
 
-        return ddgProbeMutex.withLock {
+        return googleProbeMutex.withLock {
             val now = nowMs()
-            val cachedSha = appPreferences.getDdgDefaultFaviconSha256()
-            val checkedAt = appPreferences.getDdgDefaultFaviconCheckedAtMs()
+            val cachedSha = appPreferences.getGoogleDefaultFaviconSha256()
+            val checkedAt = appPreferences.getGoogleDefaultFaviconCheckedAtMs()
             if (!cachedSha.isNullOrBlank() &&
                 checkedAt > 0L &&
-                (now - checkedAt) in 0L until DDG_DEFAULT_GLOBE_TTL_MS
+                (now - checkedAt) in 0L until GOOGLE_DEFAULT_GLOBE_TTL_MS
             ) {
                 return@withLock cachedSha
             }
@@ -734,7 +737,7 @@ class FaviconCacheRepository(
                 return@withLock cachedSha
             }
 
-            val probeUrl = "${ddgBaseUrl.trimEnd('/')}/ip3/nxdomain.invalid.ico"
+            val probeUrl = "${googleFaviconBaseUrl.trimEnd('/')}/s2/favicons?domain=nxdomain.invalid&sz=${FaviconImageTranscoder.FAVICON_TARGET_SIZE_PX}"
             val probeBytes = try {
                 assetDownloader.fetchRawBytes(
                     url = probeUrl,
@@ -778,21 +781,28 @@ class FaviconCacheRepository(
             }
 
             val newSha = sha256Hex(probeBytes)
-            appPreferences.setDdgDefaultFaviconCache(sha256 = newSha, checkedAtMs = now)
+            appPreferences.setGoogleDefaultFaviconCache(sha256 = newSha, checkedAtMs = now)
             probeBackoffUntilMs = 0L
             newSha
         }
     }
 
+    private fun wrapFaviconBitmap(decoded: Bitmap, colorMode: Boolean): FaviconBitmap =
+        FaviconBitmap(
+            bitmap = decoded,
+            needsLightPlateOnDark = colorMode && darkPlateDetector(decoded),
+        )
+
     private fun tryDecodeSiblingFallback(
         cacheKey: String,
         activeColorMode: Boolean,
         expectedGen: Long,
-    ): Bitmap? {
+    ): FaviconBitmap? {
         if (cacheGeneration.get() != expectedGen) return null
         val siblingFile = runCatching { cachedFileFor(cacheKey, !activeColorMode) }.getOrNull() ?: return null
         val siblingBytes = readBoundedFileBytes(siblingFile) ?: return null
-        return bitmapDecoder(siblingBytes, activeColorMode)
+        val decoded = bitmapDecoder(siblingBytes, activeColorMode) ?: return null
+        return wrapFaviconBitmap(decoded, activeColorMode)
     }
 
     private suspend fun writeFaviconBytesLocked(
@@ -935,12 +945,12 @@ class FaviconCacheRepository(
 
     private fun putMemoryBitmapIfCurrent(
         memKey: String,
-        bitmap: Bitmap,
+        favicon: FaviconBitmap,
         expectedGen: Long,
     ) {
         synchronized(cacheClearLock) {
             if (cacheGeneration.get() == expectedGen) {
-                memoryBitmapCache.put(memKey, bitmap)
+                memoryBitmapCache.put(memKey, favicon)
             }
         }
     }
@@ -1024,13 +1034,13 @@ class FaviconCacheRepository(
     }
 
     companion object {
-        const val MAX_FAVICON_MEMORY_BYTES = 512 * 1024
+        const val MAX_FAVICON_MEMORY_BYTES = 1024 * 1024
         const val MAX_FAVICON_DISK_FILES = 1_000
         const val MAX_CONCURRENT_FAVICON_FETCHES = 4
         const val MAX_SYNC_FAVICON_PREFETCH = 40
         const val FAILURE_MARKER_TTL_MS = CacheFailureMarkers.FAILURE_MARKER_TTL_MS
         const val TRANSIENT_COOLDOWN_MS = 60_000L
-        const val DDG_DEFAULT_GLOBE_TTL_MS = 30L * 24L * 3_600_000L
+        const val GOOGLE_DEFAULT_GLOBE_TTL_MS = 30L * 24L * 3_600_000L
         const val INVALID_PROBE_BACKOFF_MS = 24L * 3_600_000L
         const val TRANSIENT_PROBE_BACKOFF_MS = 60_000L
         const val LRU_TOUCH_THROTTLE_MS = 6L * 3_600_000L

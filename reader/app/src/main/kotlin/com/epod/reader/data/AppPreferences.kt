@@ -143,9 +143,9 @@ interface AppPreferences : TabSyncStateStore {
     fun setBookPinReadingFirst(enabled: Boolean)
     fun setBookStackSeries(enabled: Boolean)
     fun setLastReadBookId(docId: String?)
-    fun getDdgDefaultFaviconSha256(): String? = null
-    fun getDdgDefaultFaviconCheckedAtMs(): Long = 0L
-    fun setDdgDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
+    fun getGoogleDefaultFaviconSha256(): String? = null
+    fun getGoogleDefaultFaviconCheckedAtMs(): Long = 0L
+    fun setGoogleDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
     fun resetSyncState()
     fun warmForStartup() {}
 
@@ -526,24 +526,24 @@ class SharedPrefsAppPreferences internal constructor(
         _lastReadBookIdFlow.value = cleaned
     }
 
-    override fun getDdgDefaultFaviconSha256(): String? =
-        prefs.getString(KEY_DDG_DEFAULT_FAVICON_SHA256, null)?.trim()?.takeIf { it.isNotEmpty() }
+    override fun getGoogleDefaultFaviconSha256(): String? =
+        prefs.getString(KEY_GOOGLE_DEFAULT_FAVICON_SHA256, null)?.trim()?.takeIf { it.isNotEmpty() }
 
-    override fun getDdgDefaultFaviconCheckedAtMs(): Long =
-        prefs.getLong(KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS, 0L)
+    override fun getGoogleDefaultFaviconCheckedAtMs(): Long =
+        prefs.getLong(KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS, 0L)
 
-    override fun setDdgDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {
+    override fun setGoogleDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {
         val cleaned = sha256?.trim()?.takeIf { it.isNotEmpty() }
         val editor = prefs.edit()
         if (cleaned == null) {
-            editor.remove(KEY_DDG_DEFAULT_FAVICON_SHA256)
+            editor.remove(KEY_GOOGLE_DEFAULT_FAVICON_SHA256)
         } else {
-            editor.putString(KEY_DDG_DEFAULT_FAVICON_SHA256, cleaned)
+            editor.putString(KEY_GOOGLE_DEFAULT_FAVICON_SHA256, cleaned)
         }
         if (checkedAtMs > 0L) {
-            editor.putLong(KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS, checkedAtMs)
+            editor.putLong(KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS, checkedAtMs)
         } else {
-            editor.remove(KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS)
+            editor.remove(KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS)
         }
         editor.apply()
     }
@@ -884,8 +884,8 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_BOOK_PIN_READING_FIRST = "book_pin_reading_first"
         private const val KEY_BOOK_STACK_SERIES = "book_stack_series"
         private const val KEY_LAST_READ_BOOK_ID = "last_read_book_id"
-        private const val KEY_DDG_DEFAULT_FAVICON_SHA256 = "ddg_default_favicon_sha256"
-        private const val KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS = "ddg_default_favicon_checked_at_ms"
+        private const val KEY_GOOGLE_DEFAULT_FAVICON_SHA256 = "google_default_favicon_sha256"
+        private const val KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS = "google_default_favicon_checked_at_ms"
 
         val ALL_LEGACY_READWISE_PREF_KEYS: List<String> = listOf(
             KEY_SESSION_OWNER_TOKEN_HASH,

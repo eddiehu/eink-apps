@@ -65,7 +65,7 @@ class SyncCoordinatorFaviconTest {
         val testBgScope = CoroutineScope(ioDispatcher + SupervisorJob())
         try {
             val assets = HashMap<String, ByteArray>()
-            assets["https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"] = makeDistinctPng(9999)
+            assets["https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"] = makeDistinctPng(9999)
             val feedDocs = ArrayList<ReaderDocumentEntity>()
             val feedNormalized = ArrayList<com.epod.reader.backends.model.NormalizedDocument>()
 
@@ -191,15 +191,15 @@ class SyncCoordinatorFaviconTest {
 
             val greaderIcon = "https://rss.example.com/i/sub.png"
             val sharedHostUrl = "https://shared-blog.com/post1"
-            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
-            val sharedDdgUrl = "https://icons.duckduckgo.com/ip3/shared-blog.com.ico"
-            val feedOnlyDdgUrl = "https://icons.duckduckgo.com/ip3/feedonly.com.ico"
+            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
+            val sharedGoogleUrl = "https://www.google.com/s2/favicons?domain=shared-blog.com&sz=64"
+            val feedOnlyGoogleUrl = "https://www.google.com/s2/favicons?domain=feedonly.com&sz=64"
 
             val downloader = FakeAssetDownloader(
                 binaryAssets = mutableMapOf(
                     globeUrl to makeDistinctPng(1),
-                    sharedDdgUrl to makeDistinctPng(2),
-                    feedOnlyDdgUrl to makeDistinctPng(3),
+                    sharedGoogleUrl to makeDistinctPng(2),
+                    feedOnlyGoogleUrl to makeDistinctPng(3),
                     greaderIcon to makeDistinctPng(4),
                 ),
             )
@@ -281,9 +281,9 @@ class SyncCoordinatorFaviconTest {
                 prefetchScope = null, // inline for deterministic post-sync check
             )
 
-            // Sync LATER so shared-blog.com DDG icon is cached
+            // Sync LATER so shared-blog.com Google icon is cached
             assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER))
-            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:shared-blog.com", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:shared-blog.com", ".mono.png").exists())
 
             // Trigger GReader 401 cooldown manually before FEED sync
             val grDocPre = ReaderDocumentEntity(
@@ -297,9 +297,9 @@ class SyncCoordinatorFaviconTest {
                 sourceUrl = "https://feedonly.com/1",
                 sourceIconUrl = greaderIcon,
             )
-            // Falls back to feedonly.com DDG while greaderIcon enters 60s 401 cooldown
+            // Falls back to feedonly.com Google icon while greaderIcon enters 60s 401 cooldown
             favRepo.getOrLoadFavicon(grDocPre)
-            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:feedonly.com", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:feedonly.com", ".mono.png").exists())
 
             // Fix remote GReader icon; FEED sync clears GReader 401 cooldown and prefetches greaderIcon!
             downloader.failDownloadStatusByUrl.remove(greaderIcon)
@@ -309,8 +309,8 @@ class SyncCoordinatorFaviconTest {
             // Disconnect FEED: prunes FEED-only greader & feedonly icons, PRESERVES shared-blog.com referenced by LATER!
             harness.syncCoordinator.disconnectTab(TabSlot.FEED)
             assertFalse(SafeKey.resolveChildFile(favDir, "greader:gr_1:$greaderIcon", ".mono.png").exists())
-            assertFalse(SafeKey.resolveChildFile(favDir, "ddg:feedonly.com", ".mono.png").exists())
-            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:shared-blog.com", ".mono.png").exists())
+            assertFalse(SafeKey.resolveChildFile(favDir, "gfav:feedonly.com", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:shared-blog.com", ".mono.png").exists())
         } finally {
             tempDir.deleteRecursively()
         }
@@ -325,7 +325,7 @@ class SyncCoordinatorFaviconTest {
             val accStore = InMemoryAccountStore.readwiseLegacy()
             val prefs = InMemoryAppPreferences()
             val net = FakeNetworkMonitor()
-            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
+            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
             val feedUrl = "https://feed.example.com/i.png"
             val laterUrl = "https://later.example.com/i.png"
             val archUrl = "https://arch.example.com/i.png"
@@ -654,7 +654,7 @@ class SyncCoordinatorFaviconTest {
             val accStore = InMemoryAccountStore.readwiseLegacy()
             val prefs = InMemoryAppPreferences()
             val net = FakeNetworkMonitor()
-            val globeUrl = "https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico"
+            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
 
             // 1. Back-to-back syncTab cancels prior activeFaviconPrefetchJobs
             val firstBatchBlockedUrls = (0 until 4).map { "https://first-blocked-$it.com/i.png" }
@@ -833,8 +833,8 @@ class SyncCoordinatorFaviconTest {
             // Distinct tier2 hosts sharing a failed tier1 URL both get prefetched via stableBatchKey
             val sharedBrokenTier1 = "https://cdn-broken.com/404.png"
             baseDownloader.failDownloadStatusByUrl[sharedBrokenTier1] = 404
-            baseDownloader.binaryAssets["https://icons.duckduckgo.com/ip3/alpha-blog.com.ico"] = makeDistinctPng(301)
-            baseDownloader.binaryAssets["https://icons.duckduckgo.com/ip3/beta-blog.com.ico"] = makeDistinctPng(302)
+            baseDownloader.binaryAssets["https://www.google.com/s2/favicons?domain=alpha-blog.com&sz=64"] = makeDistinctPng(301)
+            baseDownloader.binaryAssets["https://www.google.com/s2/favicons?domain=beta-blog.com&sz=64"] = makeDistinctPng(302)
             feedBackend.feedDocs = listOf(
                 testNormalizedDocument(
                     remoteId = "t2_alpha",
@@ -855,8 +855,8 @@ class SyncCoordinatorFaviconTest {
             )
             assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
             advanceUntilIdle()
-            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:alpha-blog.com", ".mono.png").exists())
-            assertTrue(SafeKey.resolveChildFile(favDir, "ddg:beta-blog.com", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:alpha-blog.com", ".mono.png").exists())
+            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:beta-blog.com", ".mono.png").exists())
         } finally {
             bgScope.cancel()
             tempDir.deleteRecursively()

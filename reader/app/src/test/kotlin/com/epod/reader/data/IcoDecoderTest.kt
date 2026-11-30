@@ -74,60 +74,75 @@ class IcoDecoderTest {
     }
 
     @Test
-    fun decodeBestFrame_scores48pxOptimalSizesAndFallsBackWhenTopCandidateCorrupt() {
+    fun decodeBestFrame_scores64pxOptimalSizesAndFallsBackWhenTopCandidateCorrupt() {
+        assertEquals(64, IcoDecoder.DEFAULT_TARGET_SIZE_PX)
         val png16 = ReaderTestFixtures.makeValidPngHeader(16, 16)
         val png32 = ReaderTestFixtures.makeValidPngHeader(32, 32)
         val png48 = ReaderTestFixtures.makeValidPngHeader(48, 48)
         val png64 = ReaderTestFixtures.makeValidPngHeader(64, 64)
+        val png128 = ReaderTestFixtures.makeValidPngHeader(128, 128)
         val png256 = ReaderTestFixtures.makeValidPngHeader(256, 256)
 
-        // Prefers smallest >= 48 (48 over 64, 256, 32, 16)
+        // Prefers smallest >= 64 (64 over 128, 256, 48, 32, 16)
         val ico = buildIco(
             listOf(
                 IcoEntryInput(16, 16, 32, png16),
                 IcoEntryInput(0, 0, 32, png256),
-                IcoEntryInput(64, 64, 32, png64),
-                IcoEntryInput(32, 32, 32, png32),
                 IcoEntryInput(48, 48, 32, png48),
+                IcoEntryInput(128, 128, 32, png128),
+                IcoEntryInput(32, 32, 32, png32),
+                IcoEntryInput(64, 64, 32, png64),
             ),
         )
-        val chosen = IcoDecoder.decodeBestFrame(ico, targetSizePx = 48)
+        val chosen = IcoDecoder.decodeBestFrame(ico)
         assertTrue(chosen is IcoDecodedFrame.EncodedPng)
-        assertArrayEquals(png48, (chosen as IcoDecodedFrame.EncodedPng).pngBytes)
+        assertArrayEquals(png64, (chosen as IcoDecodedFrame.EncodedPng).pngBytes)
 
-        // When all are < 48, prefers largest (40 over 32 over 16)
+        // When all are < 64, prefers largest (48 over 40 over 32 over 16)
         val dib40 = makeDib32Rgba(40, 40, 0xFF00AA00.toInt())
         val smallIco = buildIco(
             listOf(
                 IcoEntryInput(16, 16, 32, png16),
                 IcoEntryInput(32, 32, 32, png32),
                 IcoEntryInput(40, 40, 32, dib40),
-            ),
-        )
-        val smallChosen = IcoDecoder.decodeBestFrame(smallIco, targetSizePx = 48)
-        assertTrue(smallChosen is IcoDecodedFrame.ArgbPixels)
-        assertEquals(40, (smallChosen as IcoDecodedFrame.ArgbPixels).width)
-
-        // Higher bpp tie-breaker at same dimension (32-bpp over 8-bpp)
-        val dib8 = makeDib8Palette(48, 48, palette = intArrayOf(0xFF111111.toInt()), pixelIndices = IntArray(48 * 48) { 0 })
-        val bppTieIco = buildIco(
-            listOf(
-                IcoEntryInput(48, 48, 8, dib8),
                 IcoEntryInput(48, 48, 32, png48),
             ),
         )
-        val bppChosen = IcoDecoder.decodeBestFrame(bppTieIco, targetSizePx = 48)
+        val smallChosen = IcoDecoder.decodeBestFrame(smallIco)
+        assertTrue(smallChosen is IcoDecodedFrame.EncodedPng)
+        assertArrayEquals(png48, (smallChosen as IcoDecodedFrame.EncodedPng).pngBytes)
+
+        val under48Ico = buildIco(
+            listOf(
+                IcoEntryInput(16, 16, 32, png16),
+                IcoEntryInput(32, 32, 32, png32),
+                IcoEntryInput(40, 40, 32, dib40),
+            ),
+        )
+        val under48Chosen = IcoDecoder.decodeBestFrame(under48Ico)
+        assertTrue(under48Chosen is IcoDecodedFrame.ArgbPixels)
+        assertEquals(40, (under48Chosen as IcoDecodedFrame.ArgbPixels).width)
+
+        // Higher bpp tie-breaker at same dimension (32-bpp over 8-bpp)
+        val dib8 = makeDib8Palette(64, 64, palette = intArrayOf(0xFF111111.toInt()), pixelIndices = IntArray(64 * 64) { 0 })
+        val bppTieIco = buildIco(
+            listOf(
+                IcoEntryInput(64, 64, 8, dib8),
+                IcoEntryInput(64, 64, 32, png64),
+            ),
+        )
+        val bppChosen = IcoDecoder.decodeBestFrame(bppTieIco)
         assertTrue(bppChosen is IcoDecodedFrame.EncodedPng)
-        assertArrayEquals(png48, (bppChosen as IcoDecodedFrame.EncodedPng).pngBytes)
+        assertArrayEquals(png64, (bppChosen as IcoDecodedFrame.EncodedPng).pngBytes)
 
         // Corrupt 1st candidate falls back cleanly to 2nd valid candidate
         val corruptTopIco = buildIco(
             listOf(
-                IcoEntryInput(48, 48, 32, byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3)),
+                IcoEntryInput(64, 64, 32, byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3)),
                 IcoEntryInput(32, 32, 32, png32),
             ),
         )
-        val fallbackChosen = IcoDecoder.decodeBestFrame(corruptTopIco, targetSizePx = 48)
+        val fallbackChosen = IcoDecoder.decodeBestFrame(corruptTopIco)
         assertTrue(fallbackChosen is IcoDecodedFrame.EncodedPng)
         assertArrayEquals(png32, (fallbackChosen as IcoDecodedFrame.EncodedPng).pngBytes)
     }

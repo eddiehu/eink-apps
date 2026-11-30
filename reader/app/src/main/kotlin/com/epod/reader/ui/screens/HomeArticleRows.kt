@@ -60,6 +60,7 @@ import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FaviconBitmap
 import com.epod.reader.data.FaviconKeyResolver
 import com.epod.reader.data.FaviconMonogram
 import com.epod.reader.data.ReaderDocumentEntity
@@ -389,8 +390,8 @@ internal fun ArticleRowPage(
     nonEInkMode: Boolean = false,
     isScreenInteractive: Boolean = true,
     faviconCacheVersion: Int = 0,
-    peekCachedFavicon: (ReaderDocumentEntity) -> Bitmap? = { null },
-    loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, Bitmap?> = { emptyMap() },
+    peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap? = { null },
+    loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, FaviconBitmap?> = { emptyMap() },
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
     val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
@@ -417,7 +418,7 @@ internal fun ArticleRowPage(
             val existing = currentFavicons
             val missingDocs = snapshotItems.filter { it.isArticle && existing[it.id] == null }
             if (missingDocs.isEmpty()) return@repeatOnLifecycle
-            val peekedHits = buildMap<String, Bitmap> {
+            val peekedHits = buildMap<String, FaviconBitmap> {
                 for (doc in missingDocs) {
                     peekCachedFavicon(doc)?.let { put(doc.id, it) }
                 }
@@ -429,10 +430,10 @@ internal fun ArticleRowPage(
                 emptyMap()
             }
             if (currentPageRequestKey != requestKeyAtStart) return@repeatOnLifecycle
-            val mergedNew = buildMap<String, Bitmap> {
+            val mergedNew = buildMap<String, FaviconBitmap> {
                 putAll(peekedHits)
-                for ((id, bmp) in loaded) {
-                    if (bmp != null) put(id, bmp)
+                for ((id, fav) in loaded) {
+                    if (fav != null) put(id, fav)
                 }
             }
             val latest = currentFavicons
@@ -476,7 +477,7 @@ internal fun ArticleRowPage(
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
                         horizontalPadding = horizontalPadding,
-                        faviconBitmap = faviconsByDocId[doc.id],
+                        favicon = faviconsByDocId[doc.id],
                         faviconMonogram = faviconSpecs[doc.id]?.monogram,
                         nonEInkMode = nonEInkMode,
                         onOpenDocument = { onOpenDocument(doc) },
@@ -500,7 +501,7 @@ internal fun ArticleRowPage(
                     verticalPadding = verticalPadding,
                     rowGap = rowGap,
                     horizontalPadding = horizontalPadding,
-                    faviconBitmap = faviconsByDocId[doc.id],
+                    favicon = faviconsByDocId[doc.id],
                     faviconMonogram = faviconSpecs[doc.id]?.monogram,
                     nonEInkMode = nonEInkMode,
                     onOpenDocument = { onOpenDocument(doc) },
@@ -520,31 +521,31 @@ internal fun ScrollableArticleRow(
     nonEInkMode: Boolean,
     isScreenInteractive: Boolean,
     faviconCacheVersion: Int,
-    peekCachedFavicon: (ReaderDocumentEntity) -> Bitmap?,
-    loadFaviconBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
+    peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap?,
+    loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap?,
     onOpenDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spec = remember(doc.id, doc.sourceIconUrl, doc.feedHomeUrl, doc.sourceUrl, doc.sourceName, doc.kind) {
         FaviconKeyResolver.resolve(doc)
     }
-    var faviconBitmap by remember(spec.stableBatchKey, nonEInkMode) {
+    var favicon by remember(spec.stableBatchKey, nonEInkMode) {
         mutableStateOf(peekCachedFavicon(doc))
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(spec.stableBatchKey, nonEInkMode, isScreenInteractive, lifecycleOwner) {
-        if (!isScreenInteractive || faviconBitmap != null) return@LaunchedEffect
+        if (!isScreenInteractive || favicon != null) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (faviconBitmap != null) return@repeatOnLifecycle
+            if (favicon != null) return@repeatOnLifecycle
             val loaded = peekCachedFavicon(doc) ?: loadFaviconBitmap(doc)
             if (loaded != null) {
-                faviconBitmap = loaded
+                favicon = loaded
             }
         }
     }
     LaunchedEffect(spec.stableBatchKey, nonEInkMode, faviconCacheVersion) {
-        if (faviconBitmap == null) {
-            peekCachedFavicon(doc)?.let { faviconBitmap = it }
+        if (favicon == null) {
+            peekCachedFavicon(doc)?.let { favicon = it }
         }
     }
     ArticleRow(
@@ -556,7 +557,7 @@ internal fun ScrollableArticleRow(
         verticalPadding = 10.dp,
         rowGap = 3.dp,
         horizontalPadding = horizontalPadding,
-        faviconBitmap = faviconBitmap,
+        favicon = favicon,
         faviconMonogram = spec.monogram,
         nonEInkMode = nonEInkMode,
         onOpenDocument = onOpenDocument,
@@ -576,7 +577,7 @@ internal fun ArticleRow(
     onOpenDocument: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
-    faviconBitmap: Bitmap? = null,
+    favicon: FaviconBitmap? = null,
     faviconMonogram: FaviconMonogram? = null,
     nonEInkMode: Boolean = false,
 ) {
@@ -603,7 +604,7 @@ internal fun ArticleRow(
             ) {
                 if (doc.isArticle) {
                     HomeFaviconBadge(
-                        bitmap = faviconBitmap,
+                        favicon = favicon,
                         monogram = faviconMonogram ?: FaviconKeyResolver.resolveMonogram(doc),
                         nonEInkMode = nonEInkMode,
                     )
@@ -799,7 +800,7 @@ private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
             metaFormatter = { d, isDl, cpm, nowMs -> EInkFormatters.formatFeedCardMeta(d, isDl, cpm, nowMs) },
             showSeenState = true,
             nonEInkMode = nonEInkMode,
-            peekCachedFavicon = { if (it.id == "p1") sampleBitmap else null },
+            peekCachedFavicon = { if (it.id == "p1") FaviconBitmap(sampleBitmap) else null },
             onOpenDocument = {},
         )
     }

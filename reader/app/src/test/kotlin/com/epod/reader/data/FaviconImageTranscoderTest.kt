@@ -50,32 +50,40 @@ class FaviconImageTranscoderTest {
 
     @Test
     fun scaleArgbPixels_preservesAspectRatioAndLeavesSmallImagesUnscaled() {
+        assertEquals(64, FaviconImageTranscoder.FAVICON_TARGET_SIZE_PX)
+
         val small = IntArray(32 * 16) { 0xFF123456.toInt() }
-        val (sw, sh, smallOut) = FaviconImageTranscoder.scaleArgbPixels(small, 32, 16, maxDim = 48)
+        val (sw, sh, smallOut) = FaviconImageTranscoder.scaleArgbPixels(small, 32, 16)
         assertEquals(32, sw)
         assertEquals(16, sh)
         assertArrayEquals(small, smallOut)
 
-        val exact = IntArray(48 * 48) { 0xFF654321.toInt() }
-        val (ew, eh, exactOut) = FaviconImageTranscoder.scaleArgbPixels(exact, 48, 48, maxDim = 48)
-        assertEquals(48, ew)
-        assertEquals(48, eh)
+        val mid = IntArray(48 * 48) { 0xFF334455.toInt() }
+        val (mw, mh, midOut) = FaviconImageTranscoder.scaleArgbPixels(mid, 48, 48)
+        assertEquals(48, mw)
+        assertEquals(48, mh)
+        assertArrayEquals(mid, midOut)
+
+        val exact = IntArray(64 * 64) { 0xFF654321.toInt() }
+        val (ew, eh, exactOut) = FaviconImageTranscoder.scaleArgbPixels(exact, 64, 64)
+        assertEquals(64, ew)
+        assertEquals(64, eh)
         assertArrayEquals(exact, exactOut)
 
-        // Wide 96x48 -> 48x24
-        val wide = IntArray(96 * 48) { 0xFFAA5500.toInt() }
-        val (ww, wh, wideOut) = FaviconImageTranscoder.scaleArgbPixels(wide, 96, 48, maxDim = 48)
-        assertEquals(48, ww)
-        assertEquals(24, wh)
-        assertEquals(48 * 24, wideOut.size)
+        // Wide 128x64 -> 64x32
+        val wide = IntArray(128 * 64) { 0xFFAA5500.toInt() }
+        val (ww, wh, wideOut) = FaviconImageTranscoder.scaleArgbPixels(wide, 128, 64)
+        assertEquals(64, ww)
+        assertEquals(32, wh)
+        assertEquals(64 * 32, wideOut.size)
         assertEquals(0xFFAA5500.toInt(), wideOut[0])
 
-        // Tall 48x96 -> 24x48
-        val tall = IntArray(48 * 96) { 0x80FF0000.toInt() }
-        val (tw, th, tallOut) = FaviconImageTranscoder.scaleArgbPixels(tall, 48, 96, maxDim = 48)
-        assertEquals(24, tw)
-        assertEquals(48, th)
-        assertEquals(24 * 48, tallOut.size)
+        // Tall 64x128 -> 32x64
+        val tall = IntArray(64 * 128) { 0x80FF0000.toInt() }
+        val (tw, th, tallOut) = FaviconImageTranscoder.scaleArgbPixels(tall, 64, 128)
+        assertEquals(32, tw)
+        assertEquals(64, th)
+        assertEquals(32 * 64, tallOut.size)
         assertEquals(0x80FF0000.toInt(), tallOut[0])
 
         // Premultiplied alpha blending avoids dark fringe between opaque white and fully transparent black
@@ -117,6 +125,68 @@ class FaviconImageTranscoderTest {
         assertTrue(gLuma > rLuma && rLuma > bLuma)
         assertEquals(0xFF, out[5] ushr 24)
         assertNotNull(out)
+    }
+
+    @Test
+    fun needsLightPlateOnDark_detectsOnlyTransparentDarkSilhouettes() {
+        // (f) Empty and all-transparent arrays -> false
+        assertFalse(FaviconImageTranscoder.needsLightPlateOnDark(IntArray(0)))
+        assertFalse(FaviconImageTranscoder.needsLightPlateOnDark(IntArray(100) { 0x00000000 }))
+
+        // (a) Opaque square icons (including solid black and < 10% transparent corners) -> false
+        assertFalse(FaviconImageTranscoder.needsLightPlateOnDark(IntArray(100) { 0xFF000000.toInt() }))
+        val barelyTransparent = IntArray(100) { idx ->
+            if (idx < 9) 0x00000000 else 0xFF000000.toInt() // 9% < 10%
+        }
+        assertFalse(FaviconImageTranscoder.needsLightPlateOnDark(barelyTransparent))
+
+        // (b) Circular dark-gray Daring Fireball badge with white star (30% transparent, 64 dark-gray, 6 white >= 5%) -> false
+        val daringFireballBadge = IntArray(100) { idx ->
+            when {
+                idx < 30 -> 0x00000000
+                idx < 94 -> 0xFF2B2B2B.toInt()
+                else -> 0xFFFFFFFF.toInt()
+            }
+        }
+        assertFalse(FaviconImageTranscoder.needsLightPlateOnDark(daringFireballBadge))
+
+        // (c) Colorful transparent icon (even with mean luma < 72, chroma triggers brightOrVividCount) -> false
+        val darkRedTransparentIcon = IntArray(100) { idx ->
+            if (idx < 50) 0x00000000 else (0xFF shl 24) or (130 shl 16) or (20 shl 8) or 20
+        }
+        assertFalse(FaviconImageTranscoder.needsLightPlateOnDark(darkRedTransparentIcon))
+
+        // (d) White transparent icon -> false
+        val whiteTransparentIcon = IntArray(100) { idx ->
+            if (idx < 50) 0x00000000 else 0xFFFFFFFF.toInt()
+        }
+        assertFalse(FaviconImageTranscoder.needsLightPlateOnDark(whiteTransparentIcon))
+
+        // (e) Transparent pure-black silhouette (50% transparent + 50% pure black) -> true
+        val blackSilhouette = IntArray(100) { idx ->
+            if (idx < 50) 0x00000000 else 0xFF000000.toInt()
+        }
+        assertTrue(FaviconImageTranscoder.needsLightPlateOnDark(blackSilhouette))
+
+        // (g) Semi-transparent dark silhouette (40% alpha=64 < 128, 60% alpha=200 >= 128 with dark RGB) -> true
+        val semiTransparentSilhouette = IntArray(100) { idx ->
+            if (idx < 40) {
+                (64 shl 24) or (20 shl 16) or (20 shl 8) or 20
+            } else {
+                (200 shl 24) or (20 shl 16) or (20 shl 8) or 20
+            }
+        }
+        assertTrue(FaviconImageTranscoder.needsLightPlateOnDark(semiTransparentSilhouette))
+
+        // Mean luma boundary: 71 (< 72) -> true, 72 (>= 72) -> false
+        val luma71 = IntArray(100) { idx ->
+            if (idx < 25) 0x00000000 else (0xFF shl 24) or (71 shl 16) or (71 shl 8) or 71
+        }
+        val luma72 = IntArray(100) { idx ->
+            if (idx < 25) 0x00000000 else (0xFF shl 24) or (72 shl 16) or (72 shl 8) or 72
+        }
+        assertTrue(FaviconImageTranscoder.needsLightPlateOnDark(luma71))
+        assertFalse(FaviconImageTranscoder.needsLightPlateOnDark(luma72))
     }
 
     private fun makeBmBmpHeader(width: Int, height: Int): ByteArray {

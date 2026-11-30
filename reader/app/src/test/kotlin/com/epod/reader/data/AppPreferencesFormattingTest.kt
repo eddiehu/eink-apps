@@ -747,31 +747,31 @@ class AppPreferencesFormattingTest {
     }
 
     @Test
-    fun ddgDefaultFaviconCache_persistsReloadsClearsAndSurvivesResetSyncState() {
+    fun googleDefaultFaviconCache_persistsReloadsClearsAndSurvivesResetSyncState() {
         val rawPrefs = EphemeralMemorySharedPreferences()
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
-        assertNull(prefs.getDdgDefaultFaviconSha256())
-        assertEquals(0L, prefs.getDdgDefaultFaviconCheckedAtMs())
+        assertNull(prefs.getGoogleDefaultFaviconSha256())
+        assertEquals(0L, prefs.getGoogleDefaultFaviconCheckedAtMs())
 
-        prefs.setDdgDefaultFaviconCache("  abc123def456  ", 1_700_000_000_000L)
-        assertEquals("abc123def456", prefs.getDdgDefaultFaviconSha256())
-        assertEquals(1_700_000_000_000L, prefs.getDdgDefaultFaviconCheckedAtMs())
-        assertEquals("abc123def456", rawPrefs.getString("ddg_default_favicon_sha256", null))
-        assertEquals(1_700_000_000_000L, rawPrefs.getLong("ddg_default_favicon_checked_at_ms", -1L))
+        prefs.setGoogleDefaultFaviconCache("  abc123def456  ", 1_700_000_000_000L)
+        assertEquals("abc123def456", prefs.getGoogleDefaultFaviconSha256())
+        assertEquals(1_700_000_000_000L, prefs.getGoogleDefaultFaviconCheckedAtMs())
+        assertEquals("abc123def456", rawPrefs.getString("google_default_favicon_sha256", null))
+        assertEquals(1_700_000_000_000L, rawPrefs.getLong("google_default_favicon_checked_at_ms", -1L))
 
         val reloaded = SharedPrefsAppPreferences(rawPrefs)
-        assertEquals("abc123def456", reloaded.getDdgDefaultFaviconSha256())
-        assertEquals(1_700_000_000_000L, reloaded.getDdgDefaultFaviconCheckedAtMs())
+        assertEquals("abc123def456", reloaded.getGoogleDefaultFaviconSha256())
+        assertEquals(1_700_000_000_000L, reloaded.getGoogleDefaultFaviconCheckedAtMs())
 
         reloaded.resetSyncState()
-        assertEquals("abc123def456", reloaded.getDdgDefaultFaviconSha256())
-        assertEquals(1_700_000_000_000L, reloaded.getDdgDefaultFaviconCheckedAtMs())
+        assertEquals("abc123def456", reloaded.getGoogleDefaultFaviconSha256())
+        assertEquals(1_700_000_000_000L, reloaded.getGoogleDefaultFaviconCheckedAtMs())
 
-        reloaded.setDdgDefaultFaviconCache(null, 0L)
-        assertNull(reloaded.getDdgDefaultFaviconSha256())
-        assertEquals(0L, reloaded.getDdgDefaultFaviconCheckedAtMs())
-        assertFalse(rawPrefs.contains("ddg_default_favicon_sha256"))
-        assertFalse(rawPrefs.contains("ddg_default_favicon_checked_at_ms"))
+        reloaded.setGoogleDefaultFaviconCache(null, 0L)
+        assertNull(reloaded.getGoogleDefaultFaviconSha256())
+        assertEquals(0L, reloaded.getGoogleDefaultFaviconCheckedAtMs())
+        assertFalse(rawPrefs.contains("google_default_favicon_sha256"))
+        assertFalse(rawPrefs.contains("google_default_favicon_checked_at_ms"))
     }
 }

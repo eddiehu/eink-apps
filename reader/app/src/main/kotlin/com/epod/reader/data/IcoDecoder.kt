@@ -37,7 +37,7 @@ sealed interface IcoDecodedFrame {
  */
 object IcoDecoder {
     const val MAX_FAVICON_SOURCE_PX = 512
-    const val DEFAULT_TARGET_SIZE_PX = 48
+    const val DEFAULT_TARGET_SIZE_PX = 64
     private const val MAX_ICO_DIRECTORY_ENTRIES = 64
     private const val MIN_ICO_HEADER_AND_ENTRY_BYTES = 22
     private const val BI_RGB = 0

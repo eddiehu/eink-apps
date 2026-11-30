@@ -10,8 +10,13 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+data class FaviconBitmap(
+    val bitmap: Bitmap,
+    val needsLightPlateOnDark: Boolean = false,
+)
+
 /**
- * Bounds-checked favicon decoder & lossless PNG transcoder (`<= 48 x 48 px`).
+ * Bounds-checked favicon decoder & lossless PNG transcoder (`<= 64 x 64 px`).
  *
  * - E-Ink (`colorMode == false`): `.mono.png` opaque grayscale (alpha composited over `#FFFFFF`,
  *   Rec. 601 + Carta 1300 S-curve), decoded back as `RGB_565`.
@@ -24,6 +29,14 @@ object FaviconImageTranscoder {
     const val FAVICON_TARGET_SIZE_PX = IcoDecoder.DEFAULT_TARGET_SIZE_PX
     const val EINK_FAVICON_SUFFIX = ".mono.png"
     const val COLOR_FAVICON_SUFFIX = ".color_icon.png"
+
+    private const val MIN_OPAQUE_ALPHA = 128
+    private const val MIN_TRANSPARENT_FRACTION_FOR_DARK_PLATE = 0.10f
+    private const val MAX_MEAN_LUMA_FOR_DARK_PLATE = 72f
+    private const val BRIGHT_PIXEL_LUMA_THRESHOLD = 150
+    private const val VIVID_PIXEL_MAX_RGB_THRESHOLD = 110
+    private const val VIVID_PIXEL_CHROMA_THRESHOLD = 60
+    private const val MAX_BRIGHT_OR_VIVID_FRACTION_FOR_DARK_PLATE = 0.05f
 
     val DEFAULT_BITMAP_DECODER: (ByteArray, Boolean) -> Bitmap? = ::decodeCachedFavicon
 
@@ -185,6 +198,66 @@ object FaviconImageTranscoder {
 
     fun convertArgbToMonochrome(argb: IntArray): IntArray =
         IntArray(argb.size) { i -> MonochromeLuminanceConverter.argbToMonochromeArgb(argb[i]) }
+
+    /**
+     * Detects transparent dark-ink monochrome silhouettes (e.g. black letterforms or marks on a
+     * transparent background) that disappear against dark surfaces and benefit from a light plate.
+     */
+    fun needsLightPlateOnDark(bitmap: Bitmap): Boolean {
+        if (!isAndroidBitmapRuntimeAvailable ||
+            bitmap.width <= 0 ||
+            bitmap.height <= 0 ||
+            bitmap.config == Bitmap.Config.RGB_565 ||
+            !bitmap.hasAlpha()
+        ) {
+            return false
+        }
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = runCatching {
+            val buf = IntArray(w * h)
+            bitmap.getPixels(buf, 0, w, 0, 0, w, h)
+            buf
+        }.getOrNull() ?: return false
+        return needsLightPlateOnDark(pixels)
+    }
+
+    fun needsLightPlateOnDark(argbPixels: IntArray): Boolean {
+        if (argbPixels.isEmpty()) return false
+        var transparentCount = 0
+        var visibleCount = 0
+        var lumaSum = 0L
+        var brightOrVividCount = 0
+
+        for (argb in argbPixels) {
+            val a = (argb ushr 24) and 0xFF
+            if (a < MIN_OPAQUE_ALPHA) {
+                transparentCount++
+            } else {
+                visibleCount++
+                val r = (argb ushr 16) and 0xFF
+                val g = (argb ushr 8) and 0xFF
+                val b = argb and 0xFF
+                val luma = (299 * r + 587 * g + 114 * b + 500) / 1000
+                val maxRgb = maxOf(r, maxOf(g, b))
+                val minRgb = minOf(r, minOf(g, b))
+                lumaSum += luma
+                if (luma >= BRIGHT_PIXEL_LUMA_THRESHOLD ||
+                    (maxRgb >= VIVID_PIXEL_MAX_RGB_THRESHOLD && (maxRgb - minRgb) >= VIVID_PIXEL_CHROMA_THRESHOLD)
+                ) {
+                    brightOrVividCount++
+                }
+            }
+        }
+
+        if (visibleCount <= 0) return false
+        val transparentFraction = transparentCount.toFloat() / argbPixels.size.toFloat()
+        if (transparentFraction < MIN_TRANSPARENT_FRACTION_FOR_DARK_PLATE) return false
+        val meanLuma = lumaSum.toFloat() / visibleCount.toFloat()
+        if (meanLuma >= MAX_MEAN_LUMA_FOR_DARK_PLATE) return false
+        val brightOrVividFraction = brightOrVividCount.toFloat() / visibleCount.toFloat()
+        return brightOrVividFraction < MAX_BRIGHT_OR_VIVID_FRACTION_FOR_DARK_PLATE
+    }
 
     private fun transcodeArgbPixelsToFaviconPng(
         frame: IcoDecodedFrame.ArgbPixels,
