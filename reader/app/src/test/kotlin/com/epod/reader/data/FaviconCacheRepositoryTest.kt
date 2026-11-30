@@ -553,6 +553,54 @@ class FaviconCacheRepositoryTest {
             assertFalse(SafeKey.resolveChildFile(favDir, "url:$urlOk", ".color_icon.png").exists())
             // Did not pollute active mode RAM cache
             assertNull(repo.peekCachedBitmap(okDoc))
+
+            // Reverse offline sibling fallback: cache in Color mode (.color_icon.png), switch to E-Ink offline -> transcodes to mono over #FFFFFF before decode
+            val urlColorFirst = "https://cdn.example.com/color_first.png"
+            val colorFirstRaw = makeDistinctPng(702)
+            val transcodedMonoSentinel = makeDistinctPng(703)
+            var repo2ColorMode = true
+            val monoTranscodeSiblingCalls = AtomicInteger(0)
+            var decodedBytesInMonoFallback: ByteArray? = null
+            baseDownloader.binaryAssets[urlColorFirst] = colorFirstRaw
+            net.setState(isConnected = true)
+            val repo2 = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = customDownloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                colorModeProvider = { repo2ColorMode },
+                faviconTranscoder = { raw, color ->
+                    if (!color && raw.contentEquals(colorFirstRaw)) {
+                        monoTranscodeSiblingCalls.incrementAndGet()
+                        transcodedMonoSentinel
+                    } else {
+                        FaviconImageTranscoder.transcodeToFaviconPng(raw, color)
+                    }
+                },
+                bitmapDecoder = { bytes, color ->
+                    if (!color) {
+                        decodedBytesInMonoFallback = bytes
+                    }
+                    allocateTestBitmap()
+                },
+            )
+            val colorDoc = articleDoc("dcolor", sourceIconUrl = urlColorFirst, sourceUrl = null)
+            assertNotNull(repo2.getOrLoadFavicon(colorDoc))
+            assertTrue(SafeKey.resolveChildFile(favDir, "url:$urlColorFirst", ".color_icon.png").exists())
+
+            repo2ColorMode = false
+            net.setState(isConnected = false)
+            val offlineMonoFromColor = repo2.getOrLoadFavicon(colorDoc)
+            assertNotNull(offlineMonoFromColor)
+            assertFalse(offlineMonoFromColor!!.needsLightPlateOnDark)
+            assertEquals(1, monoTranscodeSiblingCalls.get())
+            assertTrue(decodedBytesInMonoFallback.contentEquals(transcodedMonoSentinel))
+            assertFalse(SafeKey.resolveChildFile(favDir, "url:$urlColorFirst", ".mono.png").exists())
+            assertNull(repo2.peekCachedBitmap(colorDoc))
         } finally {
             tempDir.deleteRecursively()
         }

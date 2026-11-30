@@ -801,7 +801,13 @@ class FaviconCacheRepository(
         if (cacheGeneration.get() != expectedGen) return null
         val siblingFile = runCatching { cachedFileFor(cacheKey, !activeColorMode) }.getOrNull() ?: return null
         val siblingBytes = readBoundedFileBytes(siblingFile) ?: return null
-        val decoded = bitmapDecoder(siblingBytes, activeColorMode) ?: return null
+        val bytesToDecode = if (!activeColorMode) {
+            // Re-transcode transparent .color_icon.png over #FFFFFF so E-Ink Night Mode never renders un-composited alpha on #000000.
+            faviconTranscoder(siblingBytes, false) ?: return null
+        } else {
+            siblingBytes
+        }
+        val decoded = bitmapDecoder(bytesToDecode, activeColorMode) ?: return null
         return wrapFaviconBitmap(decoded, activeColorMode)
     }
 
