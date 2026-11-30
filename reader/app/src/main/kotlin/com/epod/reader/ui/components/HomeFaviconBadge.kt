@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -54,7 +54,7 @@ internal const val FAVICON_BADGE_SIZE_DP_VALUE = 18f
 internal val FAVICON_BADGE_SIZE_DP: Dp = FAVICON_BADGE_SIZE_DP_VALUE.dp
 
 internal val FAVICON_BADGE_SHAPE_EINK: Shape = RectangleShape
-internal val FAVICON_BADGE_SHAPE_TONAL: Shape = CircleShape
+internal val FAVICON_BADGE_SHAPE_TONAL: Shape = RoundedCornerShape(4.dp)
 
 internal data class FaviconBadgeVisualSpec(
     val shape: Shape,
@@ -71,29 +71,19 @@ internal fun resolveFaviconBadgeVisualSpec(
     nonEInkMode: Boolean,
     colors: EInkColors,
 ): FaviconBadgeVisualSpec {
-    val shape = if (nonEInkMode) FAVICON_BADGE_SHAPE_TONAL else FAVICON_BADGE_SHAPE_EINK
     if (hasBitmap) {
-        return when {
-            nonEInkMode && colors.isNightMode && needsLightPlateOnDark -> FaviconBadgeVisualSpec(
-                shape = shape,
+        return if (nonEInkMode && colors.isNightMode && needsLightPlateOnDark) {
+            FaviconBadgeVisualSpec(
+                shape = FAVICON_BADGE_SHAPE_TONAL,
                 plateColor = DayEInkColors.background,
                 borderColor = null,
                 insetDp = 2.dp,
                 contentColor = colors.ink,
                 contentScale = ContentScale.Fit,
             )
-
-            nonEInkMode -> FaviconBadgeVisualSpec(
-                shape = shape,
-                plateColor = null,
-                borderColor = null,
-                insetDp = 0.dp,
-                contentColor = colors.ink,
-                contentScale = ContentScale.Crop,
-            )
-
-            else -> FaviconBadgeVisualSpec(
-                shape = shape,
+        } else {
+            FaviconBadgeVisualSpec(
+                shape = RectangleShape,
                 plateColor = null,
                 borderColor = null,
                 insetDp = 0.dp,
@@ -108,7 +98,7 @@ internal fun resolveFaviconBadgeVisualSpec(
         else -> colors.background
     }
     return FaviconBadgeVisualSpec(
-        shape = shape,
+        shape = if (nonEInkMode) FAVICON_BADGE_SHAPE_TONAL else FAVICON_BADGE_SHAPE_EINK,
         plateColor = plateColor,
         borderColor = colors.border,
         insetDp = 0.dp,

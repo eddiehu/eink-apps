@@ -1,6 +1,6 @@
 package com.epod.reader.ui.screens
 
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Density
@@ -25,7 +25,7 @@ class HomeArticleRowsFaviconTest {
     @Test
     fun resolveFaviconBadgeVisualSpec_coversAll8ThemesWithoutBitmapInversion() {
         assertEquals(RectangleShape, FAVICON_BADGE_SHAPE_EINK)
-        assertEquals(CircleShape, FAVICON_BADGE_SHAPE_TONAL)
+        assertEquals(RoundedCornerShape(4.dp), FAVICON_BADGE_SHAPE_TONAL)
 
         // 1. E-Ink Day & E-Ink Night (borderless RectangleShape + Fit, no white plate even on Night)
         for ((themeName, colors) in listOf("EInkDay" to DayEInkColors, "EInkNight" to NightEInkColors)) {
@@ -67,11 +67,11 @@ class HomeArticleRowsFaviconTest {
                     nonEInkMode = true,
                     colors = colors,
                 )
-                assertEquals(lightTheme.name, CircleShape, bitmapSpec.shape)
+                assertEquals(lightTheme.name, RectangleShape, bitmapSpec.shape)
                 assertNull(lightTheme.name, bitmapSpec.plateColor)
                 assertNull(lightTheme.name, bitmapSpec.borderColor)
                 assertEquals(lightTheme.name, 0.dp, bitmapSpec.insetDp)
-                assertEquals(lightTheme.name, ContentScale.Crop, bitmapSpec.contentScale)
+                assertEquals(lightTheme.name, ContentScale.Fit, bitmapSpec.contentScale)
             }
 
             val monogramSpec = resolveFaviconBadgeVisualSpec(
@@ -79,7 +79,7 @@ class HomeArticleRowsFaviconTest {
                 nonEInkMode = true,
                 colors = colors,
             )
-            assertEquals(lightTheme.name, CircleShape, monogramSpec.shape)
+            assertEquals(lightTheme.name, RoundedCornerShape(4.dp), monogramSpec.shape)
             assertEquals(lightTheme.name, colors.surfaceSubtle, monogramSpec.plateColor)
             assertEquals(lightTheme.name, colors.border, monogramSpec.borderColor)
             assertEquals(lightTheme.name, 0.dp, monogramSpec.insetDp)
@@ -96,11 +96,11 @@ class HomeArticleRowsFaviconTest {
                 nonEInkMode = true,
                 colors = colors,
             )
-            assertEquals(darkTheme.name, CircleShape, opaqueBitmapSpec.shape)
+            assertEquals(darkTheme.name, RectangleShape, opaqueBitmapSpec.shape)
             assertNull(darkTheme.name, opaqueBitmapSpec.plateColor)
             assertNull(darkTheme.name, opaqueBitmapSpec.borderColor)
             assertEquals(darkTheme.name, 0.dp, opaqueBitmapSpec.insetDp)
-            assertEquals(darkTheme.name, ContentScale.Crop, opaqueBitmapSpec.contentScale)
+            assertEquals(darkTheme.name, ContentScale.Fit, opaqueBitmapSpec.contentScale)
 
             val darkInkBitmapSpec = resolveFaviconBadgeVisualSpec(
                 hasBitmap = true,
@@ -108,7 +108,7 @@ class HomeArticleRowsFaviconTest {
                 nonEInkMode = true,
                 colors = colors,
             )
-            assertEquals(darkTheme.name, CircleShape, darkInkBitmapSpec.shape)
+            assertEquals(darkTheme.name, RoundedCornerShape(4.dp), darkInkBitmapSpec.shape)
             assertEquals(darkTheme.name, DayEInkColors.background, darkInkBitmapSpec.plateColor)
             assertNull(darkTheme.name, darkInkBitmapSpec.borderColor)
             assertEquals(darkTheme.name, 2.dp, darkInkBitmapSpec.insetDp)
@@ -119,7 +119,7 @@ class HomeArticleRowsFaviconTest {
                 nonEInkMode = true,
                 colors = colors,
             )
-            assertEquals(darkTheme.name, CircleShape, monogramSpec.shape)
+            assertEquals(darkTheme.name, RoundedCornerShape(4.dp), monogramSpec.shape)
             assertEquals(darkTheme.name, colors.surfaceSubtle, monogramSpec.plateColor)
             assertEquals(darkTheme.name, colors.border, monogramSpec.borderColor)
             assertEquals(darkTheme.name, 0.dp, monogramSpec.insetDp)
