@@ -13,10 +13,10 @@ Stages 1–2 populated `feedId`, `feedHomeUrl`, and `sourceIconUrl` on `Normaliz
 ### 1.1 Confirmed Product & Architectural Decisions
 
 1. **3-Tier Resolution Chain (No HTML Scraping)**:
-   `Tier 1: Native API Favicon (doc.sourceIconUrl)` → `Tier 2: DuckDuckGo Favicon Lookup (https://icons.duckduckgo.com/ip3/<host>.ico, default-globe filtered)` → `Tier 3: Generated Monogram`.
+   `Tier 1: Native API Favicon (doc.sourceIconUrl)` → `Tier 2: Google s2/favicons Lookup (https://www.google.com/s2/favicons?domain=<host>&sz=64, default-globe filtered)` → `Tier 3: Generated Monogram`.
    - Do **not** fetch site HTML (`<link rel="icon">`) or blindly probe `/favicon.ico`.
-2. **DuckDuckGo Default-Globe Filter**:
-   DuckDuckGo returns HTTP `200` with a generic gray globe icon for unknown/missing domains. Filter it via a self-healing lazy probe against `https://icons.duckduckgo.com/ip3/nxdomain.invalid.ico`, persisting its raw response SHA-256 and check timestamp in `AppPreferences` with a `30`-day TTL.
+2. **Google Default-Globe Filter**:
+   Google `s2/favicons` returns HTTP `200` with a generic gray globe icon for unknown/missing domains. Filter it via a self-healing lazy probe against `https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64`, persisting its raw response SHA-256 and check timestamp in `AppPreferences` with a `30`-day TTL.
 3. **Wi-Fi Only Exempt**:
    `AppPreferences.wifiOnlyDownloadsFlow` does **not** gate favicons—neither visible-page lazy fetches nor sync-time bounded prefetch. Gate all favicon network fetches strictly on `networkMonitor.networkStateFlow.value.isConnected` (`networkMonitor.isOnline`). Offline and transient network failures must **never** write disk `.fail` markers.
 4. **No Settings Toggle**:
@@ -30,7 +30,7 @@ Stages 1–2 populated `feedId`, `feedHomeUrl`, and `sourceIconUrl` on `Normaliz
 ### 1.2 Hardware, Theme, Lifecycle & Tooling Invariants
 
 1. **Kompakt Row-Height Invariance (`320 × 533 dp`)**:
-   - `HomeArticleRows.kt` places the `14.dp × 14.dp` `HomeFaviconBadge` as the first child of the `ArticleRow` metadata `Row` (which already contains `14.dp` `EyeGlyph` inside `EInkTypography.caption` with `17.sp` `lineHeight`).
+   - `HomeArticleRows.kt` places the `18.dp × 18.dp` `HomeFaviconBadge` as the first child of the `ArticleRow` metadata `Row`.
    - `HomeLayoutMetrics.kt` (`54sp` / `74sp` / `91sp` slot-height math and `computeArticleItemsPerPage` / `computeArticleRowLayout` / `computeAdaptiveArticleRowsPerPage`) must remain **100% untouched**.
 2. **Strict Palette & Night-Mode Invariance**:
    - Zero `androidx.compose.material*` or `AppCompat` dependencies; build exclusively with `androidx.compose.foundation` (`Box`, `Row`, `Image`, `Canvas`, `BasicText`).
@@ -43,7 +43,7 @@ Stages 1–2 populated `feedId`, `feedHomeUrl`, and `sourceIconUrl` on `Normaliz
    - `ArticleRowPage` batches missing icons for the visible page into a **single** state update (`<= 1` E-Ink refresh on cold miss, `0` when cached).
 4. **0 Hz Screen-Off & Non-Blocking Cold Start**:
    - Gate UI icon loading in `ArticleRowPage` and `ScrollableArticleRow` on `isScreenInteractive` (`rememberIsScreenInteractive()`) and `Lifecycle.State.RESUMED` (`repeatOnLifecycle`).
-   - Keep `ReaderApplication.onCreate()` non-blocking. In `AppContainer.prewarmAsync()`, only create `File(appContext.filesDir, "favicons").mkdirs()` alongside `covers/`—**never** run the DDG globe probe, decode bitmaps, or walk `favicons/` on startup.
+   - Keep `ReaderApplication.onCreate()` non-blocking. In `AppContainer.prewarmAsync()`, only create `File(appContext.filesDir, "favicons").mkdirs()` alongside `covers/`—**never** run the Google default-globe probe, decode bitmaps, or walk `favicons/` on startup.
 5. **`reader/AGENTS.md` `6,000`-Byte Hard Limit (`main` + `test` 1:1 Parity)**:
    - At `d9f6bc5`, `reader/AGENTS.md` is **`5,939 / 6,000` bytes** (`61` bytes remaining) and `scripts/check-docs.sh` checks `MAX_AGENTS_BYTES = 6000` **plus** 1:1 Kotlin module-map parity for **both** `reader/app/src/main/kotlin` and `reader/app/src/test/kotlin`. Mapping Stage 3's 5 main `.kt` files + 7 test `.kt` files will require reclaiming `~350+` bytes of existing prose in `reader/AGENTS.md` in place before verifying `./scripts/check-docs.sh`.
 
@@ -61,7 +61,7 @@ Favicons apply strictly when `doc.kind == DocumentKinds.ARTICLE` (`Feed`, `Later
 package com.epod.reader.data
 
 object FaviconKeyResolver {
-    const val DEFAULT_DDG_BASE_URL = "https://icons.duckduckgo.com"
+    const val DEFAULT_GOOGLE_FAVICON_BASE_URL = "https://www.google.com"
 
     fun resolve(doc: ReaderDocumentEntity): FaviconSpec
     fun resolveMonogram(doc: ReaderDocumentEntity): FaviconMonogram
@@ -79,12 +79,12 @@ sealed interface FaviconSource {
         val isLocalOrPrivateOrigin: Boolean = false,
     ) : FaviconSource
 
-    data class DuckDuckGoHost(
+    data class GoogleFaviconHost(
         val asciiHost: String,
         override val cacheKey: String,
     ) : FaviconSource {
-        fun buildUrl(ddgBaseUrl: String = FaviconKeyResolver.DEFAULT_DDG_BASE_URL): String =
-            "${ddgBaseUrl.trimEnd('/')}/ip3/$asciiHost.ico"
+        fun buildUrl(googleBaseUrl: String = FaviconKeyResolver.DEFAULT_GOOGLE_FAVICON_BASE_URL): String =
+            "${googleBaseUrl.trimEnd('/')}/s2/favicons?domain=$asciiHost&sz=${FaviconImageTranscoder.FAVICON_TARGET_SIZE_PX}"
     }
 }
 
@@ -94,7 +94,7 @@ data class FaviconMonogram(
 
 data class FaviconSpec(
     val tier1: FaviconSource.RemoteUrl?,
-    val tier2: FaviconSource.DuckDuckGoHost?,
+    val tier2: FaviconSource.GoogleFaviconHost?,
     val monogram: FaviconMonogram,
 ) {
     /** Every disk/RAM cache key that may hold cached pixels or a .fail marker for this document. */
@@ -141,12 +141,12 @@ How `d9f6bc5` populates `doc.sourceIconUrl`:
    - `OkHttpAssetDownloader` does not hold `AccountCredentialsUpdater` and therefore throws `BackendException.Unauthorized(401)` if a GReader `ClientLogin` token has expired on a same-origin `/i/...` icon URL.
    - `FaviconCacheRepository` catches `BackendException.Unauthorized`, **never** leaks auth headers to other hosts (`includeAccountAuthIfSameOrigin = false` on Tier 2), **never** sets `needsReauth = true` from passive UI thumbnail loads, **never** writes a `24h` `.fail` disk marker (instead recording a `60s` transient in-memory cooldown cleared immediately when `clearGReaderAuthCooldowns(AccountId(accountId))` runs on the next `FEED` sync), and falls through to Tier 2 (if the site host is public) or Tier 3 Monogram (for private homelab feeds).
 
-### 2.3 Tier 2: DuckDuckGo Lookup (`https://icons.duckduckgo.com/ip3/<host>.ico`)
+### 2.3 Tier 2: Google `s2/favicons` Lookup (`https://www.google.com/s2/favicons?domain=<host>&sz=64`)
 
 1. **Host Candidate Extraction Order**:
-   `normalizePublicDdgHost(doc.feedHomeUrl, doc.providerId) ?: normalizePublicDdgHost(doc.sourceUrl, doc.providerId)`
+   `normalizePublicFallbackHost(doc.feedHomeUrl, doc.providerId) ?: normalizePublicFallbackHost(doc.sourceUrl, doc.providerId)`
    Because normalization + SSRF/privacy filtering happens per candidate rather than only on raw host presence, a malformed, private/LAN, `.local`, single-label, or Readwise-internal `doc.feedHomeUrl` still falls through cleanly to a valid public `doc.sourceUrl`.
-2. **Strict Privacy, SSRF & Injection Guards (`normalizePublicDdgHost(rawUrl, providerId)`)**:
+2. **Strict Privacy, SSRF & Injection Guards (`normalizePublicFallbackHost(rawUrl, providerId)`)**:
    Extract `rawHost = PlainTextSanitizer.sanitizeHttpUrl(rawUrl)?.toHttpUrlOrNull()?.host` (returning `null` on malformed URLs), then reject (`return null`, skipping candidate) if **any** check fails:
    1. Trim whitespace, strip enclosing `[` / `]`, strip trailing `.`, lowercase (`Locale.US`). Reject if empty, contains whitespace, control chars, `:`, `/`, `?`, `#`, `@`, or `%`.
    2. Convert IDN safely: `runCatching { java.net.IDN.toASCII(rawHost, java.net.IDN.USE_STD3_ASCII_RULES) }.getOrNull()?.trimEnd('.')?.lowercase(Locale.US) ?: return null`.
@@ -160,12 +160,12 @@ How `d9f6bc5` populates `doc.sourceIconUrl`:
       - Total length `in 1..253`
       - Every dot-separated label has length `in 1..63` and matches `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`
       - Final TLD label matches `^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$` (automatically rejects IPv4 dotted quads and numeric IP notations while supporting punycode TLDs).
-3. **DuckDuckGo URL & Single Lookup**:
-   - URL: `"${ddgBaseUrl.trimEnd('/')}/ip3/$asciiHost.ico"` (`DEFAULT_DDG_BASE_URL = "https://icons.duckduckgo.com"`, injectable in `FaviconCacheRepository` for `MockWebServer` tests).
+3. **Google `s2/favicons` URL & Single Lookup**:
+   - URL: `"${googleBaseUrl.trimEnd('/')}/s2/favicons?domain=$asciiHost&sz=64"` (`DEFAULT_GOOGLE_FAVICON_BASE_URL = "https://www.google.com"`, injectable in `FaviconCacheRepository` for `MockWebServer` tests).
    - **Single lookup per host**: never perform a second retry to the apex domain if the subdomain misses.
    - `includeAccountAuthIfSameOrigin = false`, `account = null`.
-   - `cacheKey`: `"ddg:$asciiHost"`.
-   - **Transport Guard Verification**: `https://icons.duckduckgo.com/...` passes `StrictTransportGuardInterceptor` cleanly (public HTTPS origin and public resolved peer IP). Conversely, `http://icons.duckduckgo.com/...` is blocked by `StrictTransportGuardInterceptor` in production.
+   - `cacheKey`: `"gfav:$asciiHost"`.
+   - **Transport Guard Verification**: `https://www.google.com/...` passes `StrictTransportGuardInterceptor` cleanly (public HTTPS origin and public resolved peer IP). Conversely, `http://www.google.com/...` is blocked by `StrictTransportGuardInterceptor` in production.
 
 ### 2.4 Tier 3: Generated Monogram
 
@@ -180,58 +180,58 @@ How `d9f6bc5` populates `doc.sourceIconUrl`:
 
 ### 2.5 `SafeKey` Mapping & Orphan Pruning Model
 
-- Every `cacheKey` (`"greader:..."`, `"url:..."`, `"ddg:..."`) contains `:` and is automatically mapped by `SafeKey.toSafeFileStem(cacheKey)` (`core-eink/.../SafeKey.kt`) to a path-safe 67-char `"id_<sha256>"` filename stem with canonical parent containment verification.
+- Every `cacheKey` (`"greader:..."`, `"url:..."`, `"gfav:..."`) contains `:` and is automatically mapped by `SafeKey.toSafeFileStem(cacheKey)` (`core-eink/.../SafeKey.kt`) to a path-safe 67-char `"id_<sha256>"` filename stem with canonical parent containment verification.
 - `FaviconKeyResolver.extractAllActiveSafeStems(docs)` computes `activeSafeStems: Set<String>` by mapping every `cacheKey` in `resolve(doc).orderedCacheKeys` through `SafeKey.toSafeFileStem(cacheKey)` across all remaining `DocumentKinds.ARTICLE` rows (`FEED` and `LATER`/`ARCHIVE`). Keeping both Tier 1 and Tier 2 stems of active articles ensures:
-  - A working Tier 2 fallback (`ddg:...`) is retained if Tier 1 is `.fail`.
+  - A working Tier 2 fallback (`gfav:...`) is retained if Tier 1 is `.fail`.
   - Tier 1 `.fail` markers for active articles are retained so broken URLs are not re-probed on every page load.
-  - Disconnecting `FEED` never deletes `ddg:<host>` still referenced by an article in `LATER`.
+  - Disconnecting `FEED` never deletes `gfav:<host>` still referenced by an article in `LATER`.
 
 ---
 
-## 3. DuckDuckGo Default-Globe Filter
+## 3. Google `s2/favicons` Default-Globe Filter
 
-DuckDuckGo returns HTTP `200` with a generic gray globe icon for domains without a real favicon (`ip3/<missing>.ico`).
+Google `s2/favicons` returns HTTP `200` with a generic gray globe icon for domains without a real favicon (`?domain=<missing>&sz=64`).
 
 ### 3.1 Lazy Self-Healing Probe
 
-- **Probe URL**: `"${ddgBaseUrl.trimEnd('/')}/ip3/nxdomain.invalid.ico"`
-  *(Note: `StrictTransportGuardInterceptor` validates `url.host` = `icons.duckduckgo.com`, so `.invalid` in the path is never flagged as a private/local host.)*
+- **Probe URL**: `"${googleFaviconBaseUrl.trimEnd('/')}/s2/favicons?domain=nxdomain.invalid&sz=64"`
+  *(Note: `StrictTransportGuardInterceptor` validates `url.host` = `www.google.com`, so `nxdomain.invalid` in the query string is never flagged as a private/local host.)*
 - **Fetch Budget**: `assetDownloader.fetchRawBytes(url = probeUrl, maxBytes = MAX_FAVICON_DOWNLOAD_BYTES /* 256 * 1024 */, account = null, includeAccountAuthIfSameOrigin = false)`.
 - **Persistence in `AppPreferences` (`reader/app/.../AppPreferences.kt`)**:
   Add default-implemented methods on `AppPreferences` (preserving existing test fakes without boilerplate):
   ```kotlin
-  fun getDdgDefaultFaviconSha256(): String? = null
-  fun getDdgDefaultFaviconCheckedAtMs(): Long = 0L
-  fun setDdgDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
+  fun getGoogleDefaultFaviconSha256(): String? = null
+  fun getGoogleDefaultFaviconCheckedAtMs(): Long = 0L
+  fun setGoogleDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
   ```
   Implemented in `SharedPrefsAppPreferences` with keys:
-  - `KEY_DDG_DEFAULT_FAVICON_SHA256 = "ddg_default_favicon_sha256"`
-  - `KEY_DDG_DEFAULT_FAVICON_CHECKED_AT_MS = "ddg_default_favicon_checked_at_ms"`
+  - `KEY_GOOGLE_DEFAULT_FAVICON_SHA256 = "google_default_favicon_sha256"`
+  - `KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS = "google_default_favicon_checked_at_ms"`
   and implemented in-memory in `InMemoryAppPreferences` (`ReaderTestFakes.kt`).
-- **TTL**: `DDG_DEFAULT_GLOBE_TTL_MS = 30L * 24L * 60L * 60L * 1000L` (30 days).
+- **TTL**: `GOOGLE_DEFAULT_GLOBE_TTL_MS = 30L * 24L * 60L * 60L * 1000L` (30 days).
 
 ### 3.2 Concurrency, Validation & Failure Semantics
 
-1. **Single-Flight Probe**: Guarded by `ddgProbeMutex = Mutex()` inside `FaviconCacheRepository`.
-   - **Deadlock Rule**: Resolve `ensureDdgDefaultGlobeSha256()` **before** acquiring `fetchSemaphore.withPermit` (never acquire `ddgProbeMutex` while holding `fetchSemaphore`).
-   - Double-check `(cachedSha256, checkedAtMs)` inside `ddgProbeMutex.withLock`: if `!cachedSha256.isNullOrBlank() && checkedAtMs > 0L && (now - checkedAtMs) in 0L until DDG_DEFAULT_GLOBE_TTL_MS`, return `cachedSha256` with zero network I/O.
+1. **Single-Flight Probe**: Guarded by `googleProbeMutex = Mutex()` inside `FaviconCacheRepository`.
+   - **Deadlock Rule**: Resolve `ensureGoogleDefaultGlobeSha256()` **before** acquiring `fetchSemaphore.withPermit` (never acquire `googleProbeMutex` while holding `fetchSemaphore`).
+   - Double-check `(cachedSha256, checkedAtMs)` inside `googleProbeMutex.withLock`: if `!cachedSha256.isNullOrBlank() && checkedAtMs > 0L && (now - checkedAtMs) in 0L until GOOGLE_DEFAULT_GLOBE_TTL_MS`, return `cachedSha256` with zero network I/O.
 2. **Payload Validation**: Before hashing, verify `probeBytes.isNotEmpty()`, `FaviconImageTranscoder.isLikelySupportedPayload(probeBytes)` is `true`, **and** `faviconTranscoder(probeBytes, colorMode) != null` (prevents hashing an HTML error/captive-portal page or truncated corrupt icon as the default globe!).
 3. **Failure Handling & Backoff**:
-   - Maintain `probeBackoffUntilMs: Long = 0L` inside `ddgProbeMutex`:
+   - Maintain `probeBackoffUntilMs: Long = 0L` inside `googleProbeMutex`:
      - If `!networkMonitor.isOnline` or `now < probeBackoffUntilMs`: return `cachedSha256` (stale hash if available, else `null`).
      - If the probe throws `IOException`, `BackendException.Network`, `BackendException.TransientServer`, or `BackendException.RateLimited`: set `probeBackoffUntilMs = now + TRANSIENT_PROBE_BACKOFF_MS` (`60_000L` = `60s`, or `retryAfterMs` bounded `5s..300s`).
      - If the probe throws `BackendException.PermanentProtocol` / `Deleted` (HTTP `4xx`) or returns empty/HTML/undecodable payload: set `probeBackoffUntilMs = now + INVALID_PROBE_BACKOFF_MS` (`24L * 3_600_000L` = `24h`) so a broken endpoint is not re-probed every `60s`.
-   - **Never overwrite** an existing `ddg_default_favicon_sha256` / `ddg_default_favicon_checked_at_ms` on probe failure; return `cachedSha256` (falling back to `null` if none stored, which skips SHA-256 rejection).
+   - **Never overwrite** an existing `google_default_favicon_sha256` / `google_default_favicon_checked_at_ms` on probe failure; return `cachedSha256` (falling back to `null` if none stored, which skips SHA-256 rejection).
    - Always rethrow `CancellationException`.
-4. **Filtering on DDG Fetch**:
+4. **Filtering on Google `s2/favicons` Fetch**:
    - Compute `rawSha256 = sha256Hex(rawBytes)` (`com.epod.reader.backends.common.sha256Hex`) **before** decoding/transcoding.
-   - If `defaultGlobeSha256 != null && rawSha256 == defaultGlobeSha256`: treat as a DDG miss, write `24h` `.fail` marker for `tier2.cacheKey` (`ddg:<host>`), and return `null` (falling through to Tier 3 Monogram).
+   - If `defaultGlobeSha256 != null && rawSha256 == defaultGlobeSha256`: treat as a Google miss, write `24h` `.fail` marker for `tier2.cacheKey` (`gfav:<host>`), and return `null` (falling through to Tier 3 Monogram).
 
 ---
 
 ## 4. Pure-Kotlin `IcoDecoder` & Lossless PNG Transcoder (`FaviconImageTranscoder`)
 
-Many websites and DuckDuckGo (`/ip3/<host>.ico`) serve `.ico` containers containing either an embedded PNG or an uncompressed Windows BMP DIB (`BITMAPINFOHEADER`) — formats Android `BitmapFactory`/`ImageDecoder` do not consistently select or decode with ICO AND-mask alpha semantics.
+Many websites serve `.ico` containers containing either an embedded PNG or an uncompressed Windows BMP DIB (`BITMAPINFOHEADER`) — formats Android `BitmapFactory`/`ImageDecoder` do not consistently select or decode with ICO AND-mask alpha semantics.
 
 ### 4.1 Pure-Kotlin `IcoDecoder.kt`
 
@@ -258,9 +258,9 @@ sealed interface IcoDecodedFrame {
      - Validate bounds using `Long` math (zero `Int32` overflow):
        `imageOffset >= dirEnd.toLong()`, `bytesInRes > 0L`, `imageOffset + bytesInRes <= bytes.size.toLong()`, and `width in 1..MAX_FAVICON_SOURCE_PX && height in 1..MAX_FAVICON_SOURCE_PX`.
 2. **Candidate Frame Scoring & Fallback**:
-   - Score valid entries targeting `targetSizePx = 48`:
-     1. Prefer `maxOf(width, height) >= 48` (smallest size first: `48 → 64 → 96 → 128 → 256`).
-     2. Next `maxOf(width, height) in 32..47` (largest first: `40 → 32`).
+   - Score valid entries targeting `targetSizePx = 64`:
+     1. Prefer `maxOf(width, height) >= 64` (smallest size first: `64 → 96 → 128 → 256`).
+     2. Next `maxOf(width, height) in 32..63` (largest first: `48 → 40 → 32`).
      3. Next `< 32` (largest first: `24 → 16`).
      4. Tie-breakers: square (`width == height`) first, then highest effective bit depth (`32` for PNG magic or `0`-bpp PNG, else `32 > 24 > 8 > 4 > 1`).
    - Iterate scored candidates in order; if the top candidate fails to decode, try the next valid candidate before returning `null`.
@@ -322,7 +322,7 @@ Create `reader/app/src/main/kotlin/com/epod/reader/data/FaviconImageTranscoder.k
 - **Constants**:
   - `MAX_FAVICON_DOWNLOAD_BYTES = 256 * 1024` (`256 KB`)
   - `MAX_FAVICON_SOURCE_PX = 512`
-  - `FAVICON_TARGET_SIZE_PX = 48`
+  - `FAVICON_TARGET_SIZE_PX = 64`
   - `EINK_FAVICON_SUFFIX = ".mono.png"`
   - `COLOR_FAVICON_SUFFIX = ".color_icon.png"`
 - **Payload Pre-Check (`isLikelySupportedPayload(bytes: ByteArray): Boolean`)** *(pure Kotlin, zero `Bitmap` allocation)*:
@@ -333,14 +333,14 @@ Create `reader/app/src/main/kotlin/com/epod/reader/data/FaviconImageTranscoder.k
 - **Transcode Pipeline (`transcodeToFaviconPng(rawBytes: ByteArray, colorMode: Boolean): ByteArray?`)**:
   1. Reject empty bytes, `rawBytes.size > MAX_FAVICON_DOWNLOAD_BYTES`, or XML/SVG/HTML text prefixes (`<`).
   2. **Pure-JVM Fallback (`!isAndroidBitmapRuntimeAvailable`, matching `MonochromeLuminanceConverter.kt:137-141`)**:
-     - When Android `Bitmap` runtime is unavailable (`isReturnDefaultValues = true` in JVM unit tests), validate `isLikelySupportedPayload(rawBytes)` and return an extracted PNG/supported byte payload if valid, else `null` (while `FaviconCacheRepositoryTest` injects explicit `faviconTranscoder` / `bitmapDecoder` lambdas and `FaviconImageTranscoderTest` verifies pure-Kotlin `scaleArgbPixels`, `convertArgbToMonochrome`, and `isLikelySupportedPayload` directly).
+     - When Android `Bitmap` runtime is unavailable (`isReturnDefaultValues = true` in JVM unit tests), validate `isLikelySupportedPayload(rawBytes)` and return an extracted PNG/supported byte payload if valid, else `null` (while `FaviconCacheRepositoryTest` injects explicit `faviconTranscoder` / `bitmapDecoder` / `darkPlateDetector` lambdas and `FaviconImageTranscoderTest` verifies pure-Kotlin `scaleArgbPixels`, `convertArgbToMonochrome`, `needsLightPlateOnDark(argbPixels)`, and `isLikelySupportedPayload` directly).
   3. On Android runtime (`isAndroidBitmapRuntimeAvailable == true`):
      - If `IcoDecoder.isIcoContainer(rawBytes)`, call `IcoDecoder.decodeBestFrame(rawBytes, FAVICON_TARGET_SIZE_PX)`:
        - `IcoDecodedFrame.EncodedPng` → pass extracted PNG slice to raster decode path below.
-       - `IcoDecodedFrame.ArgbPixels` → apply aspect-preserving downscale (`scaleArgbPixels` when `width > 48 || height > 48`) and mode pixel transform in pure Kotlin, build `Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888)`, then compress PNG.
+       - `IcoDecodedFrame.ArgbPixels` → apply aspect-preserving downscale (`scaleArgbPixels` when `width > 64 || height > 64`) and mode pixel transform in pure Kotlin, build `Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888)`, then compress PNG.
      - Otherwise (`PNG`, `JPEG`, `GIF`, `WebP`, or bounds-checked `"BM"` BMP):
        - Pre-validate bounds **before** pixel allocation using `ImageHeaderSniffer.sniffBytes(rasterBytes)` (or BMP `18..25` dimensions) AND `BitmapFactory.Options().apply { inJustDecodeBounds = true }`. Reject if dimensions are `<= 0` or `> MAX_FAVICON_SOURCE_PX` (`512`).
-       - Decode with `ImageDecoder` (`ALLOCATOR_SOFTWARE`, `isMutableRequired = true`, `setTargetSize` when `> 48`) with `BitmapFactory` fallback (`computePowerOfTwoSampleSize`, `ARGB_8888`, `inMutable = true`, plus aspect-preserving `createScaledBitmap(..., filter = true)` only if `width > 48 || height > 48`).
+       - Decode with `ImageDecoder` (`ALLOCATOR_SOFTWARE`, `isMutableRequired = true`, `setTargetSize` when `> 64`) with `BitmapFactory` fallback (`computePowerOfTwoSampleSize`, `ARGB_8888`, `inMutable = true`, plus aspect-preserving `createScaledBitmap(..., filter = true)` only if `width > 64 || height > 64`).
   4. **Mode-Specific Pixel Conversion & PNG Compression**:
      - **E-Ink (`colorMode == false` → `.mono.png`)**:
        - Convert every pixel via `MonochromeLuminanceConverter.argbToMonochromeArgb(argb)` (composites alpha over `#FFFFFF`, applies Rec. 601 luma + `sCurveLut`).
@@ -349,9 +349,9 @@ Create `reader/app/src/main/kotlin/com/epod/reader/data/FaviconImageTranscoder.k
      - **Non-E-Ink (`colorMode == true` → `.color_icon.png`)**:
        - Preserve RGB + original alpha channel (do **not** composite over white; do **not** call `setHasAlpha(false)`).
        - Compress strictly with `Bitmap.CompressFormat.PNG`, quality `100` (never JPEG).
-- **Bitmap Decode From Cache (`decodeCachedFavicon(bytes: ByteArray, colorMode: Boolean): Bitmap?`)**:
-  - E-Ink (`!colorMode`): decode with `Bitmap.Config.RGB_565` (`MonochromeLuminanceConverter.decodeSampledRgb565(bytes, FAVICON_TARGET_SIZE_PX, FAVICON_TARGET_SIZE_PX)`).
-  - Non-E-Ink (`colorMode`): decode with `Bitmap.Config.ARGB_8888` (`BitmapFactory` with `inPreferredConfig = ARGB_8888` + `inSampleSize` if `> 48`).
+- **Bitmap Decode & Dark-Plate Heuristic (`decodeCachedFavicon` & `FaviconBitmap`)**:
+  - E-Ink (`!colorMode`): decode with `Bitmap.Config.RGB_565` (`MonochromeLuminanceConverter.decodeSampledRgb565(bytes, FAVICON_TARGET_SIZE_PX, FAVICON_TARGET_SIZE_PX)`), `needsLightPlateOnDark = false`.
+  - Non-E-Ink (`colorMode`): decode with `Bitmap.Config.ARGB_8888` (`BitmapFactory` with `inPreferredConfig = ARGB_8888` + `inSampleSize` if `> 64`), and compute `FaviconBitmap(bitmap, needsLightPlateOnDark)` off the Main thread via `needsLightPlateOnDark(bitmap)` (returns `true` only when `>= 10%` of pixels are transparent `alpha < 128`, opaque pixel mean Rec. 601 luma `< 72`, and `< 5%` of visible pixels are bright `luma >= 150` or vivid `maxRgb >= 110 && (maxRgb - minRgb) >= 60`).
 
 ---
 
@@ -370,16 +370,18 @@ class FaviconCacheRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val colorModeProvider: () -> Boolean = { false },
-    private val ddgBaseUrl: String = DEFAULT_DDG_BASE_URL,
+    private val googleFaviconBaseUrl: String = FaviconKeyResolver.DEFAULT_GOOGLE_FAVICON_BASE_URL,
     private val faviconTranscoder: (ByteArray, Boolean) -> ByteArray? = FaviconImageTranscoder::transcodeToFaviconPng,
-    private val bitmapDecoder: (ByteArray, Boolean) -> Bitmap? = FaviconImageTranscoder::decodeCachedFavicon,
+    private val bitmapDecoder: (ByteArray, Boolean) -> Bitmap? = FaviconImageTranscoder.DEFAULT_BITMAP_DECODER,
+    private val darkPlateDetector: (Bitmap) -> Boolean = FaviconImageTranscoder::needsLightPlateOnDark,
+    private val maxDiskFiles: Int = MAX_FAVICON_DISK_FILES,
 )
 ```
 
 ### 5.1 Memory & Disk Storage
 
 - **Disk Directory**: `File(appContext.filesDir, "favicons")` — isolated from `covers/`.
-- **RAM Cache**: `BoundedMemoryCache<String, Bitmap>(maxBytes = MAX_FAVICON_MEMORY_BYTES /* 512 * 1024 */)` keyed by `"${if (colorMode) "color" else "mono"}:${SafeKey.toSafeFileStem(cacheKey)}"` so `memKey.substringAfter(':')` matches disk filename stems 1:1.
+- **RAM Cache**: `BoundedMemoryCache<String, FaviconBitmap>(maxBytes = MAX_FAVICON_MEMORY_BYTES /* 1024 * 1024 */)` keyed by `"${if (colorMode) "color" else "mono"}:${SafeKey.toSafeFileStem(cacheKey)}"` so `memKey.substringAfter(':')` matches disk filename stems 1:1.
 - **Change Notification**: Expose `private val _cacheVersionFlow = MutableStateFlow(0)` / `val cacheVersionFlow: StateFlow<Int> = _cacheVersionFlow.asStateFlow()`, incremented when new non-null favicons finish caching (`prefetchForDocs` emits once at the end of a non-empty batch) or when `clearCache()` / `pruneOrphanedFavicons()` removes entries.
 - **Disk Files** via `SafeKey.resolveChildFile(faviconsDir, cacheKey, suffix)`:
   - `".mono.png"` (E-Ink monochrome)
@@ -422,7 +424,7 @@ class FaviconCacheRepository(
    - **Test Contract**: Unit tests using `runTest` must pass `scope = backgroundScope` so `runTest` finishes cleanly without stalling `advanceUntilIdle()`.
 3. **Bounded Network Concurrency & Lock Ordering**:
    - `fetchSemaphore = Semaphore(MAX_CONCURRENT_FAVICON_FETCHES /* 4 */)` — acquired **only** when performing network I/O (never for RAM/disk hits).
-   - `ddgProbeMutex = Mutex()` — resolved **before** acquiring `fetchSemaphore` (never acquire `ddgProbeMutex` inside `fetchSemaphore`, preventing deadlocks).
+   - `googleProbeMutex = Mutex()` — resolved **before** acquiring `fetchSemaphore` (never acquire `googleProbeMutex` inside `fetchSemaphore`, preventing deadlocks).
    - `diskWriteMutex = Mutex()` — protects atomic PNG/fail writes, `enforceDiskLimitLocked()`, `pruneOrphanedFavicons()`, `clearFailureMarkers()`, and `clearCache()`; **never** held across network I/O.
    - `cacheGeneration = AtomicLong(0L)`:
      - `clearCache()` increments `cacheGeneration` **before** locks, clears `memoryBitmapCache`, `knownFailedTier1Keys`, and `transientCooldownUntilMs`, cancels & clears stale entries from `inFlight` inside `synchronized(inFlightLock)`, then under `diskWriteMutex.withLock` deletes all files in `faviconsDir`, clears `lastWriteEpochByFileName`, resets `estimatedDiskFileCount = 0`, and increments `_cacheVersionFlow`.
@@ -431,20 +433,20 @@ class FaviconCacheRepository(
 ### 5.3 Resolution Execution, Negative Caching & Offline Reconnect
 
 1. **Public Read & Load APIs**:
-   - `fun peekCachedBitmap(doc: ReaderDocumentEntity): Bitmap?`:
+   - `fun peekCachedBitmap(doc: ReaderDocumentEntity): FaviconBitmap?`:
      - Returns `null` immediately if `doc.kind != DocumentKinds.ARTICLE`.
      - Snapshot `val colorMode = isColorMode` once at entry and resolve `spec = FaviconKeyResolver.resolve(doc)`.
      - Check RAM for `spec.tier1` first (`memoryKey(SafeKey.toSafeFileStem(tier1.cacheKey), colorMode)`).
      - Fall back to peeking RAM for `spec.tier2` when `spec.tier1 == null`, `spec.tier1.cacheKey in knownFailedTier1Keys`, **or** `isInTransientCooldown(spec.tier1.cacheKey, nowMs())` (so page revisits during a `60s` Tier 1 transient cooldown show cached `tier2` immediately instead of flashing a monogram!). Never runs disk/network I/O on Main thread.
-   - `suspend fun getOrLoadFavicon(doc: ReaderDocumentEntity): Bitmap?`:
+   - `suspend fun getOrLoadFavicon(doc: ReaderDocumentEntity): FaviconBitmap?`:
      - Returns `null` if `doc.kind != DocumentKinds.ARTICLE`.
      - Snapshots `val colorMode = isColorMode` once, resolves `spec`, and delegates to `resolveSpec(spec, colorMode)`.
-   - `suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, Bitmap?>`:
+   - `suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, FaviconBitmap?>`:
      - Snapshots `val colorMode = isColorMode` once, filters to `doc.isArticle`, resolves `spec` per doc, peeks RAM synchronously for hits, deduplicates remaining docs by `spec.stableBatchKey`, resolves unique missing specs concurrently via `coroutineScope { uniqueSpecs.map { spec -> async { spec.stableBatchKey to resolveSpec(spec, colorMode) } }.awaitAll().toMap() }`, and maps results back to `doc.id`.
    - `suspend fun prefetchForDocs(docs: List<ReaderDocumentEntity>, maxCount: Int = MAX_SYNC_FAVICON_PREFETCH /* 40 */, shouldContinue: () -> Boolean = { true })`:
      - Called asynchronously from `SyncCoordinator` on `prefetchScope` after `FEED` / `LATER` sync completes.
      - Skips if `!networkMonitor.isOnline` or `!shouldContinue()`.
-     - Snapshots `val colorMode = isColorMode` and deduplicates `docs` by **`spec.stableBatchKey`** (NOT `orderedCacheKeys.firstOrNull()`, so distinct sites whose broken `tier1` icon URL collides still prefetch their unique `tier2` DDG host).
+     - Snapshots `val colorMode = isColorMode` and deduplicates `docs` by **`spec.stableBatchKey`** (NOT `orderedCacheKeys.firstOrNull()`, so distinct sites whose broken `tier1` icon URL collides still prefetch their unique `tier2` Google host).
      - Active-target skip check before counting toward `maxCount = 40`:
        - If `spec.tier1 != null` has an active-mode `.png` on disk (`hasActiveDiskFile`) → skip spec (already cached).
        - Else if `spec.tier1 != null` and `!hasFreshFailMarker(spec.tier1.cacheKey)` and `!isInTransientCooldown(spec.tier1.cacheKey)` → needs fetch (keep).
@@ -463,7 +465,7 @@ class FaviconCacheRepository(
    - **Reconnect Edge Detection (0 Hz)**: Maintain `lastConnected = AtomicBoolean(networkMonitor.isOnline)`. On each entry to `resolveSpec` / `isInTransientCooldown()`, if `!networkMonitor.isOnline`, set `lastConnected.set(false)`; if `networkMonitor.isOnline && lastConnected.compareAndSet(false, true)`, call `transientCooldownUntilMs.clear()`. Zero background `collect` loops.
    - **Permanent failures → write `24h` `.fail` (`FAILURE_MARKER_TTL_MS = 24L * 3_600_000L`)**:
      - `BackendException.PermanentProtocol` (`status in 400..499` excluding `401`/`429` — ensure `FakeAssetDownloader.statusException` in `ReaderBackendTestFakes.kt` matches `OkHttpAssetDownloader.mapAssetHttpError` for all `4xx`, including `410`!), `BackendException.Deleted`.
-     - DuckDuckGo default-globe SHA-256 match.
+     - Google default-globe SHA-256 match.
      - Empty payload, SVG/HTML/non-raster, dimensions `> 512 × 512`, or undecodable bytes (`transcoder == null`).
    - **Transient failures → `60_000 ms` in-memory `transientCooldownUntilMs` (never write `.fail`)**:
      - Offline (`!networkMonitor.isOnline`).
@@ -637,70 +639,67 @@ Inside `ArticleRowPage(...)`:
 
 ### 6.3 `ArticleRow` Placement & `HomeFaviconBadge` (`HomeFaviconBadge.kt`)
 
-- In `ArticleRow` (`HomeArticleRows.kt` line 459), add defaulted params `faviconBitmap: Bitmap? = null`, `faviconMonogram: FaviconMonogram? = null`, `nonEInkMode: Boolean = false` and place `HomeFaviconBadge` first in the metadata `Row` (adding `Modifier.weight(1f, fill = false)` on `BasicText(metaText)` so long metadata truncates cleanly):
+- In `ArticleRow` (`HomeArticleRows.kt`), add defaulted params `favicon: FaviconBitmap? = null`, `faviconMonogram: FaviconMonogram? = null`, `nonEInkMode: Boolean = false` and place `HomeFaviconBadge` first in the metadata `Row`:
   ```kotlin
   Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(5.dp),
   ) {
-      if (doc.isArticle) {
-          HomeFaviconBadge(
-              bitmap = faviconBitmap,
-              monogram = faviconMonogram ?: FaviconKeyResolver.resolveMonogram(doc),
-              nonEInkMode = nonEInkMode,
+      Row(
+          modifier = Modifier.weight(1f),
+          verticalAlignment = Alignment.CenterVertically,
+      ) {
+          if (doc.isArticle) {
+              HomeFaviconBadge(
+                  favicon = favicon,
+                  monogram = faviconMonogram ?: FaviconKeyResolver.resolveMonogram(doc),
+                  nonEInkMode = nonEInkMode,
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+          }
+          if (doc.isFavorite) {
+              HeartGlyph(
+                  filled = true,
+                  color = colors.accent,
+                  modifier = Modifier.size(11.dp),
+                  contentDescription = "Favorite",
+              )
+              Spacer(modifier = Modifier.width(5.dp))
+          }
+          SourceAndDetailText(
+              source = meta.source,
+              detailSuffix = meta.detailSuffix,
+              style = metaTextStyle,
+              modifier = Modifier.weight(1f, fill = false),
           )
       }
-      if (doc.isFavorite) {
-          HeartGlyph(
-              filled = true,
-              color = colors.accent,
-              modifier = Modifier.size(11.dp),
-              contentDescription = "Favorite",
-          )
-      }
-      if (isSeenDisplay) {
-          EyeGlyph(
-              color = colors.inkSecondary,
-              modifier = Modifier.size(14.dp),
-          )
-      }
-      BasicText(
-          text = metaText,
-          style = EInkTypography.caption.copy(
-              color = colors.inkSecondary,
-              fontFeatureSettings = "tnum",
-          ),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f, fill = false),
-      )
+      // right-aligned dateLabel
   }
   ```
-- Create `reader/app/src/main/kotlin/com/epod/reader/ui/components/HomeFaviconBadge.kt` (`14.dp × 14.dp`, decorative `contentDescription = null`), driven by pure helper `resolveFaviconBadgeVisualSpec(hasBitmap: Boolean, nonEInkMode: Boolean, colors: EInkColors)`:
+- Create `reader/app/src/main/kotlin/com/epod/reader/ui/components/HomeFaviconBadge.kt` (`18.dp × 18.dp`, decorative `contentDescription = null`), driven by pure helper `resolveFaviconBadgeVisualSpec(hasBitmap: Boolean, needsLightPlateOnDark: Boolean = false, nonEInkMode: Boolean, colors: EInkColors)`:
 
 | Theme Mode | Loaded Bitmap (`bitmap != null`) | Monogram Fallback (`bitmap == null`) |
 |---|---|---|
-| **E-Ink Day** (`!nonEInkMode && !colors.isNightMode`) | `14.dp` `.mono.png` (`RGB_565`) directly on `#FFFFFF`, sharp `RectangleShape`, `plateColor = null`, `borderColor = null`, `inset = 0.dp` | `14.dp` `RectangleShape`, `plateColor = colors.background` (`#FFFFFF`), `borderColor = colors.border` (`#000000`, `1.dp`), centered `colors.ink` letter or `Canvas` glyph |
-| **E-Ink Night** (`!nonEInkMode && colors.isNightMode`) | `14.dp` sharp `RectangleShape`, `plateColor = DayEInkColors.background` (`#FFFFFF`), `borderColor = null` (no redundant `#FFFFFF`-on-`#FFFFFF` border), `1.dp` inset around `12.dp` `.mono.png` (never inverted) | `14.dp` `RectangleShape`, `plateColor = colors.surface` (`#000000`), `borderColor = colors.border` (`#FFFFFF`, `1.dp`), centered `colors.ink` (`#FFFFFF`) letter or `Canvas` glyph |
-| **Non-E-Ink Light** (`WHITE`, `LIGHT_GRAY`, `SEPIA`) | `14.dp` `.color_icon.png` (`ARGB_8888`), `shape = RoundedCornerShape(2.dp)`, `plateColor = null`, `borderColor = null`, `inset = 0.dp` | `14.dp` `RoundedCornerShape(2.dp)`, `plateColor = colors.surfaceSubtle`, `borderColor = colors.border` (`1.dp`), centered `colors.ink` letter or `Canvas` glyph |
-| **Non-E-Ink Dark** (`BLACK`, `DARK_GRAY`, `NAVY`) | `14.dp` `RoundedCornerShape(2.dp)`, `plateColor = DayEInkColors.background` (`#FFFFFF`), `borderColor = colors.border` (`1.dp`), `1.dp` inset around `12.dp` `.color_icon.png` (never inverted, zero shadows) | `14.dp` `RoundedCornerShape(2.dp)`, `plateColor = colors.surfaceSubtle`, `borderColor = colors.border` (`1.dp`), centered `colors.ink` letter or `Canvas` glyph |
+| **E-Ink Day & E-Ink Night** (`!nonEInkMode`) | `18.dp` `.mono.png` (`RGB_565`), sharp `RectangleShape`, `plateColor = null`, `borderColor = null`, `insetDp = 0.dp`, `ContentScale.Fit` (no outer white frame; `.mono.png` already composites transparency over `#FFFFFF`, zero inversion) | `18.dp` `RectangleShape`, `plateColor = if (colors.isNightMode) colors.surface else colors.background`, `borderColor = colors.border` (`1.dp`), `insetDp = 0.dp`, `ContentScale.Fit`, centered `colors.ink` letter or `Canvas` glyph |
+| **Non-E-Ink Light** (`WHITE`, `LIGHT_GRAY`, `SEPIA`) | `18.dp` `.color_icon.png` (`ARGB_8888`), `shape = CircleShape`, `plateColor = null`, `borderColor = null`, `insetDp = 0.dp`, `ContentScale.Crop` (borderless edge-to-edge circle) | `18.dp` `CircleShape`, `plateColor = colors.surfaceSubtle`, `borderColor = colors.border` (`1.dp`), `insetDp = 0.dp`, `ContentScale.Fit`, centered `colors.ink` letter or `Canvas` glyph |
+| **Non-E-Ink Dark** (`BLACK`, `DARK_GRAY`, `NAVY`, `!needsLightPlateOnDark`) | `18.dp` `.color_icon.png` (`ARGB_8888`), `shape = CircleShape`, `plateColor = null`, `borderColor = null`, `insetDp = 0.dp`, `ContentScale.Crop` | `18.dp` `CircleShape`, `plateColor = colors.surfaceSubtle`, `borderColor = colors.border` (`1.dp`), `insetDp = 0.dp`, `ContentScale.Fit`, centered `colors.ink` letter or `Canvas` glyph |
+| **Non-E-Ink Dark** (`BLACK`, `DARK_GRAY`, `NAVY`, `needsLightPlateOnDark`) | `18.dp` `CircleShape`, `plateColor = DayEInkColors.background` (`#FFFFFF`), `borderColor = null`, `insetDp = 2.dp`, `ContentScale.Fit` (adaptive light backing for dark transparent glyphs; zero border/shadow/inversion) | — |
 
 - **Exact Compose Modifier Order**:
-  Let `val shape = if (nonEInkMode) RoundedCornerShape(2.dp) else RectangleShape`. Apply modifiers in exact order so rounded clips never leak square backgrounds or clipped borders:
-  `Modifier.size(14.dp).clip(shape)` → `.then(if (spec.plateColor != null) Modifier.background(spec.plateColor, shape) else Modifier)` → `.then(if (spec.borderColor != null) Modifier.border(1.dp, spec.borderColor, shape) else Modifier)` → `.padding(spec.insetDp)`.
-- **Font-Scale Safety inside `14.dp × 14.dp`**:
-  Use `dp`-locked text sizing so accessibility `fontScale >= 1.35f` never overflows the `14.dp` box:
+  Let `val shape = if (nonEInkMode) CircleShape else RectangleShape`. Apply modifiers in exact order so circular clips never leak square backgrounds or clipped borders:
+  `Modifier.size(18.dp).clip(shape)` → `.then(if (spec.plateColor != null) Modifier.background(spec.plateColor, shape) else Modifier)` → `.then(if (spec.borderColor != null) Modifier.border(1.dp, spec.borderColor, shape) else Modifier)` → `.padding(spec.insetDp)`, passing `contentScale = spec.contentScale` to `Image(...)`.
+- **Font-Scale Safety inside `18.dp × 18.dp`**:
+  Use `dp`-locked text sizing so accessibility `fontScale >= 1.35f` never overflows the `18.dp` box:
   ```kotlin
   val density = LocalDensity.current
-  val monogramFontSize = with(density) { 9.dp.toSp() }
-  val monogramLineHeight = with(density) { 10.dp.toSp() }
+  val monogramFontSize = with(density) { 12.dp.toSp() }
+  val monogramLineHeight = with(density) { 13.dp.toSp() }
   ```
   with `PlatformTextStyle(includeFontPadding = false)`, `FontWeight.Bold`, `maxLines = 1`.
 - **Fallback Glyph (`monogram.letter == null`) `Canvas` Geometry**:
-  Inside the `14.dp` box (`inset = 2.5.dp` when drawing on `14.dp`, stroke = `1.2.dp.toPx()` in `colors.ink`, `StrokeCap.Round`, `StrokeJoin.Round`), draw a crisp rectangular document outline (`topLeft = (2.5.dp, 2.dp)`, `size = (9.dp, 10.dp)`, `cornerRadius = 1.dp`, `style = Stroke(width = strokePx)`) with two horizontal content lines inside (`(4.5.dp, 5.5.dp) → (9.5.dp, 5.5.dp)` and `(4.5.dp, 8.dp) → (9.5.dp, 8.dp)`). Zero emoji or external font glyphs.
+  Inside the `18.dp` box (stroke = `1.25.dp.toPx()` in `colors.ink`, `StrokeCap.Round`, `StrokeJoin.Round`), draw a crisp rectangular document outline (`topLeft = (w * 0.18f, h * 0.14f)`, `size = (w * 0.64f, h * 0.72f)`, `cornerRadius = w * 0.07f`, `style = Stroke(width = strokePx)`) with two horizontal content lines inside (`(w * 0.32f, h * 0.39f) → (w * 0.68f, h * 0.39f)` and `(w * 0.32f, h * 0.57f) → (w * 0.68f, h * 0.57f)`). Zero emoji or external font glyphs.
 - **Previews**:
-  Update `@Preview` coverage in `HomeArticleRows.kt` / `HomeFaviconBadge.kt` (`320 × 533 dp` / `320 × 437 dp` Kompakt previews for E-Ink Day, E-Ink Night, Non-E-Ink `LightColorTheme.SEPIA`, Non-E-Ink `DarkColorTheme.NAVY`, `fontScale = 1.35f`, monogram + fallback glyph + loaded bitmap cases).
+  Update `@Preview` coverage in `HomeArticleRows.kt` / `HomeFaviconBadge.kt` (`320 × 437 dp` Kompakt previews + badge row previews covering opaque circular icon, transparent dark-ink icon with `needsLightPlateOnDark = true`, monogram, and Canvas glyph across E-Ink Day, E-Ink Night, Non-E-Ink `LightColorTheme.SEPIA` with `fontScale = 1.35f`, and Non-E-Ink `DarkColorTheme.NAVY`).
 
 ---
 
@@ -709,49 +708,49 @@ Inside `ArticleRowPage(...)`:
 ### 7.1 File Manifest (All Inside `reader/app/` + Docs)
 
 **New Source Files (`reader/app/src/main/kotlin/com/epod/reader/`):**
-1. `data/FaviconKeyResolver.kt` — `FaviconSource`, `FaviconMonogram`, `FaviconSpec`, `FaviconKeyResolver`.
-2. `data/IcoDecoder.kt` — `IcoDecodedFrame`, `IcoDecoder` (pure-Kotlin ICO + BMP DIB + AND-mask parser).
-3. `data/FaviconImageTranscoder.kt` — `FaviconImageTranscoder` (bounds-checked raster + ICO decode, aspect downscale `<= 48×48`, E-Ink `.mono.png` & Non-E-Ink `.color_icon.png` lossless PNG encoder + decoders).
-4. `data/FaviconCacheRepository.kt` — `FaviconCacheRepository` (`filesDir/favicons/`, `512 KB` RAM LRU, single-flight cancellation-isolated `Deferred`, `Semaphore(4)`, DDG `nxdomain.invalid.ico` 30-day probe, `.fail` 24h vs transient 60s reconnect-cleared cooldown, `1,000`-file disk LRU eviction, orphan pruning, bounded sync prefetch).
+1. `data/FaviconKeyResolver.kt` — `FaviconSource` (`RemoteUrl`, `GoogleFaviconHost`), `FaviconMonogram`, `FaviconSpec`, `FaviconKeyResolver`.
+2. `data/IcoDecoder.kt` — `IcoDecodedFrame`, `IcoDecoder` (pure-Kotlin ICO + BMP DIB + AND-mask parser, `DEFAULT_TARGET_SIZE_PX = 64`).
+3. `data/FaviconImageTranscoder.kt` — `FaviconBitmap(bitmap, needsLightPlateOnDark)`, `FaviconImageTranscoder` (bounds-checked raster + ICO decode, aspect downscale `<= 64×64`, E-Ink `.mono.png` & Non-E-Ink `.color_icon.png` lossless PNG encoder, decoders, and off-Main dark-plate heuristic).
+4. `data/FaviconCacheRepository.kt` — `FaviconCacheRepository` (`filesDir/favicons/`, `1 MB` RAM LRU storing `FaviconBitmap`, single-flight cancellation-isolated `Deferred`, `Semaphore(4)`, Google `nxdomain.invalid` 30-day probe, `.fail` 24h vs transient 60s reconnect-cleared cooldown, `1,000`-file disk LRU eviction, orphan pruning, bounded sync prefetch).
 5. `ui/components/HomeFaviconBadge.kt` — `HomeFaviconBadge`, theme-spec helper `resolveFaviconBadgeVisualSpec`, `Canvas` fallback glyph, and badge `@Preview`s.
 
 **Modified Source Files (`reader/app/src/main/kotlin/com/epod/reader/`):**
-1. `data/AppPreferences.kt` — `getDdgDefaultFaviconSha256()`, `getDdgDefaultFaviconCheckedAtMs()`, `setDdgDefaultFaviconCache(...)` + `SharedPrefsAppPreferences` keys.
+1. `data/AppPreferences.kt` — `getGoogleDefaultFaviconSha256()`, `getGoogleDefaultFaviconCheckedAtMs()`, `setGoogleDefaultFaviconCache(...)` + `SharedPrefsAppPreferences` keys.
 2. `data/ContentDownloadManager.kt` — optional `faviconCacheRepository: FaviconCacheRepository? = null`, defaulted 6th field `StorageStats.faviconBytes: Long = 0L`, `clearAllLocalFiles()` cleanup.
 3. `data/SyncCoordinator.kt` & `data/SyncMutationDelegate.kt` — optional `faviconCacheRepository` + `prefetchScope`, `dispatchOrphanFileCleanup(..., pruneFavicons = false)`, synchronous legacy wipe in `ensureIntegrity()`, synchronous `syncTabInternal()` / `disconnectTabInternal()` / `purgeRemoteDeletedDocument()` / `clearUnpinnedCache()` pruning with `preserveEpochAfter`, GReader `401` cooldown clear on `FEED` sync, and non-blocking sync-time prefetch (`MAX_SYNC_FAVICON_PREFETCH = 40`) on `prefetchScope` outside `tabSyncMutexes` / `outboxDbMutex`.
 4. `AppContainer.kt` — construct `faviconCacheRepository`, `favicons/` `mkdirs()` in `prewarmAsync()`, wire into `ContentDownloadManager`, `SyncCoordinator` (`prefetchScope = appScope`), and `ReaderViewModel.Factory`.
-5. `ui/ReaderUiModels.kt` & `ui/ReaderViewModel.kt` — `ReaderUiState.faviconCacheVersion`, optional `faviconCacheRepository`, `cacheVersionFlow` collection, `peekCachedFavicon`, `loadFaviconBitmap`, `loadFaviconsForPage`.
+5. `ui/ReaderUiModels.kt` & `ui/ReaderViewModel.kt` — `ReaderUiState.faviconCacheVersion`, optional `faviconCacheRepository`, `cacheVersionFlow` collection, `peekCachedFavicon`, `loadFaviconBitmap`, `loadFaviconsForPage` (returning `FaviconBitmap?`).
 6. `MainActivity.kt` — pass `faviconCacheVersion` and favicon callbacks from `ReaderViewModel` to `HomeScreen`.
 7. `ui/components/EInkFormatters.kt` — append `" · icons %.1f MB"` inside the parenthetical of `formatStorageSummary(stats)` when `stats.faviconBytes > 0L`.
-8. `ui/screens/HomeScreen.kt` & `ui/screens/HomeArticleRows.kt` *(plus `HomeBannersAndBars.kt` preview source-compatibility via defaults)* — page-batch `LaunchedEffect` in `ArticleRowPage` (`HomeArticleRows.kt:391, 412`), `ScrollableArticleRow` `remember + LaunchedEffect` in `nonEInkMode` `EInkScrollableList`, `HomeFaviconBadge` in `ArticleRow`, `Modifier.weight(1f, fill = false)` on `metaText`, Kompakt previews.
+8. `ui/screens/HomeScreen.kt` & `ui/screens/HomeArticleRows.kt` *(plus `HomeBannersAndBars.kt` preview source-compatibility via defaults)* — page-batch `LaunchedEffect` in `ArticleRowPage`, `ScrollableArticleRow` `remember + LaunchedEffect` in `nonEInkMode` `EInkScrollableList`, `HomeFaviconBadge` in `ArticleRow`, `Modifier.weight(1f, fill = false)` on `SourceAndDetailText`, Kompakt previews.
 
 **Modified Test & Doc Files:**
-1. `reader/app/src/test/kotlin/com/epod/reader/testutil/ReaderTestFakes.kt` (`InMemoryAppPreferences` DDG probe methods + `TestSyncHarness` `faviconCacheRepository`), `ReaderBackendTestFakes.kt` (`FakeAssetDownloader.statusException` mapping `status in 400..499` excluding `401`/`429` to `BackendException.PermanentProtocol`, matching `OkHttpAssetDownloader.kt:389-396`), `ReaderViewModelTestFixtures.kt`, and `ui/components/EInkFormattersTest.kt` (`faviconBytes > 0L` case).
+1. `reader/app/src/test/kotlin/com/epod/reader/testutil/ReaderTestFakes.kt` (`InMemoryAppPreferences` Google probe methods + `TestSyncHarness` `faviconCacheRepository`), `ReaderBackendTestFakes.kt` (`FakeAssetDownloader.statusException` mapping `status in 400..499` excluding `401`/`429` to `BackendException.PermanentProtocol`, matching `OkHttpAssetDownloader.kt:389-396`), `ReaderViewModelTestFixtures.kt`, and `ui/components/EInkFormattersTest.kt` (`faviconBytes > 0L` case).
 2. New tests listed in §7.3.
-3. `reader/AGENTS.md` (checks 1:1 `.kt` parity for **both** `reader/app/src/main/kotlin` and `reader/app/src/test/kotlin` under `6,000` B—reclaim `~350+` B of existing prose in place!) and `reader/README.md` (mention automatic source favicons & monogram fallback on `Feed`/`Later`/`Archive` rows).
+3. `reader/AGENTS.md` (checks 1:1 `.kt` parity for **both** `reader/app/src/main/kotlin` and `reader/app/src/test/kotlin` under `6,000` B) and `reader/README.md` (mention automatic source favicons & monogram fallback on `Feed`/`Later`/`Archive` rows).
 
 ### 7.2 Recommended Hybrid Implementation Split
 
 Execute sequentially on a dedicated feature branch off `main`:
 1. **Run 1 (`Model: "inherit"`) — Core Engine, Security, Caching & Sync**:
    - `FaviconKeyResolver.kt`, `IcoDecoder.kt`, `FaviconImageTranscoder.kt`, `FaviconCacheRepository.kt`, `AppPreferences.kt`, `ContentDownloadManager.kt`, `SyncCoordinator.kt`, `SyncMutationDelegate.kt`, `AppContainer.kt`, `EInkFormatters.kt`, `ReaderTestFakes.kt`, `ReaderBackendTestFakes.kt`.
-   - Unit tests: `IcoDecoderTest`, `FaviconKeyResolverTest`, `FaviconImageTranscoderTest`, `FaviconCacheRepositoryTest`, `SyncCoordinatorFaviconTest`, `AppPreferencesFormattingTest` (DDG probe keys), `EInkFormattersTest` (favicon storage summary).
+   - Unit tests: `IcoDecoderTest`, `FaviconKeyResolverTest`, `FaviconImageTranscoderTest`, `FaviconCacheRepositoryTest`, `SyncCoordinatorFaviconTest`, `AppPreferencesFormattingTest` (Google probe keys), `EInkFormattersTest` (favicon storage summary).
 2. **Run 2 (`Model: "flash"`) — UI, Theme Rendering, ViewModel Wiring & Docs**:
    - `HomeFaviconBadge.kt`, `ReaderUiModels.kt`, `ReaderViewModel.kt`, `MainActivity.kt`, `HomeScreen.kt`, `HomeArticleRows.kt`, `ReaderViewModelTestFixtures.kt`.
    - Unit tests: `ReaderViewModelFaviconTest`, `HomeArticleRowsFaviconTest` + Kompakt `@Preview`s.
-   - Sync `reader/AGENTS.md` (reclaiming `~350+` bytes so all new main+test files stay `< 6,000 B`) and `reader/README.md`, then run `./scripts/check-docs.sh` and full Gradle verification.
+   - Sync `reader/AGENTS.md` (keeping `< 6,000 B`), `reader/README.md`, `multi-backend-architecture.md`, and `stage3-favicons.md`, then run `./scripts/check-docs.sh` and full Gradle verification.
 
 ### 7.3 Unit Test Matrix (JVM JUnit4, `isReturnDefaultValues = true`)
 
 | Suite | Required Scenarios & Assertions |
 |---|---|
-| `IcoDecoderTest` | • `ICONDIR` validation: rejects `reserved != 0`, `type == 2` (CUR), `count == 0`, `count > 64`, truncated directory, `Int32` offset+size overflow<br>• Frame scoring prefers `48px` (`>= 48` smallest over `< 48`, higher bpp tie-break) and falls back to 2nd valid entry when 1st entry payload is corrupted<br>• Embedded PNG slice returns `EncodedPng`<br>• DIB (`biSize in {40, 52, 56, 108, 124}`, `BI_RGB` + `32`-bpp `BI_BITFIELDS`): `1/4/8/24/32 bpp`, `biClrUsed <= (1 shl biBitCount)` + OOB palette index safety, bottom-up & negative top-down `biHeight`, `width = 0 → 256`, row-aligned double-height XOR+AND, 32-bit embedded non-zero alpha vs 32-bit all-zero alpha falling back to 1-bit AND mask<br>• Rejects `> 512 × 512` before pixel allocation; `<svg>`/`<?xml>`/`<!DOCTYPE` returns `null` |
-| `FaviconKeyResolverTest` | • Excludes `DocumentKinds.BOOK`; supports `FEED`/`LATER`/`ARCHIVE`<br>• Tier 1 URL sanitization (`http`/`https` only, rejects `file:`/`data:`/`javascript:` and non-empty URL userinfo, strips `#fragment`), rejects private/local IPs on Readwise/Feedbin, allows GReader local origin flag, sets `includeAccountAuthIfSameOrigin` strictly for `GREADER`<br>• Tier 2 host fallback `normalizePublicDdgHost(feedHomeUrl) ?: normalizePublicDdgHost(sourceUrl)` (private/`.local`/`read.readwise.io` `feedHomeUrl` falls back to public `sourceUrl`), IDN `USE_STD3_ASCII_RULES` (`münchen.de` → `xn--mnchen-3ya.de`) + punycode TLDs (`xn--...`), rejects IPv4/IPv6/single-label/`.local`/`.lan`/`.home`/`.internal`/`.localhost`/`.arpa`/`.test`/`.invalid`/`.localdomain`/`.onion`/`.example`, rejects `readwise.io`/`*.readwise.io` on `READWISE` docs<br>• Tier 3 monogram: NFD accent strip (`Échos` → `'E'`), skips generic `"Article"`/`"Feed"` when host present, avoids `'X'` from `xn--` punycode when human host has no ASCII alnum (`letter = null` fallback glyph) |
-| `FaviconImageTranscoderTest` | • Rejects `> 256 KB` and `> 512 × 512` bounds<br>• `isLikelySupportedPayload` validates raster `1..512`, `"BM"` BMP `1..512`, and decodable ICO frames while rejecting HTML/SVG/oversized inputs<br>• Pure-Kotlin `scaleArgbPixels` preserves aspect ratio `<= 48 × 48` (leaves `<= 48` unscaled)<br>• Pure-Kotlin `convertArgbToMonochrome` composites semi-transparent pixels over `#FFFFFF` and maps Rec. 601 + `sCurveLut` accurately |
-| `FaviconCacheRepositoryTest` | • Tier 1 → Tier 2 (`MockWebServer`/fake `AssetDownloader`) → `null` fallback; cross-account GReader local-origin isolation (`isSameOrigin` against `account.credentials.serverBaseUrl`)<br>• GReader same-origin `includeAccountAuthIfSameOrigin = true` on Tier 1 and `false` on Tier 2; GReader `401` uses `60s` transient cooldown (no `.fail`), clears on `clearGReaderAuthCooldowns(AccountId)`, allows `peekCachedBitmap` to hit `tier2` in RAM during Tier 1 cooldown, falls back to Tier 2 if public<br>• DDG probe hits `/ip3/nxdomain.invalid.ico` once (`ddgProbeMutex` single-flight), verifies `isLikelySupportedPayload` + `faviconTranscoder != null`, caches SHA-256 + timestamp for `30d`, uses `24h` backoff on HTTP `4xx`/HTML without overwriting valid SHA-256, rejects matching placeholder globe and writes `24h` `.fail` for host<br>• Offline, `5xx`, `429`, & `IOException` **never** write `.fail` markers while HTTP `410` (and other non-`401`/`429` `4xx`) **writes** `.fail`; transient `60s` cooldown auto-clears when `FakeNetworkMonitor` transitions `false → true`<br>• Caller `CancellationException` on 1 of 2 waiters does **not** cancel shared `backgroundScope` `Deferred`, and immediate caller cancellation after `self.start()` does **not** leak `inFlight`<br>• `clearCache()` increments `cacheGeneration`, clears RAM/cooldowns/stale `inFlight`, and prevents in-flight resurrection; deterministic disk LRU enforces `<= 1,000` files on every overflow; `pruneOrphanedFavicons` syncs RAM + failure sets & obeys `preserveEpochAfter` under frozen `nowMs`; offline sibling fallback serves opposite-mode file cleanly |
-| `SyncCoordinatorFaviconTest` | • `FEED`/`LATER` sync launches non-blocking prefetch on `prefetchScope` (cancelling prior job on re-sync or `disconnectTab`) for up to `40` unique `stableBatchKey` specs in Home order even when `wifiOnlyDownloads = true` on metered cellular<br>• `disconnectTab(FEED)` preserves `ddg:<host>` icons still referenced by `LATER` while pruning `FEED`-only `greader:<accountId>:...` files; `purgeRemoteDeletedDocument(docId, ...)` prunes orphaned favicons cleanly<br>• `clearUnpinnedCache()` clears `.fail` markers/cooldowns + `FEED`/`ARCHIVE` icons while keeping pinned `LATER` icons; `ensureIntegrity()` legacy wipe clears cleanly while async `dispatchOrphanFileCleanup(..., pruneFavicons = true)` preserves concurrent writes via `preserveEpochAfter` |
+| `IcoDecoderTest` | • `ICONDIR` validation: rejects `reserved != 0`, `type == 2` (CUR), `count == 0`, `count > 64`, truncated directory, `Int32` offset+size overflow<br>• Frame scoring prefers `64px` (`>= 64` smallest over `< 64`, higher bpp tie-break) and falls back to 2nd valid entry when 1st entry payload is corrupted<br>• Embedded PNG slice returns `EncodedPng`<br>• DIB (`biSize in {40, 52, 56, 108, 124}`, `BI_RGB` + `32`-bpp `BI_BITFIELDS`): `1/4/8/24/32 bpp`, `biClrUsed <= (1 shl biBitCount)` + OOB palette index safety, bottom-up & negative top-down `biHeight`, `width = 0 → 256`, row-aligned double-height XOR+AND, 32-bit embedded non-zero alpha vs 32-bit all-zero alpha falling back to 1-bit AND mask<br>• Rejects `> 512 × 512` before pixel allocation; `<svg>`/`<?xml>`/`<!DOCTYPE` returns `null` |
+| `FaviconKeyResolverTest` | • Excludes `DocumentKinds.BOOK`; supports `FEED`/`LATER`/`ARCHIVE`<br>• Tier 1 URL sanitization (`http`/`https` only, rejects `file:`/`data:`/`javascript:` and non-empty URL userinfo, strips `#fragment`), rejects private/local IPs on Readwise/Feedbin, allows GReader local origin flag, sets `includeAccountAuthIfSameOrigin` strictly for `GREADER`<br>• Tier 2 host fallback `normalizePublicFallbackHost(feedHomeUrl) ?: normalizePublicFallbackHost(sourceUrl)` (private/`.local`/`read.readwise.io` `feedHomeUrl` falls back to public `sourceUrl`), builds `https://www.google.com/s2/favicons?domain=<host>&sz=64` with `"gfav:<host>"` key, IDN `USE_STD3_ASCII_RULES` (`münchen.de` → `xn--mnchen-3ya.de`) + punycode TLDs (`xn--...`), rejects IPv4/IPv6/single-label/`.local`/`.lan`/`.home`/`.internal`/`.localhost`/`.arpa`/`.test`/`.invalid`/`.localdomain`/`.onion`/`.example`, rejects `readwise.io`/`*.readwise.io` on `READWISE` docs<br>• Tier 3 monogram: NFD accent strip (`Échos` → `'E'`), skips generic `"Article"`/`"Feed"` when host present, avoids `'X'` from `xn--` punycode when human host has no ASCII alnum (`letter = null` fallback glyph) |
+| `FaviconImageTranscoderTest` | • Rejects `> 256 KB` and `> 512 × 512` bounds<br>• `isLikelySupportedPayload` validates raster `1..512`, `"BM"` BMP `1..512`, and decodable ICO frames while rejecting HTML/SVG/oversized inputs<br>• Pure-Kotlin `scaleArgbPixels` preserves aspect ratio `<= 64 × 64` (leaves `<= 64` unscaled)<br>• Pure-Kotlin `convertArgbToMonochrome` composites semi-transparent pixels over `#FFFFFF` and maps Rec. 601 + `sCurveLut` accurately<br>• `needsLightPlateOnDark` triggers for transparent dark-ink icons and stays `false` for opaque, bright, or vivid icons |
+| `FaviconCacheRepositoryTest` | • Tier 1 → Tier 2 (`MockWebServer`/fake `AssetDownloader`) → `null` fallback; cross-account GReader local-origin isolation (`isSameOrigin` against `account.credentials.serverBaseUrl`)<br>• GReader same-origin `includeAccountAuthIfSameOrigin = true` on Tier 1 and `false` on Tier 2; GReader `401` uses `60s` transient cooldown (no `.fail`), clears on `clearGReaderAuthCooldowns(AccountId)`, allows `peekCachedBitmap` to hit `tier2` in RAM during Tier 1 cooldown, falls back to Tier 2 if public<br>• Google probe hits `/s2/favicons?domain=nxdomain.invalid&sz=64` once (`googleProbeMutex` single-flight), verifies `isLikelySupportedPayload` + `faviconTranscoder != null`, caches SHA-256 + timestamp for `30d`, uses `24h` backoff on HTTP `4xx`/HTML without overwriting valid SHA-256, rejects matching placeholder globe and writes `24h` `.fail` for host<br>• Offline, `5xx`, `429`, & `IOException` **never** write `.fail` markers while HTTP `410` (and other non-`401`/`429` `4xx`) **writes** `.fail`; transient `60s` cooldown auto-clears when `FakeNetworkMonitor` transitions `false → true`<br>• Caller `CancellationException` on 1 of 2 waiters does **not** cancel shared `backgroundScope` `Deferred`, and immediate caller cancellation after `self.start()` does **not** leak `inFlight`<br>• `clearCache()` increments `cacheGeneration`, clears RAM/cooldowns/stale `inFlight`, and prevents in-flight resurrection; deterministic disk LRU enforces `<= 1,000` files on every overflow; `pruneOrphanedFavicons` syncs RAM + failure sets & obeys `preserveEpochAfter` under frozen `nowMs`; offline sibling fallback serves opposite-mode file cleanly |
+| `SyncCoordinatorFaviconTest` | • `FEED`/`LATER` sync launches non-blocking prefetch on `prefetchScope` (cancelling prior job on re-sync or `disconnectTab`) for up to `40` unique `stableBatchKey` specs in Home order even when `wifiOnlyDownloads = true` on metered cellular<br>• `disconnectTab(FEED)` preserves `gfav:<host>` icons still referenced by `LATER` while pruning `FEED`-only `greader:<accountId>:...` files; `purgeRemoteDeletedDocument(docId, ...)` prunes orphaned favicons cleanly<br>• `clearUnpinnedCache()` clears `.fail` markers/cooldowns + `FEED`/`ARCHIVE` icons while keeping pinned `LATER` icons; `ensureIntegrity()` legacy wipe clears cleanly while async `dispatchOrphanFileCleanup(..., pruneFavicons = true)` preserves concurrent writes via `preserveEpochAfter` |
 | `ReaderViewModelFaviconTest` | • `peekCachedFavicon` hits RAM synchronously without I/O; `loadFaviconsForPage` deduplicates shared `stableBatchKey`s; `Books` ignored; `cacheVersionFlow` drives `ReaderUiState.faviconCacheVersion`<br>• `DevSettings` `StorageStats` + `clearUnpinnedCache()` updates `faviconBytes` cleanly |
-| `HomeArticleRowsFaviconTest` | • Pure theme-visual resolver tests (`resolveFaviconBadgeVisualSpec`) across all 8 themes (`DayEInkColors`, `NightEInkColors`, `LightColorTheme.*`, `DarkColorTheme.*`) verifying sharp vs `RoundedCornerShape(2.dp)`, E-Ink Night `#FFFFFF` plate (`borderColor = null`, `1.dp` inset), Non-E-Ink Dark `#FFFFFF` plate (`borderColor = colors.border`, `1.dp` inset), and zero photo inversion<br>• `dp`-locked monogram font calculation invariance across `fontScale = 1.0f / 1.35f / 2.0f`<br>• `HomeLayoutMetrics` row-height invariants unchanged |
+| `HomeArticleRowsFaviconTest` | • Pure theme-visual resolver tests (`resolveFaviconBadgeVisualSpec`) across all 8 themes (`DayEInkColors`, `NightEInkColors`, `LightColorTheme.*`, `DarkColorTheme.*`) verifying borderless `RectangleShape` + `ContentScale.Fit` in E-Ink Day/Night, `CircleShape` + `ContentScale.Crop` on Light and opaque Dark Non-E-Ink icons, `CircleShape` + `#FFFFFF` plate (`2.dp` inset, `borderColor = null`, `ContentScale.Fit`) when `needsLightPlateOnDark == true` in Non-E-Ink Dark, and zero photo inversion<br>• `dp`-locked `12.dp`/`13.dp` monogram font calculation invariance across `fontScale = 1.0f / 1.35f / 2.0f`<br>• `HomeLayoutMetrics` row-height invariants unchanged |
 
 ### 7.4 Verification Commands
 

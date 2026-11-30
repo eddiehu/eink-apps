@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -54,7 +54,7 @@ internal const val FAVICON_BADGE_SIZE_DP_VALUE = 18f
 internal val FAVICON_BADGE_SIZE_DP: Dp = FAVICON_BADGE_SIZE_DP_VALUE.dp
 
 internal val FAVICON_BADGE_SHAPE_EINK: Shape = RectangleShape
-internal val FAVICON_BADGE_SHAPE_TONAL: Shape = RoundedCornerShape(2.dp)
+internal val FAVICON_BADGE_SHAPE_TONAL: Shape = CircleShape
 
 internal data class FaviconBadgeVisualSpec(
     val shape: Shape,
@@ -62,30 +62,43 @@ internal data class FaviconBadgeVisualSpec(
     val borderColor: Color?,
     val insetDp: Dp,
     val contentColor: Color,
+    val contentScale: ContentScale,
 )
 
 internal fun resolveFaviconBadgeVisualSpec(
     hasBitmap: Boolean,
+    needsLightPlateOnDark: Boolean = false,
     nonEInkMode: Boolean,
     colors: EInkColors,
 ): FaviconBadgeVisualSpec {
     val shape = if (nonEInkMode) FAVICON_BADGE_SHAPE_TONAL else FAVICON_BADGE_SHAPE_EINK
     if (hasBitmap) {
-        return if (colors.isNightMode) {
-            FaviconBadgeVisualSpec(
+        return when {
+            nonEInkMode && colors.isNightMode && needsLightPlateOnDark -> FaviconBadgeVisualSpec(
                 shape = shape,
                 plateColor = DayEInkColors.background,
-                borderColor = if (nonEInkMode) colors.border else null,
-                insetDp = 1.dp,
+                borderColor = null,
+                insetDp = 2.dp,
                 contentColor = colors.ink,
+                contentScale = ContentScale.Fit,
             )
-        } else {
-            FaviconBadgeVisualSpec(
+
+            nonEInkMode -> FaviconBadgeVisualSpec(
                 shape = shape,
                 plateColor = null,
                 borderColor = null,
                 insetDp = 0.dp,
                 contentColor = colors.ink,
+                contentScale = ContentScale.Crop,
+            )
+
+            else -> FaviconBadgeVisualSpec(
+                shape = shape,
+                plateColor = null,
+                borderColor = null,
+                insetDp = 0.dp,
+                contentColor = colors.ink,
+                contentScale = ContentScale.Fit,
             )
         }
     }
@@ -100,6 +113,7 @@ internal fun resolveFaviconBadgeVisualSpec(
         borderColor = colors.border,
         insetDp = 0.dp,
         contentColor = colors.ink,
+        contentScale = ContentScale.Fit,
     )
 }
 
@@ -117,6 +131,7 @@ fun HomeFaviconBadge(
     val colors = EInkTheme.colors
     val spec = resolveFaviconBadgeVisualSpec(
         hasBitmap = bitmap != null,
+        needsLightPlateOnDark = favicon?.needsLightPlateOnDark == true,
         nonEInkMode = nonEInkMode,
         colors = colors,
     )
@@ -147,7 +162,7 @@ fun HomeFaviconBadge(
             Image(
                 bitmap = imageBitmap,
                 contentDescription = null,
-                contentScale = ContentScale.Fit,
+                contentScale = spec.contentScale,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -206,6 +221,15 @@ private fun FaviconBadgeSampleRow(nonEInkMode: Boolean) {
             eraseColor(android.graphics.Color.rgb(210, 72, 42))
         }
     }
+    val darkInkBitmap = remember {
+        Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            for (y in 4 until 12) {
+                for (x in 4 until 12) {
+                    setPixel(x, y, android.graphics.Color.BLACK)
+                }
+            }
+        }
+    }
     Row(
         modifier = Modifier
             .background(EInkTheme.colors.background)
@@ -214,8 +238,13 @@ private fun FaviconBadgeSampleRow(nonEInkMode: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HomeFaviconBadge(
-            favicon = FaviconBitmap(sampleBitmap),
+            favicon = FaviconBitmap(sampleBitmap, needsLightPlateOnDark = false),
             monogram = FaviconMonogram('S'),
+            nonEInkMode = nonEInkMode,
+        )
+        HomeFaviconBadge(
+            favicon = FaviconBitmap(darkInkBitmap, needsLightPlateOnDark = true),
+            monogram = FaviconMonogram('D'),
             nonEInkMode = nonEInkMode,
         )
         HomeFaviconBadge(

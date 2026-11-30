@@ -1,5 +1,8 @@
 package com.epod.reader.ui.screens
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.theme.DarkColorTheme
@@ -21,98 +24,107 @@ class HomeArticleRowsFaviconTest {
 
     @Test
     fun resolveFaviconBadgeVisualSpec_coversAll8ThemesWithoutBitmapInversion() {
-        // 1. E-Ink Day
-        val eInkDayBitmap = resolveFaviconBadgeVisualSpec(
-            hasBitmap = true,
-            nonEInkMode = false,
-            colors = DayEInkColors,
-        )
-        assertEquals(FAVICON_BADGE_SHAPE_EINK, eInkDayBitmap.shape)
-        assertNull(eInkDayBitmap.plateColor)
-        assertNull(eInkDayBitmap.borderColor)
-        assertEquals(0.dp, eInkDayBitmap.insetDp)
+        assertEquals(RectangleShape, FAVICON_BADGE_SHAPE_EINK)
+        assertEquals(CircleShape, FAVICON_BADGE_SHAPE_TONAL)
 
-        val eInkDayMonogram = resolveFaviconBadgeVisualSpec(
-            hasBitmap = false,
-            nonEInkMode = false,
-            colors = DayEInkColors,
-        )
-        assertEquals(FAVICON_BADGE_SHAPE_EINK, eInkDayMonogram.shape)
-        assertEquals(DayEInkColors.background, eInkDayMonogram.plateColor)
-        assertEquals(DayEInkColors.border, eInkDayMonogram.borderColor)
-        assertEquals(0.dp, eInkDayMonogram.insetDp)
-        assertEquals(DayEInkColors.ink, eInkDayMonogram.contentColor)
+        // 1. E-Ink Day & E-Ink Night (borderless RectangleShape + Fit, no white plate even on Night)
+        for ((themeName, colors) in listOf("EInkDay" to DayEInkColors, "EInkNight" to NightEInkColors)) {
+            for (needsLightPlate in listOf(false, true)) {
+                val bitmapSpec = resolveFaviconBadgeVisualSpec(
+                    hasBitmap = true,
+                    needsLightPlateOnDark = needsLightPlate,
+                    nonEInkMode = false,
+                    colors = colors,
+                )
+                assertEquals(themeName, RectangleShape, bitmapSpec.shape)
+                assertNull(themeName, bitmapSpec.plateColor)
+                assertNull(themeName, bitmapSpec.borderColor)
+                assertEquals(themeName, 0.dp, bitmapSpec.insetDp)
+                assertEquals(themeName, ContentScale.Fit, bitmapSpec.contentScale)
+            }
 
-        // 2. E-Ink Night (#FFFFFF plate + 1.dp inset + no redundant border on bitmap)
-        val eInkNightBitmap = resolveFaviconBadgeVisualSpec(
-            hasBitmap = true,
-            nonEInkMode = false,
-            colors = NightEInkColors,
-        )
-        assertEquals(FAVICON_BADGE_SHAPE_EINK, eInkNightBitmap.shape)
-        assertEquals(DayEInkColors.background, eInkNightBitmap.plateColor)
-        assertNull(eInkNightBitmap.borderColor)
-        assertEquals(1.dp, eInkNightBitmap.insetDp)
-
-        val eInkNightMonogram = resolveFaviconBadgeVisualSpec(
-            hasBitmap = false,
-            nonEInkMode = false,
-            colors = NightEInkColors,
-        )
-        assertEquals(FAVICON_BADGE_SHAPE_EINK, eInkNightMonogram.shape)
-        assertEquals(NightEInkColors.surface, eInkNightMonogram.plateColor)
-        assertEquals(NightEInkColors.border, eInkNightMonogram.borderColor)
-        assertEquals(0.dp, eInkNightMonogram.insetDp)
-        assertEquals(NightEInkColors.ink, eInkNightMonogram.contentColor)
-
-        // 3. Non-E-Ink Light (WHITE, LIGHT_GRAY, SEPIA)
-        for (lightTheme in LightColorTheme.entries) {
-            val colors = lightTheme.colors
-            val bitmapSpec = resolveFaviconBadgeVisualSpec(
-                hasBitmap = true,
-                nonEInkMode = true,
+            val monogramSpec = resolveFaviconBadgeVisualSpec(
+                hasBitmap = false,
+                nonEInkMode = false,
                 colors = colors,
             )
-            assertEquals(lightTheme.name, FAVICON_BADGE_SHAPE_TONAL, bitmapSpec.shape)
-            assertNull(lightTheme.name, bitmapSpec.plateColor)
-            assertNull(lightTheme.name, bitmapSpec.borderColor)
-            assertEquals(lightTheme.name, 0.dp, bitmapSpec.insetDp)
+            assertEquals(themeName, RectangleShape, monogramSpec.shape)
+            val expectedPlate = if (colors.isNightMode) colors.surface else colors.background
+            assertEquals(themeName, expectedPlate, monogramSpec.plateColor)
+            assertEquals(themeName, colors.border, monogramSpec.borderColor)
+            assertEquals(themeName, 0.dp, monogramSpec.insetDp)
+            assertEquals(themeName, colors.ink, monogramSpec.contentColor)
+            assertEquals(themeName, ContentScale.Fit, monogramSpec.contentScale)
+        }
+
+        // 2. Non-E-Ink Light (WHITE, LIGHT_GRAY, SEPIA)
+        for (lightTheme in LightColorTheme.entries) {
+            val colors = lightTheme.colors
+            for (needsLightPlate in listOf(false, true)) {
+                val bitmapSpec = resolveFaviconBadgeVisualSpec(
+                    hasBitmap = true,
+                    needsLightPlateOnDark = needsLightPlate,
+                    nonEInkMode = true,
+                    colors = colors,
+                )
+                assertEquals(lightTheme.name, CircleShape, bitmapSpec.shape)
+                assertNull(lightTheme.name, bitmapSpec.plateColor)
+                assertNull(lightTheme.name, bitmapSpec.borderColor)
+                assertEquals(lightTheme.name, 0.dp, bitmapSpec.insetDp)
+                assertEquals(lightTheme.name, ContentScale.Crop, bitmapSpec.contentScale)
+            }
 
             val monogramSpec = resolveFaviconBadgeVisualSpec(
                 hasBitmap = false,
                 nonEInkMode = true,
                 colors = colors,
             )
-            assertEquals(lightTheme.name, FAVICON_BADGE_SHAPE_TONAL, monogramSpec.shape)
+            assertEquals(lightTheme.name, CircleShape, monogramSpec.shape)
             assertEquals(lightTheme.name, colors.surfaceSubtle, monogramSpec.plateColor)
             assertEquals(lightTheme.name, colors.border, monogramSpec.borderColor)
             assertEquals(lightTheme.name, 0.dp, monogramSpec.insetDp)
             assertEquals(lightTheme.name, colors.ink, monogramSpec.contentColor)
+            assertEquals(lightTheme.name, ContentScale.Fit, monogramSpec.contentScale)
         }
 
-        // 4. Non-E-Ink Dark (BLACK, DARK_GRAY, NAVY)
+        // 3. Non-E-Ink Dark (BLACK, DARK_GRAY, NAVY)
         for (darkTheme in DarkColorTheme.entries) {
             val colors = darkTheme.colors
-            val bitmapSpec = resolveFaviconBadgeVisualSpec(
+            val opaqueBitmapSpec = resolveFaviconBadgeVisualSpec(
                 hasBitmap = true,
+                needsLightPlateOnDark = false,
                 nonEInkMode = true,
                 colors = colors,
             )
-            assertEquals(darkTheme.name, FAVICON_BADGE_SHAPE_TONAL, bitmapSpec.shape)
-            assertEquals(darkTheme.name, DayEInkColors.background, bitmapSpec.plateColor)
-            assertEquals(darkTheme.name, colors.border, bitmapSpec.borderColor)
-            assertEquals(darkTheme.name, 1.dp, bitmapSpec.insetDp)
+            assertEquals(darkTheme.name, CircleShape, opaqueBitmapSpec.shape)
+            assertNull(darkTheme.name, opaqueBitmapSpec.plateColor)
+            assertNull(darkTheme.name, opaqueBitmapSpec.borderColor)
+            assertEquals(darkTheme.name, 0.dp, opaqueBitmapSpec.insetDp)
+            assertEquals(darkTheme.name, ContentScale.Crop, opaqueBitmapSpec.contentScale)
+
+            val darkInkBitmapSpec = resolveFaviconBadgeVisualSpec(
+                hasBitmap = true,
+                needsLightPlateOnDark = true,
+                nonEInkMode = true,
+                colors = colors,
+            )
+            assertEquals(darkTheme.name, CircleShape, darkInkBitmapSpec.shape)
+            assertEquals(darkTheme.name, DayEInkColors.background, darkInkBitmapSpec.plateColor)
+            assertNull(darkTheme.name, darkInkBitmapSpec.borderColor)
+            assertEquals(darkTheme.name, 2.dp, darkInkBitmapSpec.insetDp)
+            assertEquals(darkTheme.name, ContentScale.Fit, darkInkBitmapSpec.contentScale)
 
             val monogramSpec = resolveFaviconBadgeVisualSpec(
                 hasBitmap = false,
                 nonEInkMode = true,
                 colors = colors,
             )
-            assertEquals(darkTheme.name, FAVICON_BADGE_SHAPE_TONAL, monogramSpec.shape)
+            assertEquals(darkTheme.name, CircleShape, monogramSpec.shape)
             assertEquals(darkTheme.name, colors.surfaceSubtle, monogramSpec.plateColor)
             assertEquals(darkTheme.name, colors.border, monogramSpec.borderColor)
             assertEquals(darkTheme.name, 0.dp, monogramSpec.insetDp)
             assertEquals(darkTheme.name, colors.ink, monogramSpec.contentColor)
+            assertEquals(darkTheme.name, ContentScale.Fit, monogramSpec.contentScale)
         }
     }
 
