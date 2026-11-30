@@ -576,6 +576,22 @@ internal class ReaderDocumentOpenHelper(
         sessionController.notifyReaderVisibilityChanged(uiState.value)
     }
 
+    fun setReaderOverlayVisible(visible: Boolean) {
+        val cur = uiState.value
+        if (cur.showOverlay == visible) return
+        if (visible) {
+            uiState.update { state ->
+                if (state.showOverlay) state else state.copy(
+                    showOverlay = true,
+                    selectedLinkUrl = null,
+                )
+            }
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+        } else {
+            hideReaderOverlay()
+        }
+    }
+
     fun toggleFormattingSheet() {
         uiState.update { cur ->
             cur.copy(

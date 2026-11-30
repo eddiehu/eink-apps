@@ -1245,6 +1245,9 @@ class ReaderViewModel(
     fun hideReaderOverlay() =
         documentOpenHelper.hideReaderOverlay()
 
+    fun setReaderOverlayVisible(visible: Boolean) =
+        documentOpenHelper.setReaderOverlayVisible(visible)
+
     fun toggleFormattingSheet() =
         documentOpenHelper.toggleFormattingSheet()
 

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,6 +35,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -42,6 +44,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkToastBanner
@@ -50,6 +53,7 @@ import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberEInkPickerState
+import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
@@ -110,6 +114,7 @@ fun ReaderScreen(
     onNextPage: () -> Unit,
     onScrollPageChanged: (Int) -> Unit = {},
     onToggleOverlay: () -> Unit,
+    onSetOverlayVisible: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onOpenToc: () -> Unit,
     onToggleFormattingSheet: () -> Unit,
@@ -212,17 +217,9 @@ fun ReaderScreen(
     val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
         .coerceAtLeast(10f)
     val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
-    val topCutoutBufferPx = if (effectiveCutoutInsets.topPx > 0) {
-        with(density) { 4.dp.roundToPx() }
-    } else {
-        0
-    }
-    val effectiveScrollTopCutoutPx =
-        effectiveCutoutInsets.topPx.coerceAtLeast(0) + topCutoutBufferPx
     val continuousPageMetrics = remember(
         activeContinuousPaginated,
         paragraphGapPx,
-        effectiveScrollTopCutoutPx,
     ) {
         if (activeContinuousPaginated == null) {
             emptyList()
@@ -231,7 +228,7 @@ fun ReaderScreen(
                 pages = activeContinuousPaginated.pages,
                 outerVerticalMarginPx = activeContinuousPaginated.layoutMetrics.outerVerticalMarginPx,
                 paragraphGapPx = paragraphGapPx,
-                effectiveScrollTopCutoutPx = effectiveScrollTopCutoutPx,
+                effectiveScrollTopCutoutPx = 0,
             )
         }
     }
@@ -285,6 +282,39 @@ fun ReaderScreen(
         }
     }
 
+    val isTonal = EInkTheme.style.isTonal
+    val enableScrollOverlayChrome = !isPaginated && activeContinuousPaginated != null
+    val continuousCanScroll = remember(continuousListState) {
+        derivedStateOf {
+            continuousListState != null &&
+                (continuousListState.canScrollForward || continuousListState.canScrollBackward)
+        }
+    }.value
+    val latestOnSetOverlayVisible by rememberUpdatedState(onSetOverlayVisible)
+    val lockOverlayExpanded = showFormattingSheet ||
+        confirmAction != ConfirmAction.NONE ||
+        pickerState.activePicker != null
+    val barCollapseState = rememberEInkScrollBarCollapseState(
+        enabled = true,
+        lockExpanded = lockOverlayExpanded,
+        canScroll = if (enableScrollOverlayChrome) continuousCanScroll else false,
+        isNearTop = { false },
+        resetKey = listOf(doc?.id, isPaginated),
+        initialCollapsed = !showOverlay,
+        expandWhenCannotScroll = false,
+        allowBoundaryOverscroll = enableScrollOverlayChrome,
+        onScrollCollapseTargetChanged = { collapsed ->
+            latestOnSetOverlayVisible(!collapsed)
+        },
+    )
+    LaunchedEffect(showOverlay, isTonal) {
+        if (showOverlay) {
+            if (isTonal) barCollapseState.expand() else barCollapseState.snapExpanded()
+        } else {
+            if (isTonal) barCollapseState.collapse() else barCollapseState.snapCollapsed()
+        }
+    }
+
     EInkPickerHost(
         pickerState = pickerState,
         modifier = modifier,
@@ -294,11 +324,83 @@ fun ReaderScreen(
                 .fillMaxSize()
                 .background(colors.background),
         ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.background),
-        ) {
+            EInkCollapsibleChromeLayout(
+                overlayBars = true,
+                collapseFraction = {
+                    if (isTonal) barCollapseState.collapseFraction else if (showOverlay) 0f else 1f
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.background)
+                    .then(
+                        if (enableScrollOverlayChrome) {
+                            Modifier.nestedScroll(barCollapseState.nestedScrollConnection)
+                        } else {
+                            Modifier
+                        },
+                    ),
+                topBar = {
+                    val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else overlayTopInset
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface),
+                    ) {
+                        if (effectiveOverlayTopInset > 0.dp) {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(effectiveOverlayTopInset),
+                            )
+                        }
+                        ReaderTopOverlayBar(
+                            title = doc?.title.orEmpty(),
+                            horizontalCutoutInset = symHorizontalCutoutDp,
+                            showExternalLinkIndicator = articleOriginalUrl != null && canOpenExternalUrls,
+                            onTitleClick = if (articleOriginalUrl != null && canOpenExternalUrls) {
+                                { tryOpenExternalUrl(context, articleOriginalUrl) }
+                            } else {
+                                null
+                            },
+                            onBack = onBack,
+                        )
+                    }
+                },
+                bottomBar = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface),
+                    ) {
+                        EInkDivider(thickness = EInkTheme.style.barDividerWidth)
+                        ReaderBottomOverlayBar(
+                            doc = doc,
+                            hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
+                            showFormattingSheet = showFormattingSheet,
+                            confirmAction = confirmAction,
+                            horizontalCutoutInset = symHorizontalCutoutDp,
+                            showFetchFullArticle = showFetchFullArticle,
+                            isFetchingFullArticle = isFetchingFullArticle,
+                            onOpenToc = onOpenToc,
+                            onToggleFormatting = onToggleFormattingSheet,
+                            onRequestConfirm = { onRequestConfirmAction(null) },
+                            onConfirm = onConfirmPendingAction,
+                            onCancel = onCancelConfirmAction,
+                            onSaveFeedToLater = onSaveFeedToLater,
+                            onMarkFeedUnseen = onMarkFeedUnseen,
+                            onFetchFullArticle = onFetchFullArticle,
+                            onToggleFavorite = onToggleFavorite,
+                            onSetBookStatus = onSetBookStatus,
+                        )
+                    }
+                },
+            ) { chromePadding, _ ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.background),
+                    ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -628,9 +730,6 @@ fun ReaderScreen(
                             }
                         }
 
-                        val topCutoutDp = with(density) {
-                            effectiveScrollTopCutoutPx.toDp()
-                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -642,9 +741,7 @@ fun ReaderScreen(
                         ) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = topCutoutDp),
+                                modifier = Modifier.fillMaxSize(),
                             ) {
                                 itemsIndexed(
                                     items = activePaginated.pages,
@@ -753,152 +850,99 @@ fun ReaderScreen(
                 continuousProgressProvider = if (doc?.isBook != true) continuousProgressProvider else null,
                 onCycleMode = onCycleFooterMetricMode,
             )
-        }
-
-        if (showOverlay) {
-            val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else overlayTopInset
-            val latestOverlayDismiss by rememberUpdatedState(onToggleOverlay)
-            Column(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surface)
-                        .pointerInput(Unit) {
-                            detectTapGestures { /* Consume overlay taps */ }
-                        },
-                ) {
-                    if (effectiveOverlayTopInset > 0.dp) {
-                        Spacer(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(effectiveOverlayTopInset),
-                        )
                     }
-                    ReaderTopOverlayBar(
-                        title = doc?.title.orEmpty(),
-                        horizontalCutoutInset = symHorizontalCutoutDp,
-                        showExternalLinkIndicator = articleOriginalUrl != null && canOpenExternalUrls,
-                        onTitleClick = if (articleOriginalUrl != null && canOpenExternalUrls) {
-                            { tryOpenExternalUrl(context, articleOriginalUrl) }
-                        } else {
-                            null
-                        },
-                        onBack = onBack,
-                    )
-                }
 
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
-                    val minExposedHeightDp = computeMinExposedReadingTextHeightDp(
-                        availableMiddleHeightDp = maxHeight.value,
-                        fontSizeSp = formatting.fontSizeSp,
-                        lineHeightMultiplier = formatting.lineHeightMultiplier,
-                        verticalMarginDp = formatting.verticalMarginDp,
-                        fontScale = density.fontScale,
+                    val showMiddleDismissScrim = shouldShowReaderOverlayDismissScrim(
+                        showOverlay = showOverlay,
+                        showFormattingSheet = showFormattingSheet,
+                        confirmAction = confirmAction,
+                        isPaginated = isPaginated,
                     )
-                    val maxSheetHeight = (maxHeight - minExposedHeightDp.dp).coerceAtLeast(140.dp)
-
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Box(
+                    if (showMiddleDismissScrim) {
+                        val latestOverlayDismiss by rememberUpdatedState(onToggleOverlay)
+                        BoxWithConstraints(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .pointerInput(Unit) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        down.consume()
-                                        val touchSlop = viewConfiguration.touchSlop
-                                        var dismissed = false
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            event.changes.forEach { it.consume() }
-                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                            if (!change.pressed) {
-                                                if (!dismissed) {
-                                                    latestOverlayDismiss()
-                                                }
-                                                break
-                                            }
-                                            if (!dismissed && (change.position - down.position).getDistance() > touchSlop) {
-                                                dismissed = true
-                                                latestOverlayDismiss()
-                                            }
-                                        }
-                                    }
-                                },
-                        )
+                                .fillMaxSize()
+                                .padding(chromePadding),
+                        ) {
+                            val minExposedHeightDp = computeMinExposedReadingTextHeightDp(
+                                availableMiddleHeightDp = maxHeight.value,
+                                fontSizeSp = formatting.fontSizeSp,
+                                lineHeightMultiplier = formatting.lineHeightMultiplier,
+                                verticalMarginDp = formatting.verticalMarginDp,
+                                fontScale = density.fontScale,
+                            )
+                            val maxSheetHeight = (maxHeight - minExposedHeightDp.dp).coerceAtLeast(140.dp)
 
-                        if (showFormattingSheet) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = maxSheetHeight)
-                                    .background(colors.surface)
-                                    .pointerInput(Unit) {
-                                        detectTapGestures { /* Consume overlay taps */ }
-                                    },
-                            ) {
-                                FormattingSheet(
-                                    formatting = formatting,
-                                    nightModeSetting = nightModeSetting,
-                                    nonEInkMode = nonEInkMode,
-                                    paginationEnabled = paginationEnabled,
-                                    supportsDualPane = supportsDualPane,
-                                    horizontalCutoutInset = symHorizontalCutoutDp,
-                                    readingFontSelection = readingFontSelection,
-                                    userFonts = userFonts,
-                                    readingTabDisplayName = readingTabDisplayName,
-                                    onSetReadingFontSelection = onSetReadingFontSelection,
-                                    onSetFontSizeSp = onSetFontSizeSp,
-                                    onSetLineHeightMultiplier = onSetLineHeightMultiplier,
-                                    onSetHorizontalMarginDp = onSetHorizontalMarginDp,
-                                    onSetVerticalMarginDp = onSetVerticalMarginDp,
-                                    onSetJustified = onSetJustified,
-                                    onSetDualPane = onSetDualPane,
-                                    onSetNightModeSetting = onSetNightModeSetting,
-                                    onSetPaginationEnabled = onSetPaginationEnabled,
-                                    fontPickerMaxSheetHeight = maxSheetHeight,
-                                    modifier = Modifier.fillMaxWidth(),
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .pointerInput(Unit) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                down.consume()
+                                                val touchSlop = viewConfiguration.touchSlop
+                                                var dismissed = false
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    event.changes.forEach { it.consume() }
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) {
+                                                        if (!dismissed) {
+                                                            latestOverlayDismiss()
+                                                        }
+                                                        break
+                                                    }
+                                                    if (!dismissed && (change.position - down.position).getDistance() > touchSlop) {
+                                                        dismissed = true
+                                                        latestOverlayDismiss()
+                                                    }
+                                                }
+                                            }
+                                        },
                                 )
+
+                                if (showFormattingSheet) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = maxSheetHeight)
+                                            .background(colors.surface)
+                                            .pointerInput(Unit) {
+                                                detectTapGestures { /* Consume overlay taps */ }
+                                            },
+                                    ) {
+                                        FormattingSheet(
+                                            formatting = formatting,
+                                            nightModeSetting = nightModeSetting,
+                                            nonEInkMode = nonEInkMode,
+                                            paginationEnabled = paginationEnabled,
+                                            supportsDualPane = supportsDualPane,
+                                            horizontalCutoutInset = symHorizontalCutoutDp,
+                                            readingFontSelection = readingFontSelection,
+                                            userFonts = userFonts,
+                                            readingTabDisplayName = readingTabDisplayName,
+                                            onSetReadingFontSelection = onSetReadingFontSelection,
+                                            onSetFontSizeSp = onSetFontSizeSp,
+                                            onSetLineHeightMultiplier = onSetLineHeightMultiplier,
+                                            onSetHorizontalMarginDp = onSetHorizontalMarginDp,
+                                            onSetVerticalMarginDp = onSetVerticalMarginDp,
+                                            onSetJustified = onSetJustified,
+                                            onSetDualPane = onSetDualPane,
+                                            onSetNightModeSetting = onSetNightModeSetting,
+                                            onSetPaginationEnabled = onSetPaginationEnabled,
+                                            fontPickerMaxSheetHeight = maxSheetHeight,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surface)
-                        .pointerInput(Unit) {
-                            detectTapGestures { /* Consume overlay taps */ }
-                        },
-                ) {
-                    EInkDivider(thickness = EInkTheme.style.barDividerWidth)
-                    ReaderBottomOverlayBar(
-                        doc = doc,
-                        hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
-                        showFormattingSheet = showFormattingSheet,
-                        confirmAction = confirmAction,
-                        horizontalCutoutInset = symHorizontalCutoutDp,
-                        showFetchFullArticle = showFetchFullArticle,
-                        isFetchingFullArticle = isFetchingFullArticle,
-                        onOpenToc = onOpenToc,
-                        onToggleFormatting = onToggleFormattingSheet,
-                        onRequestConfirm = { onRequestConfirmAction(null) },
-                        onConfirm = onConfirmPendingAction,
-                        onCancel = onCancelConfirmAction,
-                        onSaveFeedToLater = onSaveFeedToLater,
-                        onMarkFeedUnseen = onMarkFeedUnseen,
-                        onFetchFullArticle = onFetchFullArticle,
-                        onToggleFavorite = onToggleFavorite,
-                        onSetBookStatus = onSetBookStatus,
-                    )
-                }
             }
-        }
 
         if (!nonEInkMode && selectedLinkUrl != null) {
             var linkBrowserError by remember(selectedLinkUrl) { mutableStateOf<String?>(null) }

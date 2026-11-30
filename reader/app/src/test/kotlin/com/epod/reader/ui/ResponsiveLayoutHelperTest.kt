@@ -30,6 +30,7 @@ import com.epod.eink.ui.components.EINK_EXPANDED_MIN_EDGE_GUTTER_DP
 import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
 import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
 import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
+import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
 import com.epod.reader.ui.screens.FORMATTING_CONTROL_MAX_WIDTH_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
@@ -56,6 +57,7 @@ import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
 import com.epod.reader.ui.screens.shouldShowHomeSyncBanner
+import com.epod.reader.ui.screens.shouldShowReaderOverlayDismissScrim
 import com.epod.reader.ui.screens.shouldStackFormattingRow
 import com.epod.reader.ui.screens.shouldUseCompactLandscapeBookRow
 import com.epod.reader.ui.screens.shouldUseEqualHomeToggleWeights
@@ -951,6 +953,76 @@ class ResponsiveLayoutHelperTest {
         assertEquals(218, metrics[2].totalItemHeightPx)
         // Page 3 empty non-zero index -> 0 height
         assertEquals(0, metrics[3].totalItemHeightPx)
+
+        // Default edge-to-edge continuous scroll (effectiveScrollTopCutoutPx = 0) preserves page 0 top margin (trimTopPx = 0)
+        val fullBleedMetrics = computeContinuousScrollPageMetrics(
+            pages = pages,
+            outerVerticalMarginPx = 24,
+            paragraphGapPx = 18,
+        )
+        assertEquals(0, fullBleedMetrics[0].trimTopPx)
+        assertEquals(300, fullBleedMetrics[0].contentHeightPx)
+        assertEquals(300, fullBleedMetrics[0].totalItemHeightPx)
+        assertEquals(40, fullBleedMetrics[1].trimTopPx)
+    }
+
+    @Test
+    fun `shouldShowReaderOverlayDismissScrim keeps continuous scroll unblocked unless sheet or confirm is open`() {
+        // Overlay hidden without sheets -> no scrim
+        assertFalse(
+            shouldShowReaderOverlayDismissScrim(
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                isPaginated = false,
+            ),
+        )
+        assertFalse(
+            shouldShowReaderOverlayDismissScrim(
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                isPaginated = true,
+            ),
+        )
+
+        // Overlay visible in continuous scroll without formatting/confirm -> NO scrim so scrolling works cleanly
+        assertFalse(
+            shouldShowReaderOverlayDismissScrim(
+                showOverlay = true,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                isPaginated = false,
+            ),
+        )
+
+        // Overlay visible in paginated mode -> scrim shown
+        assertTrue(
+            shouldShowReaderOverlayDismissScrim(
+                showOverlay = true,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                isPaginated = true,
+            ),
+        )
+
+        // Formatting sheet or confirm prompt -> scrim shown in both modes
+        assertTrue(
+            shouldShowReaderOverlayDismissScrim(
+                showOverlay = true,
+                showFormattingSheet = true,
+                confirmAction = ConfirmAction.NONE,
+                isPaginated = false,
+            ),
+        )
+        assertTrue(
+            shouldShowReaderOverlayDismissScrim(
+                showOverlay = true,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.ARCHIVE_ARTICLE,
+                isPaginated = false,
+            ),
+        )
     }
 
     @Test

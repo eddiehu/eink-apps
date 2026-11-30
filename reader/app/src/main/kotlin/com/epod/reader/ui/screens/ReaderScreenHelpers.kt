@@ -20,6 +20,7 @@ import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.findPageLinkOrEmbedHit
 
@@ -305,7 +306,7 @@ internal fun computeContinuousScrollPageMetrics(
     pages: List<RenderedPage>,
     outerVerticalMarginPx: Int,
     paragraphGapPx: Int,
-    effectiveScrollTopCutoutPx: Int,
+    effectiveScrollTopCutoutPx: Int = 0,
 ): List<ContinuousScrollPageMetrics> {
     if (pages.isEmpty()) return emptyList()
     val safeGap = paragraphGapPx.coerceAtLeast(0)
@@ -376,3 +377,11 @@ internal fun computeContinuousScrollProgressFraction(
     val maxScrollablePx = (totalContentPx - safeViewportPx).coerceAtLeast(1L)
     return (scrolledPx.toDouble() / maxScrollablePx.toDouble()).toFloat().coerceIn(0f, 1f)
 }
+
+internal fun shouldShowReaderOverlayDismissScrim(
+    showOverlay: Boolean,
+    showFormattingSheet: Boolean,
+    confirmAction: ConfirmAction,
+    isPaginated: Boolean,
+): Boolean = showFormattingSheet ||
+    (showOverlay && (isPaginated || confirmAction != ConfirmAction.NONE))

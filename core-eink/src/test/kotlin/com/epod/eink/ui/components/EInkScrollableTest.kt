@@ -761,4 +761,189 @@ class EInkScrollableTest {
         assertEquals(0f, clampCollapseFraction(Float.NaN), 0.001f)
         assertEquals(0f, clampCollapseFraction(Float.POSITIVE_INFINITY), 0.001f)
     }
+
+    @Test
+    fun `resolveEffectiveBarScrollDeltaY applies directional boundary overscroll only when enabled for user input`() {
+        // Disabled boundary overscroll returns consumedY unchanged
+        assertEquals(
+            0f,
+            resolveEffectiveBarScrollDeltaY(
+                consumedY = 0f,
+                availableY = 30f,
+                currentTargetCollapsed = true,
+                isUserInput = true,
+                allowBoundaryOverscroll = false,
+            ),
+            0.001f,
+        )
+
+        // SideEffect (fling bounce) ignores boundary overscroll
+        assertEquals(
+            -5f,
+            resolveEffectiveBarScrollDeltaY(
+                consumedY = -5f,
+                availableY = -40f,
+                currentTargetCollapsed = false,
+                isUserInput = false,
+                allowBoundaryOverscroll = true,
+            ),
+            0.001f,
+        )
+
+        // Collapsed at top boundary: upward pull (availableY > 0) adds boundary delta
+        assertEquals(
+            24f,
+            resolveEffectiveBarScrollDeltaY(
+                consumedY = 0f,
+                availableY = 24f,
+                currentTargetCollapsed = true,
+                isUserInput = true,
+                allowBoundaryOverscroll = true,
+            ),
+            0.001f,
+        )
+
+        // Expanded at bottom boundary: downward push (availableY < 0) adds boundary delta
+        assertEquals(
+            -30f,
+            resolveEffectiveBarScrollDeltaY(
+                consumedY = 0f,
+                availableY = -30f,
+                currentTargetCollapsed = false,
+                isUserInput = true,
+                allowBoundaryOverscroll = true,
+            ),
+            0.001f,
+        )
+
+        // Pushing further into already-matching state is a no-op for availableY
+        assertEquals(
+            0f,
+            resolveEffectiveBarScrollDeltaY(
+                consumedY = 0f,
+                availableY = -30f,
+                currentTargetCollapsed = true,
+                isUserInput = true,
+                allowBoundaryOverscroll = true,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            resolveEffectiveBarScrollDeltaY(
+                consumedY = 0f,
+                availableY = 30f,
+                currentTargetCollapsed = false,
+                isUserInput = true,
+                allowBoundaryOverscroll = true,
+            ),
+            0.001f,
+        )
+
+        // Mixed frame reaching boundary combines consumed + available cleanly
+        assertEquals(
+            22f,
+            resolveEffectiveBarScrollDeltaY(
+                consumedY = 10f,
+                availableY = 12f,
+                currentTargetCollapsed = true,
+                isUserInput = true,
+                allowBoundaryOverscroll = true,
+            ),
+            0.001f,
+        )
+
+        // Non-finite inputs clamp safely
+        assertEquals(
+            0f,
+            resolveEffectiveBarScrollDeltaY(
+                consumedY = Float.NaN,
+                availableY = Float.POSITIVE_INFINITY,
+                currentTargetCollapsed = true,
+                isUserInput = true,
+                allowBoundaryOverscroll = true,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
+    fun `EInkScrollBarCollapseState reader overlay config supports initialCollapsed, boundary overscroll, and scroll-only callbacks`() = runBlocking {
+        val scrollCallbacks = mutableListOf<Boolean>()
+        val state = EInkScrollBarCollapseState(
+            hideThresholdPx = 24f,
+            showThresholdPx = 16f,
+            flingVelocityThresholdPx = 250f,
+            enabled = true,
+            lockExpanded = false,
+            canScroll = false,
+            isNearTopProvider = { false },
+            initialCollapsed = true,
+            expandWhenCannotScroll = false,
+            allowBoundaryOverscroll = true,
+            onScrollCollapseTargetChanged = { collapsed -> scrollCallbacks.add(collapsed) },
+        )
+
+        // Starts collapsed and stays collapsed even when canScroll = false
+        assertTrue(state.targetCollapsed)
+        assertEquals(1f, state.collapseFraction, 0.001f)
+        state.updateConditions(enabled = true, lockExpanded = false, canScroll = false)
+        assertTrue(state.targetCollapsed)
+        assertTrue(scrollCallbacks.isEmpty())
+
+        // Boundary top pull (consumed = 0, available = +16) expands on short unscrollable doc and notifies callback
+        state.nestedScrollConnection.onPostScroll(
+            consumed = Offset.Zero,
+            available = Offset(0f, 16f),
+            source = NestedScrollSource.UserInput,
+        )
+        assertFalse(state.targetCollapsed)
+        assertEquals(listOf(false), scrollCallbacks)
+
+        // Boundary bottom push (consumed = 0, available = -24) collapses on short unscrollable doc and notifies callback
+        state.nestedScrollConnection.onPostScroll(
+            consumed = Offset.Zero,
+            available = Offset(0f, -24f),
+            source = NestedScrollSource.UserInput,
+        )
+        assertTrue(state.targetCollapsed)
+        assertEquals(listOf(false, true), scrollCallbacks)
+
+        // Normal upward scroll & fling when scrollable trigger callback cleanly
+        state.updateConditions(enabled = true, lockExpanded = false, canScroll = true)
+        state.nestedScrollConnection.onPostScroll(
+            consumed = Offset(0f, 16f),
+            available = Offset.Zero,
+            source = NestedScrollSource.UserInput,
+        )
+        assertFalse(state.targetCollapsed)
+        assertEquals(listOf(false, true, false), scrollCallbacks)
+
+        state.nestedScrollConnection.onPreFling(Velocity(0f, -300f))
+        assertTrue(state.targetCollapsed)
+        assertEquals(listOf(false, true, false, true), scrollCallbacks)
+
+        state.nestedScrollConnection.onPreFling(Velocity(0f, 300f))
+        assertFalse(state.targetCollapsed)
+        assertEquals(listOf(false, true, false, true, false), scrollCallbacks)
+
+        // Programmatic expand/collapse/snap/lock updates NEVER invoke onScrollCollapseTargetChanged
+        val countBeforeProgrammatic = scrollCallbacks.size
+        state.collapse()
+        assertTrue(state.targetCollapsed)
+        state.expand()
+        assertFalse(state.targetCollapsed)
+        state.snapCollapsed()
+        assertTrue(state.targetCollapsed)
+        assertEquals(1f, state.collapseFraction, 0.001f)
+        state.snapExpanded()
+        assertFalse(state.targetCollapsed)
+        assertEquals(0f, state.collapseFraction, 0.001f)
+        state.updateConditions(enabled = true, lockExpanded = true, canScroll = true)
+        state.collapse()
+        assertFalse(state.targetCollapsed)
+        state.snapCollapsed()
+        assertFalse(state.targetCollapsed)
+        assertEquals(countBeforeProgrammatic, scrollCallbacks.size)
+    }
 }

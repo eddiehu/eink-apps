@@ -467,6 +467,7 @@ private fun ReaderAppShell(
                             onNextPage = viewModel::nextReaderPage,
                             onScrollPageChanged = viewModel::onScrollReaderPageVisible,
                             onToggleOverlay = viewModel::toggleReaderOverlay,
+                            onSetOverlayVisible = viewModel::setReaderOverlayVisible,
                             onBack = viewModel::closeReaderToHome,
                             onOpenToc = viewModel::openToc,
                             onToggleFormattingSheet = viewModel::toggleFormattingSheet,

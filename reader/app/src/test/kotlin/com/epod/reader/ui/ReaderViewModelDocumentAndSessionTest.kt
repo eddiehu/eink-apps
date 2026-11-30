@@ -2036,4 +2036,54 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertFalse(unconfiguredHarness.viewModel.onVolumeDownPressed())
         assertFalse(unconfiguredHarness.viewModel.onVolumeUpPressed())
     }
+
+    @Test
+    fun setReaderOverlayVisible_updatesStatusBarIdempotentlyAndClearsTransientChromeOnHide() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "scroll_overlay.html").apply {
+            val body = (1..20).joinToString("") { "<p>Paragraph $it testing scroll overlay visibility.</p>" }
+            writeText("<html><body><h1>Overlay</h1>$body</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "art_scroll_overlay",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Scroll Overlay Article",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val harness = createHarness(initialDocs = listOf(doc))
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+
+        // Setting false when already false is a clean no-op
+        harness.viewModel.setReaderOverlayVisible(false)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        // Setting true reveals overlay and status bar idempotently
+        harness.viewModel.setReaderOverlayVisible(true)
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
+
+        harness.viewModel.toggleFormattingSheet()
+        assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+        harness.viewModel.setReaderOverlayVisible(true)
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+
+        // Setting false hides overlay, status bar, and clears formatting sheet / confirm action
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.setReaderOverlayVisible(false)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+        assertFalse(harness.viewModel.uiState.value.showFormattingSheet)
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+    }
 }

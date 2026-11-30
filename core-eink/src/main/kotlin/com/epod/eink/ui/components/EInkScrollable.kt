@@ -511,6 +511,25 @@ internal fun computeOverlayBarOffsets(
     )
 }
 
+internal fun resolveEffectiveBarScrollDeltaY(
+    consumedY: Float,
+    availableY: Float,
+    currentTargetCollapsed: Boolean,
+    isUserInput: Boolean,
+    allowBoundaryOverscroll: Boolean,
+): Float {
+    val safeConsumed = if (consumedY.isFinite()) consumedY else 0f
+    if (!allowBoundaryOverscroll || !isUserInput || !availableY.isFinite()) {
+        return safeConsumed
+    }
+    val boundaryDelta = when {
+        availableY > 0f && currentTargetCollapsed -> availableY
+        availableY < 0f && !currentTargetCollapsed -> availableY
+        else -> 0f
+    }
+    return safeConsumed + boundaryDelta
+}
+
 @Stable
 class EInkScrollBarCollapseState internal constructor(
     private val hideThresholdPx: Float,
@@ -520,24 +539,40 @@ class EInkScrollBarCollapseState internal constructor(
     lockExpanded: Boolean,
     canScroll: Boolean,
     isNearTopProvider: () -> Boolean = { false },
+    initialCollapsed: Boolean = false,
+    expandWhenCannotScroll: Boolean = true,
+    allowBoundaryOverscroll: Boolean = false,
+    onScrollCollapseTargetChanged: ((Boolean) -> Unit)? = null,
 ) {
     private var enabledState by mutableStateOf(enabled)
     private var lockExpandedState by mutableStateOf(lockExpanded)
     private var canScrollState by mutableStateOf(canScroll)
     private var isNearTopProviderState: () -> Boolean = isNearTopProvider
+    private var expandWhenCannotScrollState: Boolean = expandWhenCannotScroll
+    private var allowBoundaryOverscrollState: Boolean = allowBoundaryOverscroll
+    private var onScrollCollapseTargetChangedState: ((Boolean) -> Unit)? = onScrollCollapseTargetChanged
     private var accumulatedDeltaPx: Float = 0f
     private var pendingHideFromFling: Boolean = false
 
-    var targetCollapsed by mutableStateOf(false)
+    private val startCollapsed = enabled && !lockExpanded && initialCollapsed
+
+    var targetCollapsed by mutableStateOf(startCollapsed)
         private set
 
-    private var animatedFraction by mutableFloatStateOf(0f)
+    private var animatedFraction by mutableFloatStateOf(if (startCollapsed) 1f else 0f)
 
     internal var animationGeneration by mutableIntStateOf(0)
         private set
 
     val collapseFraction: Float
         get() = if (!enabledState) 0f else clampCollapseFraction(animatedFraction)
+
+    private fun setTargetCollapsedFromScroll(collapsed: Boolean) {
+        if (targetCollapsed != collapsed) {
+            targetCollapsed = collapsed
+            onScrollCollapseTargetChangedState?.invoke(collapsed)
+        }
+    }
 
     internal fun setAnimatedFraction(fraction: Float) {
         animatedFraction = clampCollapseFraction(fraction)
@@ -559,6 +594,14 @@ class EInkScrollBarCollapseState internal constructor(
         }
     }
 
+    fun collapse() {
+        accumulatedDeltaPx = 0f
+        pendingHideFromFling = false
+        if (enabledState && !lockExpandedState && !targetCollapsed) {
+            targetCollapsed = true
+        }
+    }
+
     fun snapExpanded() {
         accumulatedDeltaPx = 0f
         pendingHideFromFling = false
@@ -570,19 +613,37 @@ class EInkScrollBarCollapseState internal constructor(
         }
     }
 
+    fun snapCollapsed() {
+        accumulatedDeltaPx = 0f
+        pendingHideFromFling = false
+        if (!enabledState || lockExpandedState) return
+        val changed = !targetCollapsed || animatedFraction != 1f
+        targetCollapsed = true
+        animatedFraction = 1f
+        if (changed) {
+            animationGeneration++
+        }
+    }
+
     internal fun updateConditions(
         enabled: Boolean,
         lockExpanded: Boolean,
         canScroll: Boolean,
         isNearTopProvider: () -> Boolean = isNearTopProviderState,
+        expandWhenCannotScroll: Boolean = expandWhenCannotScrollState,
+        allowBoundaryOverscroll: Boolean = allowBoundaryOverscrollState,
+        onScrollCollapseTargetChanged: ((Boolean) -> Unit)? = onScrollCollapseTargetChangedState,
     ) {
         isNearTopProviderState = isNearTopProvider
+        expandWhenCannotScrollState = expandWhenCannotScroll
+        allowBoundaryOverscrollState = allowBoundaryOverscroll
+        onScrollCollapseTargetChangedState = onScrollCollapseTargetChanged
         if (enabledState != enabled) enabledState = enabled
         if (lockExpandedState != lockExpanded) lockExpandedState = lockExpanded
         if (canScrollState != canScroll) canScrollState = canScroll
         if (!enabled) {
             snapExpanded()
-        } else if (lockExpanded || !canScroll) {
+        } else if (lockExpanded || (expandWhenCannotScroll && !canScroll)) {
             expand()
         }
     }
@@ -590,16 +651,14 @@ class EInkScrollBarCollapseState internal constructor(
     internal fun onNearTopChanged(isNearTop: Boolean) {
         if (isNearTop) {
             pendingHideFromFling = false
-            if (targetCollapsed) {
-                targetCollapsed = false
-            }
+            setTargetCollapsedFromScroll(false)
         } else if (enabledState && !lockExpandedState && canScrollState) {
             if (pendingHideFromFling) {
-                targetCollapsed = true
+                setTargetCollapsedFromScroll(true)
                 pendingHideFromFling = false
                 accumulatedDeltaPx = 0f
             } else if (!targetCollapsed && accumulatedDeltaPx <= -hideThresholdPx) {
-                targetCollapsed = true
+                setTargetCollapsedFromScroll(true)
                 accumulatedDeltaPx = 0f
             }
         }
@@ -611,16 +670,23 @@ class EInkScrollBarCollapseState internal constructor(
             available: Offset,
             source: NestedScrollSource,
         ): Offset {
-            if (!enabledState || lockExpandedState || !canScrollState) {
+            if (!enabledState || lockExpandedState || (!canScrollState && !allowBoundaryOverscrollState)) {
                 return Offset.Zero
             }
             val nearTop = isNearTopProviderState()
             if (source == NestedScrollSource.UserInput) {
                 pendingHideFromFling = false
+                val effectiveDeltaY = resolveEffectiveBarScrollDeltaY(
+                    consumedY = consumed.y,
+                    availableY = available.y,
+                    currentTargetCollapsed = targetCollapsed,
+                    isUserInput = true,
+                    allowBoundaryOverscroll = allowBoundaryOverscrollState,
+                )
                 val decision = evaluateBarCollapseScrollStep(
                     currentTargetCollapsed = targetCollapsed,
                     accumulatedDeltaPx = accumulatedDeltaPx,
-                    scrollDeltaY = consumed.y,
+                    scrollDeltaY = effectiveDeltaY,
                     hideThresholdPx = hideThresholdPx,
                     showThresholdPx = showThresholdPx,
                     isNearTop = nearTop,
@@ -628,17 +694,13 @@ class EInkScrollBarCollapseState internal constructor(
                     lockExpanded = lockExpandedState,
                 )
                 accumulatedDeltaPx = decision.nextAccumulatedDeltaPx
-                if (targetCollapsed != decision.nextTargetCollapsed) {
-                    targetCollapsed = decision.nextTargetCollapsed
-                }
+                setTargetCollapsedFromScroll(decision.nextTargetCollapsed)
             } else {
                 if (nearTop) {
                     pendingHideFromFling = false
-                    if (targetCollapsed) {
-                        targetCollapsed = false
-                    }
+                    setTargetCollapsedFromScroll(false)
                 } else if (pendingHideFromFling && consumed.y < 0f) {
-                    targetCollapsed = true
+                    setTargetCollapsedFromScroll(true)
                     pendingHideFromFling = false
                     accumulatedDeltaPx = 0f
                 }
@@ -648,7 +710,7 @@ class EInkScrollBarCollapseState internal constructor(
 
         override suspend fun onPreFling(available: Velocity): Velocity {
             accumulatedDeltaPx = 0f
-            if (!enabledState || lockExpandedState || !canScrollState) {
+            if (!enabledState || lockExpandedState || (!canScrollState && !allowBoundaryOverscrollState)) {
                 pendingHideFromFling = false
                 return Velocity.Zero
             }
@@ -661,9 +723,7 @@ class EInkScrollBarCollapseState internal constructor(
                 lockExpanded = lockExpandedState,
             )
             pendingHideFromFling = decision.pendingHideAfterTopZone
-            if (targetCollapsed != decision.nextTargetCollapsed) {
-                targetCollapsed = decision.nextTargetCollapsed
-            }
+            setTargetCollapsedFromScroll(decision.nextTargetCollapsed)
             return Velocity.Zero
         }
 
@@ -674,7 +734,7 @@ class EInkScrollBarCollapseState internal constructor(
             accumulatedDeltaPx = 0f
             pendingHideFromFling = false
             if (isNearTopProviderState() && targetCollapsed) {
-                targetCollapsed = false
+                setTargetCollapsedFromScroll(false)
             }
             return Velocity.Zero
         }
@@ -692,6 +752,10 @@ fun rememberEInkScrollBarCollapseState(
     canScroll: Boolean = true,
     isNearTop: () -> Boolean = { false },
     resetKey: Any? = Unit,
+    initialCollapsed: Boolean = false,
+    expandWhenCannotScroll: Boolean = true,
+    allowBoundaryOverscroll: Boolean = false,
+    onScrollCollapseTargetChanged: ((Boolean) -> Unit)? = null,
 ): EInkScrollBarCollapseState {
     val density = LocalDensity.current
     val hideThresholdPx = with(density) { BAR_HIDE_SCROLL_THRESHOLD_DP.dp.toPx() }.coerceAtLeast(1f)
@@ -700,6 +764,8 @@ fun rememberEInkScrollBarCollapseState(
         BAR_FLING_VELOCITY_THRESHOLD_DP_PER_SEC.dp.toPx()
     }.coerceAtLeast(1f)
     val currentIsNearTop by rememberUpdatedState(isNearTop)
+    val currentInitialCollapsed by rememberUpdatedState(initialCollapsed)
+    val currentOnScrollCollapseTargetChanged by rememberUpdatedState(onScrollCollapseTargetChanged)
 
     val state = remember(hideThresholdPx, showThresholdPx, flingVelocityThresholdPx) {
         EInkScrollBarCollapseState(
@@ -710,6 +776,12 @@ fun rememberEInkScrollBarCollapseState(
             lockExpanded = lockExpanded,
             canScroll = canScroll,
             isNearTopProvider = { currentIsNearTop() },
+            initialCollapsed = currentInitialCollapsed,
+            expandWhenCannotScroll = expandWhenCannotScroll,
+            allowBoundaryOverscroll = allowBoundaryOverscroll,
+            onScrollCollapseTargetChanged = { collapsed ->
+                currentOnScrollCollapseTargetChanged?.invoke(collapsed)
+            },
         )
     }
     state.updateConditions(
@@ -717,10 +789,19 @@ fun rememberEInkScrollBarCollapseState(
         lockExpanded = lockExpanded,
         canScroll = canScroll,
         isNearTopProvider = { currentIsNearTop() },
+        expandWhenCannotScroll = expandWhenCannotScroll,
+        allowBoundaryOverscroll = allowBoundaryOverscroll,
+        onScrollCollapseTargetChanged = { collapsed ->
+            currentOnScrollCollapseTargetChanged?.invoke(collapsed)
+        },
     )
 
     LaunchedEffect(resetKey) {
-        state.snapExpanded()
+        if (currentInitialCollapsed && enabled && !lockExpanded) {
+            state.snapCollapsed()
+        } else {
+            state.snapExpanded()
+        }
     }
 
     LaunchedEffect(state, enabled) {
