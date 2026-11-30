@@ -9,6 +9,7 @@ import com.epod.eink.ui.theme.NightEInkColors
 import com.epod.reader.testutil.KOMPAKT_TEST_VIEWPORTS
 import com.epod.reader.ui.components.FAVICON_BADGE_SHAPE_EINK
 import com.epod.reader.ui.components.FAVICON_BADGE_SHAPE_TONAL
+import com.epod.reader.ui.components.FAVICON_BADGE_SIZE_DP
 import com.epod.reader.ui.components.resolveFaviconBadgeVisualSpec
 import com.epod.reader.ui.components.resolveMonogramTypographyMetrics
 import org.junit.Assert.assertEquals
@@ -117,20 +118,23 @@ class HomeArticleRowsFaviconTest {
 
     @Test
     fun resolveMonogramTypographyMetrics_remainsDpLockedAcrossFontScales() {
+        assertEquals(18.dp, FAVICON_BADGE_SIZE_DP)
         for (scale in listOf(1.0f, 1.35f, 2.0f)) {
             for (densityFactor in listOf(1.0f, 1.5f, 2.0f)) {
                 val density = Density(density = densityFactor, fontScale = scale)
                 val (fontSize, lineHeight) = resolveMonogramTypographyMetrics(density)
                 val renderedFontPx = fontSize.value * density.fontScale * density.density
                 val renderedLinePx = lineHeight.value * density.fontScale * density.density
-                assertEquals(9f * density.density, renderedFontPx, 0.001f)
-                assertEquals(10f * density.density, renderedLinePx, 0.001f)
+                assertEquals(12f * density.density, renderedFontPx, 0.001f)
+                assertEquals(13f * density.density, renderedLinePx, 0.001f)
             }
         }
     }
 
     @Test
     fun homeLayoutMetrics_articleRowInvariantsRemainUnchangedOnKompakt() {
+        assertEquals(18f, computeArticleMetaRowHeightDp(1.0f), 0.001f)
+        assertEquals(17f * 1.35f, computeArticleMetaRowHeightDp(1.35f), 0.001f)
         assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 437.33f, fontScale = 1.0f))
         assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = 437.33f, fontScale = 1.0f))
 

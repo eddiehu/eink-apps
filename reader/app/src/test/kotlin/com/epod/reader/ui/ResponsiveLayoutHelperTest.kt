@@ -4,6 +4,7 @@ import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
 import com.epod.reader.testutil.KOMPAKT_TEST_VIEWPORTS
+import com.epod.reader.ui.screens.computeArticleMetaRowHeightDp
 import com.epod.reader.ui.screens.computeArticleRowLayout
 import com.epod.reader.ui.screens.computeReaderSettingsEstimatedContentHeightDp
 import com.epod.reader.ui.screens.computeReaderSettingsGapCount
@@ -1083,7 +1084,7 @@ class ResponsiveLayoutHelperTest {
                 expectedSnippetMaxLines,
                 spec.snippetMaxLines,
             )
-            val textHeightDp = if (spec.snippetMaxLines == 2) 91f else 74f
+            val textHeightDp = (if (spec.snippetMaxLines == 2) 74f else 57f) + computeArticleMetaRowHeightDp(1f)
             assertTrue(
                 "Expected no overflow for height $availableHeightDp (spec=$spec)",
                 spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
@@ -1097,7 +1098,8 @@ class ResponsiveLayoutHelperTest {
         assertEquals(1, largeScaleSpec.titleMaxLines)
         assertEquals(1, largeScaleSpec.snippetMaxLines)
         assertTrue(
-            largeScaleSpec.verticalPaddingDp * 2f + largeScaleSpec.rowGapDp * 2f + 54f * 1.35f <=
+            largeScaleSpec.verticalPaddingDp * 2f + largeScaleSpec.rowGapDp * 2f +
+                37f * 1.35f + computeArticleMetaRowHeightDp(1.35f) <=
                 largeScaleSpec.slotHeightDp + 0.01f,
         )
     }
@@ -1125,7 +1127,7 @@ class ResponsiveLayoutHelperTest {
             val rows = computeArticleItemsPerPage(availableHeightDp = heightDp)
             val spec = computeArticleRowLayout(availableHeightDp = heightDp, rowsPerPage = rows)
             assertEquals(2, spec.titleMaxLines)
-            val textHeightDp = if (spec.snippetMaxLines == 2) 91f else 74f
+            val textHeightDp = (if (spec.snippetMaxLines == 2) 74f else 57f) + computeArticleMetaRowHeightDp(1f)
             assertTrue(
                 "Expected no overflow for height $heightDp, rows=$rows (spec=$spec)",
                 spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
@@ -1146,7 +1148,8 @@ class ResponsiveLayoutHelperTest {
         assertEquals(2, bannerSpec.titleMaxLines)
         assertEquals(2, bannerSpec.snippetMaxLines)
         assertTrue(
-            bannerSpec.verticalPaddingDp * 2f + bannerSpec.rowGapDp * 2f + 91f <=
+            bannerSpec.verticalPaddingDp * 2f + bannerSpec.rowGapDp * 2f +
+                74f + computeArticleMetaRowHeightDp(1f) <=
                 bannerSpec.slotHeightDp + 0.01f,
         )
 
@@ -1161,7 +1164,8 @@ class ResponsiveLayoutHelperTest {
         assertEquals(2, largeScaleBannerSpec.titleMaxLines)
         assertEquals(2, largeScaleBannerSpec.snippetMaxLines)
         assertTrue(
-            largeScaleBannerSpec.verticalPaddingDp * 2f + largeScaleBannerSpec.rowGapDp * 2f + 91f * 1.5f <=
+            largeScaleBannerSpec.verticalPaddingDp * 2f + largeScaleBannerSpec.rowGapDp * 2f +
+                74f * 1.5f + computeArticleMetaRowHeightDp(1.5f) <=
                 largeScaleBannerSpec.slotHeightDp + 0.01f,
         )
         val kompaktLargeScaleBannerRows = computeArticleItemsPerPage(availableHeightDp = 413.33f, fontScale = 1.5f)
@@ -1174,7 +1178,8 @@ class ResponsiveLayoutHelperTest {
         assertEquals(1, kompaktLargeScaleBannerSpec.titleMaxLines)
         assertEquals(1, kompaktLargeScaleBannerSpec.snippetMaxLines)
         assertTrue(
-            kompaktLargeScaleBannerSpec.verticalPaddingDp * 2f + kompaktLargeScaleBannerSpec.rowGapDp * 2f + 54f * 1.5f <=
+            kompaktLargeScaleBannerSpec.verticalPaddingDp * 2f + kompaktLargeScaleBannerSpec.rowGapDp * 2f +
+                37f * 1.5f + computeArticleMetaRowHeightDp(1.5f) <=
                 kompaktLargeScaleBannerSpec.slotHeightDp + 0.01f,
         )
     }

@@ -49,6 +49,9 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.FaviconMonogram
 
+internal const val FAVICON_BADGE_SIZE_DP_VALUE = 18f
+internal val FAVICON_BADGE_SIZE_DP: Dp = FAVICON_BADGE_SIZE_DP_VALUE.dp
+
 internal val FAVICON_BADGE_SHAPE_EINK: Shape = RectangleShape
 internal val FAVICON_BADGE_SHAPE_TONAL: Shape = RoundedCornerShape(2.dp)
 
@@ -100,7 +103,7 @@ internal fun resolveFaviconBadgeVisualSpec(
 }
 
 internal fun resolveMonogramTypographyMetrics(density: Density): Pair<TextUnit, TextUnit> =
-    with(density) { 9.dp.toSp() to 10.dp.toSp() }
+    with(density) { 12.dp.toSp() to 13.dp.toSp() }
 
 @Composable
 fun HomeFaviconBadge(
@@ -117,7 +120,7 @@ fun HomeFaviconBadge(
     )
     Box(
         modifier = modifier
-            .size(14.dp)
+            .size(FAVICON_BADGE_SIZE_DP)
             .clearAndSetSemantics {}
             .clip(spec.shape)
             .then(
@@ -164,25 +167,27 @@ fun HomeFaviconBadge(
                 )
             } else {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokePx = 1.2.dp.toPx()
+                    val w = size.width
+                    val h = size.height
+                    val strokePx = 1.25.dp.toPx()
                     drawRoundRect(
                         color = spec.contentColor,
-                        topLeft = Offset(2.5.dp.toPx(), 2.dp.toPx()),
-                        size = Size(9.dp.toPx(), 10.dp.toPx()),
-                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                        topLeft = Offset(w * 0.18f, h * 0.14f),
+                        size = Size(w * 0.64f, h * 0.72f),
+                        cornerRadius = CornerRadius(w * 0.07f, h * 0.07f),
                         style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                     drawLine(
                         color = spec.contentColor,
-                        start = Offset(4.5.dp.toPx(), 5.5.dp.toPx()),
-                        end = Offset(9.5.dp.toPx(), 5.5.dp.toPx()),
+                        start = Offset(w * 0.32f, h * 0.39f),
+                        end = Offset(w * 0.68f, h * 0.39f),
                         strokeWidth = strokePx,
                         cap = StrokeCap.Round,
                     )
                     drawLine(
                         color = spec.contentColor,
-                        start = Offset(4.5.dp.toPx(), 8.dp.toPx()),
-                        end = Offset(9.5.dp.toPx(), 8.dp.toPx()),
+                        start = Offset(w * 0.32f, h * 0.57f),
+                        end = Offset(w * 0.68f, h * 0.57f),
                         strokeWidth = strokePx,
                         cap = StrokeCap.Round,
                     )

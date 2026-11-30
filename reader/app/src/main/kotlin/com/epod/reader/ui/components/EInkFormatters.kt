@@ -1,5 +1,6 @@
 package com.epod.reader.ui.components
 
+import androidx.compose.runtime.Immutable
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -8,12 +9,21 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.ui.FeedFilter
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+
+@Immutable
+data class ArticleCardMeta(
+    val source: String,
+    val detailSuffix: String,
+    val dateLabel: String?,
+)
 
 /**
  * Pure formatting and layout-pagination math shared between Compose screens and JVM unit tests.
@@ -22,7 +32,14 @@ object EInkFormatters {
 
     private val FEED_DATE_SAME_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MMM d", Locale.US)
     private val FEED_DATE_FULL_FORMATTER = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+    private val CARD_DATE_SHORT_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MMM d ''yy", Locale.US)
     private val STATUS_CLOCK_FORMATTER = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+
+    private const val MILLIS_PER_MINUTE = 60_000L
+    private const val MILLIS_PER_HOUR = 3_600_000L
+    private const val MILLIS_PER_DAY = 86_400_000L
+    private const val RELATIVE_DATE_CUTOFF_DAYS = 7L
+    private const val RELATIVE_DATE_CUTOFF_MS = RELATIVE_DATE_CUTOFF_DAYS * MILLIS_PER_DAY
 
     fun formatStatusClockAndBattery(
         nowEpochMs: Long,
@@ -46,45 +63,90 @@ object EInkFormatters {
             .roundToInt()
             .coerceIn(0, 100)
 
-    fun formatArticleMeta(
+    fun formatArticleCardMeta(
         doc: ReaderDocumentEntity,
         isDownloading: Boolean,
         charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
         nowEpochMs: Long = System.currentTimeMillis(),
-    ): String {
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): ArticleCardMeta {
         val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Article" }
         val mins = estimateReadingMinutes(doc, charsPerMinute)
         val pct = formatProgressPercent(doc.readingProgress)
-        val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
-        val dateSegment = formatPublishedDateSegment(publishedMs, nowEpochMs)
-        val suffix = when {
+        val status = when {
             isDownloading -> " · DL…"
             !doc.isDownloaded -> " · Cloud"
             else -> ""
         }
-        return if (dateSegment != null) {
-            "$source · $dateSegment · $mins min · $pct%$suffix"
-        } else {
-            "$source · $mins min · $pct%$suffix"
-        }
+        val detailSuffix = "$mins min · $pct%$status"
+        val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
+        val dateLabel = formatCardDateLabel(publishedMs, nowEpochMs, zoneId)
+        return ArticleCardMeta(
+            source = source,
+            detailSuffix = detailSuffix,
+            dateLabel = dateLabel,
+        )
     }
 
-    fun formatFeedMeta(
+    fun formatFeedCardMeta(
         doc: ReaderDocumentEntity,
         isDownloading: Boolean,
         charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
         nowEpochMs: Long = System.currentTimeMillis(),
-    ): String {
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): ArticleCardMeta {
         val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Feed" }
         val mins = estimateReadingMinutes(doc, charsPerMinute)
+        val detailSuffix = if (isDownloading) "$mins min · DL…" else "$mins min"
         val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
-        val dateSegment = formatPublishedDateSegment(publishedMs, nowEpochMs)
-        val suffix = if (isDownloading) " · DL…" else ""
-        return if (dateSegment != null) {
-            "$source · $dateSegment · $mins min$suffix"
-        } else {
-            "$source · $mins min$suffix"
+        val dateLabel = formatCardDateLabel(publishedMs, nowEpochMs, zoneId)
+        return ArticleCardMeta(
+            source = source,
+            detailSuffix = detailSuffix,
+            dateLabel = dateLabel,
+        )
+    }
+
+    fun formatCardDateLabel(
+        publishedMs: Long,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String? {
+        if (publishedMs <= 0L) return null
+        val safeNowMs = nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val nowLocalDate = Instant.ofEpochMilli(safeNowMs).atZone(zoneId).toLocalDate()
+        if (publishedMs % MILLIS_PER_DAY == 0L) {
+            val pubLocalDate = Instant.ofEpochMilli(publishedMs).atOffset(ZoneOffset.UTC).toLocalDate()
+            val daysBetween = ChronoUnit.DAYS.between(pubLocalDate, nowLocalDate)
+            return when {
+                daysBetween in -1L..0L -> "Today"
+                daysBetween in 1L until RELATIVE_DATE_CUTOFF_DAYS -> "${daysBetween}d"
+                else -> formatLocalCardDate(pubLocalDate, nowLocalDate)
+            }
         }
+        val elapsedMs = safeNowMs - publishedMs
+        return when {
+            elapsedMs in -(MILLIS_PER_DAY - 1L) until MILLIS_PER_MINUTE -> "Now"
+            elapsedMs in MILLIS_PER_MINUTE until MILLIS_PER_HOUR -> "${elapsedMs / MILLIS_PER_MINUTE}m"
+            elapsedMs in MILLIS_PER_HOUR until MILLIS_PER_DAY -> "${elapsedMs / MILLIS_PER_HOUR}h"
+            elapsedMs in MILLIS_PER_DAY until RELATIVE_DATE_CUTOFF_MS -> "${elapsedMs / MILLIS_PER_DAY}d"
+            else -> {
+                val pubLocalDate = Instant.ofEpochMilli(publishedMs).atZone(zoneId).toLocalDate()
+                formatLocalCardDate(pubLocalDate, nowLocalDate)
+            }
+        }
+    }
+
+    private fun formatLocalCardDate(
+        pubLocalDate: LocalDate,
+        nowLocalDate: LocalDate,
+    ): String {
+        val formatter = if (pubLocalDate.year == nowLocalDate.year) {
+            FEED_DATE_SAME_YEAR_FORMATTER
+        } else {
+            CARD_DATE_SHORT_YEAR_FORMATTER
+        }
+        return formatter.format(pubLocalDate)
     }
 
     fun formatReaderArticleHeaderMeta(

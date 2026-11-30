@@ -20,6 +20,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -292,6 +293,17 @@ fun HomeScreen(
         HomeTab.FEED -> currentFeedPage.coerceIn(0, feedTotalPages - 1) to feedTotalPages
         HomeTab.LATER -> currentArticlePage.coerceIn(0, articlesTotalPages - 1) to articlesTotalPages
         HomeTab.BOOKS -> currentBooksPage.coerceIn(0, booksTotalPages - 1) to booksTotalPages
+    }
+
+    var relativeTimeNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner, isScreenInteractive) {
+        if (!isScreenInteractive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            relativeTimeNowMs = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(selectedTab, feedFilter, articleFilter, activePage, isTabSyncing) {
+        relativeTimeNowMs = System.currentTimeMillis()
     }
 
     val pickerState = rememberEInkPickerState()
@@ -628,10 +640,11 @@ fun HomeScreen(
                                                 ) { _, doc ->
                                                     ScrollableArticleRow(
                                                         doc = doc,
-                                                        metaText = EInkFormatters.formatFeedMeta(
+                                                        meta = EInkFormatters.formatFeedCardMeta(
                                                             doc = doc,
                                                             isDownloading = doc.id in activeDownloads,
                                                             charsPerMinute = articleCharsPerMinute,
+                                                            nowEpochMs = relativeTimeNowMs,
                                                         ),
                                                         isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
                                                         horizontalPadding = rowHorizPadDp,
@@ -664,8 +677,9 @@ fun HomeScreen(
                                             rowsPerPage = effectiveArticlesPerPage,
                                             activeDownloads = activeDownloads,
                                             readingCharsPerMinute = articleCharsPerMinute,
-                                            metaFormatter = { d, isDl, cpm ->
-                                                EInkFormatters.formatFeedMeta(d, isDl, cpm)
+                                            nowEpochMs = relativeTimeNowMs,
+                                            metaFormatter = { d, isDl, cpm, nowMs ->
+                                                EInkFormatters.formatFeedCardMeta(d, isDl, cpm, nowMs)
                                             },
                                             sessionSeenIds = sessionSeenIds,
                                             showSeenState = true,
@@ -723,10 +737,11 @@ fun HomeScreen(
                                                 ) { _, doc ->
                                                     ScrollableArticleRow(
                                                         doc = doc,
-                                                        metaText = EInkFormatters.formatArticleMeta(
+                                                        meta = EInkFormatters.formatArticleCardMeta(
                                                             doc = doc,
                                                             isDownloading = doc.id in activeDownloads,
                                                             charsPerMinute = articleCharsPerMinute,
+                                                            nowEpochMs = relativeTimeNowMs,
                                                         ),
                                                         isSeenDisplay = false,
                                                         horizontalPadding = rowHorizPadDp,
@@ -759,8 +774,9 @@ fun HomeScreen(
                                             rowsPerPage = effectiveArticlesPerPage,
                                             activeDownloads = activeDownloads,
                                             readingCharsPerMinute = articleCharsPerMinute,
-                                            metaFormatter = { d, isDl, cpm ->
-                                                EInkFormatters.formatArticleMeta(d, isDl, cpm)
+                                            nowEpochMs = relativeTimeNowMs,
+                                            metaFormatter = { d, isDl, cpm, nowMs ->
+                                                EInkFormatters.formatArticleCardMeta(d, isDl, cpm, nowMs)
                                             },
                                             showSeenState = false,
                                             horizontalPadding = rowHorizPadDp,

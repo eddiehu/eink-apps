@@ -18,7 +18,9 @@ import com.epod.reader.ui.FeedFilter
 import com.epod.reader.ui.screens.formatTocHeaderTitle
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -236,38 +238,56 @@ class EInkFormattersTest {
             readingProgress = 0.25f,
             isDownloaded = true,
         )
-        assertEquals("Example · 5 min · 25%", EInkFormatters.formatArticleMeta(baseArticle, isDownloading = false, charsPerMinute = 1_280f))
-        assertEquals("Example · 3 min · 25%", EInkFormatters.formatArticleMeta(baseArticle, isDownloading = false, charsPerMinute = 2_560f))
-        assertEquals("Example · 10 min · 25%", EInkFormatters.formatArticleMeta(baseArticle, isDownloading = false, charsPerMinute = 640f))
+        assertEquals(
+            ArticleCardMeta("Example", "5 min · 25%", null),
+            EInkFormatters.formatArticleCardMeta(baseArticle, isDownloading = false, charsPerMinute = 1_280f),
+        )
+        assertEquals(
+            ArticleCardMeta("Example", "3 min · 25%", null),
+            EInkFormatters.formatArticleCardMeta(baseArticle, isDownloading = false, charsPerMinute = 2_560f),
+        )
+        assertEquals(
+            ArticleCardMeta("Example", "10 min · 25%", null),
+            EInkFormatters.formatArticleCardMeta(baseArticle, isDownloading = false, charsPerMinute = 640f),
+        )
 
         val wordFallback = baseArticle.copy(charCount = 0, wordCount = 1_000)
-        assertEquals("Example · 2 min · 25%", EInkFormatters.formatArticleMeta(wordFallback, isDownloading = false, charsPerMinute = 2_800f))
+        assertEquals(
+            ArticleCardMeta("Example", "2 min · 25%", null),
+            EInkFormatters.formatArticleCardMeta(wordFallback, isDownloading = false, charsPerMinute = 2_800f),
+        )
 
         val minFallback = baseArticle.copy(charCount = 0, wordCount = 0, readingMinutes = 4)
-        assertEquals("Example · 8 min · 25%", EInkFormatters.formatArticleMeta(minFallback, isDownloading = false, charsPerMinute = 640f))
+        assertEquals(
+            ArticleCardMeta("Example", "8 min · 25%", null),
+            EInkFormatters.formatArticleCardMeta(minFallback, isDownloading = false, charsPerMinute = 640f),
+        )
 
-        val nov18_2026Ms = 1_795_003_200_000L
-        val nov18_2025Ms = 1_763_467_200_000L
+        val utc = ZoneOffset.UTC
+        val nov18_2026Ms = Instant.parse("2026-11-18T12:00:00Z").toEpochMilli()
+        val nov18_2025Ms = Instant.parse("2025-11-18T12:00:00Z").toEpochMilli()
         val datedLater = baseArticle.copy(
             feedPublishedAtMs = nov18_2026Ms,
             isDownloaded = false,
         )
         assertEquals(
-            "Example · Nov 18 · 5 min · 25% · Cloud",
-            EInkFormatters.formatArticleMeta(
+            ArticleCardMeta("Example", "5 min · 25% · Cloud", "1d"),
+            EInkFormatters.formatArticleCardMeta(
                 doc = datedLater,
                 isDownloading = false,
                 charsPerMinute = 1_280f,
                 nowEpochMs = nov18_2026Ms + 86_400_000L,
+                zoneId = utc,
             ),
         )
         assertEquals(
-            "Example · Nov 18 · 5 min · 25% · DL…",
-            EInkFormatters.formatArticleMeta(
+            ArticleCardMeta("Example", "5 min · 25% · DL…", "Nov 18"),
+            EInkFormatters.formatArticleCardMeta(
                 doc = datedLater,
                 isDownloading = true,
                 charsPerMinute = 1_280f,
-                nowEpochMs = nov18_2026Ms + 86_400_000L,
+                nowEpochMs = nov18_2026Ms + 10 * 86_400_000L,
+                zoneId = utc,
             ),
         )
         val priorYearLater = baseArticle.copy(
@@ -276,12 +296,13 @@ class EInkFormattersTest {
             isDownloaded = true,
         )
         assertEquals(
-            "Example · Nov 18, 2025 · 5 min · 25%",
-            EInkFormatters.formatArticleMeta(
+            ArticleCardMeta("Example", "5 min · 25%", "Nov 18 '25"),
+            EInkFormatters.formatArticleCardMeta(
                 doc = priorYearLater,
                 isDownloading = false,
                 charsPerMinute = 1_280f,
                 nowEpochMs = nov18_2026Ms,
+                zoneId = utc,
             ),
         )
 
@@ -373,9 +394,10 @@ class EInkFormattersTest {
     }
 
     @Test
-    fun formatFeedMeta_formatsSourcePublishedDateMinutesAndActiveDownload() {
-        val nov18_2026Ms = 1_795_003_200_000L
-        val nov18_2025Ms = 1_763_467_200_000L
+    fun formatFeedCardMeta_formatsSourcePublishedDateMinutesAndActiveDownload() {
+        val utc = ZoneOffset.UTC
+        val nov18_2026Ms = Instant.parse("2026-11-18T12:00:00Z").toEpochMilli()
+        val nov18_2025Ms = Instant.parse("2025-11-18T12:00:00Z").toEpochMilli()
 
         val sameYearFeed = ReaderDocumentEntity(
             id = "feed_fmt_1",
@@ -388,65 +410,72 @@ class EInkFormattersTest {
             isDownloaded = false,
         )
         assertEquals(
-            "Stratechery · Nov 18 · 5 min",
-            EInkFormatters.formatFeedMeta(
+            ArticleCardMeta("Stratechery", "5 min", "3h"),
+            EInkFormatters.formatFeedCardMeta(
                 doc = sameYearFeed,
                 isDownloading = false,
                 charsPerMinute = 1_280f,
-                nowEpochMs = nov18_2026Ms + 86_400_000L,
+                nowEpochMs = nov18_2026Ms + 3 * 3_600_000L,
+                zoneId = utc,
             ),
         )
         assertEquals(
-            "Stratechery · Nov 18 · 5 min · DL…",
-            EInkFormatters.formatFeedMeta(
+            ArticleCardMeta("Stratechery", "5 min · DL…", "Nov 18"),
+            EInkFormatters.formatFeedCardMeta(
                 doc = sameYearFeed,
                 isDownloading = true,
                 charsPerMinute = 1_280f,
-                nowEpochMs = nov18_2026Ms + 86_400_000L,
+                nowEpochMs = nov18_2026Ms + 7 * 86_400_000L,
+                zoneId = utc,
             ),
         )
 
         val priorYearFeed = sameYearFeed.copy(feedPublishedAtMs = nov18_2025Ms, sourceName = "", author = "Ben")
         assertEquals(
-            "Ben · Nov 18, 2025 · 5 min",
-            EInkFormatters.formatFeedMeta(
+            ArticleCardMeta("Ben", "5 min", "Nov 18 '25"),
+            EInkFormatters.formatFeedCardMeta(
                 doc = priorYearFeed,
                 isDownloading = false,
                 charsPerMinute = 1_280f,
                 nowEpochMs = nov18_2026Ms,
+                zoneId = utc,
             ),
         )
 
         val noDateFeed = sameYearFeed.copy(feedPublishedAtMs = 0L, addedAtMs = 0L)
         assertEquals(
-            "Stratechery · 5 min",
-            EInkFormatters.formatFeedMeta(
+            ArticleCardMeta("Stratechery", "5 min", null),
+            EInkFormatters.formatFeedCardMeta(
                 doc = noDateFeed,
                 isDownloading = false,
                 charsPerMinute = 1_280f,
                 nowEpochMs = nov18_2026Ms,
+                zoneId = utc,
             ),
         )
 
         val dec31UtcMs = Instant.parse("2025-12-31T23:59:59Z").toEpochMilli()
         val jan1UtcMs = Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()
+        val jan10UtcMs = Instant.parse("2026-01-10T12:00:00Z").toEpochMilli()
         val dec31Feed = sameYearFeed.copy(feedPublishedAtMs = dec31UtcMs)
         assertEquals(
-            "Stratechery · Dec 31 · 5 min",
-            EInkFormatters.formatFeedMeta(
-                doc = dec31Feed,
-                isDownloading = false,
-                charsPerMinute = 1_280f,
-                nowEpochMs = dec31UtcMs,
-            ),
-        )
-        assertEquals(
-            "Stratechery · Dec 31, 2025 · 5 min",
-            EInkFormatters.formatFeedMeta(
+            ArticleCardMeta("Stratechery", "5 min", "Now"),
+            EInkFormatters.formatFeedCardMeta(
                 doc = dec31Feed,
                 isDownloading = false,
                 charsPerMinute = 1_280f,
                 nowEpochMs = jan1UtcMs,
+                zoneId = utc,
+            ),
+        )
+        assertEquals(
+            ArticleCardMeta("Stratechery", "5 min", "Dec 31 '25"),
+            EInkFormatters.formatFeedCardMeta(
+                doc = dec31Feed,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = jan10UtcMs,
+                zoneId = utc,
             ),
         )
 
@@ -455,14 +484,67 @@ class EInkFormattersTest {
             addedAtMs = Instant.parse("2026-06-15T12:00:00Z").toEpochMilli(),
         )
         assertEquals(
-            "Stratechery · Jun 15 · 5 min",
-            EInkFormatters.formatFeedMeta(
+            ArticleCardMeta("Stratechery", "5 min", "Jun 15"),
+            EInkFormatters.formatFeedCardMeta(
                 doc = addedAtFallbackFeed,
                 isDownloading = false,
                 charsPerMinute = 1_280f,
                 nowEpochMs = nov18_2026Ms,
+                zoneId = utc,
             ),
         )
+    }
+
+    @Test
+    fun formatCardDateLabel_handlesTimedAndDateOnlySourcesAcrossWeekBoundaryAndTimezones() {
+        val utc = ZoneOffset.UTC
+        val pst = ZoneId.of("America/Los_Angeles")
+        val nowMs = Instant.parse("2026-11-29T18:00:00-08:00").toEpochMilli() // 2026-11-30T02:00:00Z
+
+        // Missing timestamps
+        assertNull(EInkFormatters.formatCardDateLabel(0L, nowMs, pst))
+        assertNull(EInkFormatters.formatCardDateLabel(-100L, nowMs, pst))
+
+        // Timed timestamps (<1m -> Now, m, h, d, >=7d -> MMM d / MMM d 'yy)
+        assertEquals("Now", EInkFormatters.formatCardDateLabel(nowMs, nowMs, pst))
+        assertEquals("Now", EInkFormatters.formatCardDateLabel(nowMs - 59_000L, nowMs, pst))
+        assertEquals("1m", EInkFormatters.formatCardDateLabel(nowMs - 60_000L, nowMs, pst))
+        assertEquals("59m", EInkFormatters.formatCardDateLabel(nowMs - 59 * 60_000L, nowMs, pst))
+        assertEquals("1h", EInkFormatters.formatCardDateLabel(nowMs - 3_600_000L, nowMs, pst))
+        assertEquals("23h", EInkFormatters.formatCardDateLabel(nowMs - 23 * 3_600_000L, nowMs, pst))
+        assertEquals("1d", EInkFormatters.formatCardDateLabel(nowMs - 86_400_000L, nowMs, pst))
+        assertEquals("6d", EInkFormatters.formatCardDateLabel(nowMs - 6 * 86_400_000L, nowMs, pst))
+        assertEquals("Nov 22", EInkFormatters.formatCardDateLabel(nowMs - 7 * 86_400_000L, nowMs, pst))
+        assertEquals(
+            "Nov 18 '25",
+            EInkFormatters.formatCardDateLabel(Instant.parse("2025-11-18T15:30:00Z").toEpochMilli(), nowMs, pst),
+        )
+        // Future clock/timezone skew < 24h clamps to Now; far future formats normally
+        assertEquals("Now", EInkFormatters.formatCardDateLabel(nowMs + 8 * 3_600_000L, nowMs, pst))
+        assertEquals(
+            "Dec 5",
+            EInkFormatters.formatCardDateLabel(Instant.parse("2026-12-05T12:00:00Z").toEpochMilli(), nowMs, pst),
+        )
+
+        // Date-only midnight-UTC timestamps (day-level precision only)
+        val nov29MidnightUtc = Instant.parse("2026-11-29T00:00:00Z").toEpochMilli()
+        val nov30MidnightUtc = Instant.parse("2026-11-30T00:00:00Z").toEpochMilli()
+        val nov28MidnightUtc = Instant.parse("2026-11-28T00:00:00Z").toEpochMilli()
+        val nov23MidnightUtc = Instant.parse("2026-11-23T00:00:00Z").toEpochMilli()
+        val nov22MidnightUtc = Instant.parse("2026-11-22T00:00:00Z").toEpochMilli()
+        val nov18_2025MidnightUtc = Instant.parse("2025-11-18T00:00:00Z").toEpochMilli()
+
+        // Even at 6 PM PST on Nov 29 (when UTC is already Nov 30), Nov 29 midnight-UTC is "Today"
+        assertEquals("Today", EInkFormatters.formatCardDateLabel(nov29MidnightUtc, nowMs, pst))
+        assertEquals("Today", EInkFormatters.formatCardDateLabel(nov30MidnightUtc, nowMs, pst))
+        assertEquals("1d", EInkFormatters.formatCardDateLabel(nov28MidnightUtc, nowMs, pst))
+        assertEquals("6d", EInkFormatters.formatCardDateLabel(nov23MidnightUtc, nowMs, pst))
+        assertEquals("Nov 22", EInkFormatters.formatCardDateLabel(nov22MidnightUtc, nowMs, pst))
+        assertEquals("Nov 18 '25", EInkFormatters.formatCardDateLabel(nov18_2025MidnightUtc, nowMs, pst))
+
+        // In UTC on Nov 30, Nov 29 midnight-UTC is 1d and Nov 30 midnight-UTC is Today
+        assertEquals("1d", EInkFormatters.formatCardDateLabel(nov29MidnightUtc, nowMs, utc))
+        assertEquals("Today", EInkFormatters.formatCardDateLabel(nov30MidnightUtc, nowMs, utc))
     }
 
     @Test

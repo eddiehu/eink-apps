@@ -1,6 +1,7 @@
 package com.epod.reader.ui.screens
 
 import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.components.FAVICON_BADGE_SIZE_DP_VALUE
 
 internal fun computeScrollableBookColumns(availableWidthDp: Float): Int {
     val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
@@ -36,13 +37,24 @@ internal data class ArticleRowLayoutSpec(
     val rowGapDp: Float,
 )
 
+internal fun computeArticleMetaRowHeightDp(fontScale: Float): Float {
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    return maxOf(17f * safeScale, FAVICON_BADGE_SIZE_DP_VALUE)
+}
+
+internal fun computeArticleMinSlotDp(fontScale: Float): Float {
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    return (20f + 17f) * safeScale + computeArticleMetaRowHeightDp(safeScale) + 8f
+}
+
 internal fun computeArticleItemsPerPage(
     availableHeightDp: Float,
     fontScale: Float = 1f,
 ): Int {
     val safeScale = fontScale.coerceAtLeast(0.85f)
-    // 2 lines title (2 * 20sp = 40sp) + 1 line meta (17sp) + 2 lines snippet (34sp) = 91sp
-    val twoLineTitleTwoLineSnippetDp = 91f * safeScale
+    val metaRowDp = computeArticleMetaRowHeightDp(safeScale)
+    // 2 lines title (2 * 20sp = 40sp) + 1 line meta (max(17sp, 18dp)) + 2 lines snippet (34sp)
+    val twoLineTitleTwoLineSnippetDp = (40f + 34f) * safeScale + metaRowDp
     // 2 * 3dp inter-line gaps + 2 * 9dp minimum top/bottom breathing room = 24dp
     val minDynamicSlotDp = twoLineTitleTwoLineSnippetDp + 24f
     val fit = ((availableHeightDp + 1f) / (minDynamicSlotDp + 1f)).toInt()
@@ -58,12 +70,13 @@ internal fun computeArticleRowLayout(
     val safeScale = fontScale.coerceAtLeast(0.85f)
     val dividerTotalDp = (safeRows - 1).toFloat()
     val slotHeightDp = ((availableHeightDp - dividerTotalDp) / safeRows.toFloat()).coerceAtLeast(0f)
-    // 2 lines title (40sp) + 1 line meta (17sp) + 2 lines snippet (34sp) = 91sp
-    val twoLineTitleTwoLineSnippetDp = 91f * safeScale
-    // 2 lines title (40sp) + 1 line meta (17sp) + 1 line snippet (17sp) = 74sp
-    val twoLineTitleOneLineSnippetDp = 74f * safeScale
-    // 1 line title (20sp) + 1 line meta (17sp) + 1 line snippet (17sp) = 54sp
-    val oneLineTitleOneLineSnippetDp = 54f * safeScale
+    val metaRowDp = computeArticleMetaRowHeightDp(safeScale)
+    // 2 lines title (40sp) + 1 line meta (max(17sp, 18dp)) + 2 lines snippet (34sp)
+    val twoLineTitleTwoLineSnippetDp = (40f + 34f) * safeScale + metaRowDp
+    // 2 lines title (40sp) + 1 line meta (max(17sp, 18dp)) + 1 line snippet (17sp)
+    val twoLineTitleOneLineSnippetDp = (40f + 17f) * safeScale + metaRowDp
+    // 1 line title (20sp) + 1 line meta (max(17sp, 18dp)) + 1 line snippet (17sp)
+    val oneLineTitleOneLineSnippetDp = (20f + 17f) * safeScale + metaRowDp
     return when {
         slotHeightDp >= twoLineTitleTwoLineSnippetDp + 24f -> ArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
@@ -124,8 +137,8 @@ internal fun computeAdaptiveArticleRowsPerPage(
 ): Int {
     val maxRows = requestedRowsPerPage.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
     val safeScale = fontScale.coerceAtLeast(0.85f)
-    // 1 line title (20sp) + 1 line meta (17sp) + 1 line snippet (17sp) + min gaps/padding (8dp)
-    val minSlotDp = 54f * safeScale + 8f
+    // 1 line title (20sp) + 1 line meta (max(17sp, 18dp)) + 1 line snippet (17sp) + min gaps/padding (8dp)
+    val minSlotDp = computeArticleMinSlotDp(safeScale)
     val fit = ((availableHeightDp + 1f) / (minSlotDp + 1f)).toInt()
     return fit.coerceIn(2, maxRows)
 }

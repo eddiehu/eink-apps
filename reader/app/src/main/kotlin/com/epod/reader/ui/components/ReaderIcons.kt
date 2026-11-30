@@ -83,19 +83,6 @@ fun CloudDownloadGlyph(
 }
 
 @Composable
-fun EyeGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    val baseModifier = if (modifier === Modifier) Modifier.size(14.dp) else modifier
-    Canvas(
-        modifier = baseModifier.semantics { contentDescription = "Seen" },
-    ) {
-        drawEyeGlyph(color = color, withSlash = false)
-    }
-}
-
-@Composable
 fun HeartGlyph(
     filled: Boolean,
     color: Color,

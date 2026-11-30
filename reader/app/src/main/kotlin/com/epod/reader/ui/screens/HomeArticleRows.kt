@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
@@ -33,7 +34,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,10 +65,11 @@ import com.epod.reader.data.FaviconMonogram
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.components.ArticleCardMeta
 import com.epod.reader.ui.components.EInkFormatters
-import com.epod.reader.ui.components.EyeGlyph
 import com.epod.reader.ui.components.HeartGlyph
 import com.epod.reader.ui.components.HomeFaviconBadge
+import java.time.Instant
 
 @Composable
 internal fun <T> HomePagedTabBody(
@@ -377,7 +381,8 @@ internal fun ArticleRowPage(
     rowsPerPage: Int,
     activeDownloads: Set<String>,
     readingCharsPerMinute: Float,
-    metaFormatter: (ReaderDocumentEntity, Boolean, Float) -> String,
+    nowEpochMs: Long = System.currentTimeMillis(),
+    metaFormatter: (ReaderDocumentEntity, Boolean, Float, Long) -> ArticleCardMeta,
     sessionSeenIds: Set<String> = emptySet(),
     showSeenState: Boolean = false,
     horizontalPadding: Dp = 12.dp,
@@ -454,7 +459,7 @@ internal fun ArticleRowPage(
         val rowGap = rowLayout.rowGapDp.dp
 
         if (items.size > adaptiveRowsPerPage) {
-            val minSlotDp = (54f * density.fontScale.coerceAtLeast(0.85f) + 8f).dp
+            val minSlotDp = computeArticleMinSlotDp(density.fontScale).dp
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -464,7 +469,7 @@ internal fun ArticleRowPage(
                     if (index > 0) EInkDivider(thickness = 1.dp)
                     ArticleRow(
                         doc = doc,
-                        metaText = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute),
+                        meta = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute, nowEpochMs),
                         isSeenDisplay = showSeenState && (doc.isSeen || doc.id in sessionSeenIds),
                         titleMaxLines = titleMaxLines,
                         snippetMaxLines = snippetMaxLines,
@@ -488,7 +493,7 @@ internal fun ArticleRowPage(
             ) { doc, rowModifier ->
                 ArticleRow(
                     doc = doc,
-                    metaText = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute),
+                    meta = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute, nowEpochMs),
                     isSeenDisplay = showSeenState && (doc.isSeen || doc.id in sessionSeenIds),
                     titleMaxLines = titleMaxLines,
                     snippetMaxLines = snippetMaxLines,
@@ -509,7 +514,7 @@ internal fun ArticleRowPage(
 @Composable
 internal fun ScrollableArticleRow(
     doc: ReaderDocumentEntity,
-    metaText: String,
+    meta: ArticleCardMeta,
     isSeenDisplay: Boolean,
     horizontalPadding: Dp,
     nonEInkMode: Boolean,
@@ -544,7 +549,7 @@ internal fun ScrollableArticleRow(
     }
     ArticleRow(
         doc = doc,
-        metaText = metaText,
+        meta = meta,
         isSeenDisplay = isSeenDisplay,
         titleMaxLines = 2,
         snippetMaxLines = 2,
@@ -562,7 +567,7 @@ internal fun ScrollableArticleRow(
 @Composable
 internal fun ArticleRow(
     doc: ReaderDocumentEntity,
-    metaText: String,
+    meta: ArticleCardMeta,
     isSeenDisplay: Boolean = false,
     titleMaxLines: Int,
     snippetMaxLines: Int,
@@ -576,6 +581,11 @@ internal fun ArticleRow(
     nonEInkMode: Boolean = false,
 ) {
     val colors = EInkTheme.colors
+    val metaTextStyle = EInkTypography.caption.copy(
+        color = colors.inkSecondary,
+        fontWeight = if (isSeenDisplay) FontWeight.Normal else EInkTypography.caption.fontWeight,
+        fontFeatureSettings = "tnum",
+    )
     HomeClickableRowShell(
         verticalPadding = verticalPadding,
         rowGap = rowGap,
@@ -583,6 +593,49 @@ internal fun ArticleRow(
         modifier = modifier,
         horizontalPadding = horizontalPadding,
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (doc.isArticle) {
+                    HomeFaviconBadge(
+                        bitmap = faviconBitmap,
+                        monogram = faviconMonogram ?: FaviconKeyResolver.resolveMonogram(doc),
+                        nonEInkMode = nonEInkMode,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                if (doc.isFavorite) {
+                    HeartGlyph(
+                        filled = true,
+                        color = colors.accent,
+                        modifier = Modifier.size(11.dp),
+                        contentDescription = "Favorite",
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
+                SourceAndDetailText(
+                    source = meta.source,
+                    detailSuffix = meta.detailSuffix,
+                    style = metaTextStyle,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+            val dateLabel = meta.dateLabel
+            if (!dateLabel.isNullOrEmpty()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                BasicText(
+                    text = dateLabel,
+                    style = metaTextStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
         BasicText(
             text = doc.title.ifBlank { "Untitled Article" },
             style = EInkTypography.rowTitle.copy(
@@ -592,43 +645,6 @@ internal fun ArticleRow(
             maxLines = titleMaxLines.coerceIn(1, 2),
             overflow = TextOverflow.Ellipsis,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (doc.isArticle) {
-                HomeFaviconBadge(
-                    bitmap = faviconBitmap,
-                    monogram = faviconMonogram ?: FaviconKeyResolver.resolveMonogram(doc),
-                    nonEInkMode = nonEInkMode,
-                )
-            }
-            if (doc.isFavorite) {
-                HeartGlyph(
-                    filled = true,
-                    color = colors.accent,
-                    modifier = Modifier.size(11.dp),
-                    contentDescription = "Favorite",
-                )
-            }
-            if (isSeenDisplay) {
-                EyeGlyph(
-                    color = colors.inkSecondary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            BasicText(
-                text = metaText,
-                style = EInkTypography.caption.copy(
-                    color = colors.inkSecondary,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-        }
         if (doc.summary.isNotBlank()) {
             BasicText(
                 text = doc.summary,
@@ -644,13 +660,86 @@ internal fun ArticleRow(
 }
 
 @Composable
+private fun SourceAndDetailText(
+    source: String,
+    detailSuffix: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    if (detailSuffix.isBlank()) {
+        BasicText(
+            text = source,
+            style = style,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier,
+        )
+        return
+    }
+    Layout(
+        modifier = modifier,
+        content = {
+            BasicText(
+                text = source,
+                style = style,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BasicText(
+                text = " · $detailSuffix",
+                style = style,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) { measurables, constraints ->
+        val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+        val sourceMeasurable = measurables[0]
+        val detailMeasurable = measurables[1]
+        val detailMaxWidth = if (maxWidth == Int.MAX_VALUE) {
+            Int.MAX_VALUE
+        } else {
+            val desiredSource = sourceMeasurable.maxIntrinsicWidth(constraints.maxHeight)
+            val desiredDetail = detailMeasurable.maxIntrinsicWidth(constraints.maxHeight)
+            if (desiredSource.toLong() + desiredDetail.toLong() <= maxWidth.toLong()) {
+                maxWidth
+            } else {
+                val minSourceShare = minOf(desiredSource, (maxWidth * 0.42f).toInt())
+                (maxWidth - minSourceShare).coerceAtLeast(0)
+            }
+        }
+        val detailPlaceable = detailMeasurable.measure(
+            constraints.copy(minWidth = 0, maxWidth = detailMaxWidth),
+        )
+        val sourceMaxWidth = if (maxWidth == Int.MAX_VALUE) {
+            Int.MAX_VALUE
+        } else {
+            (maxWidth - detailPlaceable.width).coerceAtLeast(0)
+        }
+        val sourcePlaceable = sourceMeasurable.measure(
+            constraints.copy(minWidth = 0, maxWidth = sourceMaxWidth),
+        )
+        val width = (sourcePlaceable.width + detailPlaceable.width).coerceIn(constraints.minWidth, maxWidth)
+        val height = maxOf(sourcePlaceable.height, detailPlaceable.height).coerceIn(
+            constraints.minHeight,
+            constraints.maxHeight,
+        )
+        layout(width, height) {
+            sourcePlaceable.placeRelative(0, (height - sourcePlaceable.height) / 2)
+            detailPlaceable.placeRelative(sourcePlaceable.width, (height - detailPlaceable.height) / 2)
+        }
+    }
+}
+
+@Composable
 private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
     val sampleBitmap = remember {
         Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
             eraseColor(android.graphics.Color.rgb(34, 116, 165))
         }
     }
-    val docs = remember {
+    val previewNowMs = remember { Instant.parse("2026-11-30T22:00:00Z").toEpochMilli() }
+    val docs = remember(previewNowMs) {
         listOf(
             ReaderDocumentEntity(
                 id = "p1",
@@ -663,6 +752,7 @@ private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
                 sourceUrl = "https://stratechery.com/2026/eink",
                 summary = "A look at waveform tables, partial updates, and why single-batch rendering eliminates flash.",
                 readingMinutes = 6,
+                feedPublishedAtMs = previewNowMs - 3 * 3_600_000L,
                 isFavorite = true,
             ),
             ReaderDocumentEntity(
@@ -674,8 +764,9 @@ private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
                 title = "A Very Long Metadata Line Test With Seen And Favorite Badges",
                 sourceName = "The Pragmatic Engineer",
                 sourceUrl = "https://newsletter.pragmaticengineer.com/p/test",
-                summary = "Testing 320dp metadata row truncation with badge, heart, and eye glyphs.",
+                summary = "Testing 320dp metadata eyebrow truncation with 18dp badge, heart, and right-aligned date.",
                 readingMinutes = 12,
+                feedPublishedAtMs = Instant.parse("2026-11-25T00:00:00Z").toEpochMilli(),
                 isSeen = true,
                 isFavorite = true,
             ),
@@ -690,6 +781,7 @@ private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
                 sourceUrl = "https://example.jp/article",
                 summary = "Fallback Canvas document glyph when source name and host yield no ASCII alphanumeric.",
                 readingMinutes = 4,
+                feedPublishedAtMs = Instant.parse("2025-11-18T12:00:00Z").toEpochMilli(),
             ),
         )
     }
@@ -703,7 +795,8 @@ private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
             rowsPerPage = 4,
             activeDownloads = emptySet(),
             readingCharsPerMinute = 1100f,
-            metaFormatter = { d, isDl, cpm -> EInkFormatters.formatFeedMeta(d, isDl, cpm) },
+            nowEpochMs = previewNowMs,
+            metaFormatter = { d, isDl, cpm, nowMs -> EInkFormatters.formatFeedCardMeta(d, isDl, cpm, nowMs) },
             showSeenState = true,
             nonEInkMode = nonEInkMode,
             peekCachedFavicon = { if (it.id == "p1") sampleBitmap else null },
