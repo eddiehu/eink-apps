@@ -332,12 +332,19 @@ internal class ReaderDocumentOpenHelper(
         val curBeforeViewport = uiState.value
         val activeTabKey = curBeforeViewport.activeDoc?.footerItemType()
             ?: curBeforeViewport.selectedTab.toPreferenceKey()
+        val activeDoc = curBeforeViewport.activeDoc
+        val isBook = activeDoc?.isBook == true
         val bucketFormatting = preferences.formattingFor(
             bucket = bucket,
             tabKey = activeTabKey,
             customFontGeneration = curBeforeViewport.customFontGeneration,
             userFonts = curBeforeViewport.userFonts,
+            docId = activeDoc?.id,
+            isBook = isBook,
         )
+        val hasBookOverride = activeDoc != null &&
+            isBook &&
+            preferences.hasBookPublisherStyleOverride(activeDoc.id)
         val viewportSpec = ViewportSpec(
             widthPx = viewportWidthPx,
             heightPx = viewportHeightPx,
@@ -348,12 +355,16 @@ internal class ReaderDocumentOpenHelper(
         )
         lastViewportSpec = viewportSpec
         uiState.update { cur ->
-            if (cur.activeConfigBucket == bucket && cur.formatting == bucketFormatting) {
+            if (cur.activeConfigBucket == bucket &&
+                cur.formatting == bucketFormatting &&
+                cur.hasActiveBookStyleOverride == hasBookOverride
+            ) {
                 cur
             } else {
                 cur.copy(
                     activeConfigBucket = bucket,
                     formatting = bucketFormatting,
+                    hasActiveBookStyleOverride = hasBookOverride,
                 )
             }
         }

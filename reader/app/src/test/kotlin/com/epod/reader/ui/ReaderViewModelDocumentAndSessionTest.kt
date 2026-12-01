@@ -51,6 +51,7 @@ import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
@@ -2085,5 +2086,94 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         assertFalse(harness.viewModel.uiState.value.showFormattingSheet)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+    }
+
+    @Test
+    fun bookPublisherStyleOverrides_repaginateLiveAndIsolatePerBookAndArticlesStayOff() = runTest(testDispatcher) {
+        assertEquals("All", PublisherStyleOptions.DEFAULT.summaryLabel())
+        assertEquals("Off", PublisherStyleOptions.ALL_OFF.summaryLabel())
+        assertEquals("5/7", PublisherStyleOptions(firstLineIndent = false, alignment = false).summaryLabel())
+
+        val epubFileA = File(tempDir, "book_a.epub").apply { writeBytes(buildMinimalEpubBytes()) }
+        val epubFileB = File(tempDir, "book_b.epub").apply { writeBytes(buildMinimalEpubBytes()) }
+        val articleFile = File(tempDir, "article_c.html").apply {
+            writeText("<html><body><p style=\"text-align:center\">Article</p></body></html>")
+        }
+        val bookA = ReaderDocumentEntity(
+            id = "style_book_a",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book A",
+            isDownloaded = true,
+            localContentPath = epubFileA.absolutePath,
+        )
+        val bookB = ReaderDocumentEntity(
+            id = "style_book_b",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book B",
+            isDownloaded = true,
+            localContentPath = epubFileB.absolutePath,
+        )
+        val articleC = ReaderDocumentEntity(
+            id = "style_art_c",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Article C",
+            isDownloaded = true,
+            localContentPath = articleFile.absolutePath,
+        )
+
+        val harness = createHarness(initialDocs = listOf(bookA, bookB, articleC))
+        advanceUntilIdle()
+
+        // Open Book A -> default all ON, no per-book override
+        harness.viewModel.openDocument(bookA)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertEquals(PublisherStyleOptions.DEFAULT, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertFalse(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
+        val initialPaginatedA = harness.viewModel.uiState.value.paginatedDocument
+
+        // Override Book A -> live repagination + flag set
+        val overrideA = PublisherStyleOptions(firstLineIndent = false, textSizing = false)
+        harness.viewModel.setActiveBookPublisherStyles(overrideA)
+        advanceUntilIdle()
+        assertEquals(overrideA, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertTrue(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
+        assertFalse(harness.viewModel.uiState.value.paginatedDocument === initialPaginatedA)
+
+        // Open Book B -> isolated at default
+        harness.viewModel.openDocument(bookB)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertEquals(PublisherStyleOptions.DEFAULT, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertFalse(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
+
+        // Re-open Book A -> override persisted and restored
+        harness.viewModel.openDocument(bookA)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertEquals(overrideA, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertTrue(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
+
+        // Reset Book A -> restores default
+        harness.viewModel.resetActiveBookPublisherStyles()
+        advanceUntilIdle()
+        assertEquals(PublisherStyleOptions.DEFAULT, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertFalse(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
+
+        // Open Article C -> ALL_OFF and mutators are ignored
+        harness.viewModel.openDocument(articleC)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertEquals(PublisherStyleOptions.ALL_OFF, harness.viewModel.uiState.value.formatting.publisherStyles)
+        harness.viewModel.setActiveBookPublisherStyles(PublisherStyleOptions.DEFAULT)
+        advanceUntilIdle()
+        assertEquals(PublisherStyleOptions.ALL_OFF, harness.viewModel.uiState.value.formatting.publisherStyles)
     }
 }

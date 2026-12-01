@@ -93,12 +93,23 @@ internal object HtmlSocialAndMediaEmbedParser {
 
     fun mergeAdjacentSpans(spans: List<InlineStyleSpan>): List<InlineStyleSpan> {
         if (spans.size <= 1) return spans
-        val sorted = spans.sortedWith(compareBy<InlineStyleSpan> { it.style.ordinal }.thenBy { it.start }.thenBy { it.end })
+        val sorted = spans.sortedWith(
+            compareBy<InlineStyleSpan> { it.style.ordinal }
+                .thenBy { it.fromCss }
+                .thenBy { it.sizeScale }
+                .thenBy { it.start }
+                .thenBy { it.end },
+        )
         val merged = ArrayList<InlineStyleSpan>(sorted.size)
         for (sp in sorted) {
             if (sp.end <= sp.start) continue
             val last = merged.lastOrNull()
-            if (last != null && last.style == sp.style && sp.start <= last.end) {
+            if (last != null &&
+                last.style == sp.style &&
+                last.fromCss == sp.fromCss &&
+                last.sizeScale == sp.sizeScale &&
+                sp.start <= last.end
+            ) {
                 merged[merged.lastIndex] = last.copy(end = maxOf(last.end, sp.end))
             } else {
                 merged.add(sp)
@@ -382,7 +393,7 @@ internal object HtmlSocialAndMediaEmbedParser {
                 val s = sp.start.coerceIn(0, copyLen)
                 val e = sp.end.coerceIn(s, copyLen)
                 if (e > s && joinedSpans.size < HtmlBlockParser.MAX_SPANS_PER_BLOCK) {
-                    joinedSpans.add(InlineStyleSpan(offset + s, offset + e, sp.style))
+                    joinedSpans.add(sp.copy(start = offset + s, end = offset + e))
                 }
             }
             for (lk in p.links) {

@@ -12,6 +12,7 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
@@ -773,5 +774,49 @@ class AppPreferencesFormattingTest {
         assertEquals(0L, reloaded.getGoogleDefaultFaviconCheckedAtMs())
         assertFalse(rawPrefs.contains("google_default_favicon_sha256"))
         assertFalse(rawPrefs.contains("google_default_favicon_checked_at_ms"))
+    }
+
+    @Test
+    fun bookPublisherStyles_defaultAllOnPerBookOverridesPersistCapAndArticlesStayOff() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertEquals(PublisherStyleOptions.DEFAULT, prefs.defaultBookPublisherStylesFlow.value)
+        assertEquals(PublisherStyleOptions.DEFAULT, prefs.resolvedPublisherStylesFor("book_1", isBook = true))
+        assertEquals(PublisherStyleOptions.ALL_OFF, prefs.resolvedPublisherStylesFor("art_1", isBook = false))
+
+        val custom = PublisherStyleOptions(firstLineIndent = false, alignment = false)
+        prefs.setBookPublisherStyles("book_1", custom)
+        assertTrue(prefs.hasBookPublisherStyleOverride("book_1"))
+        assertEquals(custom, prefs.resolvedPublisherStylesFor("book_1", isBook = true))
+        assertEquals(PublisherStyleOptions.DEFAULT, prefs.resolvedPublisherStylesFor("book_2", isBook = true))
+
+        // Reload from same SharedPreferences backing store & verify survives resetSyncState()
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertTrue(reloaded.hasBookPublisherStyleOverride("book_1"))
+        assertEquals(custom, reloaded.resolvedPublisherStylesFor("book_1", isBook = true))
+        reloaded.resetSyncState()
+        assertEquals(custom, reloaded.resolvedPublisherStylesFor("book_1", isBook = true))
+
+        // Setting back to default auto-removes the per-book override
+        reloaded.setBookPublisherStyles("book_1", PublisherStyleOptions.DEFAULT)
+        assertFalse(reloaded.hasBookPublisherStyleOverride("book_1"))
+
+        // clearBookPublisherStyles removes override
+        reloaded.setBookPublisherStyles("book_1", custom)
+        assertTrue(reloaded.hasBookPublisherStyleOverride("book_1"))
+        reloaded.clearBookPublisherStyles("book_1")
+        assertFalse(reloaded.hasBookPublisherStyleOverride("book_1"))
+
+        // Bounded LRU eviction at MAX_BOOK_PUBLISHER_STYLE_OVERRIDES (500)
+        for (i in 0..(AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES + 10)) {
+            reloaded.setBookPublisherStyles("cap_$i", custom)
+        }
+        assertEquals(
+            AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES,
+            reloaded.bookPublisherStyleOverridesFlow.value.size,
+        )
+        assertFalse(reloaded.hasBookPublisherStyleOverride("cap_0"))
+        assertTrue(reloaded.hasBookPublisherStyleOverride("cap_${AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES + 10}"))
     }
 }

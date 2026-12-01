@@ -13,6 +13,7 @@ internal class PageBuilder(initialTopPx: Int) {
     var contentBottomPx: Int = initialTopPx
     var minCharStart: Int? = null
     var maxCharEnd: Int? = null
+    var lastCssBottomGapPx: Int = 0
 
     fun addSlice(
         slice: PageSlice,

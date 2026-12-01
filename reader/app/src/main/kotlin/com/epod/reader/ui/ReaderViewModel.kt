@@ -56,6 +56,7 @@ import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
@@ -1478,6 +1479,15 @@ class ReaderViewModel(
         preferences.setVerticalMarginDp(_uiState.value.activeConfigBucket, marginDp)
     fun setJustified(justified: Boolean) = preferences.setJustified(_uiState.value.activeConfigBucket, justified)
     fun setDualPane(enabled: Boolean) = preferences.setDualPane(_uiState.value.activeConfigBucket, enabled)
+    fun setActiveBookPublisherStyles(options: PublisherStyleOptions) {
+        val doc = _uiState.value.activeDoc?.takeIf { it.isBook } ?: return
+        preferences.setBookPublisherStyles(doc.id, options)
+    }
+
+    fun resetActiveBookPublisherStyles() {
+        val doc = _uiState.value.activeDoc?.takeIf { it.isBook } ?: return
+        preferences.clearBookPublisherStyles(doc.id)
+    }
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) = preferences.setCutoutOverlayMode(mode)
 

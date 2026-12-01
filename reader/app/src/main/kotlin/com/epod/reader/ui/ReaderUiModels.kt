@@ -170,6 +170,7 @@ data class ReaderUiState(
     val cutoutOverlayMode: CutoutOverlayMode = CutoutOverlayMode.OFF,
     val activeConfigBucket: DisplayConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
     val formatting: ReaderFormatting = ReaderFormatting(),
+    val hasActiveBookStyleOverride: Boolean = false,
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     val readerPaginationEnabled: Boolean = false,
     val readingCharsPerMinuteByTab: Map<HomeTabKey, Float> =

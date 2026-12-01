@@ -65,6 +65,7 @@ import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
@@ -144,6 +145,9 @@ fun ReaderScreen(
     onSetDualPane: (Boolean) -> Unit = {},
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetPaginationEnabled: (Boolean) -> Unit = {},
+    hasBookStyleOverride: Boolean = false,
+    onSetPublisherStyles: (PublisherStyleOptions) -> Unit = {},
+    onResetPublisherStyles: () -> Unit = {},
     onCycleFooterMetricMode: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
@@ -933,6 +937,10 @@ fun ReaderScreen(
                                             onSetDualPane = onSetDualPane,
                                             onSetNightModeSetting = onSetNightModeSetting,
                                             onSetPaginationEnabled = onSetPaginationEnabled,
+                                            isBook = doc?.isBook == true,
+                                            hasBookStyleOverride = hasBookStyleOverride,
+                                            onSetPublisherStyles = onSetPublisherStyles,
+                                            onResetPublisherStyles = onResetPublisherStyles,
                                             fontPickerMaxSheetHeight = maxSheetHeight,
                                             modifier = Modifier.fillMaxWidth(),
                                         )

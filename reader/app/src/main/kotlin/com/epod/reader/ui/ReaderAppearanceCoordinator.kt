@@ -17,6 +17,7 @@ import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.DisplayConfigBucket
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
@@ -52,22 +53,52 @@ internal class ReaderAppearanceCoordinator(
             ) { nightSetting, wifi, postFeed, preview, formattingByBucket ->
                 PrefSnapshot(nightSetting, wifi, postFeed, preview, formattingByBucket)
             }.collect { prefs ->
+                var formattingChanged = false
                 updateState { cur ->
                     val bucketFmt = prefs.formattingByBucket[cur.activeConfigBucket]
                         ?: preferences.formattingFor(cur.activeConfigBucket)
+                    val resolvedFormatting = resolveFormatting(
+                        bucketFormatting = bucketFmt,
+                        tabKey = resolveTabKey(cur.activeDoc, cur.selectedTab),
+                        readingFonts = preferences.readingFontSelectionsFlow.value,
+                        customFontGeneration = cur.customFontGeneration,
+                        userFonts = cur.userFonts,
+                        docId = cur.activeDoc?.id,
+                        isBook = cur.activeDoc?.isBook == true,
+                    )
+                    formattingChanged = resolvedFormatting != cur.formatting
                     cur.copy(
                         nightModeSetting = prefs.nightModeSetting,
                         wifiOnlyDownloads = prefs.wifiOnlyDownloads,
                         postSessionsToFeed = prefs.postSessionsToFeed,
                         kompaktPreviewMode = prefs.kompaktPreviewMode,
-                        formatting = resolveFormatting(
-                            bucketFormatting = bucketFmt,
-                            tabKey = resolveTabKey(cur.activeDoc, cur.selectedTab),
-                            readingFonts = preferences.readingFontSelectionsFlow.value,
-                            customFontGeneration = cur.customFontGeneration,
-                            userFonts = cur.userFonts,
-                        ),
+                        formatting = resolvedFormatting,
                     )
+                }
+                if (formattingChanged) {
+                    onFormattingChanged()
+                }
+            }
+        }
+        scope.launch {
+            combine(
+                preferences.defaultBookPublisherStylesFlow,
+                preferences.bookPublisherStyleOverridesFlow,
+            ) { defaultStyles, overrides ->
+                defaultStyles to overrides
+            }.collect { (defaultStyles, overrides) ->
+                var formattingChanged = false
+                updateState { cur ->
+                    val resolved = applyResolvedReaderModes(
+                        state = cur,
+                        defaultPublisherStyles = defaultStyles,
+                        bookStyleOverrides = overrides,
+                    )
+                    formattingChanged = resolved.formatting != cur.formatting
+                    resolved
+                }
+                if (formattingChanged) {
+                    onFormattingChanged()
                 }
             }
         }
@@ -159,12 +190,17 @@ internal class ReaderAppearanceCoordinator(
         readingFonts: Map<HomeTabKey, EInkFontSelection> = preferences.readingFontSelectionsFlow.value,
         customFontGeneration: Long = state.customFontGeneration,
         userFonts: List<EInkFontFamily> = state.userFonts,
+        defaultPublisherStyles: PublisherStyleOptions = preferences.defaultBookPublisherStylesFlow.value,
+        bookStyleOverrides: Map<String, PublisherStyleOptions> = preferences.bookPublisherStyleOverridesFlow.value,
     ): ReaderUiState {
         val tabKey = resolveTabKey(state.activeDoc, state.selectedTab)
         val bucketFmt = preferences.formattingByBucketFlow.value[state.activeConfigBucket]
             ?: preferences.formattingFor(state.activeConfigBucket)
         val activeSelection = readingFonts[tabKey]
             ?: EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID)
+        val docId = state.activeDoc?.id
+        val isBook = state.activeDoc?.isBook == true
+        val hasOverride = isBook && docId != null && docId in bookStyleOverrides
         return state.copy(
             activeReadingTabKey = tabKey,
             activeReadingFontSelection = activeSelection,
@@ -174,7 +210,12 @@ internal class ReaderAppearanceCoordinator(
                 readingFonts = readingFonts,
                 customFontGeneration = customFontGeneration,
                 userFonts = userFonts,
+                docId = docId,
+                isBook = isBook,
+                defaultPublisherStyles = defaultPublisherStyles,
+                bookStyleOverrides = bookStyleOverrides,
             ),
+            hasActiveBookStyleOverride = hasOverride,
             footerMetricMode = resolveFooterMetricMode(
                 activeDoc = state.activeDoc,
                 selectedTab = state.selectedTab,
@@ -200,6 +241,10 @@ internal class ReaderAppearanceCoordinator(
         readingFonts: Map<HomeTabKey, EInkFontSelection>,
         customFontGeneration: Long,
         userFonts: List<EInkFontFamily>,
+        docId: String? = null,
+        isBook: Boolean = false,
+        defaultPublisherStyles: PublisherStyleOptions = preferences.defaultBookPublisherStylesFlow.value,
+        bookStyleOverrides: Map<String, PublisherStyleOptions> = preferences.bookPublisherStyleOverridesFlow.value,
     ): ReaderFormatting {
         val selection = readingFonts[tabKey]
             ?: EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID)
@@ -208,11 +253,17 @@ internal class ReaderAppearanceCoordinator(
             userFonts = userFonts,
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
         )
+        val resolvedPublisherStyles = if (!isBook || docId.isNullOrBlank()) {
+            PublisherStyleOptions.ALL_OFF
+        } else {
+            bookStyleOverrides[docId] ?: defaultPublisherStyles
+        }
         return bucketFormatting.copy(
             fontFamily = ReaderFontFamily.fromCategory(resolved.category),
             fontId = resolved.id,
             fontWeight = resolved.effectiveWeight(selection.weight),
             customFontGeneration = customFontGeneration,
+            publisherStyles = resolvedPublisherStyles,
         )
     }
 

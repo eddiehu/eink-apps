@@ -11,6 +11,12 @@ internal const val PARAGRAPH_GAP_EM = 0.85f
 internal const val IMAGE_CAPTION_GAP_EM = 0.38f
 internal const val INLINE_GLYPH_SIZE_EM = 1.2f
 
+enum class BlockAlignment {
+    NORMAL,
+    CENTER,
+    OPPOSITE,
+}
+
 data class BlockTextStyle(
     val fontFamily: ReaderFontFamily,
     val textSizePx: Float,
@@ -23,6 +29,12 @@ data class BlockTextStyle(
     val fontId: String = fontFamily.defaultFontId,
     val fontWeight: EInkFontWeight = EInkFontWeight.REGULAR,
     val customFontGeneration: Long = 0L,
+    val alignment: BlockAlignment = if (centerAlign) BlockAlignment.CENTER else BlockAlignment.NORMAL,
+    val firstLineIndentPx: Int = 0,
+    val hangingIndentPx: Int = 0,
+    val applyPublisherTextSizing: Boolean = false,
+    val applyPublisherTextTransform: Boolean = false,
+    val applyPublisherTextDecorations: Boolean = false,
 )
 
 data class MeasureRequest(
@@ -585,6 +597,7 @@ class PageLayoutEngine(
                         charEnd = blockGlobalEnd,
                         nextCursorY = y + ruleHeightPx + paragraphGapPx,
                     )
+                    currentPage.lastCssBottomGapPx = 0
                 }
 
                 is DocBlock.HorizontalRule -> {
@@ -609,6 +622,7 @@ class PageLayoutEngine(
                         charEnd = blockGlobalEnd,
                         nextCursorY = y + ruleHeightPx + paragraphGapPx,
                     )
+                    currentPage.lastCssBottomGapPx = 0
                 }
 
                 is DocBlock.ImageBlock -> {
@@ -668,6 +682,7 @@ class PageLayoutEngine(
                         charEnd = blockGlobalEnd,
                         nextCursorY = y + drawH + (if (followedByCaption) imageCaptionGapPx else paragraphGapPx),
                     )
+                    currentPage.lastCssBottomGapPx = 0
                 }
 
                 is DocBlock.EmbedBlock -> {
@@ -786,6 +801,7 @@ class PageLayoutEngine(
                             charEnd = blockGlobalEnd,
                             nextCursorY = y + cardH + paragraphGapPx,
                         )
+                        currentPage.lastCssBottomGapPx = 0
                     } else {
                         var thumbH = if (hasThumb) {
                             minOf(cardWidthPx * 9 / 16, (fullPageBudgetPx * 0.45f).toInt()).coerceAtLeast(0)
@@ -841,6 +857,7 @@ class PageLayoutEngine(
                             charEnd = blockGlobalEnd,
                             nextCursorY = y + cardH + paragraphGapPx,
                         )
+                        currentPage.lastCssBottomGapPx = 0
                     }
                 }
 
@@ -876,7 +893,12 @@ class PageLayoutEngine(
                     // Keep headings from stranding at the very bottom of a page without a body line below
                     if (spec.isHeading && currentPage.items.isNotEmpty()) {
                         val totalH = measured.getLineBottom(lineCount - 1) - measured.getLineTop(0)
-                        val minNeededWithFollow = spec.topGapPx + totalH + spec.bottomGapPx + bodyLineApproxPx
+                        val collapsedTopGap = if (spec.usesCssVerticalMargins && currentPage.lastCssBottomGapPx > 0) {
+                            (spec.topGapPx - currentPage.lastCssBottomGapPx).coerceAtLeast(0)
+                        } else {
+                            spec.topGapPx
+                        }
+                        val minNeededWithFollow = collapsedTopGap + totalH + spec.bottomGapPx + bodyLineApproxPx
                         if (currentPage.cursorY + minNeededWithFollow > contentBottomLimitPx) {
                             commitCurrentPageAndReset()
                         }
@@ -884,7 +906,13 @@ class PageLayoutEngine(
 
                     var firstLine = 0
                     while (firstLine < lineCount) {
-                        val gapBefore = if (currentPage.items.isEmpty() || firstLine > 0) 0 else spec.topGapPx
+                        val gapBefore = if (currentPage.items.isEmpty() || firstLine > 0) {
+                            0
+                        } else if (spec.usesCssVerticalMargins && currentPage.lastCssBottomGapPx > 0) {
+                            (spec.topGapPx - currentPage.lastCssBottomGapPx).coerceAtLeast(0)
+                        } else {
+                            spec.topGapPx
+                        }
                         val availablePx = contentBottomLimitPx - (currentPage.cursorY + gapBefore)
                         val firstLineHeight = measured.getLineBottom(firstLine) - measured.getLineTop(firstLine)
 
@@ -945,6 +973,9 @@ class PageLayoutEngine(
                             charEnd = blockGlobalStart + localEnd,
                             nextCursorY = y + sliceHeight + (if (lastLine == lineCount - 1) spec.bottomGapPx else 0),
                         )
+                        if (lastLine == lineCount - 1) {
+                            currentPage.lastCssBottomGapPx = if (spec.usesCssVerticalMargins) spec.bottomGapPx else 0
+                        }
 
                         firstLine = lastLine + 1
                         if (firstLine < lineCount) {
@@ -1070,33 +1101,92 @@ class PageLayoutEngine(
         headingTopGapPx: Int,
         headingBottomGapPx: Int,
     ): TextBlockSpec {
+        val opts = formatting.publisherStyles
         return when (block) {
             is DocBlock.Heading -> {
-                val scale = when (block.level) {
+                val ps = block.publisherStyle
+                val defaultScale = when (block.level) {
                     1 -> 1.34f
                     2 -> 1.22f
                     3 -> 1.12f
                     else -> 1.05f
                 }
+                val scale = if (opts.textSizing && ps?.fontSizeScale != null) {
+                    ps.fontSizeScale.coerceIn(1.0f, EpubCssParser.MAX_TEXT_SIZE_SCALE)
+                } else {
+                    defaultScale
+                }
+                val bold = if (opts.textDecorations && ps?.fontWeight != null) {
+                    ps.fontWeight == CssFontWeight.BOLD
+                } else {
+                    true
+                }
+                val italic = opts.textDecorations && ps?.fontStyle == CssFontStyle.ITALIC
+                val (alignment, _) = resolveBlockAlignmentAndJustify(
+                    ps = ps,
+                    opts = opts,
+                    userJustified = false,
+                    allowUserJustify = false,
+                )
+                val (leftIndentPx, rightIndentPx, hangingPx) = computeHorizontalBlockIndents(
+                    ps = ps,
+                    opts = opts,
+                    bodyTextSizePx = bodyTextSizePx,
+                    availableWidthPx = contentWidthPx,
+                )
+                val usesCssMargins = opts.paragraphSpacing &&
+                    ps != null &&
+                    (ps.marginTopEm != null || ps.marginBottomEm != null)
+                val topGap = if (usesCssMargins) {
+                    ((ps?.marginTopEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
+                        .roundToInt()
+                        .coerceAtLeast(0)
+                } else {
+                    headingTopGapPx
+                }
+                val bottomGap = if (usesCssMargins) {
+                    ((ps?.marginBottomEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
+                        .roundToInt()
+                        .coerceAtLeast(0)
+                } else {
+                    headingBottomGapPx
+                }
+                val textWidth = (contentWidthPx - leftIndentPx - rightIndentPx).coerceAtLeast(48)
+                val firstLineIndentPx = computeFirstLineIndentPx(
+                    ps = ps,
+                    opts = opts,
+                    alignment = alignment,
+                    bodyTextSizePx = bodyTextSizePx,
+                    textWidthPx = textWidth,
+                )
                 TextBlockSpec(
                     richText = block.text,
                     style = BlockTextStyle(
                         fontFamily = formatting.fontFamily,
-                        textSizePx = bodyTextSizePx * scale,
+                        textSizePx = (bodyTextSizePx * scale).coerceAtLeast(10f),
                         lineHeightMultiplier = (formatting.lineHeightMultiplier * 0.92f)
                             .coerceAtLeast(ReaderFormatting.MIN_LINE_HEIGHT),
-                        bold = true,
+                        bold = bold,
+                        italic = italic,
                         justify = false,
+                        centerAlign = alignment == BlockAlignment.CENTER,
                         fontId = formatting.fontId,
                         fontWeight = formatting.fontWeight,
                         customFontGeneration = formatting.customFontGeneration,
+                        alignment = alignment,
+                        firstLineIndentPx = firstLineIndentPx,
+                        hangingIndentPx = hangingPx,
+                        applyPublisherTextSizing = opts.textSizing,
+                        applyPublisherTextTransform = opts.textTransform,
+                        applyPublisherTextDecorations = opts.textDecorations,
                     ),
-                    textLeftPx = contentLeftPx,
-                    textWidthPx = contentWidthPx,
-                    topGapPx = headingTopGapPx,
-                    bottomGapPx = headingBottomGapPx,
+                    textLeftPx = contentLeftPx + leftIndentPx,
+                    textWidthPx = textWidth,
+                    topGapPx = topGap,
+                    bottomGapPx = bottomGap,
                     isHeading = true,
                     role = TextSliceRole.HEADING,
+                    usesCssVerticalMargins = usesCssMargins,
                 )
             }
 
@@ -1137,6 +1227,10 @@ class PageLayoutEngine(
                             fontId = formatting.fontId,
                             fontWeight = formatting.fontWeight,
                             customFontGeneration = formatting.customFontGeneration,
+                            alignment = BlockAlignment.CENTER,
+                            applyPublisherTextSizing = opts.textSizing,
+                            applyPublisherTextTransform = opts.textTransform,
+                            applyPublisherTextDecorations = opts.textDecorations,
                         ),
                         textLeftPx = contentLeftPx,
                         textWidthPx = contentWidthPx,
@@ -1145,28 +1239,111 @@ class PageLayoutEngine(
                         role = TextSliceRole.CAPTION,
                     )
                 } else {
+                    val ps = block.publisherStyle
+                    val sizeScale = if (opts.textSizing && ps?.fontSizeScale != null) {
+                        ps.fontSizeScale.coerceIn(
+                            EpubCssParser.MIN_TEXT_SIZE_SCALE,
+                            EpubCssParser.MAX_TEXT_SIZE_SCALE,
+                        )
+                    } else {
+                        1f
+                    }
+                    val effectiveTextSizePx = (bodyTextSizePx * sizeScale).coerceAtLeast(10f)
+                    val isPromotedHeading = sizeScale >= 1.15f && block.text.length <= 200
+                    val effectiveLineHeight = if (isPromotedHeading) {
+                        (formatting.lineHeightMultiplier * 0.92f)
+                            .coerceAtLeast(ReaderFormatting.MIN_LINE_HEIGHT)
+                    } else {
+                        formatting.lineHeightMultiplier
+                    }
+                    val effectiveBold = opts.textDecorations && ps?.fontWeight == CssFontWeight.BOLD
+                    val effectiveItalic = opts.textDecorations && ps?.fontStyle == CssFontStyle.ITALIC
+                    val (alignment, justify) = resolveBlockAlignmentAndJustify(
+                        ps = ps,
+                        opts = opts,
+                        userJustified = formatting.justified,
+                        allowUserJustify = true,
+                    )
+                    val (leftIndentPx, rightIndentPx, hangingPx) = computeHorizontalBlockIndents(
+                        ps = ps,
+                        opts = opts,
+                        bodyTextSizePx = bodyTextSizePx,
+                        availableWidthPx = contentWidthPx,
+                    )
+                    val textWidth = (contentWidthPx - leftIndentPx - rightIndentPx).coerceAtLeast(48)
+                    val firstLineIndentPx = computeFirstLineIndentPx(
+                        ps = ps,
+                        opts = opts,
+                        alignment = alignment,
+                        bodyTextSizePx = bodyTextSizePx,
+                        textWidthPx = textWidth,
+                    )
+                    val usesCssMargins = opts.paragraphSpacing &&
+                        ps != null &&
+                        (ps.marginTopEm != null || ps.marginBottomEm != null)
+                    val topGap: Int
+                    val bottomGap: Int
+                    if (usesCssMargins) {
+                        topGap = ((ps?.marginTopEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
+                            .roundToInt()
+                            .coerceAtLeast(0)
+                        var rawBottom = ((ps?.marginBottomEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
+                            .roundToInt()
+                            .coerceAtLeast(0)
+                        if (rawBottom == 0 && nextBlock is DocBlock.Paragraph && !nextBlock.isCaption) {
+                            val nextPs = nextBlock.publisherStyle
+                            val nextTopPx = if (nextPs != null && (nextPs.marginTopEm != null || nextPs.marginBottomEm != null)) {
+                                ((nextPs.marginTopEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
+                                    .roundToInt()
+                                    .coerceAtLeast(0)
+                            } else {
+                                0
+                            }
+                            val nextHasVisibleFirstLineIndent = opts.firstLineIndent && (nextPs?.textIndentEm ?: 0f) > 0.05f
+                            val curDifferentiated = isVisuallyDifferentiatedParagraph(ps, opts)
+                            val nextDifferentiated = isVisuallyDifferentiatedParagraph(nextPs, opts)
+                            if (nextTopPx == 0 && !nextHasVisibleFirstLineIndent && !curDifferentiated && !nextDifferentiated) {
+                                rawBottom = paragraphGapPx
+                            }
+                        }
+                        bottomGap = rawBottom
+                    } else {
+                        topGap = if (isPromotedHeading) headingTopGapPx else 0
+                        bottomGap = if (isPromotedHeading) headingBottomGapPx else paragraphGapPx
+                    }
                     TextBlockSpec(
                         richText = block.text,
                         style = BlockTextStyle(
                             fontFamily = formatting.fontFamily,
-                            textSizePx = bodyTextSizePx,
-                            lineHeightMultiplier = formatting.lineHeightMultiplier,
-                            justify = formatting.justified,
-                            centerAlign = false,
+                            textSizePx = effectiveTextSizePx,
+                            lineHeightMultiplier = effectiveLineHeight,
+                            bold = effectiveBold,
+                            italic = effectiveItalic,
+                            justify = justify,
+                            centerAlign = alignment == BlockAlignment.CENTER,
                             fontId = formatting.fontId,
                             fontWeight = formatting.fontWeight,
                             customFontGeneration = formatting.customFontGeneration,
+                            alignment = alignment,
+                            firstLineIndentPx = firstLineIndentPx,
+                            hangingIndentPx = hangingPx,
+                            applyPublisherTextSizing = opts.textSizing,
+                            applyPublisherTextTransform = opts.textTransform,
+                            applyPublisherTextDecorations = opts.textDecorations,
                         ),
-                        textLeftPx = contentLeftPx,
-                        textWidthPx = contentWidthPx,
-                        topGapPx = 0,
-                        bottomGapPx = paragraphGapPx,
+                        textLeftPx = contentLeftPx + leftIndentPx,
+                        textWidthPx = textWidth,
+                        topGapPx = topGap,
+                        bottomGapPx = bottomGap,
+                        isHeading = isPromotedHeading,
                         role = TextSliceRole.BODY,
+                        usesCssVerticalMargins = usesCssMargins,
                     )
                 }
             }
 
             is DocBlock.Blockquote -> {
+                val ps = block.publisherStyle
                 val indentPx = (16f * density).roundToInt().coerceAtLeast(8)
                 val barWidthPx = (2f * density).roundToInt().coerceAtLeast(2)
                 val sameAsPrev = block.quoteGroupId > 0 &&
@@ -1175,20 +1352,63 @@ class PageLayoutEngine(
                 val sameAsNext = block.quoteGroupId > 0 &&
                     nextBlock is DocBlock.Blockquote &&
                     nextBlock.quoteGroupId == block.quoteGroupId
+                val baseWidth = (contentWidthPx - indentPx).coerceAtLeast(48)
+                val (extraLeftPx, rightIndentPx, hangingPx) = computeHorizontalBlockIndents(
+                    ps = ps,
+                    opts = opts,
+                    bodyTextSizePx = bodyTextSizePx,
+                    availableWidthPx = baseWidth,
+                )
+                val textWidth = (baseWidth - extraLeftPx - rightIndentPx).coerceAtLeast(48)
+                val (alignment, justify) = resolveBlockAlignmentAndJustify(
+                    ps = ps,
+                    opts = opts,
+                    userJustified = formatting.justified,
+                    allowUserJustify = true,
+                )
+                val scale = if (opts.textSizing && ps?.fontSizeScale != null) {
+                    (ps.fontSizeScale * 0.96f).coerceIn(
+                        EpubCssParser.MIN_TEXT_SIZE_SCALE,
+                        EpubCssParser.MAX_TEXT_SIZE_SCALE,
+                    )
+                } else {
+                    0.96f
+                }
+                val bold = opts.textDecorations && ps?.fontWeight == CssFontWeight.BOLD
+                val italic = if (opts.textDecorations && ps?.fontStyle != null) {
+                    ps.fontStyle == CssFontStyle.ITALIC
+                } else {
+                    true
+                }
+                val firstLineIndentPx = computeFirstLineIndentPx(
+                    ps = ps,
+                    opts = opts,
+                    alignment = alignment,
+                    bodyTextSizePx = bodyTextSizePx,
+                    textWidthPx = textWidth,
+                )
                 TextBlockSpec(
                     richText = block.text,
                     style = BlockTextStyle(
                         fontFamily = formatting.fontFamily,
-                        textSizePx = bodyTextSizePx * 0.96f,
+                        textSizePx = (bodyTextSizePx * scale).coerceAtLeast(10f),
                         lineHeightMultiplier = formatting.lineHeightMultiplier,
-                        italic = true,
-                        justify = formatting.justified,
+                        bold = bold,
+                        italic = italic,
+                        justify = justify,
+                        centerAlign = alignment == BlockAlignment.CENTER,
                         fontId = formatting.fontId,
                         fontWeight = formatting.fontWeight,
                         customFontGeneration = formatting.customFontGeneration,
+                        alignment = alignment,
+                        firstLineIndentPx = firstLineIndentPx,
+                        hangingIndentPx = hangingPx,
+                        applyPublisherTextSizing = opts.textSizing,
+                        applyPublisherTextTransform = opts.textTransform,
+                        applyPublisherTextDecorations = opts.textDecorations,
                     ),
-                    textLeftPx = contentLeftPx + indentPx,
-                    textWidthPx = (contentWidthPx - indentPx).coerceAtLeast(48),
+                    textLeftPx = contentLeftPx + indentPx + extraLeftPx,
+                    textWidthPx = textWidth,
                     topGapPx = if (sameAsPrev) 0 else (paragraphGapPx / 2),
                     bottomGapPx = if (sameAsNext) (paragraphGapPx * 0.7f).roundToInt().coerceAtLeast(4) else paragraphGapPx,
                     quoteBarX = contentLeftPx + (4f * density).roundToInt(),
@@ -1212,6 +1432,9 @@ class PageLayoutEngine(
                         fontId = formatting.fontId,
                         fontWeight = formatting.fontWeight,
                         customFontGeneration = formatting.customFontGeneration,
+                        applyPublisherTextSizing = opts.textSizing,
+                        applyPublisherTextTransform = opts.textTransform,
+                        applyPublisherTextDecorations = opts.textDecorations,
                     ),
                     textLeftPx = contentLeftPx + totalIndent,
                     textWidthPx = (contentWidthPx - totalIndent).coerceAtLeast(48),
@@ -1249,6 +1472,86 @@ class PageLayoutEngine(
         }
     }
 
+    private fun resolveBlockAlignmentAndJustify(
+        ps: PublisherBlockStyle?,
+        opts: PublisherStyleOptions,
+        userJustified: Boolean,
+        allowUserJustify: Boolean,
+    ): Pair<BlockAlignment, Boolean> {
+        if (opts.alignment && ps?.textAlign != null) {
+            return when (ps.textAlign) {
+                BlockTextAlign.CENTER -> BlockAlignment.CENTER to false
+                BlockTextAlign.RIGHT -> BlockAlignment.OPPOSITE to false
+                BlockTextAlign.LEFT -> BlockAlignment.NORMAL to false
+                BlockTextAlign.JUSTIFY -> BlockAlignment.NORMAL to (allowUserJustify && userJustified)
+            }
+        }
+        return BlockAlignment.NORMAL to (allowUserJustify && userJustified)
+    }
+
+    private fun computeHorizontalBlockIndents(
+        ps: PublisherBlockStyle?,
+        opts: PublisherStyleOptions,
+        bodyTextSizePx: Float,
+        availableWidthPx: Int,
+    ): Triple<Int, Int, Int> {
+        if (!opts.blockIndents || ps == null) return Triple(0, 0, 0)
+        var rawLeft = ((ps.marginLeftEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_HORIZONTAL_INDENT_EM) * bodyTextSizePx)
+            .roundToInt()
+            .coerceAtLeast(0)
+        var rawRight = ((ps.marginRightEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_HORIZONTAL_INDENT_EM) * bodyTextSizePx)
+            .roundToInt()
+            .coerceAtLeast(0)
+        val maxTotalPx = (availableWidthPx * 0.40f).roundToInt().coerceAtLeast(0)
+        if (rawLeft + rawRight > maxTotalPx && (rawLeft + rawRight) > 0) {
+            val ratio = maxTotalPx.toFloat() / (rawLeft + rawRight).toFloat()
+            rawLeft = (rawLeft * ratio).roundToInt()
+            rawRight = (rawRight * ratio).roundToInt()
+        }
+        val rawHang = if ((ps.textIndentEm ?: 0f) < 0f && rawLeft > 0) {
+            ((-(ps.textIndentEm!!)).coerceIn(0f, EpubCssParser.MAX_HANGING_INDENT_EM) * bodyTextSizePx)
+                .roundToInt()
+                .coerceIn(0, rawLeft)
+        } else {
+            0
+        }
+        val effectiveLeft = (rawLeft - rawHang).coerceAtLeast(0)
+        return Triple(effectiveLeft, rawRight.coerceAtLeast(0), rawHang)
+    }
+
+    private fun computeFirstLineIndentPx(
+        ps: PublisherBlockStyle?,
+        opts: PublisherStyleOptions,
+        alignment: BlockAlignment,
+        bodyTextSizePx: Float,
+        textWidthPx: Int,
+    ): Int {
+        if (!opts.firstLineIndent || ps?.textIndentEm == null || ps.textIndentEm <= 0f) return 0
+        if (alignment != BlockAlignment.NORMAL) return 0
+        return (ps.textIndentEm.coerceIn(0f, EpubCssParser.MAX_HORIZONTAL_INDENT_EM) * bodyTextSizePx)
+            .roundToInt()
+            .coerceIn(0, textWidthPx / 3)
+    }
+
+    private fun isVisuallyDifferentiatedParagraph(
+        ps: PublisherBlockStyle?,
+        opts: PublisherStyleOptions,
+    ): Boolean {
+        if (ps == null) return false
+        if (opts.textSizing && ps.fontSizeScale != null && ps.fontSizeScale !in 0.97f..1.03f) {
+            return true
+        }
+        if (opts.alignment && (ps.textAlign == BlockTextAlign.CENTER || ps.textAlign == BlockTextAlign.RIGHT)) {
+            return true
+        }
+        if (opts.blockIndents &&
+            ((ps.marginLeftEm ?: 0f) > 0.05f || (ps.marginRightEm ?: 0f) > 0.05f || (ps.textIndentEm ?: 0f) < -0.05f)
+        ) {
+            return true
+        }
+        return false
+    }
+
     private data class TextBlockSpec(
         val richText: RichText,
         val style: BlockTextStyle,
@@ -1263,6 +1566,7 @@ class PageLayoutEngine(
         val listPrefix: String? = null,
         val listPrefixX: Int = 0,
         val role: TextSliceRole = TextSliceRole.BODY,
+        val usesCssVerticalMargins: Boolean = false,
     )
 
     companion object {
@@ -1303,15 +1607,22 @@ class PageLayoutEngine(
                     }
                     is DocBlock.Heading -> {
                         h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
+                        h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
+                        h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
                     }
                     is DocBlock.Paragraph -> {
+                        h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
+                        h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
                     }
                     is DocBlock.Blockquote -> {
+                        h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
+                        h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
                     }
                     is DocBlock.ListItem -> {
+                        h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
                     }
                     is DocBlock.CodeBlock,
@@ -1320,6 +1631,18 @@ class PageLayoutEngine(
                     DocBlock.PageBreak,
                     -> Unit
                 }
+            }
+            return h
+        }
+
+        private fun hashSpans(initial: Int, spans: List<InlineStyleSpan>): Int {
+            var h = 31 * initial + spans.size
+            for (span in spans) {
+                h = 31 * h + span.start
+                h = 31 * h + span.end
+                h = 31 * h + span.style.ordinal
+                h = 31 * h + if (span.fromCss) 1 else 0
+                h = 31 * h + span.sizeScale.toRawBits()
             }
             return h
         }

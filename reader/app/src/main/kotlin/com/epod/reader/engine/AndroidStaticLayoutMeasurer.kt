@@ -10,12 +10,25 @@ import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.CharacterStyle
+import android.text.style.LeadingMarginSpan
 import android.text.style.MetricAffectingSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.SubscriptSpan
+import android.text.style.SuperscriptSpan
 import android.text.style.UnderlineSpan
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontWeight
+import java.util.Locale
+
+internal class ScaledTextSizeSpan(val scale: Float) : RelativeSizeSpan(scale)
+
+internal class ReaderLeadingMarginSpan(
+    val firstLinePx: Int,
+    val restLinesPx: Int,
+) : LeadingMarginSpan.Standard(firstLinePx, restLinesPx)
 
 internal class LinkAccentSpan : CharacterStyle() {
     @Volatile
@@ -183,16 +196,28 @@ class AndroidStaticLayoutMeasurer internal constructor(
             codeFontId = resolvedStyle.codeFontId,
             codeFontWeight = resolvedStyle.codeFontWeight,
             customFontGeneration = resolvedStyle.generation,
+            firstLineIndentPx = request.style.firstLineIndentPx,
+            hangingIndentPx = request.style.hangingIndentPx,
+            applyPublisherTextSizing = request.style.applyPublisherTextSizing,
+            applyPublisherTextTransform = request.style.applyPublisherTextTransform,
+            applyPublisherTextDecorations = request.style.applyPublisherTextDecorations,
         )
-        val justify = request.style.justify && !request.style.isCodeBlock && !request.style.centerAlign
+        val effectiveAlignment = if (request.style.centerAlign) {
+            BlockAlignment.CENTER
+        } else {
+            request.style.alignment
+        }
+        val justify = request.style.justify &&
+            !request.style.isCodeBlock &&
+            effectiveAlignment == BlockAlignment.NORMAL
 
         val layout = StaticLayout.Builder
             .obtain(spannable, 0, spannable.length, paint, width)
             .setAlignment(
-                if (request.style.centerAlign) {
-                    Layout.Alignment.ALIGN_CENTER
-                } else {
-                    Layout.Alignment.ALIGN_NORMAL
+                when (effectiveAlignment) {
+                    BlockAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+                    BlockAlignment.OPPOSITE -> Layout.Alignment.ALIGN_OPPOSITE
+                    BlockAlignment.NORMAL -> Layout.Alignment.ALIGN_NORMAL
                 },
             )
             .setLineSpacing(0f, request.style.lineHeightMultiplier)
@@ -307,6 +332,88 @@ class AndroidStaticLayoutMeasurer internal constructor(
         typefaceCache.containsKey(key)
     }
 
+    internal fun transformDisplayText(
+        rich: RichText,
+        applyPublisherTextTransform: Boolean,
+    ): Pair<String, List<IntRange>> {
+        val raw = rich.plainText
+        val hasTransformSpan = rich.spans.any {
+            it.style == InlineStyle.UPPERCASE ||
+                it.style == InlineStyle.LOWERCASE ||
+                it.style == InlineStyle.CAPITALIZE ||
+                it.style == InlineStyle.SMALL_CAPS
+        }
+        if (!hasTransformSpan || raw.isEmpty()) {
+            return raw to emptyList()
+        }
+        val chars = raw.toCharArray()
+        val smallCapsLowercased = BooleanArray(chars.size)
+        for (span in rich.spans) {
+            if (span.fromCss && !applyPublisherTextTransform) continue
+            val s = span.start.coerceIn(0, chars.size)
+            val e = span.end.coerceIn(0, chars.size)
+            if (e <= s) continue
+            when (span.style) {
+                InlineStyle.UPPERCASE -> {
+                    for (i in s until e) {
+                        chars[i] = transformCharSameLength(chars[i], toUpper = true)
+                        smallCapsLowercased[i] = false
+                    }
+                }
+                InlineStyle.LOWERCASE -> {
+                    for (i in s until e) {
+                        chars[i] = transformCharSameLength(chars[i], toUpper = false)
+                        smallCapsLowercased[i] = false
+                    }
+                }
+                InlineStyle.CAPITALIZE -> {
+                    var atWordStart = (s == 0) || !chars[s - 1].isLetterOrDigit()
+                    for (i in s until e) {
+                        val ch = chars[i]
+                        if (ch.isLetter()) {
+                            if (atWordStart) {
+                                chars[i] = transformCharSameLength(ch, toUpper = true)
+                            }
+                            smallCapsLowercased[i] = false
+                            atWordStart = false
+                        } else if (ch.isDigit()) {
+                            atWordStart = false
+                        } else {
+                            atWordStart = true
+                        }
+                    }
+                }
+                InlineStyle.SMALL_CAPS -> {
+                    for (i in s until e) {
+                        val ch = chars[i]
+                        if (ch.isLowerCase()) {
+                            val upper = transformCharSameLength(ch, toUpper = true)
+                            if (upper != ch) {
+                                chars[i] = upper
+                                smallCapsLowercased[i] = true
+                            }
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        val ranges = ArrayList<IntRange>()
+        var runStart = -1
+        for (i in smallCapsLowercased.indices) {
+            if (smallCapsLowercased[i]) {
+                if (runStart < 0) runStart = i
+            } else if (runStart >= 0) {
+                ranges.add(runStart until i)
+                runStart = -1
+            }
+        }
+        if (runStart >= 0) {
+            ranges.add(runStart until smallCapsLowercased.size)
+        }
+        return String(chars) to ranges
+    }
+
     internal fun buildSpannable(
         rich: RichText,
         baseFontId: String,
@@ -315,10 +422,19 @@ class AndroidStaticLayoutMeasurer internal constructor(
         codeFontId: String,
         codeFontWeight: EInkFontWeight,
         customFontGeneration: Long,
+        firstLineIndentPx: Int = 0,
+        hangingIndentPx: Int = 0,
+        applyPublisherTextSizing: Boolean = false,
+        applyPublisherTextTransform: Boolean = false,
+        applyPublisherTextDecorations: Boolean = false,
         onSpanAdded: ((Any, Int, Int) -> Unit)? = null,
     ): SpannableStringBuilder {
-        val hasBold = rich.spans.any { it.style == InlineStyle.BOLD }
-        val hasItalic = rich.spans.any { it.style == InlineStyle.ITALIC }
+        val hasBold = rich.spans.any {
+            it.style == InlineStyle.BOLD && (!it.fromCss || applyPublisherTextDecorations)
+        }
+        val hasItalic = rich.spans.any {
+            it.style == InlineStyle.ITALIC && (!it.fromCss || applyPublisherTextDecorations)
+        }
         val boldTf = if (hasBold) {
             resolveTypefaceOrNull(
                 fontId = baseFontId,
@@ -350,11 +466,34 @@ class AndroidStaticLayoutMeasurer internal constructor(
             null
         }
 
-        val ssb = SpannableStringBuilder(rich.plainText)
-        val len = rich.plainText.length
+        val (displayText, smallCapsRanges) = transformDisplayText(
+            rich = rich,
+            applyPublisherTextTransform = applyPublisherTextTransform,
+        )
+        val ssb = SpannableStringBuilder(displayText)
+        val len = displayText.length
         fun addSpan(span: Any, start: Int, end: Int) {
             ssb.setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             onSpanAdded?.invoke(span, start, end)
+        }
+        if ((firstLineIndentPx > 0 || hangingIndentPx > 0) && len > 0) {
+            addSpan(
+                ReaderLeadingMarginSpan(
+                    firstLinePx = firstLineIndentPx.coerceAtLeast(0),
+                    restLinesPx = hangingIndentPx.coerceAtLeast(0),
+                ),
+                0,
+                len,
+            )
+        }
+        if (applyPublisherTextSizing) {
+            for (range in smallCapsRanges) {
+                val rs = range.first.coerceIn(0, len)
+                val re = (range.last + 1).coerceIn(0, len)
+                if (re > rs) {
+                    addSpan(ScaledTextSizeSpan(SMALL_CAPS_SCALE), rs, re)
+                }
+            }
         }
         for (span in rich.spans) {
             val s = span.start.coerceIn(0, len)
@@ -362,7 +501,13 @@ class AndroidStaticLayoutMeasurer internal constructor(
             if (e <= s) continue
             when (span.style) {
                 InlineStyle.UNDERLINE -> {
+                    if (span.fromCss && !applyPublisherTextDecorations) continue
                     addSpan(UnderlineSpan(), s, e)
+                }
+
+                InlineStyle.STRIKETHROUGH -> {
+                    if (span.fromCss && !applyPublisherTextDecorations) continue
+                    addSpan(StrikethroughSpan(), s, e)
                 }
 
                 InlineStyle.CODE -> {
@@ -376,6 +521,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 }
 
                 InlineStyle.BOLD -> {
+                    if (span.fromCss && !applyPublisherTextDecorations) continue
                     addSpan(
                         InlineWeightStyleSpan(
                             styleFlag = Typeface.BOLD,
@@ -390,6 +536,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 }
 
                 InlineStyle.ITALIC -> {
+                    if (span.fromCss && !applyPublisherTextDecorations) continue
                     addSpan(
                         InlineWeightStyleSpan(
                             styleFlag = Typeface.ITALIC,
@@ -402,6 +549,30 @@ class AndroidStaticLayoutMeasurer internal constructor(
                         e,
                     )
                 }
+
+                InlineStyle.FONT_SIZE -> {
+                    if (span.fromCss && !applyPublisherTextSizing) continue
+                    val clampedScale = span.sizeScale.takeIf { it.isFinite() && it > 0f }
+                        ?.coerceIn(0.65f, 1.65f)
+                        ?: continue
+                    addSpan(ScaledTextSizeSpan(clampedScale), s, e)
+                }
+
+                InlineStyle.SUPERSCRIPT -> {
+                    addSpan(SuperscriptSpan(), s, e)
+                    addSpan(ScaledTextSizeSpan(SUP_SUB_SCALE), s, e)
+                }
+
+                InlineStyle.SUBSCRIPT -> {
+                    addSpan(SubscriptSpan(), s, e)
+                    addSpan(ScaledTextSizeSpan(SUP_SUB_SCALE), s, e)
+                }
+
+                InlineStyle.UPPERCASE,
+                InlineStyle.LOWERCASE,
+                InlineStyle.CAPITALIZE,
+                InlineStyle.SMALL_CAPS,
+                -> Unit
             }
         }
         for (link in rich.links) {
@@ -523,6 +694,17 @@ class AndroidStaticLayoutMeasurer internal constructor(
 
     companion object {
         internal const val MAX_TYPEFACE_CACHE_ENTRIES = 48
+        internal const val SMALL_CAPS_SCALE = 0.78f
+        internal const val SUP_SUB_SCALE = 0.72f
+
+        internal fun transformCharSameLength(ch: Char, toUpper: Boolean): Char {
+            val converted = if (toUpper) {
+                ch.toString().uppercase(Locale.US)
+            } else {
+                ch.toString().lowercase(Locale.US)
+            }
+            return if (converted.length == 1) converted[0] else ch
+        }
 
         internal fun applyLinkColorToSpanned(
             spanned: Spanned?,

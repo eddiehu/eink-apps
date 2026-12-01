@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCompactFontPickerSheet
 import com.epod.eink.ui.components.EInkDivider
@@ -39,6 +41,7 @@ import com.epod.eink.ui.components.EInkIconSegmentedOption
 import com.epod.eink.ui.components.EInkIconSegmentedToggle
 import com.epod.eink.ui.components.EInkSelectButton
 import com.epod.eink.ui.components.EInkSwitch
+import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.formatReaderFontTitle
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -49,6 +52,7 @@ import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.components.AlignJustifyGlyph
 import com.epod.reader.ui.components.AlignLeftGlyph
@@ -92,6 +96,10 @@ fun FormattingSheet(
     onSetDualPane: (Boolean) -> Unit = {},
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetPaginationEnabled: (Boolean) -> Unit = {},
+    isBook: Boolean = false,
+    hasBookStyleOverride: Boolean = false,
+    onSetPublisherStyles: (PublisherStyleOptions) -> Unit = {},
+    onResetPublisherStyles: () -> Unit = {},
     fontPickerMaxSheetHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -100,9 +108,18 @@ fun FormattingSheet(
     val pickerState = LocalEInkPickerState.current
     val showLayoutToggle = supportsDualPane && (!nonEInkMode || paginationEnabled)
     var showFontPicker by remember { mutableStateOf(false) }
+    var showPublisherStyles by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = showFontPicker) {
-        showFontPicker = false
+    LaunchedEffect(isBook) {
+        if (!isBook) showPublisherStyles = false
+    }
+
+    BackHandler(enabled = showFontPicker || (showPublisherStyles && isBook)) {
+        if (showFontPicker) {
+            showFontPicker = false
+        } else {
+            showPublisherStyles = false
+        }
     }
 
     Column(
@@ -124,6 +141,15 @@ fun FormattingSheet(
                 maxSheetHeight = fontPickerMaxSheetHeight,
                 onSelect = onSetReadingFontSelection,
                 onBack = { showFontPicker = false },
+            )
+        } else if (showPublisherStyles && isBook) {
+            BookPublisherStylesSubSheet(
+                options = formatting.publisherStyles,
+                hasBookStyleOverride = hasBookStyleOverride,
+                horizontalCutoutInset = horizontalCutoutInset,
+                onChange = onSetPublisherStyles,
+                onReset = onResetPublisherStyles,
+                onBack = { showPublisherStyles = false },
             )
         } else {
             EInkDivider(thickness = style.barDividerWidth)
@@ -342,6 +368,23 @@ fun FormattingSheet(
                     )
                 }
 
+                val stylesSummary = formatting.publisherStyles.summaryLabel()
+                val stylesControl: @Composable (Boolean) -> Unit = { _ ->
+                    EInkSelectButton(
+                        selectedLabel = stylesSummary,
+                        isOpen = false,
+                        trailingChevronSideways = true,
+                        onClick = {
+                            pickerState?.dismiss()
+                            showPublisherStyles = true
+                        },
+                        minHeight = rowMinHeight,
+                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                        contentDescription = "Book styles: $stylesSummary",
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
+                    )
+                }
+
                 val activeItems = if (useTwoColumns) {
                     // Reorder into balanced 2-column pairs so related controls sit side-by-side.
                     buildList<Pair<String, @Composable (Boolean) -> Unit>> {
@@ -352,6 +395,7 @@ fun FormattingSheet(
                         add("WIDTH" to hMarginControl)
                         add("HEIGHT" to vMarginControl)
                         add("THEME" to themeControl)
+                        if (isBook) add("STYLES" to stylesControl)
                         if (nonEInkMode) add("PAGINATION" to paginationControl)
                         if (showLayoutToggle) add("LAYOUT" to layoutControl)
                     }
@@ -363,6 +407,7 @@ fun FormattingSheet(
                         add("WIDTH" to hMarginControl)
                         add("HEIGHT" to vMarginControl)
                         add("ALIGN" to alignControl)
+                        if (isBook) add("STYLES" to stylesControl)
                         add("THEME" to themeControl)
                         if (nonEInkMode) add("PAGINATION" to paginationControl)
                         if (showLayoutToggle) add("LAYOUT" to layoutControl)
@@ -541,6 +586,127 @@ private fun FormattingRow(
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 control(false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookPublisherStylesSubSheet(
+    options: PublisherStyleOptions,
+    hasBookStyleOverride: Boolean,
+    horizontalCutoutInset: Dp,
+    onChange: (PublisherStyleOptions) -> Unit,
+    onReset: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val style = EInkTheme.style
+    EInkDivider(thickness = style.barDividerWidth)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 36.dp)
+            .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        EInkBackButton(
+            label = "Book Styles",
+            onClick = onBack,
+            textStyle = EInkTypography.button,
+            modifier = Modifier.weight(1f),
+        )
+        if (hasBookStyleOverride) {
+            EInkButton(
+                text = "Reset",
+                onClick = onReset,
+                minHeight = 28.dp,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
+        EInkButton(
+            text = if (options.allDisabled) "All On" else "All Off",
+            onClick = {
+                onChange(
+                    if (options.allDisabled) PublisherStyleOptions.DEFAULT else PublisherStyleOptions.ALL_OFF,
+                )
+            },
+            minHeight = 28.dp,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+    EInkDivider(thickness = 1.dp)
+
+    val toggleItems = listOf<Triple<String, Boolean, (Boolean) -> Unit>>(
+        Triple("Text sizing", options.textSizing) { onChange(options.copy(textSizing = it)) },
+        Triple("Text case", options.textTransform) { onChange(options.copy(textTransform = it)) },
+        Triple("Decorations", options.textDecorations) { onChange(options.copy(textDecorations = it)) },
+        Triple("Alignment", options.alignment) { onChange(options.copy(alignment = it)) },
+        Triple("Paragraph spacing", options.paragraphSpacing) { onChange(options.copy(paragraphSpacing = it)) },
+        Triple("Block indents", options.blockIndents) { onChange(options.copy(blockIndents = it)) },
+        Triple("First-line indent", options.firstLineIndent) { onChange(options.copy(firstLineIndent = it)) },
+    )
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = horizontalCutoutInset),
+        contentAlignment = Alignment.Center,
+    ) {
+        val useTwoColumns = maxWidth >= 600.dp
+        if (useTwoColumns) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (pair in toggleItems.chunked(2)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val (leftTitle, leftChecked, leftToggle) = pair[0]
+                        EInkSwitchSettingRow(
+                            title = leftTitle,
+                            checked = leftChecked,
+                            onCheckedChange = leftToggle,
+                            minHeight = 30.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (pair.size > 1) {
+                            val (rightTitle, rightChecked, rightToggle) = pair[1]
+                            EInkSwitchSettingRow(
+                                title = rightTitle,
+                                checked = rightChecked,
+                                onCheckedChange = rightToggle,
+                                minHeight = 30.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                for ((title, checked, onToggle) in toggleItems) {
+                    EInkSwitchSettingRow(
+                        title = title,
+                        checked = checked,
+                        onCheckedChange = onToggle,
+                        minHeight = 30.dp,
+                    )
+                }
             }
         }
     }

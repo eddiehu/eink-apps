@@ -79,6 +79,7 @@ import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.MeasureRequest
 import com.epod.reader.engine.MeasuredParagraph
 import com.epod.reader.engine.ParagraphMeasurer
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
@@ -151,6 +152,8 @@ class InMemoryAppPreferences(
     bookPinReadingFirst: Boolean = true,
     bookStackSeries: Boolean = true,
     lastReadBookId: String? = null,
+    defaultBookPublisherStyles: PublisherStyleOptions = PublisherStyleOptions.DEFAULT,
+    bookPublisherStyleOverrides: Map<String, PublisherStyleOptions> = emptyMap(),
 ) : AppPreferences {
 
     private val _tabSyncStates = LinkedHashMap<TabSlot, TabSyncState>(tabSyncStates)
@@ -226,6 +229,14 @@ class InMemoryAppPreferences(
     private val _bookPinReadingFirstFlow = MutableStateFlow(bookPinReadingFirst)
     private val _bookStackSeriesFlow = MutableStateFlow(bookStackSeries)
     private val _lastReadBookIdFlow = MutableStateFlow(lastReadBookId?.trim()?.takeIf { it.isNotEmpty() })
+    private val _defaultBookPublisherStylesFlow = MutableStateFlow(defaultBookPublisherStyles)
+    private val _bookPublisherStyleOverridesMap = LinkedHashMap<String, PublisherStyleOptions>().apply {
+        for ((docId, opts) in bookPublisherStyleOverrides) {
+            val cleanId = docId.trim()
+            if (cleanId.isNotEmpty()) put(cleanId, opts)
+        }
+    }
+    private val _bookPublisherStyleOverridesFlow = MutableStateFlow(_bookPublisherStyleOverridesMap.toMap())
     private var _googleDefaultFaviconSha256: String? = null
     private var _googleDefaultFaviconCheckedAtMs: Long = 0L
 
@@ -260,6 +271,10 @@ class InMemoryAppPreferences(
     override val bookPinReadingFirstFlow: StateFlow<Boolean> = _bookPinReadingFirstFlow.asStateFlow()
     override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
     override val lastReadBookIdFlow: StateFlow<String?> = _lastReadBookIdFlow.asStateFlow()
+    override val defaultBookPublisherStylesFlow: StateFlow<PublisherStyleOptions> =
+        _defaultBookPublisherStylesFlow.asStateFlow()
+    override val bookPublisherStyleOverridesFlow: StateFlow<Map<String, PublisherStyleOptions>> =
+        _bookPublisherStyleOverridesFlow.asStateFlow()
 
     @Synchronized
     override fun get(tab: TabSlot): TabSyncState? = _tabSyncStates[tab]
@@ -419,6 +434,37 @@ class InMemoryAppPreferences(
 
     override fun setLastReadBookId(docId: String?) {
         _lastReadBookIdFlow.value = docId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    @Synchronized
+    override fun setDefaultBookPublisherStyles(options: PublisherStyleOptions) {
+        _defaultBookPublisherStylesFlow.value = options
+    }
+
+    @Synchronized
+    override fun setBookPublisherStyles(docId: String, options: PublisherStyleOptions) {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty()) return
+        if (options == _defaultBookPublisherStylesFlow.value) {
+            _bookPublisherStyleOverridesMap.remove(cleanId)
+        } else {
+            _bookPublisherStyleOverridesMap.remove(cleanId)
+            _bookPublisherStyleOverridesMap[cleanId] = options
+            while (_bookPublisherStyleOverridesMap.size > AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES) {
+                val eldest = _bookPublisherStyleOverridesMap.keys.firstOrNull() ?: break
+                _bookPublisherStyleOverridesMap.remove(eldest)
+            }
+        }
+        _bookPublisherStyleOverridesFlow.value = _bookPublisherStyleOverridesMap.toMap()
+    }
+
+    @Synchronized
+    override fun clearBookPublisherStyles(docId: String) {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty()) return
+        if (_bookPublisherStyleOverridesMap.remove(cleanId) != null) {
+            _bookPublisherStyleOverridesFlow.value = _bookPublisherStyleOverridesMap.toMap()
+        }
     }
 
     @Synchronized

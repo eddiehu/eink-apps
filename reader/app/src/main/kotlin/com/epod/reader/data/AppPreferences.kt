@@ -21,12 +21,15 @@ import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 
 enum class HomeTabKey {
     FEED,
@@ -77,6 +80,10 @@ interface AppPreferences : TabSyncStateStore {
     val bookPinReadingFirstFlow: StateFlow<Boolean>
     val bookStackSeriesFlow: StateFlow<Boolean>
     val lastReadBookIdFlow: StateFlow<String?>
+    val defaultBookPublisherStylesFlow: StateFlow<PublisherStyleOptions>
+        get() = MutableStateFlow(PublisherStyleOptions.DEFAULT)
+    val bookPublisherStyleOverridesFlow: StateFlow<Map<String, PublisherStyleOptions>>
+        get() = MutableStateFlow(emptyMap())
 
     var persistedBookSessionJson: String?
 
@@ -96,6 +103,8 @@ interface AppPreferences : TabSyncStateStore {
         tabKey: HomeTabKey,
         customFontGeneration: Long = 0L,
         userFonts: List<EInkFontFamily> = emptyList(),
+        docId: String? = null,
+        isBook: Boolean = false,
     ): ReaderFormatting {
         val base = formattingFor(bucket)
         val selection = readingFontSelectionFor(tabKey)
@@ -109,8 +118,20 @@ interface AppPreferences : TabSyncStateStore {
             fontId = resolved.id,
             fontWeight = resolved.effectiveWeight(selection.weight),
             customFontGeneration = customFontGeneration,
+            publisherStyles = resolvedPublisherStylesFor(docId, isBook),
         )
     }
+    fun setDefaultBookPublisherStyles(options: PublisherStyleOptions) {}
+    fun setBookPublisherStyles(docId: String, options: PublisherStyleOptions) {}
+    fun clearBookPublisherStyles(docId: String) {}
+    fun hasBookPublisherStyleOverride(docId: String): Boolean =
+        docId in bookPublisherStyleOverridesFlow.value
+    fun resolvedPublisherStylesFor(docId: String?, isBook: Boolean): PublisherStyleOptions =
+        if (!isBook || docId.isNullOrBlank()) {
+            PublisherStyleOptions.ALL_OFF
+        } else {
+            bookPublisherStyleOverridesFlow.value[docId] ?: defaultBookPublisherStylesFlow.value
+        }
     fun readingFontSelectionFor(tabKey: HomeTabKey): EInkFontSelection =
         readingFontSelectionsFlow.value[tabKey]
             ?: EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID, EInkFontWeight.REGULAR)
@@ -158,6 +179,7 @@ interface AppPreferences : TabSyncStateStore {
         const val MAX_LINE_HEIGHT = ReaderFormatting.MAX_LINE_HEIGHT
         const val LINE_HEIGHT_STEP = ReaderFormatting.LINE_HEIGHT_STEP
         const val DEFAULT_LINE_HEIGHT = ReaderFormatting.DEFAULT_LINE_HEIGHT
+        const val MAX_BOOK_PUBLISHER_STYLE_OVERRIDES = 500
     }
 }
 
@@ -236,6 +258,16 @@ class SharedPrefsAppPreferences internal constructor(
     private val _lastReadBookIdFlow = MutableStateFlow(
         prefs.getString(KEY_LAST_READ_BOOK_ID, null)?.trim()?.takeIf { it.isNotEmpty() },
     )
+    private val publisherStyleOverridesLock = Any()
+    private val _defaultBookPublisherStylesFlow by lazy {
+        MutableStateFlow(loadDefaultBookPublisherStyles())
+    }
+    private val _bookPublisherStyleOverridesMap by lazy {
+        loadBookPublisherStyleOverridesMap()
+    }
+    private val _bookPublisherStyleOverridesFlow by lazy {
+        MutableStateFlow(synchronized(publisherStyleOverridesLock) { _bookPublisherStyleOverridesMap.toMap() })
+    }
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -282,6 +314,12 @@ class SharedPrefsAppPreferences internal constructor(
     override val bookPinReadingFirstFlow: StateFlow<Boolean> = _bookPinReadingFirstFlow.asStateFlow()
     override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
     override val lastReadBookIdFlow: StateFlow<String?> = _lastReadBookIdFlow.asStateFlow()
+    override val defaultBookPublisherStylesFlow: StateFlow<PublisherStyleOptions> by lazy {
+        _defaultBookPublisherStylesFlow.asStateFlow()
+    }
+    override val bookPublisherStyleOverridesFlow: StateFlow<Map<String, PublisherStyleOptions>> by lazy {
+        _bookPublisherStyleOverridesFlow.asStateFlow()
+    }
 
     override var persistedBookSessionJson: String?
         get() = prefs.getString(KEY_PERSISTED_BOOK_SESSION_JSON, null)?.takeIf { it.isNotBlank() }
@@ -526,6 +564,53 @@ class SharedPrefsAppPreferences internal constructor(
         _lastReadBookIdFlow.value = cleaned
     }
 
+    override fun setDefaultBookPublisherStyles(options: PublisherStyleOptions) {
+        val encoded = SharedJson.json.encodeToString(PublisherStyleOptions.serializer(), options)
+        prefs.edit().putString(KEY_DEFAULT_BOOK_PUBLISHER_STYLES, encoded).apply()
+        _defaultBookPublisherStylesFlow.value = options
+    }
+
+    override fun setBookPublisherStyles(docId: String, options: PublisherStyleOptions) {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty()) return
+        val snapshot: Map<String, PublisherStyleOptions>
+        val encoded: String
+        synchronized(publisherStyleOverridesLock) {
+            if (options == _defaultBookPublisherStylesFlow.value) {
+                _bookPublisherStyleOverridesMap.remove(cleanId)
+            } else {
+                _bookPublisherStyleOverridesMap.remove(cleanId)
+                _bookPublisherStyleOverridesMap[cleanId] = options
+                while (_bookPublisherStyleOverridesMap.size > MAX_BOOK_PUBLISHER_STYLE_OVERRIDES) {
+                    val eldestKey = _bookPublisherStyleOverridesMap.keys.firstOrNull() ?: break
+                    _bookPublisherStyleOverridesMap.remove(eldestKey)
+                }
+            }
+            snapshot = _bookPublisherStyleOverridesMap.toMap()
+            encoded = encodeBookStyleOverrides(snapshot)
+        }
+        prefs.edit().putString(KEY_BOOK_PUBLISHER_STYLE_OVERRIDES, encoded).apply()
+        _bookPublisherStyleOverridesFlow.value = snapshot
+    }
+
+    override fun clearBookPublisherStyles(docId: String) {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty()) return
+        val snapshot: Map<String, PublisherStyleOptions>
+        val encoded: String
+        synchronized(publisherStyleOverridesLock) {
+            if (_bookPublisherStyleOverridesMap.remove(cleanId) == null) return
+            snapshot = _bookPublisherStyleOverridesMap.toMap()
+            encoded = encodeBookStyleOverrides(snapshot)
+        }
+        if (snapshot.isEmpty()) {
+            prefs.edit().remove(KEY_BOOK_PUBLISHER_STYLE_OVERRIDES).apply()
+        } else {
+            prefs.edit().putString(KEY_BOOK_PUBLISHER_STYLE_OVERRIDES, encoded).apply()
+        }
+        _bookPublisherStyleOverridesFlow.value = snapshot
+    }
+
     override fun getGoogleDefaultFaviconSha256(): String? =
         prefs.getString(KEY_GOOGLE_DEFAULT_FAVICON_SHA256, null)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -578,6 +663,8 @@ class SharedPrefsAppPreferences internal constructor(
         _footerMetricModesFlow.value
         _readerPaginationEnabledFlow.value
         _readingCharsPerMinuteByTabFlow.value
+        _defaultBookPublisherStylesFlow.value
+        _bookPublisherStyleOverridesFlow.value
         ensureArchivePaginationFlowInitialized()
         ensureFeedPaginationFlowInitialized()
     }
@@ -832,11 +919,63 @@ class SharedPrefsAppPreferences internal constructor(
     private fun justifiedPrefKey(bucket: DisplayConfigBucket): String =
         "fmt_${bucket.storageKey}_justified"
 
+    private fun loadDefaultBookPublisherStyles(): PublisherStyleOptions {
+        val raw = prefs.getString(KEY_DEFAULT_BOOK_PUBLISHER_STYLES, null)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return PublisherStyleOptions.DEFAULT
+        return runCatching {
+            SharedJson.json.decodeFromString(PublisherStyleOptions.serializer(), raw)
+        }.getOrDefault(PublisherStyleOptions.DEFAULT)
+    }
+
+    private fun loadBookPublisherStyleOverridesMap(): LinkedHashMap<String, PublisherStyleOptions> {
+        val out = LinkedHashMap<String, PublisherStyleOptions>()
+        val raw = prefs.getString(KEY_BOOK_PUBLISHER_STYLE_OVERRIDES, null)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return out
+        val decoded = runCatching {
+            SharedJson.json.decodeFromString(PersistedBookStyleOverrides.serializer(), raw)
+        }.getOrNull() ?: return out
+        for (entry in decoded.entries) {
+            val id = entry.docId.trim()
+            if (id.isNotEmpty()) {
+                out.remove(id)
+                out[id] = entry.options
+                while (out.size > MAX_BOOK_PUBLISHER_STYLE_OVERRIDES) {
+                    val eldest = out.keys.firstOrNull() ?: break
+                    out.remove(eldest)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun encodeBookStyleOverrides(map: Map<String, PublisherStyleOptions>): String {
+        val payload = PersistedBookStyleOverrides(
+            entries = map.entries.map { (docId, options) ->
+                PersistedBookStyleOverrideEntry(docId = docId, options = options)
+            },
+        )
+        return SharedJson.json.encodeToString(PersistedBookStyleOverrides.serializer(), payload)
+    }
+
     private fun dualPanePrefKey(bucket: DisplayConfigBucket): String =
         "fmt_${bucket.storageKey}_dual_pane"
 
+    @Serializable
+    private data class PersistedBookStyleOverrideEntry(
+        val docId: String,
+        val options: PublisherStyleOptions,
+    )
+
+    @Serializable
+    private data class PersistedBookStyleOverrides(
+        val entries: List<PersistedBookStyleOverrideEntry> = emptyList(),
+    )
+
     companion object {
         const val PREFS_NAME = "epod_reader_preferences"
+        const val MAX_BOOK_PUBLISHER_STYLE_OVERRIDES = AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES
+        private const val KEY_DEFAULT_BOOK_PUBLISHER_STYLES = "default_book_publisher_styles"
+        private const val KEY_BOOK_PUBLISHER_STYLE_OVERRIDES = "book_publisher_style_overrides"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_POST_SESSIONS_TO_FEED = "post_sessions_to_feed"
         private const val KEY_SELECTED_HOME_TAB = "selected_home_tab"

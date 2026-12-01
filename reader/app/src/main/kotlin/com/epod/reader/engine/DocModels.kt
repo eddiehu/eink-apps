@@ -8,12 +8,69 @@ enum class InlineStyle {
     ITALIC,
     CODE,
     UNDERLINE,
+    STRIKETHROUGH,
+    UPPERCASE,
+    LOWERCASE,
+    CAPITALIZE,
+    SMALL_CAPS,
+    FONT_SIZE,
+    SUPERSCRIPT,
+    SUBSCRIPT,
+}
+
+enum class BlockTextAlign {
+    LEFT,
+    CENTER,
+    RIGHT,
+    JUSTIFY,
+}
+
+enum class CssFontWeight {
+    NORMAL,
+    BOLD,
+}
+
+enum class CssFontStyle {
+    NORMAL,
+    ITALIC,
+}
+
+enum class CssTextTransform {
+    NONE,
+    UPPERCASE,
+    LOWERCASE,
+    CAPITALIZE,
+}
+
+data class PublisherBlockStyle(
+    val fontSizeScale: Float? = null,
+    val fontWeight: CssFontWeight? = null,
+    val fontStyle: CssFontStyle? = null,
+    val textAlign: BlockTextAlign? = null,
+    val marginTopEm: Float? = null,
+    val marginBottomEm: Float? = null,
+    val marginLeftEm: Float? = null,
+    val marginRightEm: Float? = null,
+    val textIndentEm: Float? = null,
+) {
+    fun isEmpty(): Boolean =
+        fontSizeScale == null &&
+            fontWeight == null &&
+            fontStyle == null &&
+            textAlign == null &&
+            marginTopEm == null &&
+            marginBottomEm == null &&
+            marginLeftEm == null &&
+            marginRightEm == null &&
+            textIndentEm == null
 }
 
 data class InlineStyleSpan(
     val start: Int,
     val end: Int,
     val style: InlineStyle,
+    val fromCss: Boolean = false,
+    val sizeScale: Float = 1f,
 )
 
 data class InlineLinkSpan(
@@ -42,16 +99,19 @@ sealed interface DocBlock {
         val level: Int,
         val text: RichText,
         val linkUrl: String? = null,
+        val publisherStyle: PublisherBlockStyle? = null,
     ) : DocBlock
 
     data class Paragraph(
         val text: RichText,
         val isCaption: Boolean = false,
+        val publisherStyle: PublisherBlockStyle? = null,
     ) : DocBlock
 
     data class Blockquote(
         val text: RichText,
         val quoteGroupId: Int = 0,
+        val publisherStyle: PublisherBlockStyle? = null,
     ) : DocBlock
 
     data class ListItem(

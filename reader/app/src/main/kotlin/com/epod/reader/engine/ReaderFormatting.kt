@@ -5,6 +5,7 @@ import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontWeight
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.serialization.Serializable
 
 enum class DisplayConfigBucket(
     val storageKey: String,
@@ -117,6 +118,65 @@ enum class ReaderFooterMetricMode {
     }
 }
 
+@Serializable
+data class PublisherStyleOptions(
+    val textSizing: Boolean = true,
+    val textTransform: Boolean = true,
+    val textDecorations: Boolean = true,
+    val alignment: Boolean = true,
+    val paragraphSpacing: Boolean = true,
+    val blockIndents: Boolean = true,
+    val firstLineIndent: Boolean = true,
+) {
+    val enabledCount: Int
+        get() = listOf(
+            textSizing,
+            textTransform,
+            textDecorations,
+            alignment,
+            paragraphSpacing,
+            blockIndents,
+            firstLineIndent,
+        ).count { it }
+
+    val allEnabled: Boolean
+        get() = textSizing &&
+            textTransform &&
+            textDecorations &&
+            alignment &&
+            paragraphSpacing &&
+            blockIndents &&
+            firstLineIndent
+
+    val allDisabled: Boolean
+        get() = !textSizing &&
+            !textTransform &&
+            !textDecorations &&
+            !alignment &&
+            !paragraphSpacing &&
+            !blockIndents &&
+            !firstLineIndent
+
+    fun summaryLabel(): String = when {
+        allEnabled -> "All"
+        allDisabled -> "Off"
+        else -> "$enabledCount/7"
+    }
+
+    companion object {
+        val DEFAULT = PublisherStyleOptions()
+        val ALL_OFF = PublisherStyleOptions(
+            textSizing = false,
+            textTransform = false,
+            textDecorations = false,
+            alignment = false,
+            paragraphSpacing = false,
+            blockIndents = false,
+            firstLineIndent = false,
+        )
+    }
+}
+
 data class ReaderFormatting(
     val fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     val fontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
@@ -128,6 +188,7 @@ data class ReaderFormatting(
     val fontId: String = fontFamily.defaultFontId,
     val fontWeight: EInkFontWeight = EInkFontWeight.REGULAR,
     val customFontGeneration: Long = 0L,
+    val publisherStyles: PublisherStyleOptions = PublisherStyleOptions.DEFAULT,
 ) {
     companion object {
         const val MIN_FONT_SIZE_SP = 14

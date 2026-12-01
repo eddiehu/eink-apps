@@ -2214,6 +2214,165 @@ class HtmlAndEpubParserTest {
         assertEquals("See https://youtu.be/$ytId5 for details", paragraphs[2].text.plainText)
     }
 
+    @Test
+    fun epubParser_extractsPiranesiCssAndPreservesInlineAndBlockStyles() {
+        val tempDir = Files.createTempDirectory("epub_css_test").toFile()
+        try {
+            val epubFile = File(tempDir, "piranesi_styled.epub")
+            val css = """
+                body { font-size: 100%; text-align: left; margin-left: 1em; margin-right: 1em; color: #000; }
+                p { font-size: 100%; margin-top: 0px; margin-bottom: 0px; text-indent: 1em; }
+                p+p { font-size: 100%; margin-top: 0px; margin-bottom: 0px; text-indent: 1em; text-align: justify; }
+                .small_caps { font-size: 75%; text-transform: uppercase; }
+                .h1 { font-size: 120%; text-indent: 0em; margin-top: 1.25em; margin-bottom: 0.25em; text-align: left; font-weight: normal; }
+                .noindentb { font-size: 100%; text-indent: 0em; margin-top: 0em; margin-bottom: 1em; text-align: justify; }
+                .noindent { font-size: 100%; text-indent: 0em; margin-top: 0em; margin-bottom: 0em; text-align: justify; }
+                .indent { font-size: 100%; text-indent: 1em; margin-top: 0em; margin-bottom: 0em; text-align: justify; }
+                .extractb { font-size: 100%; text-indent: 0em; margin-left: 1em; margin-top: 0em; margin-bottom: 1em; text-align: justify; }
+                .rightb { font-size: 100%; text-indent: 0em; margin-top: 0em; margin-bottom: 1em; text-align: right; }
+                .part-num { font-size: 140%; text-indent: 0em; margin-top: 3em; margin-bottom: .5em; text-align: center; font-weight: normal; }
+                .part-title { font-size: 160%; text-indent: 0em; margin-top: 1em; margin-bottom: 2.5em; text-align: center; font-weight: normal; }
+                .hang_1 { font-size: 100%; text-indent: -1.0em; margin-left: 2em; margin-top: 0em; margin-bottom: 0em; text-align: justify; }
+            """.trimIndent()
+            val partXhtml = """
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                <head><link href="../css/style.css" rel="stylesheet" type="text/css"/></head>
+                <body>
+                  <section>
+                    <p class="part-num"><a href="toc.xhtml#pt1">PART 1</a></p>
+                    <p class="part-title"><a href="toc.xhtml#pt1">PIRANESI</a></p>
+                  </section>
+                </body>
+                </html>
+            """.trimIndent()
+            val ch1Xhtml = """
+                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                <head>
+                  <link href="../css/style.css" rel="stylesheet" type="text/css"/>
+                  <style>.sc-variant { font-variant: small-caps; }</style>
+                </head>
+                <body>
+                  <section>
+                    <p class="h1"><a epub:type="pagebreak" id="page3"/>When the Moon rose in the Third Northern Hall I went to the Ninth Vestibule</p>
+                    <p class="noindentb"><span class="small_caps">entry for the first day of the fifth month</span></p>
+                    <p class="noindent">When the Moon rose in the Third Northern Hall.</p>
+                    <p class="indent">The Ninth Vestibule is remarkable.</p>
+                    <p class="extractb">Journal extract.</p>
+                    <p class="rightb">C. S. Lewis</p>
+                    <p class="hang_1">No. 4 Hanging item</p>
+                    <p>Note <small>tiny</small> <span class="sc-variant">SmallCaps</span> H<sub>2</sub>O x<sup>2</sup> <s>old</s></p>
+                  </section>
+                </body>
+                </html>
+            """.trimIndent()
+            val opf = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Piranesi</dc:title>
+                    <dc:creator>Susanna Clarke</dc:creator>
+                  </metadata>
+                  <manifest>
+                    <item id="css" href="css/style.css" media-type="text/css"/>
+                    <item id="part01" href="xhtml/part01.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="ch01" href="xhtml/chapter01.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine>
+                    <itemref idref="part01"/>
+                    <itemref idref="ch01"/>
+                  </spine>
+                </package>
+            """.trimIndent()
+
+            writeZip(
+                epubFile,
+                mapOf(
+                    "META-INF/container.xml" to """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray(),
+                    "OEBPS/content.opf" to opf.toByteArray(),
+                    "OEBPS/css/style.css" to css.toByteArray(),
+                    "OEBPS/xhtml/part01.xhtml" to partXhtml.toByteArray(),
+                    "OEBPS/xhtml/chapter01.xhtml" to ch1Xhtml.toByteArray(),
+                ),
+            )
+
+            val assetDir = File(tempDir, "assets")
+            val parsed = EpubParser.parse(
+                docId = "piranesi_test",
+                epubFile = epubFile,
+                assetCacheRootDir = assetDir,
+            )
+            val paragraphs = parsed.document.blocks.filterIsInstance<DocBlock.Paragraph>()
+
+            // part01
+            val partNum = paragraphs[0]
+            assertEquals(BlockTextAlign.CENTER, partNum.publisherStyle?.textAlign)
+            assertEquals(1.40f, partNum.publisherStyle?.fontSizeScale!!, 0.001f)
+            assertEquals(EpubCssParser.MAX_VERTICAL_MARGIN_EM, partNum.publisherStyle?.marginTopEm!!, 0.001f) // 3em clamped to 2.5em
+            val partTitle = paragraphs[1]
+            assertEquals(BlockTextAlign.CENTER, partTitle.publisherStyle?.textAlign)
+            assertEquals(1.60f, partTitle.publisherStyle?.fontSizeScale!!, 0.001f)
+
+            // chapter01: .h1 title after self-closing pagebreak anchor
+            val h1Para = paragraphs[2]
+            assertTrue(h1Para.text.plainText.startsWith("When the Moon rose"))
+            assertEquals(1.20f, h1Para.publisherStyle?.fontSizeScale!!, 0.001f)
+            assertEquals(CssFontWeight.NORMAL, h1Para.publisherStyle?.fontWeight)
+            assertEquals(1.25f, h1Para.publisherStyle?.marginTopEm!!, 0.001f)
+            assertEquals(0.25f, h1Para.publisherStyle?.marginBottomEm!!, 0.001f)
+            assertEquals(BlockTextAlign.LEFT, h1Para.publisherStyle?.textAlign)
+            assertEquals(0f, h1Para.publisherStyle?.textIndentEm!!, 0.001f)
+            // body margin-left/margin-right must NOT leak onto paragraphs
+            assertNull(h1Para.publisherStyle?.marginLeftEm)
+
+            // .noindentb + .small_caps
+            val datePara = paragraphs[3]
+            assertEquals("entry for the first day of the fifth month", datePara.text.plainText)
+            assertEquals(1.0f, datePara.publisherStyle?.marginBottomEm!!, 0.001f)
+            assertTrue(datePara.text.spans.any { it.style == InlineStyle.UPPERCASE && it.fromCss })
+            assertTrue(datePara.text.spans.any { it.style == InlineStyle.FONT_SIZE && it.fromCss && kotlin.math.abs(it.sizeScale - 0.75f) < 0.001f })
+
+            // .noindent vs .indent
+            val noindentPara = paragraphs[4]
+            assertEquals(0f, noindentPara.publisherStyle?.textIndentEm!!, 0.001f)
+            assertEquals(0f, noindentPara.publisherStyle?.marginBottomEm!!, 0.001f)
+            val indentPara = paragraphs[5]
+            assertEquals(1.0f, indentPara.publisherStyle?.textIndentEm!!, 0.001f)
+            assertEquals(0f, indentPara.publisherStyle?.marginTopEm!!, 0.001f)
+
+            // .extractb, .rightb, .hang_1
+            assertEquals(1.0f, paragraphs[6].publisherStyle?.marginLeftEm!!, 0.001f)
+            assertEquals(BlockTextAlign.RIGHT, paragraphs[7].publisherStyle?.textAlign)
+            assertEquals(2.0f, paragraphs[8].publisherStyle?.marginLeftEm!!, 0.001f)
+            assertEquals(-1.0f, paragraphs[8].publisherStyle?.textIndentEm!!, 0.001f)
+
+            // Semantic inline tags + <style> small-caps
+            val inlinePara = paragraphs[9]
+            assertTrue(inlinePara.text.spans.any { it.style == InlineStyle.FONT_SIZE && it.fromCss && kotlin.math.abs(it.sizeScale - 0.82f) < 0.001f })
+            assertTrue(inlinePara.text.spans.any { it.style == InlineStyle.SMALL_CAPS && it.fromCss })
+            assertTrue(inlinePara.text.spans.any { it.style == InlineStyle.SUBSCRIPT && !it.fromCss })
+            assertTrue(inlinePara.text.spans.any { it.style == InlineStyle.SUPERSCRIPT && !it.fromCss })
+            assertTrue(inlinePara.text.spans.any { it.style == InlineStyle.STRIKETHROUGH && !it.fromCss })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun htmlBlockParser_ignoresCssWhenStylesheetIsNull_forArticles() {
+        val html = """
+            <style>.h1 { font-size: 160%; text-transform: uppercase; }</style>
+            <p class="h1" style="text-align: center; font-weight: bold;">Article <s>old</s> H<sub>2</sub>O x<sup>2</sup></p>
+        """.trimIndent()
+
+        val parsed = HtmlBlockParser.parseBlocks(html)
+        val para = parsed.blocks.single() as DocBlock.Paragraph
+        assertNull(para.publisherStyle)
+        assertFalse(para.text.spans.any { it.fromCss })
+        assertTrue(para.text.spans.any { it.style == InlineStyle.STRIKETHROUGH && !it.fromCss })
+        assertTrue(para.text.spans.any { it.style == InlineStyle.SUBSCRIPT && !it.fromCss })
+        assertTrue(para.text.spans.any { it.style == InlineStyle.SUPERSCRIPT && !it.fromCss })
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)
