@@ -2678,6 +2678,88 @@ class PageLayoutEngineTest {
     }
 
     @Test
+    fun `publisherStyles gates CSS bold italic and fontSize while keeping semantic spans active`() {
+        val measurer = AndroidStaticLayoutMeasurer(context = null)
+        val rich = RichText(
+            plainText = "cssB htmlB cssI htmlI cssSz htmlSz",
+            spans = listOf(
+                InlineStyleSpan(0, 4, InlineStyle.BOLD, fromCss = true),
+                InlineStyleSpan(5, 10, InlineStyle.BOLD, fromCss = false),
+                InlineStyleSpan(11, 15, InlineStyle.ITALIC, fromCss = true),
+                InlineStyleSpan(16, 21, InlineStyle.ITALIC, fromCss = false),
+                InlineStyleSpan(22, 27, InlineStyle.FONT_SIZE, fromCss = true, sizeScale = 1.40f),
+                InlineStyleSpan(28, 34, InlineStyle.FONT_SIZE, fromCss = false, sizeScale = 0.82f),
+            ),
+        )
+
+        val allOn = mutableListOf<Triple<Any, Int, Int>>()
+        measurer.buildSpannable(
+            rich = rich,
+            baseFontId = "literata",
+            baseFontWeight = EInkFontWeight.REGULAR,
+            baseStyle = Typeface.NORMAL,
+            codeFontId = "hack",
+            codeFontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration = 0L,
+            applyPublisherTextSizing = true,
+            applyPublisherTextDecorations = true,
+            onSpanAdded = { sp, s, e -> allOn += Triple(sp, s, e) },
+        )
+        assertEquals(
+            4,
+            allOn.count { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan },
+        )
+        assertTrue(allOn.any { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan && it.second == 0 && it.third == 4 })
+        assertTrue(allOn.any { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan && it.second == 5 && it.third == 10 })
+        assertTrue(allOn.any { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan && it.second == 11 && it.third == 15 })
+        assertTrue(allOn.any { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan && it.second == 16 && it.third == 21 })
+        assertEquals(2, allOn.count { it.first is ScaledTextSizeSpan })
+
+        val decoOffSizingOn = mutableListOf<Triple<Any, Int, Int>>()
+        measurer.buildSpannable(
+            rich = rich,
+            baseFontId = "literata",
+            baseFontWeight = EInkFontWeight.REGULAR,
+            baseStyle = Typeface.NORMAL,
+            codeFontId = "hack",
+            codeFontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration = 0L,
+            applyPublisherTextSizing = true,
+            applyPublisherTextDecorations = false,
+            onSpanAdded = { sp, s, e -> decoOffSizingOn += Triple(sp, s, e) },
+        )
+        val remainingWeightSpans = decoOffSizingOn.filter {
+            it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan
+        }
+        assertEquals(2, remainingWeightSpans.size)
+        assertEquals(listOf(5 to 10, 16 to 21), remainingWeightSpans.map { it.second to it.third })
+        assertEquals(2, decoOffSizingOn.count { it.first is ScaledTextSizeSpan })
+
+        val decoOnSizingOff = mutableListOf<Triple<Any, Int, Int>>()
+        measurer.buildSpannable(
+            rich = rich,
+            baseFontId = "literata",
+            baseFontWeight = EInkFontWeight.REGULAR,
+            baseStyle = Typeface.NORMAL,
+            codeFontId = "hack",
+            codeFontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration = 0L,
+            applyPublisherTextSizing = false,
+            applyPublisherTextDecorations = true,
+            onSpanAdded = { sp, s, e -> decoOnSizingOff += Triple(sp, s, e) },
+        )
+        val remainingSizes = decoOnSizingOff.filter { it.first is ScaledTextSizeSpan }
+        assertEquals(1, remainingSizes.size)
+        assertEquals(28, remainingSizes.single().second)
+        assertEquals(34, remainingSizes.single().third)
+        assertEquals(0.82f, (remainingSizes.single().first as ScaledTextSizeSpan).scale, 0.001f)
+        assertEquals(
+            4,
+            decoOnSizingOff.count { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan },
+        )
+    }
+
+    @Test
     fun `publisherStyles alignment honors center right and left without overriding user justify`() {
         val recording = RecordingParagraphMeasurer()
         val localEngine = PageLayoutEngine(recording)
@@ -2934,6 +3016,290 @@ class PageLayoutEngineTest {
             ),
         )
         assertFalse(resBase === localEngine.paginate(docDiffSizeScale, 480, 800, fmt, finalPageFooterReservePx = 0))
+    }
+
+    @Test
+    fun `publisherStyles collapses non-zero marginTopEm across paragraphs and headings including keepWithNext`() {
+        val doc = ParsedDocument.create(
+            docId = "pub_margin_collapse",
+            title = "Collapse",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(
+                    text = RichText.plain("P1"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0f, marginBottomEm = 1.0f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("P2"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0.5f, marginBottomEm = 0.5f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("P3"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 1.25f, marginBottomEm = 0f),
+                ),
+                DocBlock.Heading(
+                    level = 2,
+                    text = RichText.plain("Heading One"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0.5f, marginBottomEm = 0.5f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("P4"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 1.5f, marginBottomEm = 0f),
+                ),
+                DocBlock.Heading(
+                    level = 2,
+                    text = RichText.plain("Heading Two"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0.5f, marginBottomEm = 1.75f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("P5"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0.5f, marginBottomEm = 0f),
+                ),
+            ),
+        )
+        val fmt = ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.DEFAULT)
+        val page = engine.paginate(doc, 480, 1400, fmt, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+            .pages.first()
+        val slices = page.items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(7, slices.size)
+
+        fun gapBetween(a: PageSlice.TextSlice, b: PageSlice.TextSlice): Int = b.yPx - (a.yPx + a.heightPx)
+        // P1(bottom 1.0em=16) + P2(top 0.5em=8) -> max(16, 8) = 16
+        assertEquals(16, gapBetween(slices[0], slices[1]))
+        // P2(bottom 0.5em=8) + P3(top 1.25em=20) -> max(8, 20) = 20
+        assertEquals(20, gapBetween(slices[1], slices[2]))
+        // P3(bottom 0) + H1(top 0.5em=8) -> 8
+        assertEquals(8, gapBetween(slices[2], slices[3]))
+        // H1(bottom 0.5em=8) + P4(top 1.5em=24) -> max(8, 24) = 24
+        assertEquals(24, gapBetween(slices[3], slices[4]))
+        // H2(bottom 1.75em=28) + P5(top 0.5em=8) -> max(28, 8) = 28
+        assertEquals(28, gapBetween(slices[5], slices[6]))
+
+        // Verify keepWithNext uses collapsed top gap when deciding whether Heading strands at page bottom
+        val fixedLineMeasurer = object : ParagraphMeasurer {
+            override fun measure(request: MeasureRequest): MeasuredParagraph = object : MeasuredParagraph {
+                private val h = if (request.text.plainText == "Lead paragraph") 120 else 20
+                override val lineCount: Int = 1
+                override val totalHeightPx: Int = h
+                override val renderHandle: Any? = null
+                override fun getLineTop(line: Int): Int = 0
+                override fun getLineBottom(line: Int): Int = h
+                override fun getLineCharStart(line: Int): Int = 0
+                override fun getLineCharEnd(line: Int): Int = request.text.length
+            }
+        }
+        val fixedEngine = PageLayoutEngine(fixedLineMeasurer)
+        val keepDoc = ParsedDocument.create(
+            docId = "keep_collapse",
+            title = "Keep",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(
+                    text = RichText.plain("Lead paragraph"),
+                    publisherStyle = PublisherBlockStyle(marginBottomEm = 1.5f), // 24px
+                ),
+                DocBlock.Heading(
+                    level = 2,
+                    text = RichText.plain("Subheading"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 2.0f, marginBottomEm = 0.5f), // 32px -> collapsed 8px; bottom 8px
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("Following line"),
+                ),
+            ),
+        )
+        val kFmt = ReaderFormatting(
+            fontSizeSp = 16,
+            lineHeightMultiplier = 1.5f, // bodyLineApproxPx = 24
+            verticalMarginDp = ReaderFormatting.MIN_VERTICAL_MARGIN_DP, // topPad=8, bottomPad=8
+            publisherStyles = PublisherStyleOptions.DEFAULT,
+        )
+        // cursorY after Lead = 8 + 120 + 24 = 152; minNeededWithFollow = (32 - 24) + 20 + 8 + 24 = 60 -> 212px
+        val fitsAt212 = fixedEngine.paginate(keepDoc, 400, 220, kFmt, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+        assertTrue(fitsAt212.pages[0].items.filterIsInstance<PageSlice.TextSlice>().any { it.isHeading })
+
+        // 1px shorter bottom limit (211px) pushes Heading + following paragraph onto Page 1 together
+        val wrapsAt211 = fixedEngine.paginate(keepDoc, 400, 219, kFmt, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+        assertEquals(2, wrapsAt211.pageCount)
+        assertEquals(1, wrapsAt211.pages[0].items.size)
+        val p1Slices = wrapsAt211.pages[1].items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(2, p1Slices.size)
+        assertTrue(p1Slices[0].isHeading)
+    }
+
+    @Test
+    fun `publisherStyles applies heading and blockquote overrides with textSizing and textDecorations toggles`() {
+        val recording = RecordingParagraphMeasurer()
+        val localEngine = PageLayoutEngine(recording)
+        val doc = ParsedDocument.create(
+            docId = "pub_heading_quote",
+            title = "HeadingQuote",
+            author = null,
+            blocks = listOf(
+                DocBlock.Heading(
+                    level = 1,
+                    text = RichText.plain("Styled Heading"),
+                    publisherStyle = PublisherBlockStyle(
+                        fontSizeScale = 1.50f,
+                        fontWeight = CssFontWeight.NORMAL,
+                        fontStyle = CssFontStyle.ITALIC,
+                        marginTopEm = 1.0f,
+                        marginBottomEm = 0.5f,
+                    ),
+                ),
+                DocBlock.Blockquote(
+                    text = RichText.plain("Styled Quote"),
+                    publisherStyle = PublisherBlockStyle(
+                        fontSizeScale = 1.25f,
+                        fontWeight = CssFontWeight.BOLD,
+                        fontStyle = CssFontStyle.NORMAL,
+                        textAlign = BlockTextAlign.CENTER,
+                        marginLeftEm = 1.0f,
+                        marginRightEm = 0.5f,
+                        textIndentEm = 1.0f,
+                    ),
+                ),
+            ),
+        )
+
+        val fmtAllOn = ReaderFormatting(fontSizeSp = 20, publisherStyles = PublisherStyleOptions.DEFAULT)
+        val resAllOn = localEngine.paginate(doc, 480, 1000, fmtAllOn, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+        val headingReqOn = recording.capturedRequests[0]
+        val quoteReqOn = recording.capturedRequests[1]
+
+        assertFalse(headingReqOn.style.bold)
+        assertTrue(headingReqOn.style.italic)
+        assertEquals(20f * 1.50f, headingReqOn.style.textSizePx, 0.01f)
+
+        assertTrue(quoteReqOn.style.bold)
+        assertFalse(quoteReqOn.style.italic)
+        assertEquals(20f * (1.25f * 0.96f), quoteReqOn.style.textSizePx, 0.01f)
+        assertEquals(BlockAlignment.CENTER, quoteReqOn.style.alignment)
+        assertEquals(0, quoteReqOn.style.firstLineIndentPx) // textIndent ignored on centered blocks
+
+        val slicesOn = resAllOn.pages.first().items.filterIsInstance<PageSlice.TextSlice>()
+        val contentLeft = resAllOn.layoutMetrics.outerHorizontalMarginPx
+        val contentWidth = resAllOn.layoutMetrics.paneWidthPx - 2 * contentLeft
+        val baseQuoteIndent = (16f * 1f).roundToInt().coerceAtLeast(8)
+        val paragraphGapPx = (20f * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(8)
+        assertEquals(contentLeft + baseQuoteIndent + 20, slicesOn[1].xPx)
+        assertEquals(contentWidth - baseQuoteIndent - 20 - 10, slicesOn[1].widthPx)
+        assertEquals(10 + (paragraphGapPx / 2), slicesOn[1].yPx - (slicesOn[0].yPx + slicesOn[0].heightPx))
+
+        // textSizing OFF + textDecorations ON keeps italic/bold CSS overrides while reverting textSizePx to defaults
+        recording.capturedRequests.clear()
+        val fmtSizingOff = ReaderFormatting(
+            fontSizeSp = 20,
+            publisherStyles = PublisherStyleOptions.DEFAULT.copy(textSizing = false),
+        )
+        localEngine.paginate(doc, 480, 1000, fmtSizingOff, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+        assertEquals(20f * 1.34f, recording.capturedRequests[0].style.textSizePx, 0.01f)
+        assertFalse(recording.capturedRequests[0].style.bold)
+        assertTrue(recording.capturedRequests[0].style.italic)
+        assertEquals(20f * 0.96f, recording.capturedRequests[1].style.textSizePx, 0.01f)
+        assertTrue(recording.capturedRequests[1].style.bold)
+        assertFalse(recording.capturedRequests[1].style.italic)
+
+        // textDecorations OFF + textSizing ON reverts Heading to bold/non-italic and Blockquote to non-bold/italic
+        recording.capturedRequests.clear()
+        val fmtDecoOff = ReaderFormatting(
+            fontSizeSp = 20,
+            publisherStyles = PublisherStyleOptions.DEFAULT.copy(textDecorations = false),
+        )
+        localEngine.paginate(doc, 480, 1000, fmtDecoOff, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+        assertEquals(20f * 1.50f, recording.capturedRequests[0].style.textSizePx, 0.01f)
+        assertTrue(recording.capturedRequests[0].style.bold)
+        assertFalse(recording.capturedRequests[0].style.italic)
+        assertEquals(20f * (1.25f * 0.96f), recording.capturedRequests[1].style.textSizePx, 0.01f)
+        assertFalse(recording.capturedRequests[1].style.bold)
+        assertTrue(recording.capturedRequests[1].style.italic)
+    }
+
+    @Test
+    fun `publisherStyles caps horizontal indents at 40 percent proportionally and clamps hanging indent`() {
+        val recording = RecordingParagraphMeasurer()
+        val localEngine = PageLayoutEngine(recording)
+        val doc = ParsedDocument.create(
+            docId = "pub_indent_clamp",
+            title = "IndentClamp",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(
+                    text = RichText.plain("Wide symmetric indents on narrow viewport."),
+                    publisherStyle = PublisherBlockStyle(marginLeftEm = 3.0f, marginRightEm = 3.0f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("Asymmetric indents on narrow viewport."),
+                    publisherStyle = PublisherBlockStyle(marginLeftEm = 3.0f, marginRightEm = 1.0f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("Negative text-indent with zero margin-left."),
+                    publisherStyle = PublisherBlockStyle(marginLeftEm = 0f, textIndentEm = -1.5f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("Negative text-indent larger than margin-left."),
+                    publisherStyle = PublisherBlockStyle(marginLeftEm = 1.0f, textIndentEm = -2.0f),
+                ),
+            ),
+        )
+
+        // Narrow viewport: 216px total, MIN_HORIZONTAL_MARGIN_DP = 8 -> contentWidthPx = 200, 40% cap = 80px
+        val fmtNarrow = ReaderFormatting(
+            fontSizeSp = 24,
+            horizontalMarginDp = ReaderFormatting.MIN_HORIZONTAL_MARGIN_DP,
+            publisherStyles = PublisherStyleOptions.DEFAULT,
+        )
+        val narrowRes = localEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 216,
+            viewportHeightPx = 1000,
+            formatting = fmtNarrow,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val narrowSlices = narrowRes.pages.first().items.filterIsInstance<PageSlice.TextSlice>()
+        val narrowContentLeft = narrowRes.layoutMetrics.outerHorizontalMarginPx
+        val narrowContentWidth = narrowRes.layoutMetrics.paneWidthPx - 2 * narrowContentLeft
+        val maxTotalPx = (narrowContentWidth * 0.40f).roundToInt()
+
+        // 1. Symmetric (3.0em, 3.0em) -> raw 72+72=144 > 80 -> scaled proportionally to 40+40=80 <= 40%
+        val symLeft = narrowSlices[0].xPx - narrowContentLeft
+        val symRight = narrowContentWidth - symLeft - narrowSlices[0].widthPx
+        assertEquals(40, symLeft)
+        assertEquals(40, symRight)
+        assertTrue(symLeft + symRight <= maxTotalPx)
+
+        // 2. Asymmetric (3.0em, 1.0em) -> raw 72+24=96 > 80 -> scaled proportionally to 60+20=80 <= 40%
+        val asymLeft = narrowSlices[1].xPx - narrowContentLeft
+        val asymRight = narrowContentWidth - asymLeft - narrowSlices[1].widthPx
+        assertEquals(60, asymLeft)
+        assertEquals(20, asymRight)
+        assertTrue(asymLeft + asymRight <= maxTotalPx)
+
+        // Wide viewport so 1.0em (24px) is not scaled by the 40% cap
+        recording.capturedRequests.clear()
+        val wideRes = localEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 1000,
+            formatting = fmtNarrow,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val wideSlices = wideRes.pages.first().items.filterIsInstance<PageSlice.TextSlice>()
+        val wideContentLeft = wideRes.layoutMetrics.outerHorizontalMarginPx
+        val wideContentWidth = wideRes.layoutMetrics.paneWidthPx - 2 * wideContentLeft
+
+        // 3. marginLeftEm = 0f, textIndentEm = -1.5f -> hangingIndentPx == 0
+        assertEquals(0, recording.capturedRequests[2].style.hangingIndentPx)
+        assertEquals(wideContentLeft, wideSlices[2].xPx)
+
+        // 4. marginLeftEm = 1.0f (24px), textIndentEm = -2.0f -> hangingIndentPx clamped to rawLeftPx (24px)
+        assertEquals(24, recording.capturedRequests[3].style.hangingIndentPx)
+        assertEquals(wideContentLeft, wideSlices[3].xPx)
+        assertEquals(wideContentWidth, wideSlices[3].widthPx)
     }
 
     private fun allocateTestTypeface(): Typeface {

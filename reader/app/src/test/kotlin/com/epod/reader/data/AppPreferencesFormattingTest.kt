@@ -819,4 +819,50 @@ class AppPreferencesFormattingTest {
         assertFalse(reloaded.hasBookPublisherStyleOverride("cap_0"))
         assertTrue(reloaded.hasBookPublisherStyleOverride("cap_${AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES + 10}"))
     }
+
+    @Test
+    fun bookPublisherStyles_persistsGlobalDefaultRecoversCorruptJsonAndRefreshesLruOnTouch() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        // 1. setDefaultBookPublisherStyles persists and reloads cleanly
+        val customDefault = PublisherStyleOptions(textSizing = false, paragraphSpacing = false)
+        prefs.setDefaultBookPublisherStyles(customDefault)
+        assertEquals(customDefault, prefs.defaultBookPublisherStylesFlow.value)
+        assertEquals(customDefault, prefs.resolvedPublisherStylesFor("unmodified_book", isBook = true))
+        val reloadedDefault = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(customDefault, reloadedDefault.defaultBookPublisherStylesFlow.value)
+        assertEquals(customDefault, reloadedDefault.resolvedPublisherStylesFor("unmodified_book", isBook = true))
+
+        // 2. Corrupt JSON falls back safely for both default styles and per-book overrides map
+        val corruptPrefs = EphemeralMemorySharedPreferences()
+        corruptPrefs.edit()
+            .putString("default_book_publisher_styles", "{not-valid-json")
+            .putString("book_publisher_style_overrides", "[corrupt")
+            .apply()
+        val recovered = SharedPrefsAppPreferences(corruptPrefs)
+        assertEquals(PublisherStyleOptions.DEFAULT, recovered.defaultBookPublisherStylesFlow.value)
+        assertTrue(recovered.bookPublisherStyleOverridesFlow.value.isEmpty())
+        assertEquals(PublisherStyleOptions.DEFAULT, recovered.resolvedPublisherStylesFor("any_book", isBook = true))
+
+        // 3. LRU recency refresh: write cap_0..cap_499, re-write cap_0, then add cap_500 -> cap_0 survives, cap_1 evicts
+        val lruPrefs = SharedPrefsAppPreferences(EphemeralMemorySharedPreferences())
+        val overrideOpts = PublisherStyleOptions(firstLineIndent = false)
+        val refreshedOpts = PublisherStyleOptions(alignment = false)
+        val maxEntries = AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES
+        for (i in 0 until maxEntries) {
+            lruPrefs.setBookPublisherStyles("cap_$i", overrideOpts)
+        }
+        assertEquals(maxEntries, lruPrefs.bookPublisherStyleOverridesFlow.value.size)
+
+        // Touch cap_0 to refresh its recency in the LinkedHashMap
+        lruPrefs.setBookPublisherStyles("cap_0", refreshedOpts)
+        lruPrefs.setBookPublisherStyles("cap_$maxEntries", overrideOpts)
+
+        assertEquals(maxEntries, lruPrefs.bookPublisherStyleOverridesFlow.value.size)
+        assertTrue(lruPrefs.hasBookPublisherStyleOverride("cap_0"))
+        assertEquals(refreshedOpts, lruPrefs.resolvedPublisherStylesFor("cap_0", isBook = true))
+        assertFalse(lruPrefs.hasBookPublisherStyleOverride("cap_1"))
+        assertTrue(lruPrefs.hasBookPublisherStyleOverride("cap_$maxEntries"))
+    }
 }

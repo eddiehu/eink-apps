@@ -2450,6 +2450,264 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun htmlBlockParser_preservesContainerCssSpansAcrossWhitespaceAndResetsWithoutBreakingSemanticTags() {
+        val emptySheet = EpubCssStylesheet.EMPTY
+
+        // #1: Container CSS inline spans carry over when leading whitespace precedes child block
+        val containerHtml = """
+            <html>
+            <body style="font-variant: small-caps">
+              <div style="text-transform: uppercase">
+                <p>hello</p>
+              </div>
+              <blockquote style="text-transform: uppercase">
+                <p>quoted</p>
+              </blockquote>
+            </body>
+            </html>
+        """.trimIndent()
+        val containerBlocks = HtmlBlockParser.parseBlocks(containerHtml, cssStylesheet = emptySheet).blocks
+        val firstPara = containerBlocks[0] as DocBlock.Paragraph
+        assertEquals("hello", firstPara.text.plainText)
+        assertTrue(firstPara.text.spans.any { it.style == InlineStyle.SMALL_CAPS && it.fromCss && it.start == 0 && it.end == 5 })
+        assertTrue(firstPara.text.spans.any { it.style == InlineStyle.UPPERCASE && it.fromCss && it.start == 0 && it.end == 5 })
+
+        val quoteBlock = containerBlocks[1] as DocBlock.Blockquote
+        assertEquals("quoted", quoteBlock.text.plainText)
+        assertTrue(quoteBlock.text.spans.any { it.style == InlineStyle.SMALL_CAPS && it.fromCss && it.start == 0 && it.end == 6 })
+        assertTrue(quoteBlock.text.spans.any { it.style == InlineStyle.UPPERCASE && it.fromCss && it.start == 0 && it.end == 6 })
+
+        // #3: Outer-to-inner transform precedence (shared start and equal bounds)
+        val measurer = AndroidStaticLayoutMeasurer(context = null)
+        val nestedTransformHtml = """
+            <p style="text-transform: lowercase"><span style="text-transform: uppercase">hi</span> world</p>
+            <p><span style="text-transform: lowercase"><span style="text-transform: uppercase">hi</span></span></p>
+        """.trimIndent()
+        val transformParas = HtmlBlockParser.parseBlocks(nestedTransformHtml, cssStylesheet = emptySheet).blocks
+            .filterIsInstance<DocBlock.Paragraph>()
+        assertEquals(
+            "HI world",
+            measurer.transformDisplayText(transformParas[0].text, applyPublisherTextTransform = true).first,
+        )
+        assertEquals(
+            "HI",
+            measurer.transformDisplayText(transformParas[1].text, applyPublisherTextTransform = true).first,
+        )
+
+        // #4: CSS none/normal resets suspend ancestor CSS spans inside child and resume after it, keeping semantic <u>/<s>
+        val resetHtml = """
+            <p style="text-transform: uppercase; font-variant: small-caps; text-decoration: underline line-through">A<span style="text-transform: none; font-variant: normal; text-decoration: none">b</span>C</p>
+            <p style="text-decoration: underline"><u><span style="text-decoration: none">keepU</span></u><s><span style="text-decoration: none">keepS</span></s></p>
+        """.trimIndent()
+        val resetParas = HtmlBlockParser.parseBlocks(resetHtml, cssStylesheet = emptySheet).blocks
+            .filterIsInstance<DocBlock.Paragraph>()
+        val resetPara = resetParas[0]
+        assertEquals("AbC", resetPara.text.plainText)
+        assertEquals(
+            "AbC",
+            measurer.transformDisplayText(resetPara.text, applyPublisherTextTransform = true).first,
+        )
+        // Outer CSS underline & strikethrough apply to [0,1) and [2,3), skipping [1,2)
+        assertFalse(resetPara.text.spans.any { it.fromCss && it.start <= 1 && it.end >= 2 })
+        assertTrue(resetPara.text.spans.any { it.style == InlineStyle.UNDERLINE && it.fromCss && it.start == 0 && it.end == 1 })
+        assertTrue(resetPara.text.spans.any { it.style == InlineStyle.UNDERLINE && it.fromCss && it.start == 2 && it.end == 3 })
+        assertTrue(resetPara.text.spans.any { it.style == InlineStyle.STRIKETHROUGH && it.fromCss && it.start == 0 && it.end == 1 })
+        assertTrue(resetPara.text.spans.any { it.style == InlineStyle.STRIKETHROUGH && it.fromCss && it.start == 2 && it.end == 3 })
+
+        val semanticPara = resetParas[1]
+        assertTrue(semanticPara.text.spans.any { it.style == InlineStyle.UNDERLINE && !it.fromCss && semanticPara.text.plainText.substring(it.start, it.end) == "keepU" })
+        assertTrue(semanticPara.text.spans.any { it.style == InlineStyle.STRIKETHROUGH && !it.fromCss && semanticPara.text.plainText.substring(it.start, it.end) == "keepS" })
+
+        // #6: Table cells preserve fromCss and sizeScale across flushTableRow()
+        val tableHtml = """
+            <table><tr><td><span style="font-size: 140%; text-transform: uppercase;">Cell</span></td></tr></table>
+        """.trimIndent()
+        val tablePara = HtmlBlockParser.parseBlocks(tableHtml, cssStylesheet = emptySheet).blocks
+            .single() as DocBlock.Paragraph
+        assertEquals("Cell", tablePara.text.plainText)
+        assertTrue(
+            tablePara.text.spans.any {
+                it.style == InlineStyle.FONT_SIZE && it.fromCss && kotlin.math.abs(it.sizeScale - 1.40f) < 0.001f
+            },
+        )
+        assertTrue(tablePara.text.spans.any { it.style == InlineStyle.UPPERCASE && it.fromCss })
+    }
+
+    @Test
+    fun htmlBlockParser_boundsDeepUnclosedStacksAndHandlesMismatchedClosesQuickly() {
+        val emptySheet = EpubCssStylesheet.EMPTY
+        val unclosedSpans = "<span>".repeat(50_000) + "inner" + "</b>".repeat(50_000)
+        val unclosedDivs = "<div>".repeat(50_000) + "</section>".repeat(50_000) + "<p>after</p>"
+
+        val startMs = System.currentTimeMillis()
+        val spanBlocks = HtmlBlockParser.parseBlocks("<p>$unclosedSpans</p>", cssStylesheet = emptySheet).blocks
+        val divBlocks = HtmlBlockParser.parseBlocks(unclosedDivs, cssStylesheet = emptySheet).blocks
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertEquals("inner", (spanBlocks.single() as DocBlock.Paragraph).text.plainText)
+        assertEquals("after", (divBlocks.single() as DocBlock.Paragraph).text.plainText)
+        assertTrue("Expected bounded stack parsing to complete quickly, took ${elapsedMs}ms", elapsedMs < 5_000L)
+    }
+
+    @Test
+    fun htmlBlockParser_appliesNestedContainerInheritanceAndHeadingBlockquoteCss() {
+        val sheet = EpubCssParser.parse(
+            """
+            h1 { font-weight: normal; font-style: italic; margin-top: 1em; margin-bottom: 0.5em; }
+            blockquote { font-style: normal; margin-left: 1.5em; }
+            """.trimIndent(),
+        )
+        val html = """
+            <h1>Chapter Title</h1>
+            <div style="font-size: 120%; margin-left: 1em;">
+              <blockquote style="font-size: 110%; margin-left: 0.5em;">
+                <p>Nested quote</p>
+              </blockquote>
+            </div>
+            <p>Trailing plain</p>
+        """.trimIndent()
+        val blocks = HtmlBlockParser.parseBlocks(html, cssStylesheet = sheet).blocks
+
+        val heading = blocks[0] as DocBlock.Heading
+        assertEquals(CssFontWeight.NORMAL, heading.publisherStyle?.fontWeight)
+        assertEquals(CssFontStyle.ITALIC, heading.publisherStyle?.fontStyle)
+        assertEquals(1.0f, heading.publisherStyle?.marginTopEm!!, 0.001f)
+        assertEquals(0.5f, heading.publisherStyle?.marginBottomEm!!, 0.001f)
+
+        val quote = blocks[1] as DocBlock.Blockquote
+        assertEquals(CssFontStyle.NORMAL, quote.publisherStyle?.fontStyle)
+        assertEquals(1.32f, quote.publisherStyle?.fontSizeScale!!, 0.001f) // 1.20 * 1.10
+        assertEquals(1.5f, quote.publisherStyle?.marginLeftEm!!, 0.001f) // div 1.0 + inline override 0.5 (replaces sheet 1.5)
+
+        val trailing = blocks[2] as DocBlock.Paragraph
+        assertNull(trailing.publisherStyle)
+    }
+
+    @Test
+    fun epubParser_capsInlineStyleTotalBytesAndRulesAndReadsStyleAfterHead() {
+        val tempDir = Files.createTempDirectory("epub_inline_style_caps").toFile()
+        try {
+            // 1. Repeated <style> blocks obey MAX_TOTAL_CSS_BYTES (2 MB) and <style> after </head> still applies
+            val epubBytesCap = File(tempDir, "inline_bytes_cap.epub")
+            val entries1 = linkedMapOf<String, ByteArray>(
+                "META-INF/container.xml" to """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray(),
+            )
+            val pad = " ".repeat(450_000)
+            val fiveInlineStyles = (1..5).joinToString("\n") { i ->
+                if (i == 5) {
+                    "<style>$pad\n.s5 { font-size: 135%; }</style>"
+                } else {
+                    "<style>.s$i { font-size: 135%; }$pad</style>"
+                }
+            }
+            entries1["OEBPS/xhtml/ch1.xhtml"] = """
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                <head><title>Cap</title></head>
+                <body>
+                  $fiveInlineStyles
+                  <style>.after-head { font-size: 140%; }</style>
+                  <p class="s1">One</p>
+                  <p class="s4">Four</p>
+                  <p class="s5">Five</p>
+                  <p class="after-head">AfterHead</p>
+                </body>
+                </html>
+            """.trimIndent().toByteArray()
+            entries1["OEBPS/content.opf"] = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Inline Caps</dc:title></metadata>
+                  <manifest><item id="ch1" href="xhtml/ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                  <spine><itemref idref="ch1"/></spine>
+                </package>
+            """.trimIndent().toByteArray()
+            writeZip(epubBytesCap, entries1)
+
+            val parsedBytesCap = EpubParser.parse(
+                docId = "inline_bytes_cap",
+                epubFile = epubBytesCap,
+                assetCacheRootDir = File(tempDir, "assets1"),
+            )
+            val paras1 = parsedBytesCap.document.blocks.filterIsInstance<DocBlock.Paragraph>()
+            assertEquals(1.35f, paras1[0].publisherStyle?.fontSizeScale!!, 0.001f)
+            assertEquals(1.35f, paras1[1].publisherStyle?.fontSizeScale!!, 0.001f)
+            assertNull(paras1[2].publisherStyle?.fontSizeScale) // 5th <style> exceeds 2 MB budget
+            assertNull(paras1[3].publisherStyle?.fontSizeScale) // <style> after budget exhaustion also skipped
+
+            // Verify <style> after </head> IS applied when budget remains
+            val epubAfterHead = File(tempDir, "style_after_head.epub")
+            val entriesAfter = linkedMapOf<String, ByteArray>(
+                "META-INF/container.xml" to entries1.getValue("META-INF/container.xml"),
+                "OEBPS/content.opf" to entries1.getValue("OEBPS/content.opf"),
+                "OEBPS/xhtml/ch1.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                    <head><title>After</title></head>
+                    <body>
+                      <style>.after-head { font-size: 140%; }</style>
+                      <p class="after-head">AfterHead</p>
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+            )
+            writeZip(epubAfterHead, entriesAfter)
+            val parsedAfter = EpubParser.parse(
+                docId = "after_head",
+                epubFile = epubAfterHead,
+                assetCacheRootDir = File(tempDir, "assets_after"),
+            )
+            val afterPara = parsedAfter.document.blocks.filterIsInstance<DocBlock.Paragraph>().single()
+            assertEquals(1.40f, afterPara.publisherStyle?.fontSizeScale!!, 0.001f)
+
+            // 2. Mixed <link> + <style> stops accumulating at MAX_RULES_PER_STYLESHEET (8,192)
+            val epubRulesCap = File(tempDir, "mixed_rules_cap.epub")
+            val linkCss = (0 until 5_000).joinToString("") { ".lnk$it{font-size:120%;}" }
+            val inlineCss = (0 until 4_000).joinToString("") { ".inl$it{font-size:130%;}" }
+            val entries2 = linkedMapOf<String, ByteArray>(
+                "META-INF/container.xml" to entries1.getValue("META-INF/container.xml"),
+                "OEBPS/css/base.css" to linkCss.toByteArray(),
+                "OEBPS/xhtml/ch1.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                    <head>
+                      <link rel="stylesheet" href="../css/base.css"/>
+                      <style>$inlineCss</style>
+                    </head>
+                    <body>
+                      <p class="lnk0">L0</p>
+                      <p class="inl0">I0</p>
+                      <p class="inl3191">I3191</p>
+                      <p class="inl3500">I3500</p>
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+                "OEBPS/content.opf" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Rules Cap</dc:title></metadata>
+                      <manifest>
+                        <item id="css" href="css/base.css" media-type="text/css"/>
+                        <item id="ch1" href="xhtml/ch1.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine><itemref idref="ch1"/></spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+            )
+            writeZip(epubRulesCap, entries2)
+            val parsedRules = EpubParser.parse(
+                docId = "mixed_rules_cap",
+                epubFile = epubRulesCap,
+                assetCacheRootDir = File(tempDir, "assets2"),
+            )
+            val paras2 = parsedRules.document.blocks.filterIsInstance<DocBlock.Paragraph>()
+            assertEquals(1.20f, paras2[0].publisherStyle?.fontSizeScale!!, 0.001f)
+            assertEquals(1.30f, paras2[1].publisherStyle?.fontSizeScale!!, 0.001f)
+            assertEquals(1.30f, paras2[2].publisherStyle?.fontSizeScale!!, 0.001f)
+            assertNull(paras2[3].publisherStyle?.fontSizeScale) // beyond 8,192 total rules
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

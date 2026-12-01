@@ -2,6 +2,7 @@ package com.epod.reader.engine
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -181,5 +182,121 @@ class EpubCssParserTest {
         )
         assertEquals(BlockTextAlign.RIGHT, resolved.textAlign)
         assertNull(resolved.fontSizeScale)
+    }
+
+    @Test
+    fun merge_handlesEmptyLaterSheetCascadeAndRuleCapTruncation() {
+        assertSame(EpubCssStylesheet.EMPTY, EpubCssStylesheet.merge(emptyList()))
+        assertSame(
+            EpubCssStylesheet.EMPTY,
+            EpubCssStylesheet.merge(listOf(EpubCssStylesheet.EMPTY, EpubCssParser.parse("/* nothing */"))),
+        )
+
+        val sheet1 = EpubCssParser.parse(
+            """
+            .title { font-size: 120%; text-align: left; }
+            .only1 { font-style: italic; }
+            """.trimIndent(),
+        )
+        assertSame(sheet1, EpubCssStylesheet.merge(listOf(EpubCssStylesheet.EMPTY, sheet1)))
+
+        val sheet2 = EpubCssParser.parse(
+            """
+            .title { font-size: 145%; text-align: center; }
+            .only2 { font-weight: bold; }
+            """.trimIndent(),
+        )
+        val merged = EpubCssStylesheet.merge(listOf(sheet1, sheet2))
+        val title = merged.resolve("p", setOf("title"))
+        assertEquals(1.45f, title.fontSizeScale!!, 0.001f)
+        assertEquals(BlockTextAlign.CENTER, title.textAlign)
+        assertEquals(CssFontStyle.ITALIC, merged.resolve("p", setOf("only1")).fontStyle)
+        assertEquals(CssFontWeight.BOLD, merged.resolve("p", setOf("only2")).fontWeight)
+
+        // Merging sheets exceeding MAX_RULES_PER_STYLESHEET truncates cleanly at 8,192 rules
+        val big1 = EpubCssParser.parse((0 until 5_000).joinToString("") { ".a$it{font-size:110%;}" })
+        val big2 = EpubCssParser.parse((0 until 5_000).joinToString("") { ".b$it{font-size:120%;}" })
+        val capped = EpubCssStylesheet.merge(listOf(big1, big2))
+        assertEquals(EpubCssParser.MAX_RULES_PER_STYLESHEET, capped.ruleCount)
+        assertEquals(1.10f, capped.resolve("p", setOf("a0")).fontSizeScale!!, 0.001f)
+        assertEquals(1.20f, capped.resolve("p", setOf("b0")).fontSizeScale!!, 0.001f)
+        assertNull(capped.resolve("p", setOf("b4999")).fontSizeScale)
+    }
+
+    @Test
+    fun stripCssComments_preservesQuotedCommentTokensEscapedQuotesAndTruncatesUnclosedComment() {
+        val raw = """
+            p { content: "/*inside-double*/"; font-weight: bold; }
+            span { content: '/*inside-single*/'; /* real comment */ font-style: italic; }
+            .escaped { content: "keep \" /*escaped*/ quote"; text-transform: uppercase; }
+            .trailing { font-size: 125%; } /* unclosed trailing comment should not corrupt earlier rules
+        """.trimIndent()
+        val stripped = EpubCssParser.stripCssComments(raw)
+        assertTrue(stripped.contains("\"/*inside-double*/\""))
+        assertTrue(stripped.contains("'/*inside-single*/'"))
+        assertTrue(stripped.contains("\"keep \\\" /*escaped*/ quote\""))
+        assertTrue(!stripped.contains("real comment"))
+        assertTrue(!stripped.contains("unclosed trailing comment"))
+
+        val sheet = EpubCssParser.parse(raw)
+        assertEquals(CssFontWeight.BOLD, sheet.resolve("p", emptySet()).fontWeight)
+        assertEquals(CssFontStyle.ITALIC, sheet.resolve("span", emptySet()).fontStyle)
+        assertEquals(CssTextTransform.UPPERCASE, sheet.resolve("span", setOf("escaped")).textTransform)
+        assertEquals(1.25f, sheet.resolve("p", setOf("trailing")).fontSizeScale!!, 0.001f)
+    }
+
+    @Test
+    fun resolve_inlineImportantOverridesStylesheetImportantAndNormalRules() {
+        val sheet = EpubCssParser.parse(
+            """
+            p.box { font-weight: bold !important; text-align: center !important; font-size: 120%; }
+            """.trimIndent(),
+        )
+        val resolved = sheet.resolve(
+            tag = "p",
+            classes = setOf("box"),
+            inlineStyle = "font-weight: normal !important; text-align: right; font-size: 150%;",
+        )
+        assertEquals(CssFontWeight.NORMAL, resolved.fontWeight)
+        assertEquals(BlockTextAlign.CENTER, resolved.textAlign)
+        assertEquals(1.50f, resolved.fontSizeScale!!, 0.001f)
+    }
+
+    @Test
+    fun parse_marginAndPaddingShorthandWithSingleEdgeImportantAndNegativeGuards() {
+        val sheet = EpubCssParser.parse(
+            """
+            .combo {
+              padding: 0.5em 1em 1.5em 2em;
+              padding-right: 0.25em;
+              margin-left: 0.5em;
+            }
+            .imp {
+              margin: 1em !important;
+              margin-left: 0.5em;
+              margin-right: 2.0em !important;
+            }
+            .neg {
+              padding: 1em;
+              padding-top: -1em;
+            }
+            """.trimIndent(),
+        )
+
+        val combo = sheet.resolve("p", setOf("combo"))
+        assertEquals(0.5f, combo.marginTopEm!!, 0.001f)
+        assertEquals(1.5f, combo.marginBottomEm!!, 0.001f)
+        assertEquals(2.5f, combo.marginLeftEm!!, 0.001f)
+        assertEquals(0.25f, combo.marginRightEm!!, 0.001f)
+
+        val imp = sheet.resolve("p", setOf("imp"))
+        assertEquals(1.0f, imp.marginTopEm!!, 0.001f)
+        assertEquals(1.0f, imp.marginBottomEm!!, 0.001f)
+        assertEquals(1.0f, imp.marginLeftEm!!, 0.001f)
+        assertEquals(2.0f, imp.marginRightEm!!, 0.001f)
+
+        val neg = sheet.resolve("p", setOf("neg"))
+        assertEquals(1.0f, neg.marginTopEm!!, 0.001f)
+        assertEquals(1.0f, neg.marginBottomEm!!, 0.001f)
     }
 }

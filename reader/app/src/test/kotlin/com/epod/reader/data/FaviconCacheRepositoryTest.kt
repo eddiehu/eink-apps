@@ -1282,4 +1282,103 @@ class FaviconCacheRepositoryTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun memoryCachedFailAndTransientCooldownShortCircuitSkipsDiskFailReReadsAndNetwork() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("fav_mem_shortcircuit").toFile()
+        try {
+            val favDir = File(tempDir, "favicons").apply { mkdirs() }
+            val prefs = InMemoryAppPreferences()
+            val net = FakeNetworkMonitor()
+            var now = DEFAULT_TEST_NOW_MS
+
+            val tier1GoneUrl = "https://cdn.example.com/gone_short.png"
+            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
+            val tier2GlobeUrl = "https://www.google.com/s2/favicons?domain=shortfail.com&sz=64"
+            val transientUrl = "https://cdn.example.com/transient_short.png"
+            val globePng = makeDistinctPng(1301)
+            val transientPng = makeDistinctPng(1302)
+            val fetchCounts = HashMap<String, Int>()
+            var failTransient = true
+
+            val baseDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    globeUrl to globePng,
+                    tier2GlobeUrl to globePng,
+                ),
+                failDownloadStatusByUrl = mutableMapOf(
+                    tier1GoneUrl to 410,
+                ),
+            )
+            val countingDownloader = object : AssetDownloader by baseDownloader {
+                override suspend fun fetchRawBytes(
+                    url: String,
+                    maxBytes: Int,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                ): ByteArray {
+                    fetchCounts[url] = (fetchCounts[url] ?: 0) + 1
+                    if (url == transientUrl) {
+                        if (failTransient) throw BackendException.TransientServer(503, "Busy")
+                        return transientPng
+                    }
+                    return baseDownloader.fetchRawBytes(url, maxBytes, account, includeAccountAuthIfSameOrigin)
+                }
+            }
+
+            val repo = FaviconCacheRepository(
+                faviconsDir = favDir,
+                assetDownloader = countingDownloader,
+                accountStore = InMemoryAccountStore.empty(),
+                appPreferences = prefs,
+                networkMonitor = net,
+                scope = backgroundScope,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+                bitmapDecoder = deterministicDecoder(),
+            )
+
+            // 1. Permanent 410 Tier 1 + Google default-globe Tier 2 populate knownFailedKeys + .fail files
+            val permDoc = articleDoc(
+                "perm_short",
+                sourceIconUrl = tier1GoneUrl,
+                sourceUrl = "https://shortfail.com/article",
+            )
+            assertNull(repo.getOrLoadFavicon(permDoc))
+            assertEquals(1, fetchCounts[tier1GoneUrl])
+            assertEquals(1, fetchCounts[tier2GlobeUrl])
+            val tier1FailFile = SafeKey.resolveChildFile(favDir, "url:$tier1GoneUrl", ".fail")
+            val tier2FailFile = SafeKey.resolveChildFile(favDir, "gfav:shortfail.com", ".fail")
+            assertTrue(tier1FailFile.exists())
+            assertTrue(tier2FailFile.exists())
+
+            // Delete disk .fail markers directly (without clearFailureMarkers): memory knownFailedKeys still
+            // short-circuits repeated lookups with zero disk .fail reliance and zero network fetches.
+            assertTrue(tier1FailFile.delete())
+            assertTrue(tier2FailFile.delete())
+            assertNull(repo.getOrLoadFavicon(permDoc))
+            assertNull(repo.loadFaviconsForPage(listOf(permDoc))[permDoc.id])
+            assertEquals(1, fetchCounts[tier1GoneUrl])
+            assertEquals(1, fetchCounts[tier2GlobeUrl])
+
+            // 2. Transient 503 with no sibling populates transientCooldownUntilMs + transientNoSiblingModeMask
+            val transientDoc = articleDoc("trans_short", sourceIconUrl = transientUrl, sourceUrl = null)
+            assertNull(repo.getOrLoadFavicon(transientDoc))
+            assertEquals(1, fetchCounts[transientUrl])
+
+            // Even if server recovers (and even if a sibling file appeared on disk), short-circuit within cooldown
+            failTransient = false
+            now += 10_000L
+            assertNull(repo.getOrLoadFavicon(transientDoc))
+            assertEquals(1, fetchCounts[transientUrl])
+
+            // After 60s transient cooldown expires, fetch runs and succeeds
+            now += FaviconCacheRepository.TRANSIENT_COOLDOWN_MS
+            assertNotNull(repo.getOrLoadFavicon(transientDoc))
+            assertEquals(2, fetchCounts[transientUrl])
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

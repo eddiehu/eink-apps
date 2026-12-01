@@ -31,7 +31,7 @@ Stages 1–2 populated `feedId`, `feedHomeUrl`, and `sourceIconUrl` on `Normaliz
 
 1. **Kompakt Row-Height Invariance (`320 × 533 dp`)**:
    - `HomeArticleRows.kt` places the `18.dp × 18.dp` `HomeFaviconBadge` as the first child of the `ArticleRow` metadata `Row`.
-   - `HomeLayoutMetrics.kt` (`54sp` / `74sp` / `91sp` slot-height math and `computeArticleItemsPerPage` / `computeArticleRowLayout` / `computeAdaptiveArticleRowsPerPage`) must remain **100% untouched**.
+   - `HomeLayoutMetrics.kt` computes `computeArticleMetaRowHeightDp(fontScale)` (`max(17sp, 18dp)`), `computeArticleMinSlotDp(fontScale)` (`37sp + metaRowDp + 8dp`), and `computeArticleItemsPerPage` / `computeArticleRowLayout` / `computeAdaptiveArticleRowsPerPage` (`37sp + metaRowDp`, `57sp + metaRowDp`, and `74sp + metaRowDp` bands) while keeping Kompakt's `320 × 533 dp` row budget intact.
 2. **Strict Palette & Night-Mode Invariance**:
    - Zero `androidx.compose.material*` or `AppCompat` dependencies; build exclusively with `androidx.compose.foundation` (`Box`, `Row`, `Image`, `Canvas`, `BasicText`).
    - Support all 8 runtime palettes from `core-eink/.../EInkTheme.kt`:
@@ -394,7 +394,7 @@ class FaviconCacheRepository(
 1. **In-Flight Map**:
    - `private data class InFlightKey(val cacheKey: String, val colorMode: Boolean, val generation: Long)`
    - `private val inFlightLock = Any()`
-   - `private val inFlight = HashMap<InFlightKey, Deferred<Bitmap?>>()`
+   - `private val inFlight = HashMap<InFlightKey, Deferred<SourceOutcome>>()`
 2. **Leak-Free Caller Isolation (No `LAZY` Orphan Bug)**:
    - Inside `synchronized(inFlightLock)`:
      ```kotlin
@@ -402,10 +402,10 @@ class FaviconCacheRepository(
      val deferred = if (existing != null) {
          existing
      } else {
-         lateinit var self: Deferred<Bitmap?>
+         lateinit var self: Deferred<SourceOutcome>
          self = scope.async(ioDispatcher, start = CoroutineStart.LAZY) {
              try {
-                 resolveSpecInternal(spec, colorMode, expectedGen)
+                 resolveSingleSourceInternal(source, resolvedAccount, colorMode, expectedGen)
              } finally {
                  synchronized(inFlightLock) {
                      if (inFlight[inFlightKey] === self) {
@@ -562,13 +562,13 @@ class FaviconCacheRepository(
   - When `faviconCacheRepository != null`, collect `faviconCacheRepository.cacheVersionFlow` on `viewModelScope` and update `_uiState.update { it.copy(faviconCacheVersion = version) }`.
   - Expose:
     ```kotlin
-    fun peekCachedFavicon(doc: ReaderDocumentEntity): Bitmap? =
+    fun peekCachedFavicon(doc: ReaderDocumentEntity): FaviconBitmap? =
         faviconCacheRepository?.peekCachedBitmap(doc)
 
-    suspend fun loadFaviconBitmap(doc: ReaderDocumentEntity): Bitmap? =
+    suspend fun loadFaviconBitmap(doc: ReaderDocumentEntity): FaviconBitmap? =
         faviconCacheRepository?.getOrLoadFavicon(doc)
 
-    suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, Bitmap?> =
+    suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, FaviconBitmap?> =
         faviconCacheRepository?.loadFaviconsForPage(docs) ?: emptyMap()
     ```
   - Pass `container.faviconCacheRepository` in `ReaderViewModel.Factory`.
@@ -577,43 +577,49 @@ class FaviconCacheRepository(
 - **`HomeScreen.kt`** *(and `HomeBannersAndBars.kt` compatibility)*:
   - Add defaulted parameters (so existing `@Preview` calls in `HomeBannersAndBars.kt:715, 766` remain 100% source-compatible with zero edits):
     - `faviconCacheVersion: Int = 0`
-    - `peekCachedFavicon: (ReaderDocumentEntity) -> Bitmap? = { null }`
-    - `loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, Bitmap?> = { emptyMap() }`
-    - `loadFaviconBitmap: suspend (ReaderDocumentEntity) -> Bitmap? = { null }`
-  - In `nonEInkMode = false` (`FEED` and `LATER` `ArticleRowPage` calls at `HomeScreen.kt:657, 746`): pass `isScreenInteractive`, `nonEInkMode`, `faviconCacheVersion`, `peekCachedFavicon`, and `loadFaviconsForPage`.
-  - In `nonEInkMode = true` (`FEED` and `LATER` `EInkScrollableList` calls at `HomeScreen.kt:614, 704`): delegate row rendering to a `ScrollableArticleRow` helper using `remember` + `LaunchedEffect` (NOT `produceState(..., key3 = isScreenInteractive)`, which resets state back to `initialValue` / flashes a monogram on screen wake!):
+    - `peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap? = { null }`
+    - `loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, FaviconBitmap?> = { emptyMap() }`
+    - `loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap? = { null }`
+  - In `nonEInkMode = false` (`FEED` and `LATER` `ArticleRowPage` calls): pass `isScreenInteractive`, `nonEInkMode`, `faviconCacheVersion`, `peekCachedFavicon`, and `loadFaviconsForPage`.
+  - In `nonEInkMode = true` (`FEED` and `LATER` `EInkScrollableList` calls): delegate row rendering to `ScrollableArticleRow` (`HomeArticleRows.kt`) using `remember` + `LaunchedEffect` (NOT `produceState(..., key3 = isScreenInteractive)`, which resets state back to `initialValue` / flashes a monogram on screen wake!):
     ```kotlin
     @Composable
-    private fun ScrollableArticleRow(
+    internal fun ScrollableArticleRow(
         doc: ReaderDocumentEntity,
-        metaText: String,
+        meta: ArticleCardMeta,
         isSeenDisplay: Boolean,
         horizontalPadding: Dp,
         nonEInkMode: Boolean,
         isScreenInteractive: Boolean,
         faviconCacheVersion: Int,
-        peekCachedFavicon: (ReaderDocumentEntity) -> Bitmap?,
-        loadFaviconBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
+        peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap?,
+        loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap?,
         onOpenDocument: () -> Unit,
+        modifier: Modifier = Modifier,
     ) {
         val spec = remember(doc.id, doc.sourceIconUrl, doc.feedHomeUrl, doc.sourceUrl, doc.sourceName, doc.kind) {
             FaviconKeyResolver.resolve(doc)
         }
-        var faviconBitmap by remember(spec.stableBatchKey, nonEInkMode) {
+        var favicon by remember(spec.stableBatchKey, nonEInkMode) {
             mutableStateOf(peekCachedFavicon(doc))
         }
         val lifecycleOwner = LocalLifecycleOwner.current
-        LaunchedEffect(spec.stableBatchKey, nonEInkMode, isScreenInteractive, faviconCacheVersion, lifecycleOwner) {
-            if (!isScreenInteractive || faviconBitmap != null) return@LaunchedEffect
+        LaunchedEffect(spec.stableBatchKey, nonEInkMode, isScreenInteractive, lifecycleOwner) {
+            if (!isScreenInteractive || favicon != null) return@LaunchedEffect
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                if (faviconBitmap != null) return@repeatOnLifecycle
-                val loaded = loadFaviconBitmap(doc)
+                if (favicon != null) return@repeatOnLifecycle
+                val loaded = peekCachedFavicon(doc) ?: loadFaviconBitmap(doc)
                 if (loaded != null) {
-                    faviconBitmap = loaded
+                    favicon = loaded
                 }
             }
         }
-        ArticleRow(/* ... faviconBitmap = faviconBitmap, faviconMonogram = spec.monogram, nonEInkMode = nonEInkMode ... */)
+        LaunchedEffect(spec.stableBatchKey, nonEInkMode, faviconCacheVersion) {
+            if (favicon == null) {
+                peekCachedFavicon(doc)?.let { favicon = it }
+            }
+        }
+        ArticleRow(/* ... favicon = favicon, faviconMonogram = spec.monogram, nonEInkMode = nonEInkMode ... */)
     }
     ```
 
@@ -627,13 +633,13 @@ Inside `ArticleRowPage(...)`:
 5. Run a single `LaunchedEffect(pageRequestKey, nonEInkMode, isScreenInteractive, faviconCacheVersion, lifecycleOwner)`:
    - `if (!isScreenInteractive) return@LaunchedEffect`
    - `lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED)`:
-     - `val missingDocs = items.filter { currentFavicons[it.id] == null }`
+     - `val missingDocs = snapshotItems.filter { it.isArticle && existing[it.id] == null }`
      - `if (missingDocs.isEmpty()) return@repeatOnLifecycle`
-     - `val loaded = loadFaviconsForPage(missingDocs)`
-     - Commit **once** only if `loaded.any { (id, bmp) -> bmp != null && currentFavicons[id] == null }`:
-       `faviconsByDocId = currentFavicons + loaded.filterValues { it != null }`
+     - Synchronously resolve `peekCachedFavicon(doc)` hits first, then call `loadFaviconsForPage(stillMissing)` for remaining misses.
+     - Commit **once** only if `mergedNew.any { (id, _) -> latest[id] == null }`:
+       `faviconsByDocId = latest + mergedNew`
      - *(If screen is off or backgrounded, `LaunchedEffect` / `repeatOnLifecycle` stays `0 Hz`; once interactive & resumed or after background prefetch increments `faviconCacheVersion`, newly cached icons upgrade monograms in a single page batch; if all missing docs return `null`, **0** extra recompositions occur.)*
-6. Wire `faviconBitmap = faviconsByDocId[doc.id]` and `faviconMonogram = faviconSpecs[doc.id]?.monogram` into **both** `ArticleRow(...)` call sites inside `ArticleRowPage`:
+6. Wire `favicon = faviconsByDocId[doc.id]` and `faviconMonogram = faviconSpecs[doc.id]?.monogram` into **both** `ArticleRow(...)` call sites inside `ArticleRowPage`:
    - `HomeArticleRows.kt:391` (inside `if (items.size > adaptiveRowsPerPage)` vertical-scroll overflow branch)
    - `HomeArticleRows.kt:412` (inside `FixedSlotRowPage`)
 
