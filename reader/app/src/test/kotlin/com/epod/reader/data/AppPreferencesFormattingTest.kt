@@ -782,6 +782,8 @@ class AppPreferencesFormattingTest {
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         assertEquals(PublisherStyleOptions.DEFAULT, prefs.defaultBookPublisherStylesFlow.value)
+        assertFalse(PublisherStyleOptions.DEFAULT.paragraphSpacing)
+        assertTrue(PublisherStyleOptions.ALL_ON.allEnabled)
         assertEquals(PublisherStyleOptions.DEFAULT, prefs.resolvedPublisherStylesFor("book_1", isBook = true))
         assertEquals(PublisherStyleOptions.ALL_OFF, prefs.resolvedPublisherStylesFor("art_1", isBook = false))
 
@@ -826,7 +828,7 @@ class AppPreferencesFormattingTest {
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         // 1. setDefaultBookPublisherStyles persists and reloads cleanly
-        val customDefault = PublisherStyleOptions(textSizing = false, paragraphSpacing = false)
+        val customDefault = PublisherStyleOptions(textSizing = false, paragraphSpacing = true)
         prefs.setDefaultBookPublisherStyles(customDefault)
         assertEquals(customDefault, prefs.defaultBookPublisherStylesFlow.value)
         assertEquals(customDefault, prefs.resolvedPublisherStylesFor("unmodified_book", isBook = true))

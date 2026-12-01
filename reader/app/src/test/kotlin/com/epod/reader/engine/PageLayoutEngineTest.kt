@@ -2847,7 +2847,7 @@ class PageLayoutEngineTest {
             ),
         )
 
-        val fmtAllOn = ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.DEFAULT)
+        val fmtAllOn = ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.ALL_ON)
         val pageAllOn = engine.paginate(doc, 480, 1200, fmtAllOn, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
             .pages.first()
         val slicesOn = pageAllOn.items.filterIsInstance<PageSlice.TextSlice>()
@@ -2858,6 +2858,17 @@ class PageLayoutEngineTest {
         assertEquals((0.25f * bodyPx).roundToInt(), gapTitleToDate)
         assertEquals((1.0f * bodyPx).roundToInt(), gapDateToP1)
         assertEquals(0, gapP1ToP2) // P2 has visible first-line indent -> 0px gap
+
+        // Default book preset keeps paragraphSpacing disabled and falls back to Reader paragraphGapPx
+        val fmtDefault = ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.DEFAULT)
+        assertFalse(fmtDefault.publisherStyles.paragraphSpacing)
+        val pageDefault = engine.paginate(doc, 480, 1200, fmtDefault, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+            .pages.first()
+        val slicesDefault = pageDefault.items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(
+            (bodyPx * PARAGRAPH_GAP_EM).roundToInt(),
+            slicesDefault[3].yPx - (slicesDefault[2].yPx + slicesDefault[2].heightPx),
+        )
 
         // Turning firstLineIndent OFF while keeping paragraphSpacing ON triggers the anti-wall-of-text guard
         val fmtNoFirstIndent = ReaderFormatting(
@@ -3057,7 +3068,7 @@ class PageLayoutEngineTest {
                 ),
             ),
         )
-        val fmt = ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.DEFAULT)
+        val fmt = ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.ALL_ON)
         val page = engine.paginate(doc, 480, 1400, fmt, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
             .pages.first()
         val slices = page.items.filterIsInstance<PageSlice.TextSlice>()
@@ -3112,7 +3123,7 @@ class PageLayoutEngineTest {
             fontSizeSp = 16,
             lineHeightMultiplier = 1.5f, // bodyLineApproxPx = 24
             verticalMarginDp = ReaderFormatting.MIN_VERTICAL_MARGIN_DP, // topPad=8, bottomPad=8
-            publisherStyles = PublisherStyleOptions.DEFAULT,
+            publisherStyles = PublisherStyleOptions.ALL_ON,
         )
         // cursorY after Lead = 8 + 120 + 24 = 152; minNeededWithFollow = (32 - 24) + 20 + 8 + 24 = 60 -> 212px
         val fitsAt212 = fixedEngine.paginate(keepDoc, 400, 220, kFmt, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
@@ -3162,7 +3173,7 @@ class PageLayoutEngineTest {
             ),
         )
 
-        val fmtAllOn = ReaderFormatting(fontSizeSp = 20, publisherStyles = PublisherStyleOptions.DEFAULT)
+        val fmtAllOn = ReaderFormatting(fontSizeSp = 20, publisherStyles = PublisherStyleOptions.ALL_ON)
         val resAllOn = localEngine.paginate(doc, 480, 1000, fmtAllOn, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
         val headingReqOn = recording.capturedRequests[0]
         val quoteReqOn = recording.capturedRequests[1]
@@ -3300,6 +3311,167 @@ class PageLayoutEngineTest {
         assertEquals(24, recording.capturedRequests[3].style.hangingIndentPx)
         assertEquals(wideContentLeft, wideSlices[3].xPx)
         assertEquals(wideContentWidth, wideSlices[3].widthPx)
+    }
+
+    @Test
+    fun `computeStaticLayoutTrailingLineExtraPx matches Android StaticLayout intra-paragraph line spacing for single and multi-line blocks`() {
+        // Guard inputs: <= 1.0x, non-finite, or empty lineCount return 0
+        assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(30, -2, 2, 1, 1.0f))
+        assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(30, -2, 2, 2, 0.9f))
+        assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(30, -2, 2, 2, Float.NaN))
+        assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(30, -2, 2, 0, 1.4f))
+
+        // Multi-line: lastLineHeight = raw (28) + bottomPad (2) = 30.
+        // At 1.4x: missingExtra = round(28 * 0.4) = 11 -> subtract bottomPad (2) + next topPad (2) = 7.
+        // Baseline step across boundary = 28 + 2 (bottomPad) + 2 (next topPad) + 7 = 39 == round(28 * 1.4).
+        val multi14 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx = 30,
+            topPaddingPx = -2,
+            bottomPaddingPx = 2,
+            lineCount = 3,
+            lineHeightMultiplier = 1.4f,
+        )
+        assertEquals(7, multi14)
+        assertEquals((28 * 1.4f).roundToInt(), 28 + 2 + 2 + multi14)
+
+        // Single-line: height includes both topPad (-2) and bottomPad (+2), so 28 + 4 = 32.
+        val single14 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx = 32,
+            topPaddingPx = -2,
+            bottomPaddingPx = 2,
+            lineCount = 1,
+            lineHeightMultiplier = 1.4f,
+        )
+        assertEquals(7, single14)
+
+        // Small multiplier (1.2x, 0 pad): round(20 * 0.2) = 4; larger (1.8x): round(20 * 0.8) = 16
+        assertEquals(4, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(20, 0, 0, 2, 1.2f))
+        assertEquals(16, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(20, 0, 0, 1, 1.8f))
+    }
+
+    @Test
+    fun `PageLayoutEngine preserves lastLineTrailingExtraPx floor across zero-margin CSS, collapsed CSS margins, default paragraph spacing, and heading orphan guard`() {
+        val trailingExtra = 9
+        val fixedMeasurer = object : ParagraphMeasurer {
+            override fun measure(request: MeasureRequest): MeasuredParagraph = object : MeasuredParagraph {
+                private val h = if (request.text.plainText == "Lead") 140 else 20
+                override val lineCount: Int = 1
+                override val totalHeightPx: Int = h
+                override val renderHandle: Any? = null
+                override val lastLineTrailingExtraPx: Int = trailingExtra
+                override fun getLineTop(line: Int): Int = 0
+                override fun getLineBottom(line: Int): Int = h
+                override fun getLineCharStart(line: Int): Int = 0
+                override fun getLineCharEnd(line: Int): Int = request.text.length
+            }
+        }
+        val fixedEngine = PageLayoutEngine(fixedMeasurer)
+        fun gapBetween(a: PageSlice.TextSlice, b: PageSlice.TextSlice): Int = b.yPx - (a.yPx + a.heightPx)
+
+        // 1. Zero CSS margins + indented next paragraph keeps trailingExtra (never 0px)
+        val zeroCssDoc = ParsedDocument.create(
+            docId = "trailing_zero_css",
+            title = "ZeroCss",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(
+                    text = RichText.plain("P0"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0f, marginBottomEm = 0f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("P1"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0f, marginBottomEm = 0f, textIndentEm = 1.0f),
+                ),
+            ),
+        )
+        val zeroRes = fixedEngine.paginate(
+            zeroCssDoc,
+            480,
+            1000,
+            ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.ALL_ON),
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val zeroSlices = zeroRes.pages.first().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(trailingExtra, gapBetween(zeroSlices[0], zeroSlices[1]))
+
+        // 2. Collapsed non-zero CSS margins: P2(bottom 0.5em=8) + P3(top 1.0em=16) -> trailingExtra + 16 = 25
+        val collapsedCssDoc = ParsedDocument.create(
+            docId = "trailing_collapsed_css",
+            title = "CollapsedCss",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(
+                    text = RichText.plain("P2"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0f, marginBottomEm = 0.5f),
+                ),
+                DocBlock.Paragraph(
+                    text = RichText.plain("P3"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 1.0f, marginBottomEm = 0f),
+                ),
+            ),
+        )
+        val collapsedRes = fixedEngine.paginate(
+            collapsedCssDoc,
+            480,
+            1000,
+            ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.ALL_ON),
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val collapsedSlices = collapsedRes.pages.first().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(trailingExtra + 16, gapBetween(collapsedSlices[0], collapsedSlices[1]))
+
+        // 3. Default publisherStyles (paragraphSpacing = false) preserves trailingExtra + paragraphGapPx
+        val paragraphGapPx = (16f * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(8)
+        val defaultRes = fixedEngine.paginate(
+            zeroCssDoc,
+            480,
+            1000,
+            ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.DEFAULT),
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val defaultSlices = defaultRes.pages.first().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(trailingExtra + paragraphGapPx, gapBetween(defaultSlices[0], defaultSlices[1]))
+
+        // 4. Heading orphan lookahead includes trailingExtra on both Lead and Heading
+        val orphanDoc = ParsedDocument.create(
+            docId = "trailing_orphan",
+            title = "Orphan",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(
+                    text = RichText.plain("Lead"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0f, marginBottomEm = 0f, textIndentEm = 1.0f),
+                ),
+                DocBlock.Heading(
+                    level = 2,
+                    text = RichText.plain("Heading"),
+                    publisherStyle = PublisherBlockStyle(marginTopEm = 0f, marginBottomEm = 0f),
+                ),
+                DocBlock.Paragraph(text = RichText.plain("Follower")),
+            ),
+        )
+        val kFmt = ReaderFormatting(
+            fontSizeSp = 16,
+            lineHeightMultiplier = 1.5f, // bodyLineApproxPx = 24
+            verticalMarginDp = ReaderFormatting.MIN_VERTICAL_MARGIN_DP, // topPad = 8, bottomPad = 8
+            publisherStyles = PublisherStyleOptions.ALL_ON,
+        )
+        // Lead: 8 + 140 + 9 = 157; Heading + trailingExtra + Follower = 20 + 9 + 24 = 53 -> 210 (contentBottom at 218px viewport)
+        val fitsAt218 = fixedEngine.paginate(orphanDoc, 400, 218, kFmt, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+        assertTrue(fitsAt218.pages[0].items.filterIsInstance<PageSlice.TextSlice>().any { it.isHeading })
+
+        val wrapsAt217 = fixedEngine.paginate(orphanDoc, 400, 217, kFmt, density = 1f, scaledDensity = 1f, finalPageFooterReservePx = 0)
+        assertEquals(2, wrapsAt217.pageCount)
+        assertEquals(1, wrapsAt217.pages[0].items.size)
+        val page2Slices = wrapsAt217.pages[1].items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(2, page2Slices.size)
+        assertTrue(page2Slices[0].isHeading)
     }
 
     private fun allocateTestTypeface(): Typeface {
