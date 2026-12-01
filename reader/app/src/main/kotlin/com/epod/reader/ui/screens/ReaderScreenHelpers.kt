@@ -22,7 +22,8 @@ import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.EInkFormatters
-import com.epod.reader.ui.components.findPageLinkOrEmbedHit
+import com.epod.reader.ui.components.PageTapHit
+import com.epod.reader.ui.components.findPageTapHit
 
 @Composable
 internal fun rememberIsLifecycleResumed(): Boolean {
@@ -100,6 +101,8 @@ internal fun rememberReaderStatusClockBatteryLabel(
 }
 
 internal enum class ReaderTapAction {
+    OPEN_FOOTNOTE,
+    JUMP_BACKLINK,
     OPEN_LINK_OR_EMBED,
     PREV_PAGE,
     NEXT_PAGE,
@@ -110,6 +113,9 @@ internal data class ReaderTapDecision(
     val action: ReaderTapAction,
     val hitUrl: String? = null,
     val isArticleTitleLink: Boolean = false,
+    val hitFootnoteId: String? = null,
+    val backlinkBlockIndex: Int? = null,
+    val backlinkCharOffset: Int = 0,
 )
 
 internal fun resolveReaderTapZoneAction(
@@ -156,57 +162,83 @@ internal fun resolvePaginatedReaderTapDecision(
     canOpenExternalUrls: Boolean,
     showFormattingSheet: Boolean = false,
     showLinkActionSheet: Boolean = false,
+    showFootnoteBox: Boolean = false,
     allowLinkActionSheetWithoutBrowser: Boolean = false,
     horizontalSlopPx: Float = 0f,
     verticalSlopPx: Float = 0f,
+    footnoteHorizontalSlopPx: Float = horizontalSlopPx,
+    footnoteVerticalSlopPx: Float = verticalSlopPx,
 ): ReaderTapDecision {
-    if (showOverlay || showFormattingSheet || showLinkActionSheet) {
+    if (showOverlay || showFormattingSheet || showLinkActionSheet || showFootnoteBox) {
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
     }
-    val hit = if (!showOverlay && (canOpenExternalUrls || allowLinkActionSheetWithoutBrowser)) {
-        if (metrics.dualPane) {
-            val target = resolveDualPaneTapTarget(
-                tapX = tapX,
-                metrics = metrics,
-                hasRightPage = rightPage != null,
+    val includeExternal = canOpenExternalUrls || allowLinkActionSheetWithoutBrowser
+    val hit = if (metrics.dualPane) {
+        val target = resolveDualPaneTapTarget(
+            tapX = tapX,
+            metrics = metrics,
+            hasRightPage = rightPage != null,
+        )
+        when (target?.paneIndex) {
+            0 -> findPageTapHit(
+                page = leftPage,
+                tapX = target.localTapX,
+                tapY = tapY,
+                horizontalSlopPx = horizontalSlopPx,
+                verticalSlopPx = verticalSlopPx,
+                footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                includeFootnotesAndBacklinks = true,
+                includeExternalLinks = includeExternal,
             )
-            when (target?.paneIndex) {
-                0 -> findPageLinkOrEmbedHit(
-                    page = leftPage,
+            1 -> rightPage?.let {
+                findPageTapHit(
+                    page = it,
                     tapX = target.localTapX,
                     tapY = tapY,
                     horizontalSlopPx = horizontalSlopPx,
                     verticalSlopPx = verticalSlopPx,
+                    footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                    footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                    includeFootnotesAndBacklinks = true,
+                    includeExternalLinks = includeExternal,
                 )
-                1 -> rightPage?.let {
-                    findPageLinkOrEmbedHit(
-                        page = it,
-                        tapX = target.localTapX,
-                        tapY = tapY,
-                        horizontalSlopPx = horizontalSlopPx,
-                        verticalSlopPx = verticalSlopPx,
-                    )
-                }
-                else -> null
             }
-        } else {
-            findPageLinkOrEmbedHit(
-                page = leftPage,
-                tapX = tapX,
-                tapY = tapY,
-                horizontalSlopPx = horizontalSlopPx,
-                verticalSlopPx = verticalSlopPx,
-            )
+            else -> null
         }
     } else {
-        null
-    }
-    if (hit != null && !(hit.isArticleTitleLink && !canOpenExternalUrls)) {
-        return ReaderTapDecision(
-            action = ReaderTapAction.OPEN_LINK_OR_EMBED,
-            hitUrl = hit.url,
-            isArticleTitleLink = hit.isArticleTitleLink,
+        findPageTapHit(
+            page = leftPage,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+            footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+            footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+            includeFootnotesAndBacklinks = true,
+            includeExternalLinks = includeExternal,
         )
+    }
+    when (hit) {
+        is PageTapHit.Footnote -> return ReaderTapDecision(
+            action = ReaderTapAction.OPEN_FOOTNOTE,
+            hitFootnoteId = hit.footnoteId,
+        )
+        is PageTapHit.Backlink -> return ReaderTapDecision(
+            action = ReaderTapAction.JUMP_BACKLINK,
+            backlinkBlockIndex = hit.targetBlockIndex,
+            backlinkCharOffset = hit.targetCharOffset,
+        )
+        is PageTapHit.ExternalLink -> {
+            if (!(hit.isArticleTitleLink && !canOpenExternalUrls)) {
+                return ReaderTapDecision(
+                    action = ReaderTapAction.OPEN_LINK_OR_EMBED,
+                    hitUrl = hit.url,
+                    isArticleTitleLink = hit.isArticleTitleLink,
+                )
+            }
+        }
+        null -> Unit
     }
     return ReaderTapDecision(action = resolveReaderTapZoneAction(tapX, viewportWidthPx))
 }

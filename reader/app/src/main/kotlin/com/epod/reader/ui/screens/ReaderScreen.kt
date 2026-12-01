@@ -27,6 +27,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -63,6 +64,7 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.PublisherStyleOptions
@@ -70,11 +72,13 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.ui.ConfirmAction
+import com.epod.reader.ui.ReaderReturnAnchor
+import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.canResolveHttpViewIntent
+import com.epod.reader.ui.components.findPageTapHit
 import com.epod.reader.ui.components.rememberReaderDrawPaints
-import com.epod.reader.ui.components.tryHandlePageLinkOrEmbedTap
 import com.epod.reader.ui.components.tryOpenExternalUrl
 import java.io.File
 import kotlin.math.roundToInt
@@ -100,6 +104,10 @@ fun ReaderScreen(
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
     selectedLinkUrl: String? = null,
+    activeFootnote: FootnoteDefinition? = null,
+    activeFootnotePage: Int = 0,
+    footnoteReturnAnchor: ReaderReturnAnchor? = null,
+    readerJumpSeq: Long = 0L,
     cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
     supportsDualPane: Boolean = false,
     isDualPane: Boolean = false,
@@ -121,6 +129,14 @@ fun ReaderScreen(
     onToggleFormattingSheet: () -> Unit,
     onOpenLinkActionSheet: (String) -> Unit = {},
     onDismissLinkActionSheet: () -> Unit = {},
+    onOpenFootnote: (String) -> Unit = {},
+    onDismissFootnote: () -> Unit = {},
+    onSetFootnotePage: (Int) -> Unit = {},
+    onSetFootnoteTotalPages: (Int) -> Unit = {},
+    onJumpToActiveFootnote: () -> Unit = {},
+    onReturnFromFootnoteJump: () -> Unit = {},
+    onDismissFootnoteReturnAnchor: () -> Unit = {},
+    onJumpToBacklink: (Int, Int) -> Unit = { _, _ -> },
     onSaveLinkToLater: (String) -> Unit = {},
     onRequestConfirmAction: (ConfirmAction?) -> Unit,
     onConfirmPendingAction: () -> Unit,
@@ -183,6 +199,8 @@ fun ReaderScreen(
     }
     val linkHorizontalSlopPx = with(density) { 8.dp.toPx() }
     val linkVerticalSlopPx = with(density) { 4.dp.toPx() }
+    val footnoteHorizontalSlopPx = with(density) { 14.dp.toPx() }
+    val footnoteVerticalSlopPx = with(density) { 8.dp.toPx() }
     val currentPageData = paginatedDocument?.pages?.getOrNull(
         currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0)),
     )
@@ -203,6 +221,9 @@ fun ReaderScreen(
         pickerState.dismiss()
     }
     LaunchedEffect(selectedLinkUrl) {
+        pickerState.dismiss()
+    }
+    LaunchedEffect(activeFootnote?.id) {
         pickerState.dismiss()
     }
 
@@ -481,15 +502,22 @@ fun ReaderScreen(
                         val latestMetrics by rememberUpdatedState(metrics)
                         val latestLinkHorizontalSlopPx by rememberUpdatedState(linkHorizontalSlopPx)
                         val latestLinkVerticalSlopPx by rememberUpdatedState(linkVerticalSlopPx)
+                        val latestFootnoteHorizontalSlopPx by rememberUpdatedState(footnoteHorizontalSlopPx)
+                        val latestFootnoteVerticalSlopPx by rememberUpdatedState(footnoteVerticalSlopPx)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
                         val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
                         val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
+                        val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                         val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
+                        val latestActiveFootnote by rememberUpdatedState(activeFootnote)
                         val latestOnPrevPage by rememberUpdatedState(onPrevPage)
                         val latestOnNextPage by rememberUpdatedState(onNextPage)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
                         val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
                         val latestOnDismissLinkActionSheet by rememberUpdatedState(onDismissLinkActionSheet)
+                        val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
+                        val latestOnDismissFootnote by rememberUpdatedState(onDismissFootnote)
+                        val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
                         val paints = rememberReaderDrawPaints(
                             inkArgb = colors.ink.toArgb(),
                             secondaryInkArgb = colors.inkSecondary.toArgb(),
@@ -520,6 +548,7 @@ fun ReaderScreen(
                                     threshold = 64.dp,
                                     onSwipeLeft = {
                                         when {
+                                            latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                                             latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
                                             else -> latestOnNextPage()
@@ -527,6 +556,7 @@ fun ReaderScreen(
                                     },
                                     onSwipeRight = {
                                         when {
+                                            latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                                             latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
                                             else -> latestOnPrevPage()
@@ -537,15 +567,16 @@ fun ReaderScreen(
                                     threshold = 56.dp,
                                     onSwipeUp = {
                                         when {
+                                            latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                                             latestShowOverlay -> latestOnToggleOverlay()
                                         }
                                     },
                                     onSwipeDown = {
-                                        if (latestSelectedLinkUrl != null) {
-                                            latestOnDismissLinkActionSheet()
-                                        } else {
-                                            latestOnToggleOverlay()
+                                        when {
+                                            latestActiveFootnote != null -> latestOnDismissFootnote()
+                                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                            else -> latestOnToggleOverlay()
                                         }
                                     },
                                 )
@@ -559,15 +590,37 @@ fun ReaderScreen(
                                             leftPage = latestLeftPage,
                                             rightPage = latestRightPage,
                                             showOverlay = latestShowOverlay,
-                                            canOpenExternalUrls = true,
+                                            canOpenExternalUrls = latestCanOpenExternalUrls,
                                             showFormattingSheet = latestShowFormattingSheet,
                                             showLinkActionSheet = latestSelectedLinkUrl != null,
+                                            showFootnoteBox = latestActiveFootnote != null,
                                             allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
                                             horizontalSlopPx = latestLinkHorizontalSlopPx,
                                             verticalSlopPx = latestLinkVerticalSlopPx,
+                                            footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
+                                            footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
                                         )
+                                        if (latestActiveFootnote != null) {
+                                            latestOnDismissFootnote()
+                                            return@detectTapGestures
+                                        }
                                         if (latestSelectedLinkUrl != null) {
                                             latestOnDismissLinkActionSheet()
+                                            return@detectTapGestures
+                                        }
+                                        if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
+                                            decision.hitFootnoteId != null
+                                        ) {
+                                            latestOnOpenFootnote(decision.hitFootnoteId)
+                                            return@detectTapGestures
+                                        }
+                                        if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
+                                            decision.backlinkBlockIndex != null
+                                        ) {
+                                            latestOnJumpToBacklink(
+                                                decision.backlinkBlockIndex,
+                                                decision.backlinkCharOffset,
+                                            )
                                             return@detectTapGestures
                                         }
                                         if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
@@ -591,6 +644,8 @@ fun ReaderScreen(
                                             ReaderTapAction.NEXT_PAGE -> latestOnNextPage()
                                             ReaderTapAction.TOGGLE_OVERLAY,
                                             ReaderTapAction.OPEN_LINK_OR_EMBED,
+                                            ReaderTapAction.OPEN_FOOTNOTE,
+                                            ReaderTapAction.JUMP_BACKLINK,
                                             -> latestOnToggleOverlay()
                                         }
                                     }
@@ -676,10 +731,16 @@ fun ReaderScreen(
                         var lastReportedScrollPage by remember(activePaginated, isPaginated) {
                             mutableIntStateOf(-1)
                         }
+                        var lastHandledJumpSeq by remember(activePaginated, isPaginated) {
+                            mutableLongStateOf(readerJumpSeq)
+                        }
                         val latestCurrentPage by rememberUpdatedState(currentPage)
                         val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
+                        val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+                        val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
+                        val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
                         val paints = rememberReaderDrawPaints(
                             inkArgb = colors.ink.toArgb(),
                             secondaryInkArgb = colors.inkSecondary.toArgb(),
@@ -725,11 +786,15 @@ fun ReaderScreen(
                                 }
                         }
 
-                        LaunchedEffect(currentPage, activePaginated, isPaginated) {
-                            if (currentPage != lastReportedScrollPage && !listState.isScrollInProgress) {
+                        LaunchedEffect(currentPage, readerJumpSeq, activePaginated, isPaginated) {
+                            val jumpTriggered = readerJumpSeq != lastHandledJumpSeq
+                            if ((currentPage != lastReportedScrollPage || jumpTriggered) &&
+                                (!listState.isScrollInProgress || jumpTriggered)
+                            ) {
                                 val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
                                 val target = currentPage.coerceIn(0, maxIdx)
                                 lastReportedScrollPage = target
+                                lastHandledJumpSeq = readerJumpSeq
                                 listState.scrollToItem(target)
                             }
                         }
@@ -770,20 +835,45 @@ fun ReaderScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(with(density) { pageContentHeightPx.toDp() })
-                                                    .pointerInput(page, trimTopPx, linkHorizontalSlopPx, linkVerticalSlopPx) {
+                                                    .pointerInput(
+                                                        page,
+                                                        trimTopPx,
+                                                        linkHorizontalSlopPx,
+                                                        linkVerticalSlopPx,
+                                                        footnoteHorizontalSlopPx,
+                                                        footnoteVerticalSlopPx,
+                                                    ) {
                                                         detectTapGestures { offset ->
-                                                            if (tryHandlePageLinkOrEmbedTap(
-                                                                    context = context,
+                                                            if (!latestShowOverlay) {
+                                                                val hit = findPageTapHit(
                                                                     page = page,
                                                                     tapX = offset.x,
                                                                     tapY = offset.y + trimTopPx,
-                                                                    showOverlay = latestShowOverlay,
-                                                                    canOpenExternalUrls = true,
                                                                     horizontalSlopPx = linkHorizontalSlopPx,
                                                                     verticalSlopPx = linkVerticalSlopPx,
+                                                                    footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                                                                    footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                                                                    includeExternalLinks = latestCanOpenExternalUrls,
                                                                 )
-                                                            ) {
-                                                                return@detectTapGestures
+                                                                when (hit) {
+                                                                    is PageTapHit.Footnote -> {
+                                                                        latestOnOpenFootnote(hit.footnoteId)
+                                                                        return@detectTapGestures
+                                                                    }
+                                                                    is PageTapHit.Backlink -> {
+                                                                        latestOnJumpToBacklink(
+                                                                            hit.targetBlockIndex,
+                                                                            hit.targetCharOffset,
+                                                                        )
+                                                                        return@detectTapGestures
+                                                                    }
+                                                                    is PageTapHit.ExternalLink -> {
+                                                                        if (tryOpenExternalUrl(context, hit.url)) {
+                                                                            return@detectTapGestures
+                                                                        }
+                                                                    }
+                                                                    null -> Unit
+                                                                }
                                                             }
                                                             latestOnToggleOverlay()
                                                         }
@@ -951,6 +1041,65 @@ fun ReaderScreen(
                     }
                 }
             }
+
+        if (footnoteReturnAnchor != null &&
+            activeFootnote == null &&
+            selectedLinkUrl == null &&
+            !showFormattingSheet
+        ) {
+            val isFinalPageActionBarVisible = isPaginated && doc != null && (
+                currentPageData?.isFinalPage == true ||
+                    (
+                        effectiveDualPane &&
+                            paginatedDocument?.pages?.getOrNull((currentPage - (currentPage % 2)) + 1)?.isFinalPage == true
+                        )
+                )
+            val returnPillBottomPad = when {
+                !toastMessage.isNullOrBlank() -> when {
+                    showOverlay -> 110.dp
+                    isFinalPageActionBarVisible -> 136.dp
+                    else -> 90.dp
+                }
+                showOverlay -> 64.dp
+                isFinalPageActionBarVisible -> 96.dp
+                else -> 44.dp
+            }
+            ReaderFootnoteReturnPill(
+                returnAnchor = footnoteReturnAnchor,
+                onReturnToText = onReturnFromFootnoteJump,
+                onDismissReturn = onDismissFootnoteReturnAnchor,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = 16.dp + symHorizontalCutoutDp,
+                        end = 16.dp + symHorizontalCutoutDp,
+                        bottom = returnPillBottomPad,
+                    ),
+            )
+        }
+
+        if (activeFootnote != null) {
+            ReaderFootnoteBox(
+                footnote = activeFootnote,
+                currentPage = activeFootnotePage,
+                nonEInkMode = nonEInkMode,
+                formatting = formatting,
+                readingFontSelection = readingFontSelection,
+                userFonts = userFonts,
+                horizontalCutoutInset = symHorizontalCutoutDp,
+                onPageChange = onSetFootnotePage,
+                onTotalPagesChanged = onSetFootnoteTotalPages,
+                onJumpToNote = onJumpToActiveFootnote,
+                onClickExternalUrl = { url ->
+                    if (!nonEInkMode) {
+                        onOpenLinkActionSheet(url)
+                    } else {
+                        tryOpenExternalUrl(context, url)
+                    }
+                },
+                onDismiss = onDismissFootnote,
+            )
+        }
 
         if (!nonEInkMode && selectedLinkUrl != null) {
             var linkBrowserError by remember(selectedLinkUrl) { mutableStateOf<String?>(null) }

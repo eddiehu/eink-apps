@@ -163,11 +163,28 @@ object EpubParser {
             val chapterStartMap = LinkedHashMap<String, AnchorPosition>()
             val chapterAnchorMap = LinkedHashMap<String, AnchorPosition>()
             val fallbackHeadingToc = ArrayList<TocEntry>()
+            val allInternalLinks = ArrayList<RawInternalLink>()
+            val allAnchorScopes = LinkedHashMap<String, AnchorBlockScope>()
+            val allOutOfFlowTargets = LinkedHashMap<String, OutOfFlowNoteTarget>()
+            val allFootnoteContainerBlocks = HashSet<Int>()
+            val linearParsedPaths = HashSet<String>()
 
             var processedSpineItems = 0
             var totalSpineXhtmlBytes = 0L
             val parsedCssCache = HashMap<String, EpubCssStylesheet>()
             var totalCssBytes = 0L
+
+            fun resolveChapterImage(chapterDir: String, rawImgSrc: String): ResolvedImageAsset? =
+                if (rawImgSrc.startsWith("http://", ignoreCase = true) ||
+                    rawImgSrc.startsWith("https://", ignoreCase = true) ||
+                    rawImgSrc.startsWith("data:", ignoreCase = true)
+                ) {
+                    null
+                } else {
+                    val cleanHref = stripFragmentAndQuery(decodeUrlComponent(rawImgSrc))
+                    val imgZipPath = resolveRelativeZipPath(chapterDir, cleanHref)
+                    extractImageEntry(imgZipPath)
+                }
 
             for (spineIdRef in opfData.spineIdRefs) {
                 if (processedSpineItems >= MAX_SPINE_ITEMS || totalSpineXhtmlBytes >= MAX_TOTAL_SPINE_XHTML_BYTES) {
@@ -177,6 +194,7 @@ object EpubParser {
                 if (!item.isHtmlLike()) continue
                 processedSpineItems++
                 val chapterPath = item.zipPath
+                linearParsedPaths.add(chapterPath.lowercase())
                 val remainingBudget = (MAX_TOTAL_SPINE_XHTML_BYTES - totalSpineXhtmlBytes)
                     .coerceAtMost(MAX_XHTML_BYTES.toLong())
                     .toInt()
@@ -199,17 +217,9 @@ object EpubParser {
                 val parsedChapter = HtmlBlockParser.parseBlocks(
                     html = chapterHtml,
                     cssStylesheet = chapterStylesheet,
+                    chapterZipPath = chapterPath,
                 ) { rawImgSrc ->
-                    if (rawImgSrc.startsWith("http://", ignoreCase = true) ||
-                        rawImgSrc.startsWith("https://", ignoreCase = true) ||
-                        rawImgSrc.startsWith("data:", ignoreCase = true)
-                    ) {
-                        null
-                    } else {
-                        val cleanHref = stripFragmentAndQuery(decodeUrlComponent(rawImgSrc))
-                        val imgZipPath = resolveRelativeZipPath(chapterDir, cleanHref)
-                        extractImageEntry(imgZipPath)
-                    }
+                    resolveChapterImage(chapterDir, rawImgSrc)
                 }
 
                 if (allBlocks.isNotEmpty() && parsedChapter.blocks.isNotEmpty()) {
@@ -229,6 +239,32 @@ object EpubParser {
                     chapterAnchorMap["$chapterPath#$anchorId"] = globalPos
                     chapterAnchorMap["${chapterPath.lowercase()}#$anchorId"] = globalPos
                 }
+                for (lk in parsedChapter.internalLinks) {
+                    allInternalLinks.add(lk.copy(blockIndex = baseBlockIdx + lk.blockIndex))
+                }
+                for ((scopeId, scope) in parsedChapter.anchorScopes) {
+                    val shiftedScope = scope.copy(
+                        startBlockIndex = baseBlockIdx + scope.startBlockIndex,
+                        endBlockIndexExclusive = baseBlockIdx + scope.endBlockIndexExclusive,
+                    )
+                    allAnchorScopes["$chapterPath#$scopeId"] = shiftedScope
+                    allAnchorScopes["${chapterPath.lowercase()}#$scopeId"] = shiftedScope
+                }
+                for ((asideId, aside) in parsedChapter.asideFootnotes) {
+                    val target = OutOfFlowNoteTarget(
+                        blocks = aside.blocks,
+                        startBlockIndex = 0,
+                        endBlockIndexExclusive = aside.blocks.size,
+                        internalLinks = aside.internalLinks,
+                        isExplicitFootnote = aside.isExplicitFootnote,
+                        insideFootnotesContainer = true,
+                    )
+                    allOutOfFlowTargets["$chapterPath#$asideId"] = target
+                    allOutOfFlowTargets["${chapterPath.lowercase()}#$asideId"] = target
+                }
+                for (localIdx in parsedChapter.footnoteContainerBlockIndices) {
+                    allFootnoteContainerBlocks.add(baseBlockIdx + localIdx)
+                }
                 for (h in parsedChapter.headingsToc) {
                     if (fallbackHeadingToc.size >= MAX_TOC_ENTRIES) break
                     fallbackHeadingToc.add(
@@ -237,7 +273,115 @@ object EpubParser {
                 }
             }
 
-            val maxBlockIdx = (allBlocks.size - 1).coerceAtLeast(0)
+            // 4b. Parse referenced non-linear / out-of-spine XHTML endnote chapters for popup-only lookup
+            if (allInternalLinks.isNotEmpty()) {
+                val htmlManifestByLowerPath = HashMap<String, ManifestItem>()
+                for (item in opfData.manifestById.values) {
+                    if (item.isHtmlLike()) {
+                        htmlManifestByLowerPath.putIfAbsent(item.zipPath.lowercase(), item)
+                    }
+                }
+                val nonLinearQueue = LinkedHashMap<String, ManifestItem>()
+                for (lk in allInternalLinks) {
+                    val hashIdx = lk.targetKey.indexOf('#')
+                    if (hashIdx <= 0) continue
+                    val targetZip = lk.targetKey.substring(0, hashIdx)
+                    val lowerZip = targetZip.lowercase()
+                    if (lowerZip in linearParsedPaths) continue
+                    val item = htmlManifestByLowerPath[lowerZip] ?: continue
+                    nonLinearQueue.putIfAbsent(item.zipPath, item)
+                }
+                for ((notePath, item) in nonLinearQueue) {
+                    if (processedSpineItems >= MAX_SPINE_ITEMS || totalSpineXhtmlBytes >= MAX_TOTAL_SPINE_XHTML_BYTES) {
+                        break
+                    }
+                    processedSpineItems++
+                    val remainingBudget = (MAX_TOTAL_SPINE_XHTML_BYTES - totalSpineXhtmlBytes)
+                        .coerceAtMost(MAX_XHTML_BYTES.toLong())
+                        .toInt()
+                    if (remainingBudget <= 0) break
+                    val (rawNoteHtml, noteBytes) = entryIndex.readUtf8TextAndSize(item.zipPath, remainingBudget)
+                        ?: continue
+                    totalSpineXhtmlBytes += noteBytes
+                    val noteHtml = unwrapSvgCoverImages(rawNoteHtml)
+                    val noteDir = parentZipDir(notePath)
+                    val (noteStylesheet, consumedCssBytes) = extractChapterStylesheet(
+                        chapterHtml = noteHtml,
+                        chapterDir = noteDir,
+                        entryIndex = entryIndex,
+                        parsedCssCache = parsedCssCache,
+                        remainingTotalCssBudget = (EpubCssParser.MAX_TOTAL_CSS_BYTES.toLong() - totalCssBytes)
+                            .coerceAtLeast(0L),
+                    )
+                    totalCssBytes += consumedCssBytes
+
+                    val parsedNote = HtmlBlockParser.parseBlocks(
+                        html = noteHtml,
+                        cssStylesheet = noteStylesheet,
+                        chapterZipPath = notePath,
+                    ) { rawImgSrc ->
+                        resolveChapterImage(noteDir, rawImgSrc)
+                    }
+                    for ((asideId, aside) in parsedNote.asideFootnotes) {
+                        val target = OutOfFlowNoteTarget(
+                            blocks = aside.blocks,
+                            startBlockIndex = 0,
+                            endBlockIndexExclusive = aside.blocks.size,
+                            internalLinks = aside.internalLinks,
+                            isExplicitFootnote = aside.isExplicitFootnote,
+                            insideFootnotesContainer = true,
+                        )
+                        allOutOfFlowTargets["$notePath#$asideId"] = target
+                        allOutOfFlowTargets["${notePath.lowercase()}#$asideId"] = target
+                    }
+                    for ((scopeId, scope) in parsedNote.anchorScopes) {
+                        val keyExact = "$notePath#$scopeId"
+                        val keyLower = "${notePath.lowercase()}#$scopeId"
+                        if (!allOutOfFlowTargets.containsKey(keyExact) &&
+                            !HtmlFootnoteExtractor.isBroadWrapperScopePublic(parsedNote.blocks, scope, parsedNote.anchorScopes)
+                        ) {
+                            val target = OutOfFlowNoteTarget(
+                                blocks = parsedNote.blocks,
+                                startBlockIndex = scope.startBlockIndex,
+                                endBlockIndexExclusive = scope.endBlockIndexExclusive,
+                                internalLinks = parsedNote.internalLinks,
+                                isExplicitFootnote = scope.isExplicitFootnote || item.id in opfData.nonLinearSpineIdRefs,
+                                insideFootnotesContainer = true,
+                            )
+                            allOutOfFlowTargets[keyExact] = target
+                            allOutOfFlowTargets[keyLower] = target
+                        }
+                    }
+                    for ((anchorId, pos) in parsedNote.anchors) {
+                        val keyExact = "$notePath#$anchorId"
+                        val keyLower = "${notePath.lowercase()}#$anchorId"
+                        if (!allOutOfFlowTargets.containsKey(keyExact) && pos.blockIndex in parsedNote.blocks.indices) {
+                            val target = OutOfFlowNoteTarget(
+                                blocks = parsedNote.blocks,
+                                startBlockIndex = pos.blockIndex,
+                                endBlockIndexExclusive = (pos.blockIndex + 1).coerceAtMost(parsedNote.blocks.size),
+                                internalLinks = parsedNote.internalLinks,
+                                isExplicitFootnote = true,
+                                insideFootnotesContainer = true,
+                            )
+                            allOutOfFlowTargets[keyExact] = target
+                            allOutOfFlowTargets[keyLower] = target
+                        }
+                    }
+                }
+            }
+
+            val resolvedFootnotes = HtmlFootnoteExtractor.resolveEpubFootnotes(
+                blocks = allBlocks,
+                internalLinks = allInternalLinks,
+                anchors = chapterAnchorMap,
+                anchorScopes = allAnchorScopes,
+                outOfFlowTargets = allOutOfFlowTargets,
+                footnoteContainerBlockIndices = allFootnoteContainerBlocks,
+            )
+
+            val finalBlocks = resolvedFootnotes.blocks
+            val maxBlockIdx = (finalBlocks.size - 1).coerceAtLeast(0)
             for ((chPath, startPos) in chapterStartMap.entries.toList()) {
                 chapterStartMap[chPath] = startPos.copy(
                     blockIndex = startPos.blockIndex.coerceIn(0, maxBlockIdx),
@@ -257,8 +401,9 @@ object EpubParser {
                 docId = docId,
                 title = resolvedTitle,
                 author = resolvedAuthor,
-                blocks = allBlocks,
+                blocks = finalBlocks,
                 toc = resolvedToc,
+                footnotes = resolvedFootnotes.footnotes,
             )
             return EpubParseResult(
                 document = document,
@@ -445,6 +590,7 @@ object EpubParser {
         elements.forEach(::walk)
 
         val finalSpine = if (primarySpine.isNotEmpty()) primarySpine else nonLinearSpine
+        val extraNonLinear = if (primarySpine.isNotEmpty()) nonLinearSpine else emptyList()
         return OpfPackageData(
             title = title,
             creator = creator,
@@ -453,6 +599,7 @@ object EpubParser {
             spineTocId = spineTocId,
             manifestById = manifestById,
             spineIdRefs = finalSpine,
+            nonLinearSpineIdRefs = extraNonLinear,
             seriesMetadata = extractSeriesMetadataFromTree(elements),
         )
     }
@@ -1142,7 +1289,7 @@ object EpubParser {
         return href.substring(0, end)
     }
 
-    private fun decodeUrlComponent(raw: String): String {
+    internal fun decodeUrlComponent(raw: String): String {
         if (!raw.contains('%')) return raw
         return runCatching {
             URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8.name())
@@ -1193,6 +1340,7 @@ object EpubParser {
         val spineTocId: String?,
         val manifestById: Map<String, ManifestItem>,
         val spineIdRefs: List<String>,
+        val nonLinearSpineIdRefs: List<String>,
         val seriesMetadata: EpubSeriesMetadata,
     )
 

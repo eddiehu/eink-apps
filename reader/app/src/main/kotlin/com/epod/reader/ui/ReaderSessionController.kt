@@ -52,6 +52,7 @@ internal class ReaderSessionController(
             state.route is AppRoute.Reader &&
             !state.showOverlay &&
             state.selectedLinkUrl == null &&
+            state.activeFootnoteId == null &&
             !state.isLoadingDocument &&
             !state.isDownloadingDocument &&
             state.documentLoadError == null

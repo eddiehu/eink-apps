@@ -26,6 +26,7 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.engine.DisplayConfigBucket
+import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -76,6 +77,12 @@ enum class ConfirmAction {
     FINISH_BOOK,
     READ_BOOK_AGAIN,
 }
+
+data class ReaderReturnAnchor(
+    val charOffset: Int,
+    val sourcePageNumber: Int? = null,
+    val sourceProgress: Float = 0f,
+)
 
 data class ReadwiseTokenMismatchPrompt(
     val existingAccountId: AccountId,
@@ -189,10 +196,18 @@ data class ReaderUiState(
     val showFormattingSheet: Boolean = false,
     val confirmAction: ConfirmAction = ConfirmAction.NONE,
     val selectedLinkUrl: String? = null,
+    val activeFootnoteId: String? = null,
+    val activeFootnotePage: Int = 0,
+    val activeFootnoteTotalPages: Int = 1,
+    val footnoteReturnAnchor: ReaderReturnAnchor? = null,
+    val readerJumpSeq: Long = 0L,
     val tocPage: Int = 0,
     val tocTotalPages: Int = 1,
     val faviconCacheVersion: Int = 0,
 ) {
+    val activeFootnote: FootnoteDefinition?
+        get() = activeFootnoteId?.let { parsedDocument?.footnotes?.get(it) }
+
     val hasAnyConfiguredTab: Boolean
         get() = accountSnapshot.tabBindings.values.any { it != null }
 

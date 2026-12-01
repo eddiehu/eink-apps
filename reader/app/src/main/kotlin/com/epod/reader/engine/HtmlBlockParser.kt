@@ -18,6 +18,8 @@ import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.mergeAdjacentSpans
 import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.parseSubstackTweetWrapper
 import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.splitClassTokens
 import java.util.Locale
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class ResolvedImageAsset(
     val resolvedSrc: String? = null,
@@ -31,6 +33,10 @@ data class HtmlParseResult(
     val blocks: List<DocBlock>,
     val anchors: Map<String, AnchorPosition>,
     val headingsToc: List<TocEntry>,
+    internal val internalLinks: List<RawInternalLink> = emptyList(),
+    internal val anchorScopes: Map<String, AnchorBlockScope> = emptyMap(),
+    internal val asideFootnotes: Map<String, CapturedAsideFootnote> = emptyMap(),
+    internal val footnoteContainerBlockIndices: Set<Int> = emptySet(),
 )
 
 object HtmlBlockParser {
@@ -54,12 +60,14 @@ object HtmlBlockParser {
             cssStylesheet = cssStylesheet,
             imageResolver = imageResolver,
         )
+        val resolvedFootnotes = HtmlFootnoteExtractor.resolveArticleFootnotes(result)
         return ParsedDocument.create(
             docId = docId,
             title = title,
             author = author,
-            blocks = result.blocks,
+            blocks = resolvedFootnotes.blocks,
             toc = result.headingsToc,
+            footnotes = resolvedFootnotes.footnotes,
         )
     }
 
@@ -67,6 +75,7 @@ object HtmlBlockParser {
         html: String,
         baseUrl: String? = null,
         cssStylesheet: EpubCssStylesheet? = null,
+        chapterZipPath: String? = null,
         imageResolver: ((String) -> ResolvedImageAsset?)? = null,
     ): HtmlParseResult {
         if (html.isBlank()) {
@@ -77,12 +86,26 @@ object HtmlBlockParser {
         val rawAnchors = LinkedHashMap<String, AnchorPosition>()
         val headingsToc = ArrayList<TocEntry>()
 
+        val baseHttpUrl: HttpUrl? = baseUrl?.let { resolveExternalHttpUrl(it)?.toHttpUrlOrNull() }
+        val chapterDir: String = chapterZipPath?.let(EpubParser::parentZipDir).orEmpty()
+        val rawInternalLinks = ArrayList<RawInternalLink>()
+        val openAnchorScopes = ArrayList<OpenAnchorScope>()
+        val anchorScopes = LinkedHashMap<String, AnchorBlockScope>()
+        val footnoteContainerStack = ArrayList<Pair<String, Boolean>>()
+        val footnoteContainerBlockIndices = HashSet<Int>()
+        val openInlineAnchorStack = ArrayList<Pair<String, String>>()
+        var asideCapture: AsideCaptureState? = null
+        val asideFootnotes = LinkedHashMap<String, CapturedAsideFootnote>()
+
         val activeText = StringBuilder()
         val openInlineStack = ArrayList<OpenInlineSpan>()
         val closedSpans = ArrayList<OrderedInlineSpan>()
         var nextSpanSeq = 0
         val openLinkStack = ArrayList<OpenLinkSpan>()
         val closedLinks = ArrayList<InlineLinkSpan>()
+        val openInternalLinkStack = ArrayList<OpenInternalLinkSpan>()
+        val closedInternalLinks = ArrayList<PendingInternalLink>()
+        val lastNormalizedInternalLinks = ArrayList<PendingInternalLink>()
 
         var activeBlockKind: ActiveBlockKind = ActiveBlockKind.PARAGRAPH
         var activeHeadingLevel = 1
@@ -141,17 +164,74 @@ object HtmlBlockParser {
             }
         }
 
+        fun targetBlocks(): ArrayList<DocBlock> = asideCapture?.blocks ?: blocks
+
+        fun targetRawAnchors(): LinkedHashMap<String, AnchorPosition> = asideCapture?.anchors ?: rawAnchors
+
+        fun targetOpenAnchorScopes(): ArrayList<OpenAnchorScope> =
+            asideCapture?.openAnchorScopes ?: openAnchorScopes
+
+        fun targetAnchorScopes(): LinkedHashMap<String, AnchorBlockScope> =
+            asideCapture?.anchorScopes ?: anchorScopes
+
+        fun targetRawInternalLinks(): ArrayList<RawInternalLink> =
+            asideCapture?.internalLinks ?: rawInternalLinks
+
+        fun isInsideFootnotesContainer(): Boolean =
+            asideCapture?.let { it.isExplicitFootnote || it.footnoteContainerStack.any { f -> f.second } } == true ||
+                footnoteContainerStack.any { it.second }
+
         fun currentCharOffsetForAnchor(): Int {
             return if (preDepth > 0) preBuffer.length else activeText.length
         }
 
         fun recordAnchor(idValue: String?) {
             val clean = idValue?.trim()?.takeIf { it.isNotEmpty() } ?: return
-            if (!rawAnchors.containsKey(clean)) {
-                rawAnchors[clean] = AnchorPosition(
-                    blockIndex = blocks.size,
+            val anchorsMap = targetRawAnchors()
+            if (!anchorsMap.containsKey(clean)) {
+                anchorsMap[clean] = AnchorPosition(
+                    blockIndex = targetBlocks().size,
                     charOffset = currentCharOffsetForAnchor(),
                 )
+            }
+        }
+
+        fun pushAnchorScope(
+            idValue: String?,
+            tag: String,
+            attrs: Map<String, String>,
+        ) {
+            val clean = idValue?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            val scopes = targetOpenAnchorScopes()
+            if (scopes.size >= MAX_AUX_TAG_STACK_DEPTH) return
+            scopes.add(
+                OpenAnchorScope(
+                    id = clean,
+                    tag = tag,
+                    startBlockIndex = targetBlocks().size,
+                    isExplicitFootnote = HtmlFootnoteExtractor.isExplicitFootnoteElement(attrs),
+                    insideFootnotesContainer = isInsideFootnotesContainer(),
+                ),
+            )
+        }
+
+        fun popAnchorScopesForTag(tag: String) {
+            val scopes = targetOpenAnchorScopes()
+            val matchIdx = scopes.indexOfLast { it.tag == tag }
+            if (matchIdx < 0) return
+            val endBlockIdx = targetBlocks().size
+            val outScopes = targetAnchorScopes()
+            while (scopes.size > matchIdx) {
+                val popped = scopes.removeAt(scopes.lastIndex)
+                if (!outScopes.containsKey(popped.id)) {
+                    outScopes[popped.id] = AnchorBlockScope(
+                        startBlockIndex = popped.startBlockIndex,
+                        endBlockIndexExclusive = endBlockIdx,
+                        tag = popped.tag,
+                        isExplicitFootnote = popped.isExplicitFootnote,
+                        insideFootnotesContainer = popped.insideFootnotesContainer,
+                    )
+                }
             }
         }
 
@@ -183,12 +263,17 @@ object HtmlBlockParser {
             for (i in openLinkStack.indices) {
                 openLinkStack[i] = openLinkStack[i].copy(start = 0)
             }
+            for (i in openInternalLinkStack.indices) {
+                openInternalLinkStack[i] = openInternalLinkStack[i].copy(start = 0)
+            }
         }
 
         fun buildNormalizedRichText(): RichText? {
+            lastNormalizedInternalLinks.clear()
             if (activeText.isEmpty()) {
                 closedSpans.clear()
                 closedLinks.clear()
+                closedInternalLinks.clear()
                 carryOverInlineAndLinkStacks()
                 return null
             }
@@ -208,6 +293,15 @@ object HtmlBlockParser {
                     allLinks.add(InlineLinkSpan(open.start, rawLen, url))
                 }
             }
+            val allInternalLinks = ArrayList<PendingInternalLink>(
+                closedInternalLinks.size + openInternalLinkStack.size,
+            )
+            allInternalLinks.addAll(closedInternalLinks)
+            for (open in openInternalLinkStack) {
+                if (rawLen > open.start && allInternalLinks.size < MAX_SPANS_PER_BLOCK) {
+                    allInternalLinks.add(open.toPending(rawLen))
+                }
+            }
 
             // Trim leading/trailing horizontal spaces & newlines while remapping span indices
             var trimStart = 0
@@ -222,6 +316,7 @@ object HtmlBlockParser {
                 activeText.setLength(0)
                 closedSpans.clear()
                 closedLinks.clear()
+                closedInternalLinks.clear()
                 carryOverInlineAndLinkStacks()
                 return null
             }
@@ -267,13 +362,24 @@ object HtmlBlockParser {
                     remappedLinks.add(InlineLinkSpan(ns, ne, link.url))
                 }
             }
+            for (internalLink in allInternalLinks) {
+                val ns = indexMap[internalLink.start.coerceIn(0, rawLen)]
+                val ne = indexMap[internalLink.end.coerceIn(0, rawLen)]
+                if (ne > ns) {
+                    lastNormalizedInternalLinks.add(internalLink.copy(start = ns, end = ne))
+                }
+            }
 
             activeText.setLength(0)
             closedSpans.clear()
             closedLinks.clear()
+            closedInternalLinks.clear()
             carryOverInlineAndLinkStacks()
 
-            if (finalLen == 0) return null
+            if (finalLen == 0) {
+                lastNormalizedInternalLinks.clear()
+                return null
+            }
             val orderedSpans = remappedSpans
                 .sortedBy { it.openSeq }
                 .map { it.span }
@@ -330,6 +436,13 @@ object HtmlBlockParser {
             if (inTableCell) return
             if (preDepth > 0) return
             val rich = buildNormalizedRichText() ?: return
+            val pendingInternal = if (lastNormalizedInternalLinks.isEmpty()) {
+                emptyList()
+            } else {
+                val copy = ArrayList(lastNormalizedInternalLinks)
+                lastNormalizedInternalLinks.clear()
+                copy
+            }
 
             val activeSocial = socialCapture
             if (activeSocial != null) {
@@ -368,21 +481,30 @@ object HtmlBlockParser {
                     figureDepth > 0 &&
                         blockquoteDepth == 0 &&
                         captionTagStack.any { it.first == "p" } &&
-                        blocks.lastOrNull() is DocBlock.ImageBlock
+                        targetBlocks().lastOrNull() is DocBlock.ImageBlock
                     )
 
             val blockPubStyle = cssCascade.activeBlockPublisherStyle?.takeUnless { it.isEmpty() }
+            val currentAside = asideCapture
+            val outBlocks = targetBlocks()
+            val addedBlockIdx = outBlocks.size
+
+            if (currentAside != null && outBlocks.size >= HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                if (activeBlockKind == ActiveBlockKind.HEADING) {
+                    activeBlockKind = ActiveBlockKind.PARAGRAPH
+                }
+                return
+            }
 
             when {
                 activeBlockKind == ActiveBlockKind.HEADING -> {
                     val level = activeHeadingLevel.coerceIn(1, 6)
-                    val blockIdx = blocks.size
-                    blocks.add(DocBlock.Heading(level = level, text = rich, publisherStyle = blockPubStyle))
-                    if (level <= 3) {
+                    outBlocks.add(DocBlock.Heading(level = level, text = rich, publisherStyle = blockPubStyle))
+                    if (currentAside == null && level <= 3) {
                         headingsToc.add(
                             TocEntry(
                                 title = rich.plainText.replace('\n', ' ').trim(),
-                                blockIndex = blockIdx,
+                                blockIndex = addedBlockIdx,
                                 charOffset = 0,
                                 depth = (level - 1).coerceAtLeast(0),
                             ),
@@ -398,14 +520,14 @@ object HtmlBlockParser {
                         "•"
                     }
                     val depth = (listStack.size - 1).coerceAtLeast(0)
-                    blocks.add(DocBlock.ListItem(prefix = prefix, text = rich, depth = depth))
+                    outBlocks.add(DocBlock.ListItem(prefix = prefix, text = rich, depth = depth))
                 }
                 isCaption -> {
                     val italicSpans = buildList {
                         add(InlineStyleSpan(0, rich.length, InlineStyle.ITALIC))
                         addAll(rich.spans)
                     }
-                    blocks.add(
+                    outBlocks.add(
                         DocBlock.Paragraph(
                             text = RichText(rich.plainText, mergeAdjacentSpans(italicSpans), rich.links),
                             isCaption = true,
@@ -413,7 +535,7 @@ object HtmlBlockParser {
                     )
                 }
                 blockquoteDepth > 0 -> {
-                    blocks.add(
+                    outBlocks.add(
                         DocBlock.Blockquote(
                             text = rich,
                             quoteGroupId = currentQuoteGroupId,
@@ -422,7 +544,16 @@ object HtmlBlockParser {
                     )
                 }
                 else -> {
-                    blocks.add(DocBlock.Paragraph(text = rich, publisherStyle = blockPubStyle))
+                    outBlocks.add(DocBlock.Paragraph(text = rich, publisherStyle = blockPubStyle))
+                }
+            }
+            if (currentAside == null && footnoteContainerStack.any { it.second }) {
+                footnoteContainerBlockIndices.add(addedBlockIdx)
+            }
+            if (pendingInternal.isNotEmpty()) {
+                val outLinks = targetRawInternalLinks()
+                for (lk in pendingInternal) {
+                    outLinks.add(lk.toRawInternalLink(addedBlockIdx))
                 }
             }
             if (activeBlockKind == ActiveBlockKind.HEADING) {
@@ -467,13 +598,17 @@ object HtmlBlockParser {
                     }
                     return
                 }
-                blocks.add(DocBlock.CodeBlock(code))
+                val outBlocks = targetBlocks()
+                if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                    outBlocks.add(DocBlock.CodeBlock(code))
+                }
             }
         }
 
         fun flushTableCell() {
             inTableCell = false
             val cellRich = buildNormalizedRichText() ?: return
+            lastNormalizedInternalLinks.clear()
             if (currentCellIsHeader) {
                 val bolded = buildList {
                     add(InlineStyleSpan(0, cellRich.length, InlineStyle.BOLD))
@@ -518,7 +653,10 @@ object HtmlBlockParser {
                     }
                     return
                 }
-                blocks.add(DocBlock.Paragraph(richRow))
+                val outBlocks = targetBlocks()
+                if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                    outBlocks.add(DocBlock.Paragraph(richRow))
+                }
             }
         }
 
@@ -633,7 +771,79 @@ object HtmlBlockParser {
             )
         }
 
+        fun finalizeAsideCapture(capture: AsideCaptureState) {
+            if (capture.openAnchorScopes.isNotEmpty()) {
+                val endIdx = capture.blocks.size
+                while (capture.openAnchorScopes.isNotEmpty()) {
+                    val popped = capture.openAnchorScopes.removeAt(capture.openAnchorScopes.lastIndex)
+                    if (!capture.anchorScopes.containsKey(popped.id)) {
+                        capture.anchorScopes[popped.id] = AnchorBlockScope(
+                            startBlockIndex = popped.startBlockIndex,
+                            endBlockIndexExclusive = endIdx,
+                            tag = popped.tag,
+                            isExplicitFootnote = popped.isExplicitFootnote,
+                            insideFootnotesContainer = popped.insideFootnotesContainer,
+                        )
+                    }
+                }
+            }
+            if (capture.blocks.isEmpty()) return
+            if (asideFootnotes.size >= HtmlFootnoteExtractor.MAX_FOOTNOTES_PER_DOC) return
+
+            val rootId = capture.rootId
+            if (rootId != null && !asideFootnotes.containsKey(rootId)) {
+                val capBlocks = capture.blocks.take(HtmlFootnoteExtractor.MAX_FOOTNOTE_BLOCKS)
+                val capLinks = capture.internalLinks.filter { it.blockIndex < capBlocks.size }
+                asideFootnotes[rootId] = CapturedAsideFootnote(
+                    id = rootId,
+                    blocks = capBlocks,
+                    internalLinks = capLinks,
+                    isExplicitFootnote = capture.isExplicitFootnote,
+                )
+            }
+            for ((scopedId, scope) in capture.anchorScopes) {
+                if (asideFootnotes.size >= HtmlFootnoteExtractor.MAX_FOOTNOTES_PER_DOC) break
+                if (asideFootnotes.containsKey(scopedId)) continue
+                val start = scope.startBlockIndex.coerceAtLeast(0)
+                val end = scope.endBlockIndexExclusive.coerceIn(
+                    start,
+                    minOf(capture.blocks.size, start + HtmlFootnoteExtractor.MAX_FOOTNOTE_BLOCKS),
+                )
+                if (end <= start) continue
+                val subBlocks = capture.blocks.subList(start, end).toList()
+                val subLinks = capture.internalLinks.mapNotNull { lk ->
+                    if (lk.blockIndex in start until end) {
+                        lk.copy(blockIndex = lk.blockIndex - start)
+                    } else {
+                        null
+                    }
+                }
+                asideFootnotes[scopedId] = CapturedAsideFootnote(
+                    id = scopedId,
+                    blocks = subBlocks,
+                    internalLinks = subLinks,
+                    isExplicitFootnote = scope.isExplicitFootnote || capture.isExplicitFootnote,
+                )
+            }
+            for ((anchorId, pos) in capture.anchors) {
+                if (asideFootnotes.size >= HtmlFootnoteExtractor.MAX_FOOTNOTES_PER_DOC) break
+                if (asideFootnotes.containsKey(anchorId)) continue
+                if (pos.blockIndex !in capture.blocks.indices) continue
+                val blk = capture.blocks[pos.blockIndex]
+                val subLinks = capture.internalLinks.mapNotNull { lk ->
+                    if (lk.blockIndex == pos.blockIndex) lk.copy(blockIndex = 0) else null
+                }
+                asideFootnotes[anchorId] = CapturedAsideFootnote(
+                    id = anchorId,
+                    blocks = listOf(blk),
+                    internalLinks = subLinks,
+                    isExplicitFootnote = capture.isExplicitFootnote,
+                )
+            }
+        }
+
         fun tryConvertWpEmbedWrapper(wrapper: WpEmbedWrapper) {
+            if (asideCapture != null) return
             if (blocks.size != wrapper.startBlockIndex + 1 || headingsToc.size != wrapper.startTocSize) {
                 return
             }
@@ -644,6 +854,7 @@ object HtmlBlockParser {
             val embed = EmbedClassifier.classify(trimmed, null, "iframe") ?: return
             if (embed.kind !in STANDALONE_WRAPPER_EMBED_KINDS) return
             blocks.removeAt(blocks.lastIndex)
+            rawInternalLinks.removeAll { it.blockIndex >= blocks.size }
             addEmbedBlock(embed)
         }
 
@@ -792,6 +1003,50 @@ object HtmlBlockParser {
                             return@tokenize
                         }
 
+                        if (tag == "aside") {
+                            if (asideCapture != null) {
+                                flushActiveBlock()
+                                if (!token.isSelfClosing) {
+                                    asideCapture!!.depth++
+                                    val asideId = token.attrs["id"] ?: token.attrs["name"]
+                                    pushAnchorScope(asideId, tag, token.attrs)
+                                    recordAnchor(asideId)
+                                }
+                            } else if (preDepth == 0 &&
+                                !inTableCell &&
+                                socialCapture == null &&
+                                substackTweetCapture == null &&
+                                HtmlFootnoteExtractor.isFootnoteAside(
+                                    attrs = token.attrs,
+                                    captureAnyIdAside = chapterZipPath != null,
+                                )
+                            ) {
+                                flushActiveBlock()
+                                cssCascade.closeActiveLeafBlockCss()
+                                if (!token.isSelfClosing) {
+                                    val rootId = (token.attrs["id"] ?: token.attrs["name"])
+                                        ?.trim()
+                                        ?.takeIf { it.isNotEmpty() }
+                                    val explicitFn = HtmlFootnoteExtractor.isExplicitFootnoteElement(token.attrs)
+                                    asideCapture = AsideCaptureState(
+                                        rootId = rootId,
+                                        isExplicitFootnote = explicitFn,
+                                    ).apply {
+                                        if (HtmlFootnoteExtractor.isFootnotesContainer("aside", token.attrs)) {
+                                            footnoteContainerStack.add("aside" to true)
+                                        }
+                                    }
+                                }
+                            } else {
+                                flushActiveBlock()
+                                cssCascade.closeActiveLeafBlockCss()
+                                if (!token.isSelfClosing) {
+                                    pushIgnoredTag(tag)
+                                }
+                            }
+                            return@tokenize
+                        }
+
                         if (tag in IGNORED_SUBTREE_TAGS) {
                             flushActiveBlock()
                             if (!token.isSelfClosing) {
@@ -805,7 +1060,38 @@ object HtmlBlockParser {
                         if (idAttr != null && tag in BLOCK_LEVEL_TAGS && preDepth == 0 && !inTableCell) {
                             flushActiveBlock()
                         }
+                        if (tag == "p" && preDepth == 0 && !inTableCell && socialCapture == null && substackTweetCapture == null) {
+                            if (targetOpenAnchorScopes().lastOrNull()?.tag == "p") {
+                                flushActiveBlock()
+                                popAnchorScopesForTag("p")
+                            }
+                        }
                         recordAnchor(idAttr)
+                        if (!token.isSelfClosing &&
+                            idAttr != null &&
+                            tag in SCOPE_TRACKED_TAGS &&
+                            preDepth == 0 &&
+                            !inTableCell &&
+                            socialCapture == null &&
+                            substackTweetCapture == null
+                        ) {
+                            // Flush preceding text first if needed before recording scope startBlockIndex
+                            flushActiveBlock()
+                            pushAnchorScope(idAttr, tag, token.attrs)
+                        }
+                        if (!token.isSelfClosing &&
+                            tag in FOOTNOTE_CONTAINER_TRACKED_TAGS &&
+                            preDepth == 0 &&
+                            !inTableCell &&
+                            socialCapture == null &&
+                            substackTweetCapture == null
+                        ) {
+                            val isFnContainer = HtmlFootnoteExtractor.isFootnotesContainer(tag, token.attrs)
+                            val targetStack = asideCapture?.footnoteContainerStack ?: footnoteContainerStack
+                            if (targetStack.size < MAX_AUX_TAG_STACK_DEPTH) {
+                                targetStack.add(tag to isFnContainer)
+                            }
+                        }
 
                         when (tag) {
                             "h1", "h2", "h3", "h4", "h5", "h6" -> {
@@ -976,7 +1262,10 @@ object HtmlBlockParser {
                                 flushActiveBlock()
                                 cssCascade.closeActiveLeafBlockCss()
                                 if (socialCapture == null && substackTweetCapture == null) {
-                                    blocks.add(DocBlock.HorizontalRule)
+                                    val outBlocks = targetBlocks()
+                                    if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                                        outBlocks.add(DocBlock.HorizontalRule)
+                                    }
                                 }
                             }
                             "br" -> {
@@ -1044,18 +1333,21 @@ object HtmlBlockParser {
                                             GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc)
                                     }
                                     val activeLinkUrl = openLinkStack.lastOrNull { it.url != null }?.url
-                                    blocks.add(
-                                        DocBlock.ImageBlock(
-                                            src = finalSrc,
-                                            alt = altText,
-                                            localPath = resolved?.localPath,
-                                            intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
-                                            intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
-                                            isAnimated = isAnimated,
-                                            isInlineGlyph = inlineGlyph,
-                                            linkUrl = activeLinkUrl,
-                                        ),
-                                    )
+                                    val outBlocks = targetBlocks()
+                                    if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                                        outBlocks.add(
+                                            DocBlock.ImageBlock(
+                                                src = finalSrc,
+                                                alt = altText,
+                                                localPath = resolved?.localPath,
+                                                intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
+                                                intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
+                                                isAnimated = isAnimated,
+                                                isInlineGlyph = inlineGlyph,
+                                                linkUrl = activeLinkUrl,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                             "video" -> {
@@ -1096,16 +1388,19 @@ object HtmlBlockParser {
                                             GifFirstFrameExtractor.isLikelyAnimatedUrl(finalSrc) ||
                                             GifFirstFrameExtractor.isLikelyAnimatedUrl(posterSrc)
                                     }
-                                    blocks.add(
-                                        DocBlock.ImageBlock(
-                                            src = finalSrc,
-                                            alt = altText,
-                                            localPath = resolved?.localPath,
-                                            intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
-                                            intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
-                                            isAnimated = isAnimated,
-                                        ),
-                                    )
+                                    val outBlocks = targetBlocks()
+                                    if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                                        outBlocks.add(
+                                            DocBlock.ImageBlock(
+                                                src = finalSrc,
+                                                alt = altText,
+                                                localPath = resolved?.localPath,
+                                                intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
+                                                intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
+                                                isAnimated = isAnimated,
+                                            ),
+                                        )
+                                    }
                                 }
                                 val mediaTitle = decodedTitleAttr(token.attrs)
                                 val directSrc = decodeEmbedAttr(token.attrs["src"])
@@ -1175,9 +1470,48 @@ object HtmlBlockParser {
                                             closedLinks.add(InlineLinkSpan(prevOpen.start, endPos, prevOpen.url))
                                         }
                                     }
+                                    while (openInternalLinkStack.isNotEmpty()) {
+                                        val prevOpen = openInternalLinkStack.removeAt(openInternalLinkStack.lastIndex)
+                                        val endPos = activeText.length
+                                        if (endPos > prevOpen.start &&
+                                            closedInternalLinks.size < MAX_SPANS_PER_BLOCK
+                                        ) {
+                                            closedInternalLinks.add(prevOpen.toPending(endPos))
+                                        }
+                                    }
                                     val decodedHref = token.attrs["href"]?.let(HtmlEntities::decode)
-                                    val resolvedUrl = resolveExternalHttpUrl(decodedHref, baseUrl)
-                                    openLinkStack.add(OpenLinkSpan(url = resolvedUrl, start = activeText.length))
+                                    val classified = classifyHref(
+                                        decodedHref = decodedHref,
+                                        baseHttpUrl = baseHttpUrl,
+                                        baseUrl = baseUrl,
+                                        chapterZipPath = chapterZipPath,
+                                        chapterDir = chapterDir,
+                                    )
+                                    when (classified) {
+                                        is ClassifiedHref.Internal -> {
+                                            val linkId = (token.attrs["id"] ?: token.attrs["name"])
+                                                ?.trim()
+                                                ?.takeIf { it.isNotEmpty() }
+                                                ?: openInlineAnchorStack.lastOrNull()?.second
+                                            openInternalLinkStack.add(
+                                                OpenInternalLinkSpan(
+                                                    start = activeText.length,
+                                                    targetKey = classified.targetKey,
+                                                    fallbackExternalUrl = classified.fallbackExternalUrl,
+                                                    isExplicitNoteref = HtmlFootnoteExtractor.isExplicitNoterefAttr(token.attrs),
+                                                    isExplicitBacklink = HtmlFootnoteExtractor.isExplicitBacklinkAttr(token.attrs),
+                                                    inSup = openInlineStack.any { it.style == InlineStyle.SUPERSCRIPT },
+                                                    sourceAnchorId = linkId,
+                                                ),
+                                            )
+                                        }
+                                        is ClassifiedHref.External -> {
+                                            openLinkStack.add(OpenLinkSpan(url = classified.url, start = activeText.length))
+                                        }
+                                        null -> {
+                                            openLinkStack.add(OpenLinkSpan(url = null, start = activeText.length))
+                                        }
+                                    }
                                     cssCascade.openCssInlineElement(tag = tag, attrs = token.attrs)
                                 }
                             }
@@ -1215,6 +1549,14 @@ object HtmlBlockParser {
                             }
                             "sup" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(InlineStyle.SUPERSCRIPT)
+                                for (i in openInternalLinkStack.indices) {
+                                    openInternalLinkStack[i] = openInternalLinkStack[i].copy(sawSupInside = true)
+                                }
+                                idAttr?.trim()?.takeIf { it.isNotEmpty() }?.let { cleanId ->
+                                    if (openInlineAnchorStack.size < MAX_OPEN_INLINE_STACK_DEPTH) {
+                                        openInlineAnchorStack.add(tag to cleanId)
+                                    }
+                                }
                                 cssCascade.openCssInlineElement(
                                     tag = tag,
                                     attrs = token.attrs,
@@ -1246,12 +1588,32 @@ object HtmlBlockParser {
                                 cssCascade.openCssInlineElement(tag = tag, attrs = token.attrs)
                             }
                             "span", "abbr", "q", "mark", "font" -> if (preDepth == 0 && !token.isSelfClosing) {
+                                if (tag == "span") {
+                                    idAttr?.trim()?.takeIf { it.isNotEmpty() }?.let { cleanId ->
+                                        if (openInlineAnchorStack.size < MAX_OPEN_INLINE_STACK_DEPTH) {
+                                            openInlineAnchorStack.add(tag to cleanId)
+                                        }
+                                    }
+                                }
                                 cssCascade.openCssInlineElement(tag = tag, attrs = token.attrs)
                             }
                         }
                     } else {
                         // Closing tag
                         when (tag) {
+                            "aside" -> {
+                                val curAside = asideCapture
+                                if (curAside != null) {
+                                    flushActiveBlock()
+                                    cssCascade.closeActiveLeafBlockCss()
+                                    popAnchorScopesForTag("aside")
+                                    curAside.depth--
+                                    if (curAside.depth <= 0) {
+                                        asideCapture = null
+                                        finalizeAsideCapture(curAside)
+                                    }
+                                }
+                            }
                             "h1", "h2", "h3", "h4", "h5", "h6" -> {
                                 flushActiveBlock()
                                 activeBlockKind = ActiveBlockKind.PARAGRAPH
@@ -1268,6 +1630,18 @@ object HtmlBlockParser {
                             "p", "div", "section", "article", "main", "header", "address", "dd", "dt" -> {
                                 if (!inTableCell && preDepth == 0) {
                                     flushActiveBlock()
+                                    if (socialCapture == null && substackTweetCapture == null) {
+                                        popAnchorScopesForTag(tag)
+                                        if (tag in FOOTNOTE_CONTAINER_TRACKED_TAGS) {
+                                            val targetStack = asideCapture?.footnoteContainerStack ?: footnoteContainerStack
+                                            val matchIdx = targetStack.indexOfLast { it.first == tag }
+                                            if (matchIdx >= 0) {
+                                                while (targetStack.size > matchIdx) {
+                                                    targetStack.removeAt(targetStack.lastIndex)
+                                                }
+                                            }
+                                        }
+                                    }
                                     val activeSubstack = substackTweetCapture
                                     if (activeSubstack != null) {
                                         if (tag == "p") {
@@ -1293,7 +1667,7 @@ object HtmlBlockParser {
                                             }
                                         }
                                     }
-                                    if (tag == "div") {
+                                    if (tag == "div" && asideCapture == null) {
                                         val wrapper = wpEmbedWrapper
                                         if (wrapper != null) {
                                             wrapper.divDepth--
@@ -1334,6 +1708,7 @@ object HtmlBlockParser {
                                         finalizeSocialBlockquote(activeSocial)
                                     }
                                 } else if (substackTweetCapture == null) {
+                                    popAnchorScopesForTag(tag)
                                     blockquoteDepth = (blockquoteDepth - 1).coerceAtLeast(0)
                                     if (blockquoteDepth == 0) {
                                         currentQuoteGroupId = 0
@@ -1343,6 +1718,13 @@ object HtmlBlockParser {
                             }
                             "ul", "ol" -> {
                                 flushActiveBlock()
+                                val targetStack = asideCapture?.footnoteContainerStack ?: footnoteContainerStack
+                                val matchIdx = targetStack.indexOfLast { it.first == tag }
+                                if (matchIdx >= 0) {
+                                    while (targetStack.size > matchIdx) {
+                                        targetStack.removeAt(targetStack.lastIndex)
+                                    }
+                                }
                                 if (listStack.isNotEmpty()) {
                                     listStack.removeAt(listStack.lastIndex)
                                 }
@@ -1354,6 +1736,7 @@ object HtmlBlockParser {
                             }
                             "li" -> {
                                 flushActiveBlock()
+                                popAnchorScopesForTag(tag)
                                 activeBlockKind = if (listStack.isNotEmpty()) {
                                     ActiveBlockKind.LIST_ITEM
                                 } else {
@@ -1388,6 +1771,15 @@ object HtmlBlockParser {
                                             closedLinks.add(InlineLinkSpan(opened.start, endPos, opened.url))
                                         }
                                     }
+                                    if (openInternalLinkStack.isNotEmpty()) {
+                                        val opened = openInternalLinkStack.removeAt(openInternalLinkStack.lastIndex)
+                                        val endPos = activeText.length
+                                        if (endPos > opened.start &&
+                                            closedInternalLinks.size < MAX_SPANS_PER_BLOCK
+                                        ) {
+                                            closedInternalLinks.add(opened.toPending(endPos))
+                                        }
+                                    }
                                     cssCascade.closeCssInlineElement(tag)
                                 }
                             }
@@ -1409,6 +1801,10 @@ object HtmlBlockParser {
                             }
                             "sup" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.SUPERSCRIPT)
+                                val idx = openInlineAnchorStack.indexOfLast { it.first == tag }
+                                if (idx >= 0) {
+                                    openInlineAnchorStack.removeAt(idx)
+                                }
                                 cssCascade.closeCssInlineElement(tag)
                             }
                             "sub" -> if (preDepth == 0) {
@@ -1424,6 +1820,12 @@ object HtmlBlockParser {
                                 cssCascade.closeCssInlineElement(tag)
                             }
                             "span", "abbr", "q", "mark", "font" -> if (preDepth == 0) {
+                                if (tag == "span") {
+                                    val idx = openInlineAnchorStack.indexOfLast { it.first == tag }
+                                    if (idx >= 0) {
+                                        openInlineAnchorStack.removeAt(idx)
+                                    }
+                                }
                                 cssCascade.closeCssInlineElement(tag)
                             }
                         }
@@ -1440,6 +1842,25 @@ object HtmlBlockParser {
             flushPreBlock()
         }
         flushActiveBlock()
+        asideCapture?.let { pendingAside ->
+            asideCapture = null
+            finalizeAsideCapture(pendingAside)
+        }
+        if (openAnchorScopes.isNotEmpty()) {
+            val endIdx = blocks.size
+            while (openAnchorScopes.isNotEmpty()) {
+                val popped = openAnchorScopes.removeAt(openAnchorScopes.lastIndex)
+                if (!anchorScopes.containsKey(popped.id)) {
+                    anchorScopes[popped.id] = AnchorBlockScope(
+                        startBlockIndex = popped.startBlockIndex,
+                        endBlockIndexExclusive = endIdx,
+                        tag = popped.tag,
+                        isExplicitFootnote = popped.isExplicitFootnote,
+                        insideFootnotesContainer = popped.insideFootnotesContainer,
+                    )
+                }
+            }
+        }
         socialCapture?.let { pending ->
             socialCapture = null
             finalizeSocialBlockquote(pending)
@@ -1464,6 +1885,10 @@ object HtmlBlockParser {
             blocks = blocks,
             anchors = clampedAnchors,
             headingsToc = headingsToc,
+            internalLinks = rawInternalLinks,
+            anchorScopes = anchorScopes,
+            asideFootnotes = asideFootnotes,
+            footnoteContainerBlockIndices = footnoteContainerBlockIndices,
         )
     }
 
@@ -1629,6 +2054,66 @@ object HtmlBlockParser {
         return false
     }
 
+    private fun classifyHref(
+        decodedHref: String?,
+        baseHttpUrl: HttpUrl?,
+        baseUrl: String?,
+        chapterZipPath: String?,
+        chapterDir: String,
+    ): ClassifiedHref? {
+        val trimmed = decodedHref?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (trimmed.any { it.code <= 0x1F || it.code == 0x7F }) return null
+        if (trimmed.startsWith('#')) {
+            val frag = trimmed.substring(1).trim()
+            if (frag.isEmpty()) return null
+            val targetKey = if (chapterZipPath != null) "$chapterZipPath#$frag" else frag
+            return ClassifiedHref.Internal(targetKey = targetKey, fallbackExternalUrl = null)
+        }
+        val hashIdx = trimmed.indexOf('#')
+        if (hashIdx > 0) {
+            val rawBase = trimmed.substring(0, hashIdx)
+            val frag = trimmed.substring(hashIdx + 1).trim()
+            if (frag.isNotEmpty()) {
+                if (chapterZipPath != null &&
+                    !SCHEME_PREFIX_REGEX.containsMatchIn(rawBase) &&
+                    !rawBase.startsWith("//")
+                ) {
+                    val cleanPath = rawBase.substringBefore('?')
+                    val resolvedZip = if (cleanPath.isEmpty()) {
+                        chapterZipPath
+                    } else {
+                        EpubParser.resolveRelativeZipPath(
+                            chapterDir,
+                            EpubParser.decodeUrlComponent(cleanPath),
+                        )
+                    }
+                    if (resolvedZip.isNotEmpty()) {
+                        return ClassifiedHref.Internal(
+                            targetKey = "$resolvedZip#$frag",
+                            fallbackExternalUrl = null,
+                        )
+                    }
+                } else if (baseHttpUrl != null) {
+                    val resolvedFull = resolveExternalHttpUrl(trimmed, baseUrl)
+                    val parsedFull = resolvedFull?.toHttpUrlOrNull()
+                    if (parsedFull != null && isSameDocumentHttpUrl(parsedFull, baseHttpUrl)) {
+                        return ClassifiedHref.Internal(
+                            targetKey = frag,
+                            fallbackExternalUrl = resolvedFull,
+                        )
+                    }
+                }
+            }
+        }
+        return resolveExternalHttpUrl(trimmed, baseUrl)?.let { ClassifiedHref.External(it) }
+    }
+
+    private fun isSameDocumentHttpUrl(candidate: HttpUrl, base: HttpUrl): Boolean {
+        if (!candidate.host.equals(base.host, ignoreCase = true)) return false
+        if (candidate.port != base.port) return false
+        return candidate.encodedPath.trimEnd('/') == base.encodedPath.trimEnd('/')
+    }
+
     private fun Char.isTrimWhitespace(): Boolean =
         this == ' ' || this == '\t' || this == '\r' || this == '\n' || this == '\u000C'
 
@@ -1641,6 +2126,79 @@ object HtmlBlockParser {
     private data class OpenLinkSpan(
         val url: String?,
         val start: Int,
+    )
+
+    private sealed interface ClassifiedHref {
+        data class External(val url: String) : ClassifiedHref
+        data class Internal(
+            val targetKey: String,
+            val fallbackExternalUrl: String? = null,
+        ) : ClassifiedHref
+    }
+
+    private data class OpenInternalLinkSpan(
+        val start: Int,
+        val targetKey: String,
+        val fallbackExternalUrl: String? = null,
+        val isExplicitNoteref: Boolean = false,
+        val isExplicitBacklink: Boolean = false,
+        val inSup: Boolean = false,
+        val sourceAnchorId: String? = null,
+        val sawSupInside: Boolean = false,
+    ) {
+        fun toPending(endPos: Int): PendingInternalLink = PendingInternalLink(
+            start = start,
+            end = endPos,
+            targetKey = targetKey,
+            fallbackExternalUrl = fallbackExternalUrl,
+            isExplicitNoteref = isExplicitNoteref,
+            isExplicitBacklink = isExplicitBacklink,
+            inSup = inSup || sawSupInside,
+            sourceAnchorId = sourceAnchorId,
+        )
+    }
+
+    private data class PendingInternalLink(
+        val start: Int,
+        val end: Int,
+        val targetKey: String,
+        val fallbackExternalUrl: String? = null,
+        val isExplicitNoteref: Boolean = false,
+        val isExplicitBacklink: Boolean = false,
+        val inSup: Boolean = false,
+        val sourceAnchorId: String? = null,
+    ) {
+        fun toRawInternalLink(blockIndex: Int): RawInternalLink = RawInternalLink(
+            blockIndex = blockIndex,
+            start = start,
+            end = end,
+            targetKey = targetKey,
+            fallbackExternalUrl = fallbackExternalUrl,
+            isExplicitNoteref = isExplicitNoteref,
+            isExplicitBacklink = isExplicitBacklink,
+            inSup = inSup,
+            sourceAnchorId = sourceAnchorId,
+        )
+    }
+
+    private data class OpenAnchorScope(
+        val id: String,
+        val tag: String,
+        val startBlockIndex: Int,
+        val isExplicitFootnote: Boolean,
+        val insideFootnotesContainer: Boolean,
+    )
+
+    private class AsideCaptureState(
+        val rootId: String?,
+        val isExplicitFootnote: Boolean,
+        var depth: Int = 1,
+        val footnoteContainerStack: ArrayList<Pair<String, Boolean>> = ArrayList(),
+        val blocks: ArrayList<DocBlock> = ArrayList(),
+        val anchors: LinkedHashMap<String, AnchorPosition> = LinkedHashMap(),
+        val openAnchorScopes: ArrayList<OpenAnchorScope> = ArrayList(),
+        val anchorScopes: LinkedHashMap<String, AnchorBlockScope> = LinkedHashMap(),
+        val internalLinks: ArrayList<RawInternalLink> = ArrayList(),
     )
 
     private class ListContext(
@@ -1669,6 +2227,7 @@ object HtmlBlockParser {
         val startTocSize: Int,
     )
 
+    private val SCHEME_PREFIX_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
     private const val TARGET_SRCSET_MIN_WIDTH_PX = 720
     private const val MAX_INLINE_GLYPH_PX = 32
     private const val MAX_INLINE_GLYPH_DECLARED_PX = 96
@@ -1693,17 +2252,23 @@ object HtmlBlockParser {
     )
 
     private val IGNORED_SUBTREE_TAGS = setOf(
-        "script", "style", "head", "svg", "noscript", "nav", "aside", "footer",
+        "script", "style", "head", "svg", "noscript", "nav", "footer",
     )
 
     private val IGNORED_OR_EMBED_CONTAINER_TAGS = IGNORED_SUBTREE_TAGS + setOf(
-        "iframe", "lite-youtube", "lite-vimeo", "video", "audio",
+        "aside", "iframe", "lite-youtube", "lite-vimeo", "video", "audio",
     )
 
     private val BLOCK_LEVEL_TAGS = setOf(
         "p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6",
         "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "video", "audio", "iframe", "table", "tr",
     )
+
+    private val SCOPE_TRACKED_TAGS = setOf(
+        "li", "div", "section", "article", "main", "header", "address", "dd", "dt", "p", "blockquote",
+    )
+
+    private val FOOTNOTE_CONTAINER_TRACKED_TAGS = setOf("div", "section", "ol", "ul")
 
     private val CAPTION_CLASS_TOKENS = setOf(
         "image-caption",

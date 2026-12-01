@@ -13,6 +13,7 @@ import android.text.style.CharacterStyle
 import android.text.style.LeadingMarginSpan
 import android.text.style.MetricAffectingSpan
 import android.text.style.RelativeSizeSpan
+import android.text.style.ReplacementSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.SubscriptSpan
 import android.text.style.SuperscriptSpan
@@ -22,6 +23,7 @@ import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontWeight
 import java.util.Locale
+import kotlin.math.roundToInt
 
 internal class ScaledTextSizeSpan(val scale: Float) : RelativeSizeSpan(scale)
 
@@ -39,6 +41,126 @@ internal class LinkAccentSpan : CharacterStyle() {
         if (c != 0) {
             tp.color = c
         }
+    }
+}
+
+internal class FootnotePillSpan(val label: String) : ReplacementSpan() {
+    @Volatile var isTonal: Boolean = false
+    @Volatile var textColorArgb: Int = 0
+    @Volatile var fillColorArgb: Int = 0
+    @Volatile var borderColorArgb: Int = 0
+    @Volatile var pillStrokeWidthPx: Float = 0f
+
+    private class PillMetrics(
+        val pillPaint: TextPaint,
+        val pillHeight: Float,
+        val pillWidth: Float,
+        val leadingGap: Float,
+        val trailingGap: Float,
+    )
+
+    private fun computePillMetrics(sourcePaint: Paint): PillMetrics {
+        val pillPaint = TextPaint().apply {
+            set(sourcePaint)
+            isAntiAlias = true
+            val baseSize = sourcePaint.textSize.coerceAtLeast(10f)
+            textSize = (baseSize * PILL_TEXT_SCALE).coerceAtLeast(9f)
+            val baseTf = sourcePaint.typeface
+            typeface = if (baseTf != null) {
+                Typeface.create(baseTf, Typeface.BOLD)
+            } else {
+                Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            textAlign = Paint.Align.CENTER
+        }
+        val baseSize = sourcePaint.textSize.coerceAtLeast(10f)
+        val pillHeight = (baseSize * PILL_HEIGHT_SCALE).coerceAtLeast(12f)
+        val innerHPad = (baseSize * PILL_INNER_HPAD_SCALE).coerceAtLeast(4f)
+        val leadingGap = (baseSize * PILL_LEADING_GAP_SCALE).coerceAtLeast(2f)
+        val trailingGap = (baseSize * PILL_TRAILING_GAP_SCALE).coerceAtLeast(1f)
+        val labelWidth = pillPaint.measureText(label)
+        val pillWidth = maxOf(labelWidth + 2f * innerHPad, pillHeight)
+        return PillMetrics(
+            pillPaint = pillPaint,
+            pillHeight = pillHeight,
+            pillWidth = pillWidth,
+            leadingGap = leadingGap,
+            trailingGap = trailingGap,
+        )
+    }
+
+    override fun getSize(
+        paint: Paint,
+        text: CharSequence?,
+        start: Int,
+        end: Int,
+        fm: Paint.FontMetricsInt?,
+    ): Int {
+        // Leave fm untouched so lines keep uniform vertical rhythm around inline pills.
+        val m = computePillMetrics(paint)
+        return (m.leadingGap + m.pillWidth + m.trailingGap).roundToInt().coerceAtLeast(1)
+    }
+
+    override fun draw(
+        canvas: Canvas,
+        text: CharSequence?,
+        start: Int,
+        end: Int,
+        x: Float,
+        top: Int,
+        y: Int,
+        bottom: Int,
+        paint: Paint,
+    ) {
+        val m = computePillMetrics(paint)
+        val baseFm = paint.fontMetrics
+        val pillTop = y + baseFm.ascent * 0.92f
+        val pillBottom = pillTop + m.pillHeight
+        val pillLeft = x + m.leadingGap
+        val pillRight = pillLeft + m.pillWidth
+        val radius = m.pillHeight * 0.5f
+
+        val resolvedTextArgb = textColorArgb.takeIf { it != 0 } ?: paint.color
+        val resolvedBorderArgb = borderColorArgb.takeIf { it != 0 } ?: resolvedTextArgb
+        val strokePx = pillStrokeWidthPx.takeIf { it > 0f } ?: if (isTonal) 1f else 1.5f
+
+        if (fillColorArgb != 0) {
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = fillColorArgb
+            }
+            canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBottom, radius, radius, fillPaint)
+        }
+
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = resolvedBorderArgb
+            strokeWidth = strokePx
+        }
+        val halfStroke = strokePx * 0.5f
+        canvas.drawRoundRect(
+            pillLeft + halfStroke,
+            pillTop + halfStroke,
+            pillRight - halfStroke,
+            pillBottom - halfStroke,
+            radius,
+            radius,
+            borderPaint,
+        )
+
+        val pillFm = m.pillPaint.fontMetrics
+        val centerX = (pillLeft + pillRight) * 0.5f
+        val centerY = (pillTop + pillBottom) * 0.5f - (pillFm.ascent + pillFm.descent) * 0.5f
+        m.pillPaint.color = resolvedTextArgb
+        canvas.drawText(label, centerX, centerY, m.pillPaint)
+    }
+
+    companion object {
+        private const val PILL_TEXT_SCALE = 0.64f
+        private const val PILL_HEIGHT_SCALE = 0.78f
+        private const val PILL_INNER_HPAD_SCALE = 0.24f
+        private const val PILL_LEADING_GAP_SCALE = 0.14f
+        private const val PILL_TRAILING_GAP_SCALE = 0.08f
     }
 }
 
@@ -328,87 +450,21 @@ class AndroidStaticLayoutMeasurer internal constructor(
         typefaceCache.containsKey(key)
     }
 
+    data class FootnotePillColors(
+        val isTonal: Boolean,
+        val textColorArgb: Int,
+        val fillColorArgb: Int,
+        val borderColorArgb: Int,
+        val strokeWidthPx: Float,
+    )
+
     internal fun transformDisplayText(
         rich: RichText,
         applyPublisherTextTransform: Boolean,
-    ): Pair<String, List<IntRange>> {
-        val raw = rich.plainText
-        val hasTransformSpan = rich.spans.any {
-            it.style == InlineStyle.UPPERCASE ||
-                it.style == InlineStyle.LOWERCASE ||
-                it.style == InlineStyle.CAPITALIZE ||
-                it.style == InlineStyle.SMALL_CAPS
-        }
-        if (!hasTransformSpan || raw.isEmpty()) {
-            return raw to emptyList()
-        }
-        val chars = raw.toCharArray()
-        val smallCapsLowercased = BooleanArray(chars.size)
-        for (span in rich.spans) {
-            if (span.fromCss && !applyPublisherTextTransform) continue
-            val s = span.start.coerceIn(0, chars.size)
-            val e = span.end.coerceIn(0, chars.size)
-            if (e <= s) continue
-            when (span.style) {
-                InlineStyle.UPPERCASE -> {
-                    for (i in s until e) {
-                        chars[i] = transformCharSameLength(chars[i], toUpper = true)
-                        smallCapsLowercased[i] = false
-                    }
-                }
-                InlineStyle.LOWERCASE -> {
-                    for (i in s until e) {
-                        chars[i] = transformCharSameLength(chars[i], toUpper = false)
-                        smallCapsLowercased[i] = false
-                    }
-                }
-                InlineStyle.CAPITALIZE -> {
-                    var atWordStart = (s == 0) || !chars[s - 1].isLetterOrDigit()
-                    for (i in s until e) {
-                        val ch = chars[i]
-                        if (ch.isLetter()) {
-                            if (atWordStart) {
-                                chars[i] = transformCharSameLength(ch, toUpper = true)
-                            }
-                            smallCapsLowercased[i] = false
-                            atWordStart = false
-                        } else if (ch.isDigit()) {
-                            atWordStart = false
-                        } else {
-                            atWordStart = true
-                        }
-                    }
-                }
-                InlineStyle.SMALL_CAPS -> {
-                    for (i in s until e) {
-                        val ch = chars[i]
-                        if (ch.isLowerCase()) {
-                            val upper = transformCharSameLength(ch, toUpper = true)
-                            if (upper != ch) {
-                                chars[i] = upper
-                                smallCapsLowercased[i] = true
-                            }
-                        }
-                    }
-                }
-                else -> Unit
-            }
-        }
-        val ranges = ArrayList<IntRange>()
-        var runStart = -1
-        for (i in smallCapsLowercased.indices) {
-            if (smallCapsLowercased[i]) {
-                if (runStart < 0) runStart = i
-            } else if (runStart >= 0) {
-                ranges.add(runStart until i)
-                runStart = -1
-            }
-        }
-        if (runStart >= 0) {
-            ranges.add(runStart until smallCapsLowercased.size)
-        }
-        return String(chars) to ranges
-    }
+    ): Pair<String, List<IntRange>> = Companion.transformDisplayText(
+        rich = rich,
+        applyPublisherTextTransform = applyPublisherTextTransform,
+    )
 
     internal fun buildSpannable(
         rich: RichText,
@@ -491,6 +547,14 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 }
             }
         }
+        val pillRanges = rich.footnotes
+            .filter { it.label.length <= HtmlFootnoteExtractor.MAX_PILL_LABEL_CHARS && it.end > it.start }
+            .map { it.start.coerceIn(0, len) until it.end.coerceIn(0, len) }
+            .filter { !it.isEmpty() }
+
+        fun isInsidePillRange(s: Int, e: Int): Boolean =
+            pillRanges.any { r -> s >= r.first && e <= r.last + 1 }
+
         for (span in rich.spans) {
             val s = span.start.coerceIn(0, len)
             val e = span.end.coerceIn(0, len)
@@ -498,6 +562,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             when (span.style) {
                 InlineStyle.UNDERLINE -> {
                     if (span.fromCss && !applyPublisherTextDecorations) continue
+                    if (isInsidePillRange(s, e)) continue
                     addSpan(UnderlineSpan(), s, e)
                 }
 
@@ -548,6 +613,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
 
                 InlineStyle.FONT_SIZE -> {
                     if (span.fromCss && !applyPublisherTextSizing) continue
+                    if (isInsidePillRange(s, e)) continue
                     val clampedScale = span.sizeScale.takeIf { it.isFinite() && it > 0f }
                         ?.coerceIn(0.65f, 1.65f)
                         ?: continue
@@ -555,11 +621,13 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 }
 
                 InlineStyle.SUPERSCRIPT -> {
+                    if (isInsidePillRange(s, e)) continue
                     addSpan(SuperscriptSpan(), s, e)
                     addSpan(ScaledTextSizeSpan(SUP_SUB_SCALE), s, e)
                 }
 
                 InlineStyle.SUBSCRIPT -> {
+                    if (isInsidePillRange(s, e)) continue
                     addSpan(SubscriptSpan(), s, e)
                     addSpan(ScaledTextSizeSpan(SUP_SUB_SCALE), s, e)
                 }
@@ -574,6 +642,24 @@ class AndroidStaticLayoutMeasurer internal constructor(
         for (link in rich.links) {
             val s = link.start.coerceIn(0, len)
             val e = link.end.coerceIn(0, len)
+            if (e <= s) continue
+            addSpan(UnderlineSpan(), s, e)
+            addSpan(LinkAccentSpan(), s, e)
+        }
+        for (fn in rich.footnotes) {
+            val s = fn.start.coerceIn(0, len)
+            val e = fn.end.coerceIn(0, len)
+            if (e <= s) continue
+            if (fn.label.length <= HtmlFootnoteExtractor.MAX_PILL_LABEL_CHARS) {
+                addSpan(FootnotePillSpan(fn.label), s, e)
+            } else {
+                addSpan(UnderlineSpan(), s, e)
+                addSpan(LinkAccentSpan(), s, e)
+            }
+        }
+        for (bl in rich.backlinks) {
+            val s = bl.start.coerceIn(0, len)
+            val e = bl.end.coerceIn(0, len)
             if (e <= s) continue
             addSpan(UnderlineSpan(), s, e)
             addSpan(LinkAccentSpan(), s, e)
@@ -702,6 +788,88 @@ class AndroidStaticLayoutMeasurer internal constructor(
             return if (converted.length == 1) converted[0] else ch
         }
 
+        internal fun transformDisplayText(
+            rich: RichText,
+            applyPublisherTextTransform: Boolean,
+        ): Pair<String, List<IntRange>> {
+            val raw = rich.plainText
+            val hasTransformSpan = rich.spans.any {
+                it.style == InlineStyle.UPPERCASE ||
+                    it.style == InlineStyle.LOWERCASE ||
+                    it.style == InlineStyle.CAPITALIZE ||
+                    it.style == InlineStyle.SMALL_CAPS
+            }
+            if (!hasTransformSpan || raw.isEmpty()) {
+                return raw to emptyList()
+            }
+            val chars = raw.toCharArray()
+            val smallCapsLowercased = BooleanArray(chars.size)
+            for (span in rich.spans) {
+                if (span.fromCss && !applyPublisherTextTransform) continue
+                val s = span.start.coerceIn(0, chars.size)
+                val e = span.end.coerceIn(0, chars.size)
+                if (e <= s) continue
+                when (span.style) {
+                    InlineStyle.UPPERCASE -> {
+                        for (i in s until e) {
+                            chars[i] = transformCharSameLength(chars[i], toUpper = true)
+                            smallCapsLowercased[i] = false
+                        }
+                    }
+                    InlineStyle.LOWERCASE -> {
+                        for (i in s until e) {
+                            chars[i] = transformCharSameLength(chars[i], toUpper = false)
+                            smallCapsLowercased[i] = false
+                        }
+                    }
+                    InlineStyle.CAPITALIZE -> {
+                        var atWordStart = (s == 0) || !chars[s - 1].isLetterOrDigit()
+                        for (i in s until e) {
+                            val ch = chars[i]
+                            if (ch.isLetter()) {
+                                if (atWordStart) {
+                                    chars[i] = transformCharSameLength(ch, toUpper = true)
+                                }
+                                smallCapsLowercased[i] = false
+                                atWordStart = false
+                            } else if (ch.isDigit()) {
+                                atWordStart = false
+                            } else {
+                                atWordStart = true
+                            }
+                        }
+                    }
+                    InlineStyle.SMALL_CAPS -> {
+                        for (i in s until e) {
+                            val ch = chars[i]
+                            if (ch.isLowerCase()) {
+                                val upper = transformCharSameLength(ch, toUpper = true)
+                                if (upper != ch) {
+                                    chars[i] = upper
+                                    smallCapsLowercased[i] = true
+                                }
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            val ranges = ArrayList<IntRange>()
+            var runStart = -1
+            for (i in smallCapsLowercased.indices) {
+                if (smallCapsLowercased[i]) {
+                    if (runStart < 0) runStart = i
+                } else if (runStart >= 0) {
+                    ranges.add(runStart until i)
+                    runStart = -1
+                }
+            }
+            if (runStart >= 0) {
+                ranges.add(runStart until smallCapsLowercased.size)
+            }
+            return String(chars) to ranges
+        }
+
         internal fun applyLinkColorToSpanned(
             spanned: Spanned?,
             linkColorArgb: Int,
@@ -713,11 +881,27 @@ class AndroidStaticLayoutMeasurer internal constructor(
             }
         }
 
+        internal fun applyFootnotePillStyleToSpanned(
+            spanned: Spanned?,
+            pillColors: FootnotePillColors?,
+        ) {
+            if (spanned == null || pillColors == null) return
+            val pillSpans = spanned.getSpans(0, spanned.length, FootnotePillSpan::class.java) ?: return
+            for (span in pillSpans) {
+                span.isTonal = pillColors.isTonal
+                span.textColorArgb = pillColors.textColorArgb
+                span.fillColorArgb = pillColors.fillColorArgb
+                span.borderColorArgb = pillColors.borderColorArgb
+                span.pillStrokeWidthPx = pillColors.strokeWidthPx
+            }
+        }
+
         fun drawTextSlice(
             canvas: Canvas,
             slice: PageSlice.TextSlice,
             textColorArgb: Int,
             linkColorArgb: Int = textColorArgb,
+            footnotePillColors: FootnotePillColors? = null,
         ) {
             val staticLayout = slice.measuredParagraph.renderHandle as? StaticLayout ?: return
             staticLayout.paint.color = textColorArgb
@@ -743,6 +927,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 heightPx = slice.heightPx,
                 textColorArgb = textColorArgb,
                 linkColorArgb = linkColorArgb,
+                footnotePillColors = footnotePillColors,
             )
         }
 
@@ -756,13 +941,16 @@ class AndroidStaticLayoutMeasurer internal constructor(
             heightPx: Int,
             textColorArgb: Int,
             linkColorArgb: Int = textColorArgb,
+            footnotePillColors: FootnotePillColors? = null,
         ) {
             if (widthPx <= 0 || heightPx <= 0 || firstLine < 0 || firstLine >= measuredParagraph.lineCount) {
                 return
             }
             val staticLayout = measuredParagraph.renderHandle as? StaticLayout ?: return
             staticLayout.paint.color = textColorArgb
-            applyLinkColorToSpanned(staticLayout.text as? Spanned, linkColorArgb)
+            val spanned = staticLayout.text as? Spanned
+            applyLinkColorToSpanned(spanned, linkColorArgb)
+            applyFootnotePillStyleToSpanned(spanned, footnotePillColors)
             val sliceTop = measuredParagraph.getLineTop(firstLine)
             canvas.save()
             canvas.clipRect(
@@ -782,6 +970,22 @@ class AndroidStaticLayoutMeasurer internal constructor(
             val isBlockLink: Boolean = false,
         )
 
+        internal data class FootnoteHitMatch(
+            val footnoteId: String,
+            val distanceSq: Float,
+        )
+
+        internal data class BacklinkHitMatch(
+            val targetBlockIndex: Int,
+            val targetCharOffset: Int,
+            val distanceSq: Float,
+        )
+
+        private data class SpanHitMatch<T>(
+            val item: T,
+            val distanceSq: Float,
+        )
+
         fun findLinkUrlAt(
             slice: PageSlice.TextSlice,
             tapX: Float,
@@ -795,6 +999,62 @@ class AndroidStaticLayoutMeasurer internal constructor(
             horizontalSlopPx = horizontalSlopPx,
             verticalSlopPx = verticalSlopPx,
         )?.url
+
+        internal fun findFootnoteMatchAt(
+            slice: PageSlice.TextSlice,
+            tapX: Float,
+            tapY: Float,
+            horizontalSlopPx: Float = 1f,
+            verticalSlopPx: Float = 0f,
+        ): FootnoteHitMatch? {
+            if (slice.footnotes.isEmpty()) return null
+            val match = findClosestSpanMatchAt(
+                measuredParagraph = slice.measuredParagraph,
+                firstLine = slice.firstLine,
+                lastLine = slice.lastLine,
+                xPx = slice.xPx,
+                yPx = slice.yPx,
+                widthPx = slice.widthPx,
+                heightPx = slice.heightPx,
+                items = slice.footnotes,
+                itemRange = { it.start to it.end },
+                tapX = tapX,
+                tapY = tapY,
+                horizontalSlopPx = horizontalSlopPx,
+                verticalSlopPx = verticalSlopPx,
+            ) ?: return null
+            return FootnoteHitMatch(footnoteId = match.item.footnoteId, distanceSq = match.distanceSq)
+        }
+
+        internal fun findBacklinkMatchAt(
+            slice: PageSlice.TextSlice,
+            tapX: Float,
+            tapY: Float,
+            horizontalSlopPx: Float = 1f,
+            verticalSlopPx: Float = 0f,
+        ): BacklinkHitMatch? {
+            if (slice.backlinks.isEmpty()) return null
+            val match = findClosestSpanMatchAt(
+                measuredParagraph = slice.measuredParagraph,
+                firstLine = slice.firstLine,
+                lastLine = slice.lastLine,
+                xPx = slice.xPx,
+                yPx = slice.yPx,
+                widthPx = slice.widthPx,
+                heightPx = slice.heightPx,
+                items = slice.backlinks,
+                itemRange = { it.start to it.end },
+                tapX = tapX,
+                tapY = tapY,
+                horizontalSlopPx = horizontalSlopPx,
+                verticalSlopPx = verticalSlopPx,
+            ) ?: return null
+            return BacklinkHitMatch(
+                targetBlockIndex = match.item.targetBlockIndex,
+                targetCharOffset = match.item.targetCharOffset,
+                distanceSq = match.distanceSq,
+            )
+        }
 
         internal fun findLinkMatchAt(
             slice: PageSlice.TextSlice,
@@ -838,7 +1098,6 @@ class AndroidStaticLayoutMeasurer internal constructor(
             ) {
                 return null
             }
-            val safeHSlop = horizontalSlopPx.coerceAtLeast(0f)
             val safeVSlop = verticalSlopPx.coerceAtLeast(0f)
 
             if (blockLinkUrl != null) {
@@ -862,7 +1121,47 @@ class AndroidStaticLayoutMeasurer internal constructor(
                     null
                 }
             }
-            if (links.isEmpty() ||
+            val match = findClosestSpanMatchAt(
+                measuredParagraph = measuredParagraph,
+                firstLine = firstLine,
+                lastLine = lastLine,
+                xPx = xPx,
+                yPx = yPx,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                items = links,
+                itemRange = { it.start to it.end },
+                tapX = tapX,
+                tapY = tapY,
+                horizontalSlopPx = horizontalSlopPx,
+                verticalSlopPx = verticalSlopPx,
+            ) ?: return null
+            return LinkHitMatch(url = match.item.url, distanceSq = match.distanceSq)
+        }
+
+        private fun <T> findClosestSpanMatchAt(
+            measuredParagraph: MeasuredParagraph,
+            firstLine: Int,
+            lastLine: Int,
+            xPx: Int,
+            yPx: Int,
+            widthPx: Int,
+            heightPx: Int,
+            items: List<T>,
+            itemRange: (T) -> Pair<Int, Int>,
+            tapX: Float,
+            tapY: Float,
+            horizontalSlopPx: Float = 1f,
+            verticalSlopPx: Float = 0f,
+        ): SpanHitMatch<T>? {
+            if (!tapX.isFinite() || !tapY.isFinite() ||
+                !horizontalSlopPx.isFinite() || !verticalSlopPx.isFinite()
+            ) {
+                return null
+            }
+            val safeHSlop = horizontalSlopPx.coerceAtLeast(0f)
+            val safeVSlop = verticalSlopPx.coerceAtLeast(0f)
+            if (items.isEmpty() ||
                 widthPx <= 0 ||
                 heightPx <= 0 ||
                 firstLine < 0 ||
@@ -892,7 +1191,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             val maxLine = (primaryLine + 1).coerceAtMost(lastLine)
             val textLen = hitLayout.textLength
 
-            var bestMatch: LinkHitMatch? = null
+            var bestMatch: SpanHitMatch<T>? = null
             for (line in minLine..maxLine) {
                 val lineTop = hitLayout.getLineTop(line).toFloat()
                 val lineBottom = hitLayout.getLineBottom(line).toFloat()
@@ -914,8 +1213,9 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 } else {
                     rawLineEnd
                 }
-                val match = findClosestLinkMatchOnLine(
-                    links = links,
+                val match = findClosestSpanOnLine(
+                    items = items,
+                    itemRange = itemRange,
                     lineStart = lineStart,
                     lineEnd = lineEnd,
                     layoutX = layoutX,
@@ -940,15 +1240,16 @@ class AndroidStaticLayoutMeasurer internal constructor(
             return bestMatch
         }
 
-        internal fun findClosestLinkMatchOnLine(
-            links: List<InlineLinkSpan>,
+        private fun <T> findClosestSpanOnLine(
+            items: List<T>,
+            itemRange: (T) -> Pair<Int, Int>,
             lineStart: Int,
             lineEnd: Int,
             layoutX: Float,
             verticalDistPx: Float = 0f,
             horizontalSlopPx: Float = 1f,
             horizontalAtOffset: (Int) -> Float,
-        ): LinkHitMatch? {
+        ): SpanHitMatch<T>? {
             if (lineEnd <= lineStart ||
                 !layoutX.isFinite() ||
                 !verticalDistPx.isFinite() ||
@@ -957,11 +1258,12 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 return null
             }
             val safeSlop = horizontalSlopPx.coerceAtLeast(0f)
-            var bestMatch: LinkHitMatch? = null
-            for (link in links) {
-                if (link.end <= lineStart || link.start >= lineEnd) continue
-                val segStart = maxOf(link.start, lineStart)
-                val segEnd = minOf(link.end, lineEnd)
+            var bestMatch: SpanHitMatch<T>? = null
+            for (item in items) {
+                val (rawStart, rawEnd) = itemRange(item)
+                if (rawEnd <= lineStart || rawStart >= lineEnd) continue
+                val segStart = maxOf(rawStart, lineStart)
+                val segEnd = minOf(rawEnd, lineEnd)
                 if (segEnd <= segStart) continue
                 val x1 = horizontalAtOffset(segStart)
                 val x2 = horizontalAtOffset(segEnd)
@@ -976,12 +1278,31 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 if (dx <= safeSlop) {
                     val distSq = dx * dx + verticalDistPx * verticalDistPx
                     if (bestMatch == null || distSq < bestMatch.distanceSq) {
-                        bestMatch = LinkHitMatch(url = link.url, distanceSq = distSq)
+                        bestMatch = SpanHitMatch(item = item, distanceSq = distSq)
                     }
                 }
             }
             return bestMatch
         }
+
+        internal fun findClosestLinkMatchOnLine(
+            links: List<InlineLinkSpan>,
+            lineStart: Int,
+            lineEnd: Int,
+            layoutX: Float,
+            verticalDistPx: Float = 0f,
+            horizontalSlopPx: Float = 1f,
+            horizontalAtOffset: (Int) -> Float,
+        ): LinkHitMatch? = findClosestSpanOnLine(
+            items = links,
+            itemRange = { it.start to it.end },
+            lineStart = lineStart,
+            lineEnd = lineEnd,
+            layoutX = layoutX,
+            verticalDistPx = verticalDistPx,
+            horizontalSlopPx = horizontalSlopPx,
+            horizontalAtOffset = horizontalAtOffset,
+        )?.let { LinkHitMatch(url = it.item.url, distanceSq = it.distanceSq) }
 
         internal fun matchLinkUrlAtOffset(
             links: List<InlineLinkSpan>,

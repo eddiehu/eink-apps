@@ -157,6 +157,10 @@ internal class ReaderDocumentOpenHelper(
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
                 selectedLinkUrl = null,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+                footnoteReturnAnchor = null,
                 tocPage = 0,
                 sessionSeenIds = sessionSeen,
             )
@@ -455,6 +459,8 @@ internal class ReaderDocumentOpenHelper(
         pageIndex: Int,
         recordPaceSample: Boolean,
         explicitCharOffset: Int? = null,
+        suppressProgressSync: Boolean = false,
+        suppressAutoPromote: Boolean = false,
     ) {
         val state = uiState.value
         val paginated = state.paginatedDocument ?: return
@@ -465,18 +471,23 @@ internal class ReaderDocumentOpenHelper(
         val clamped = if (dualPane) rawClamped - (rawClamped % 2) else rawClamped
         val previousPage = state.currentReaderPage
         val progressPage = if (dualPane) minOf(clamped + 1, total - 1) else clamped
-        val newProgress = paginated.progressForPage(progressPage)
+        val keepReturnProgress = suppressProgressSync || state.footnoteReturnAnchor != null
+        val newProgress = if (keepReturnProgress) {
+            state.anchoredProgress
+        } else {
+            paginated.progressForPage(progressPage)
+        }
+        val shouldAutoPromoteWtr = !suppressAutoPromote &&
+            state.footnoteReturnAnchor == null &&
+            doc.isBook &&
+            doc.resolvedBookStatus == BookStatus.WANT_TO_READ &&
+            clamped >= 1 &&
+            clamped > previousPage &&
+            autoPromotedDocId != doc.id
         anchoredCharOffset = explicitCharOffset ?: paginated.pages.getOrNull(clamped)?.startCharOffset
 
         uiState.update { cur ->
-            val promotedDoc = if (
-                doc.isBook &&
-                doc.resolvedBookStatus == BookStatus.WANT_TO_READ &&
-                clamped >= 1 &&
-                clamped > previousPage &&
-                autoPromotedDocId != doc.id &&
-                cur.activeDoc?.id == doc.id
-            ) {
+            val promotedDoc = if (shouldAutoPromoteWtr && cur.activeDoc?.id == doc.id) {
                 val now = nowMs()
                 cur.activeDoc.copy(
                     location = DocumentLocations.LATER,
@@ -499,12 +510,7 @@ internal class ReaderDocumentOpenHelper(
             )
         }
 
-        if (doc.isBook &&
-            doc.resolvedBookStatus == BookStatus.WANT_TO_READ &&
-            clamped >= 1 &&
-            clamped > previousPage &&
-            autoPromotedDocId != doc.id
-        ) {
+        if (shouldAutoPromoteWtr) {
             autoPromotedDocId = doc.id
             preferences.setLastReadBookId(doc.id)
             uiState.update { cur ->
@@ -520,18 +526,22 @@ internal class ReaderDocumentOpenHelper(
             }
         }
 
-        val paceUpdated = sessionController.onPageChanged(
-            doc = uiState.value.activeDoc ?: doc,
-            previousPage = previousPage,
-            clampedPage = clamped,
-            newProgress = newProgress,
-            spreadChars = spreadCharCount(paginated, clamped, dualPane),
-            dualPane = dualPane,
-            recordPaceSample = recordPaceSample,
-            isActivelyVisible = sessionController.isReaderPageActivelyVisible(uiState.value),
-        )
-        if (paceUpdated) {
-            uiState.update { resolveReaderModes(it) }
+        if (!keepReturnProgress) {
+            val paceUpdated = sessionController.onPageChanged(
+                doc = uiState.value.activeDoc ?: doc,
+                previousPage = previousPage,
+                clampedPage = clamped,
+                newProgress = newProgress,
+                spreadChars = spreadCharCount(paginated, clamped, dualPane),
+                dualPane = dualPane,
+                recordPaceSample = recordPaceSample,
+                isActivelyVisible = sessionController.isReaderPageActivelyVisible(uiState.value),
+            )
+            if (paceUpdated) {
+                uiState.update { resolveReaderModes(it) }
+            }
+        } else {
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
         }
     }
 
@@ -570,6 +580,9 @@ internal class ReaderDocumentOpenHelper(
                 showFormattingSheet = if (next) cur.showFormattingSheet else false,
                 confirmAction = if (next) cur.confirmAction else ConfirmAction.NONE,
                 selectedLinkUrl = null,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -582,6 +595,9 @@ internal class ReaderDocumentOpenHelper(
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
                 selectedLinkUrl = null,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -595,6 +611,9 @@ internal class ReaderDocumentOpenHelper(
                 if (state.showOverlay) state else state.copy(
                     showOverlay = true,
                     selectedLinkUrl = null,
+                    activeFootnoteId = null,
+                    activeFootnotePage = 0,
+                    activeFootnoteTotalPages = 1,
                 )
             }
             sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -610,6 +629,9 @@ internal class ReaderDocumentOpenHelper(
                 showFormattingSheet = !cur.showFormattingSheet,
                 confirmAction = ConfirmAction.NONE,
                 selectedLinkUrl = null,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -620,6 +642,9 @@ internal class ReaderDocumentOpenHelper(
         uiState.update {
             it.copy(
                 selectedLinkUrl = normalized,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
@@ -631,6 +656,157 @@ internal class ReaderDocumentOpenHelper(
     fun dismissLinkActionSheet() {
         uiState.update { it.copy(selectedLinkUrl = null) }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun openFootnote(footnoteId: String) {
+        val parsed = uiState.value.parsedDocument ?: return
+        if (!parsed.footnotes.containsKey(footnoteId)) return
+        uiState.update {
+            it.copy(
+                activeFootnoteId = footnoteId,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun dismissFootnote() {
+        if (uiState.value.activeFootnoteId == null) return
+        uiState.update {
+            it.copy(
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun setActiveFootnotePage(page: Int) {
+        uiState.update { cur ->
+            val maxPage = (cur.activeFootnoteTotalPages - 1).coerceAtLeast(0)
+            cur.copy(activeFootnotePage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setActiveFootnoteTotalPages(totalPages: Int) {
+        val safe = totalPages.coerceAtLeast(1)
+        uiState.update { cur ->
+            if (cur.activeFootnoteTotalPages == safe && cur.activeFootnotePage in 0 until safe) {
+                cur
+            } else {
+                cur.copy(
+                    activeFootnoteTotalPages = safe,
+                    activeFootnotePage = cur.activeFootnotePage.coerceIn(0, safe - 1),
+                )
+            }
+        }
+    }
+
+    fun jumpToActiveFootnote() {
+        val state = uiState.value
+        val def = state.activeFootnote ?: return
+        val targetBlockIndex = def.targetBlockIndex ?: return
+        val parsed = state.parsedDocument ?: return
+        val paginated = state.paginatedDocument ?: return
+
+        val currentPageObj = paginated.pages.getOrNull(state.currentReaderPage)
+        val originCharOffset = currentPageObj?.startCharOffset ?: anchoredCharOffset ?: 0
+        val originPageNumber = if (state.isEffectiveReaderPaginated) state.currentReaderPage + 1 else null
+        val anchor = state.footnoteReturnAnchor ?: ReaderReturnAnchor(
+            charOffset = originCharOffset,
+            sourcePageNumber = originPageNumber,
+            sourceProgress = state.anchoredProgress,
+        )
+
+        val targetGlobalOffset = parsed.globalCharOffset(targetBlockIndex, def.targetCharOffset)
+        val targetPage = paginated.pageIndexForCharOffset(targetGlobalOffset)
+
+        uiState.update {
+            it.copy(
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+                footnoteReturnAnchor = anchor,
+                readerJumpSeq = it.readerJumpSeq + 1L,
+            )
+        }
+        goToReaderPageInternal(
+            pageIndex = targetPage,
+            recordPaceSample = false,
+            explicitCharOffset = targetGlobalOffset,
+            suppressProgressSync = true,
+            suppressAutoPromote = true,
+        )
+    }
+
+    fun returnFromFootnoteJump() {
+        val state = uiState.value
+        val anchor = state.footnoteReturnAnchor ?: return
+        val paginated = state.paginatedDocument
+        val targetPage = paginated?.pageIndexForCharOffset(anchor.charOffset) ?: state.currentReaderPage
+        uiState.update {
+            it.copy(
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+                footnoteReturnAnchor = null,
+                readerJumpSeq = it.readerJumpSeq + 1L,
+            )
+        }
+        if (paginated != null) {
+            goToReaderPageInternal(
+                pageIndex = targetPage,
+                recordPaceSample = false,
+                explicitCharOffset = anchor.charOffset,
+            )
+        } else {
+            anchoredCharOffset = anchor.charOffset
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+        }
+    }
+
+    fun dismissFootnoteReturnAnchor() {
+        val state = uiState.value
+        if (state.footnoteReturnAnchor == null) return
+        val paginated = state.paginatedDocument
+        val dualPane = state.isEffectiveDualPane
+        val total = paginated?.pageCount?.coerceAtLeast(1) ?: 1
+        val progressPage = if (dualPane) minOf(state.currentReaderPage + 1, total - 1) else state.currentReaderPage
+        val resolvedProgress = paginated?.progressForPage(progressPage) ?: state.anchoredProgress
+        uiState.update {
+            it.copy(
+                footnoteReturnAnchor = null,
+                anchoredProgress = resolvedProgress,
+            )
+        }
+    }
+
+    fun jumpToBacklink(targetBlockIndex: Int, targetCharOffset: Int) {
+        val state = uiState.value
+        val parsed = state.parsedDocument ?: return
+        val paginated = state.paginatedDocument ?: return
+        val targetGlobalOffset = parsed.globalCharOffset(targetBlockIndex, targetCharOffset)
+        val targetPage = paginated.pageIndexForCharOffset(targetGlobalOffset)
+        uiState.update {
+            it.copy(
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+                footnoteReturnAnchor = null,
+                readerJumpSeq = it.readerJumpSeq + 1L,
+            )
+        }
+        goToReaderPageInternal(
+            pageIndex = targetPage,
+            recordPaceSample = false,
+            explicitCharOffset = targetGlobalOffset,
+        )
     }
 
     fun saveLinkUrlToLater(rawUrl: String) {
@@ -766,6 +942,10 @@ internal class ReaderDocumentOpenHelper(
                         showFormattingSheet = false,
                         confirmAction = ConfirmAction.NONE,
                         selectedLinkUrl = null,
+                        activeFootnoteId = null,
+                        activeFootnotePage = 0,
+                        activeFootnoteTotalPages = 1,
+                        footnoteReturnAnchor = null,
                     ).withOrganizedBooks(),
                 )
             }
@@ -967,6 +1147,10 @@ internal class ReaderDocumentOpenHelper(
                                     anchoredProgress = 0f,
                                     currentReaderPage = 0,
                                     isFetchingFullArticle = false,
+                                    activeFootnoteId = null,
+                                    activeFootnotePage = 0,
+                                    activeFootnoteTotalPages = 1,
+                                    footnoteReturnAnchor = null,
                                 )
                             }
                         }
@@ -1045,6 +1229,10 @@ internal class ReaderDocumentOpenHelper(
                     showFormattingSheet = false,
                     confirmAction = ConfirmAction.NONE,
                     selectedLinkUrl = null,
+                    activeFootnoteId = null,
+                    activeFootnotePage = 0,
+                    activeFootnoteTotalPages = 1,
+                    footnoteReturnAnchor = null,
                     isLoadingDocument = false,
                     isDownloadingDocument = false,
                     documentLoadError = null,
@@ -1082,6 +1270,9 @@ internal class ReaderDocumentOpenHelper(
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
                 selectedLinkUrl = null,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1118,6 +1309,11 @@ internal class ReaderDocumentOpenHelper(
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+                footnoteReturnAnchor = null,
+                readerJumpSeq = it.readerJumpSeq + 1L,
             )
         }
         sessionController.ensureBookSessionActive(uiState.value)

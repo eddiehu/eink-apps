@@ -1258,6 +1258,30 @@ class ReaderViewModel(
     fun dismissLinkActionSheet() =
         documentOpenHelper.dismissLinkActionSheet()
 
+    fun openFootnote(footnoteId: String) =
+        documentOpenHelper.openFootnote(footnoteId)
+
+    fun dismissFootnote() =
+        documentOpenHelper.dismissFootnote()
+
+    fun setActiveFootnotePage(page: Int) =
+        documentOpenHelper.setActiveFootnotePage(page)
+
+    fun setActiveFootnoteTotalPages(totalPages: Int) =
+        documentOpenHelper.setActiveFootnoteTotalPages(totalPages)
+
+    fun jumpToActiveFootnote() =
+        documentOpenHelper.jumpToActiveFootnote()
+
+    fun returnFromFootnoteJump() =
+        documentOpenHelper.returnFromFootnoteJump()
+
+    fun dismissFootnoteReturnAnchor() =
+        documentOpenHelper.dismissFootnoteReturnAnchor()
+
+    fun jumpToBacklink(targetBlockIndex: Int, targetCharOffset: Int) =
+        documentOpenHelper.jumpToBacklink(targetBlockIndex, targetCharOffset)
+
     fun showReaderToast(message: String) {
         readerToastJob?.cancel()
         _uiState.update { it.copy(readerToastMessage = message) }
@@ -1357,10 +1381,12 @@ class ReaderViewModel(
             }
             is AppRoute.Reader -> {
                 when {
+                    state.activeFootnoteId != null -> dismissFootnote()
                     state.selectedLinkUrl != null -> dismissLinkActionSheet()
                     state.confirmAction != ConfirmAction.NONE -> cancelConfirmAction()
                     state.showFormattingSheet -> _uiState.update { it.copy(showFormattingSheet = false) }
                     state.showOverlay -> hideReaderOverlay()
+                    state.footnoteReturnAnchor != null -> returnFromFootnoteJump()
                     else -> closeReaderToHome()
                 }
             }
@@ -1379,10 +1405,16 @@ class ReaderViewModel(
                 }
             }
             is AppRoute.Reader -> {
-                if (state.selectedLinkUrl != null) {
-                    dismissLinkActionSheet()
-                } else {
-                    prevReaderPage()
+                when {
+                    state.activeFootnoteId != null -> {
+                        if (state.activeFootnoteTotalPages > 1) {
+                            setActiveFootnotePage(state.activeFootnotePage - 1)
+                        } else {
+                            dismissFootnote()
+                        }
+                    }
+                    state.selectedLinkUrl != null -> dismissLinkActionSheet()
+                    else -> prevReaderPage()
                 }
                 true
             }
@@ -1406,10 +1438,16 @@ class ReaderViewModel(
                 }
             }
             is AppRoute.Reader -> {
-                if (state.selectedLinkUrl != null) {
-                    dismissLinkActionSheet()
-                } else {
-                    nextReaderPage()
+                when {
+                    state.activeFootnoteId != null -> {
+                        if (state.activeFootnoteTotalPages > 1) {
+                            setActiveFootnotePage(state.activeFootnotePage + 1)
+                        } else {
+                            dismissFootnote()
+                        }
+                    }
+                    state.selectedLinkUrl != null -> dismissLinkActionSheet()
+                    else -> nextReaderPage()
                 }
                 true
             }

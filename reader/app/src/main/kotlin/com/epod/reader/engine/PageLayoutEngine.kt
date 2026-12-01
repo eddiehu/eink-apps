@@ -2,6 +2,8 @@ package com.epod.reader.engine
 
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterBacklinksForRange
+import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterFootnotesForRange
 import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterLinksForRange
 import com.epod.reader.engine.PageFooterAndSpreadBalancer.rebalanceFinalPageForFooter
 import kotlin.math.ceil
@@ -86,6 +88,8 @@ sealed interface PageSlice {
         val listPrefix: String? = null,
         val listPrefixX: Int = 0,
         val links: List<InlineLinkSpan> = emptyList(),
+        val footnotes: List<InlineFootnoteSpan> = emptyList(),
+        val backlinks: List<InlineBacklinkSpan> = emptyList(),
         val blockLinkUrl: String? = null,
         val role: TextSliceRole = TextSliceRole.BODY,
     ) : PageSlice
@@ -949,6 +953,8 @@ class PageLayoutEngine(
                         val safeSubStart = localStart.coerceIn(0, rawPlain.length)
                         val safeSubEnd = localEnd.coerceIn(safeSubStart, rawPlain.length)
                         val sliceLinks = filterLinksForRange(spec.richText.links, safeSubStart, safeSubEnd)
+                        val sliceFootnotes = filterFootnotesForRange(spec.richText.footnotes, safeSubStart, safeSubEnd)
+                        val sliceBacklinks = filterBacklinksForRange(spec.richText.backlinks, safeSubStart, safeSubEnd)
                         val blockLinkUrl = (block as? DocBlock.Heading)?.linkUrl
 
                         currentPage.addSlice(
@@ -970,6 +976,8 @@ class PageLayoutEngine(
                                 listPrefix = if (firstLine == 0) spec.listPrefix else null,
                                 listPrefixX = spec.listPrefixX,
                                 links = sliceLinks,
+                                footnotes = sliceFootnotes,
+                                backlinks = sliceBacklinks,
                                 blockLinkUrl = blockLinkUrl,
                                 role = spec.role,
                             ),
@@ -1596,6 +1604,7 @@ class PageLayoutEngine(
             h = 31 * h + doc.totalChars
             h = 31 * h + doc.blocks.size
             h = 31 * h + doc.toc.size
+            h = hashFootnoteDefinitions(h, doc.footnotes)
             for (block in doc.blocks) {
                 when (block) {
                     is DocBlock.ImageBlock -> {
@@ -1621,26 +1630,36 @@ class PageLayoutEngine(
                     is DocBlock.ArticleMeta -> {
                         h = 31 * h + block.text.plainText.hashCode()
                         h = hashLinks(h, block.text.links)
+                        h = hashFootnotes(h, block.text.footnotes)
+                        h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.Heading -> {
                         h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
+                        h = hashFootnotes(h, block.text.footnotes)
+                        h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.Paragraph -> {
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
+                        h = hashFootnotes(h, block.text.footnotes)
+                        h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.Blockquote -> {
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
+                        h = hashFootnotes(h, block.text.footnotes)
+                        h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.ListItem -> {
                         h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
+                        h = hashFootnotes(h, block.text.footnotes)
+                        h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.CodeBlock,
                     DocBlock.HorizontalRule,
@@ -1670,6 +1689,46 @@ class PageLayoutEngine(
                 h = 31 * h + link.start
                 h = 31 * h + link.end
                 h = 31 * h + link.url.hashCode()
+            }
+            return h
+        }
+
+        private fun hashFootnotes(initial: Int, footnotes: List<InlineFootnoteSpan>): Int {
+            var h = 31 * initial + footnotes.size
+            for (fn in footnotes) {
+                h = 31 * h + fn.start
+                h = 31 * h + fn.end
+                h = 31 * h + fn.footnoteId.hashCode()
+                h = 31 * h + fn.label.hashCode()
+            }
+            return h
+        }
+
+        private fun hashFootnoteDefinitions(initial: Int, footnotes: Map<String, FootnoteDefinition>): Int {
+            var h = 31 * initial + footnotes.size
+            for ((key, def) in footnotes) {
+                h = 31 * h + key.hashCode()
+                h = 31 * h + def.id.hashCode()
+                h = 31 * h + def.label.hashCode()
+                h = 31 * h + (def.targetBlockIndex ?: -1)
+                h = 31 * h + def.targetCharOffset
+                h = 31 * h + def.paragraphs.size
+                for (para in def.paragraphs) {
+                    h = 31 * h + para.plainText.hashCode()
+                    h = hashSpans(h, para.spans)
+                    h = hashLinks(h, para.links)
+                }
+            }
+            return h
+        }
+
+        private fun hashBacklinks(initial: Int, backlinks: List<InlineBacklinkSpan>): Int {
+            var h = 31 * initial + backlinks.size
+            for (bl in backlinks) {
+                h = 31 * h + bl.start
+                h = 31 * h + bl.end
+                h = 31 * h + bl.targetBlockIndex
+                h = 31 * h + bl.targetCharOffset
             }
             return h
         }

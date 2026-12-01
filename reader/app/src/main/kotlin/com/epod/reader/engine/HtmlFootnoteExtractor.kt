@@ -1,0 +1,969 @@
+package com.epod.reader.engine
+
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+
+data class RawInternalLink(
+    val blockIndex: Int,
+    val start: Int,
+    val end: Int,
+    val targetKey: String,
+    val fallbackExternalUrl: String? = null,
+    val isExplicitNoteref: Boolean = false,
+    val isExplicitBacklink: Boolean = false,
+    val inSup: Boolean = false,
+    val sourceAnchorId: String? = null,
+)
+
+data class AnchorBlockScope(
+    val startBlockIndex: Int,
+    val endBlockIndexExclusive: Int,
+    val tag: String,
+    val isExplicitFootnote: Boolean = false,
+    val insideFootnotesContainer: Boolean = false,
+)
+
+data class CapturedAsideFootnote(
+    val id: String,
+    val blocks: List<DocBlock>,
+    val internalLinks: List<RawInternalLink> = emptyList(),
+    val isExplicitFootnote: Boolean = true,
+)
+
+internal data class OutOfFlowNoteTarget(
+    val blocks: List<DocBlock>,
+    val startBlockIndex: Int,
+    val endBlockIndexExclusive: Int,
+    val internalLinks: List<RawInternalLink> = emptyList(),
+    val isExplicitFootnote: Boolean = true,
+    val insideFootnotesContainer: Boolean = true,
+)
+
+internal data class ResolvedFootnotes(
+    val blocks: List<DocBlock>,
+    val footnotes: Map<String, FootnoteDefinition>,
+)
+
+internal object HtmlFootnoteExtractor {
+
+    const val MAX_FOOTNOTES_PER_DOC = 512
+    const val MAX_FOOTNOTE_BLOCKS = 16
+    const val MAX_FOOTNOTE_CHARS = 8_000
+    const val MAX_PILL_LABEL_CHARS = 6
+    const val MAX_ASIDE_CAPTURE_BLOCKS = 512
+
+    private val COMPACT_MARKER_REGEX = Regex(
+        "^[\\[(]?(?:\\d{1,3}|[*†‡§#]{1,3}|[a-zA-Z]|[ivxIVX]{1,4})[\\]).]?$",
+    )
+    private val STRONG_FOOTNOTE_ID_REGEX = Regex(
+        "^(?:fn(?:ref|r|note)?[:_-]?|footnote[:_-]?|endnote[:_-]?|rearnote[:_-]?|cite_note[:_-]?|ftn[:_-]?|note[:_-]?|en[:_-]?|nt[:_-]?|n)\\d*.*$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BACKLINK_WORDS = setOf("↩", "↩︎", "↩️", "↑", "^", "↵", "back", "return", "back to text")
+    private val NON_FOOTNOTE_ASIDE_MARKERS = setOf("sidebar", "toc", "landmarks", "page-list", "glossary", "pullquote")
+    private val FOOTNOTE_ASIDE_TYPES = setOf(
+        "footnote",
+        "endnote",
+        "rearnote",
+        "footnotes",
+        "endnotes",
+        "rearnotes",
+        "note",
+        "notes",
+    )
+    private val FOOTNOTE_ASIDE_ROLES = setOf(
+        "doc-footnote",
+        "doc-endnote",
+        "doc-rearnote",
+        "doc-endnotes",
+        "note",
+    )
+    private val FOOTNOTE_ASIDE_CLASSES = setOf("footnote", "endnote", "rearnote", "footnotes", "endnotes")
+    private val FOOTNOTES_CONTAINER_MARKERS = setOf(
+        "footnotes",
+        "endnotes",
+        "rearnotes",
+        "doc-endnotes",
+        "footnote-list",
+        "endnote-list",
+        "notes-list",
+    )
+    private val NOTEREF_TYPES = setOf("noteref", "doc-noteref")
+    private val NOTEREF_CLASS_TOKENS = setOf(
+        "noteref",
+        "footnote-ref",
+        "footnote-anchor",
+        "footnote-link",
+        "footnoteref",
+        "endnoteref",
+        "endnote-ref",
+    )
+    private val BACKLINK_TYPES = setOf("doc-backlink", "backlink")
+    private val BACKLINK_CLASS_TOKENS = setOf(
+        "footnotebacklink",
+        "footnote-backlink",
+        "footnote-back",
+        "reversefootnote",
+        "backlink",
+        "endnote-backlink",
+    )
+
+    fun isFootnoteAside(attrs: Map<String, String>, captureAnyIdAside: Boolean): Boolean {
+        val epubTypeTokens = splitTokens(attrs["epub:type"] ?: attrs["type"])
+        val roleTokens = splitTokens(attrs["role"])
+        if (epubTypeTokens.any { it in NON_FOOTNOTE_ASIDE_MARKERS } ||
+            roleTokens.any { it in NON_FOOTNOTE_ASIDE_MARKERS }
+        ) {
+            return false
+        }
+        if (epubTypeTokens.any { it in FOOTNOTE_ASIDE_TYPES } ||
+            roleTokens.any { it in FOOTNOTE_ASIDE_ROLES }
+        ) {
+            return true
+        }
+        val classTokens = splitTokens(attrs["class"])
+        val hasId = !attrs["id"].isNullOrBlank() || !attrs["name"].isNullOrBlank()
+        if (hasId && classTokens.any { it in FOOTNOTE_ASIDE_CLASSES }) {
+            return true
+        }
+        return captureAnyIdAside && hasId
+    }
+
+    fun isExplicitFootnoteElement(attrs: Map<String, String>): Boolean {
+        val epubTypeTokens = splitTokens(attrs["epub:type"] ?: attrs["type"])
+        val roleTokens = splitTokens(attrs["role"])
+        if (epubTypeTokens.any { it in FOOTNOTE_ASIDE_TYPES } ||
+            roleTokens.any { it in FOOTNOTE_ASIDE_ROLES }
+        ) {
+            return true
+        }
+        val classTokens = splitTokens(attrs["class"])
+        return classTokens.any { it in FOOTNOTE_ASIDE_CLASSES }
+    }
+
+    fun isFootnotesContainer(tag: String, attrs: Map<String, String>): Boolean {
+        if (tag !in CONTAINER_CANDIDATE_TAGS) return false
+        val epubTypeTokens = splitTokens(attrs["epub:type"] ?: attrs["type"])
+        val roleTokens = splitTokens(attrs["role"])
+        val classTokens = splitTokens(attrs["class"])
+        val idLower = (attrs["id"] ?: attrs["name"])?.trim()?.lowercase(Locale.US).orEmpty()
+        if (epubTypeTokens.any { it in FOOTNOTES_CONTAINER_MARKERS } ||
+            roleTokens.any { it in FOOTNOTES_CONTAINER_MARKERS } ||
+            classTokens.any { it in FOOTNOTES_CONTAINER_MARKERS }
+        ) {
+            return true
+        }
+        return idLower in FOOTNOTES_CONTAINER_MARKERS
+    }
+
+    fun isExplicitNoterefAttr(attrs: Map<String, String>): Boolean {
+        val epubTypeTokens = splitTokens(attrs["epub:type"] ?: attrs["type"])
+        val roleTokens = splitTokens(attrs["role"])
+        val relTokens = splitTokens(attrs["rel"])
+        val classTokens = splitTokens(attrs["class"])
+        return epubTypeTokens.any { it in NOTEREF_TYPES } ||
+            roleTokens.any { it in NOTEREF_TYPES } ||
+            "footnote" in relTokens ||
+            classTokens.any { it in NOTEREF_CLASS_TOKENS }
+    }
+
+    fun isExplicitBacklinkAttr(attrs: Map<String, String>): Boolean {
+        val epubTypeTokens = splitTokens(attrs["epub:type"] ?: attrs["type"])
+        val roleTokens = splitTokens(attrs["role"])
+        val relTokens = splitTokens(attrs["rel"])
+        val classTokens = splitTokens(attrs["class"])
+        return epubTypeTokens.any { it in BACKLINK_TYPES } ||
+            roleTokens.any { it in BACKLINK_TYPES } ||
+            "backlink" in relTokens ||
+            classTokens.any { it in BACKLINK_CLASS_TOKENS }
+    }
+
+    fun normalizePillLabel(rawText: String): String {
+        var s = rawText.trim()
+        if (s.startsWith('[') && s.endsWith(']') && s.length > 2) {
+            s = s.substring(1, s.length - 1).trim()
+        } else if (s.startsWith('(') && s.endsWith(')') && s.length > 2) {
+            s = s.substring(1, s.length - 1).trim()
+        }
+        if (s.endsWith('.') && s.length > 1) {
+            s = s.dropLast(1).trim()
+        }
+        if (s.isEmpty()) {
+            val fallback = rawText.trim()
+            return fallback.take(MAX_PILL_LABEL_CHARS).ifEmpty { "*" }
+        }
+        return s
+    }
+
+    fun resolveArticleFootnotes(result: HtmlParseResult): ResolvedFootnotes =
+        resolveFootnotes(
+            blocks = result.blocks,
+            internalLinks = result.internalLinks,
+            anchors = result.anchors,
+            anchorScopes = result.anchorScopes,
+            outOfFlowTargets = result.asideFootnotes.mapValues { (_, aside) ->
+                OutOfFlowNoteTarget(
+                    blocks = aside.blocks,
+                    startBlockIndex = 0,
+                    endBlockIndexExclusive = aside.blocks.size,
+                    internalLinks = aside.internalLinks,
+                    isExplicitFootnote = aside.isExplicitFootnote,
+                    insideFootnotesContainer = true,
+                )
+            },
+            footnoteContainerBlockIndices = result.footnoteContainerBlockIndices,
+        )
+
+    fun resolveEpubFootnotes(
+        blocks: List<DocBlock>,
+        internalLinks: List<RawInternalLink>,
+        anchors: Map<String, AnchorPosition>,
+        anchorScopes: Map<String, AnchorBlockScope>,
+        outOfFlowTargets: Map<String, OutOfFlowNoteTarget>,
+        footnoteContainerBlockIndices: Set<Int>,
+    ): ResolvedFootnotes =
+        resolveFootnotes(
+            blocks = blocks,
+            internalLinks = internalLinks,
+            anchors = anchors,
+            anchorScopes = anchorScopes,
+            outOfFlowTargets = outOfFlowTargets,
+            footnoteContainerBlockIndices = footnoteContainerBlockIndices,
+        )
+
+    private fun resolveFootnotes(
+        blocks: List<DocBlock>,
+        internalLinks: List<RawInternalLink>,
+        anchors: Map<String, AnchorPosition>,
+        anchorScopes: Map<String, AnchorBlockScope>,
+        outOfFlowTargets: Map<String, OutOfFlowNoteTarget>,
+        footnoteContainerBlockIndices: Set<Int>,
+    ): ResolvedFootnotes {
+        if (blocks.isEmpty() || internalLinks.isEmpty()) {
+            return ResolvedFootnotes(blocks = blocks, footnotes = emptyMap())
+        }
+
+        val footnotesMap = LinkedHashMap<String, FootnoteDefinition>()
+        val footnotesByBlock = HashMap<Int, ArrayList<InlineFootnoteSpan>>()
+        val restoredLinksByBlock = HashMap<Int, ArrayList<InlineLinkSpan>>()
+        val backlinksByBlock = HashMap<Int, ArrayList<InlineBacklinkSpan>>()
+
+        val refAnchorBySourceId = LinkedHashMap<String, AnchorPosition>()
+        val linearFootnoteBlockRangeByLinkBlock = ArrayList<IntRange>()
+
+        // Index linear block internal links by block index for fast backlink stripping when extracting linear notes
+        val linearLinksByBlock = HashMap<Int, ArrayList<RawInternalLink>>()
+        for (link in internalLinks) {
+            if (link.blockIndex in blocks.indices) {
+                linearLinksByBlock.getOrPut(link.blockIndex) { ArrayList(2) }.add(link)
+            }
+        }
+
+        // Precompute block indices that begin a distinct anchor (used to stop Priority 3 fallback slicing cleanly)
+        val anchorBlockIndices = HashMap<Int, MutableList<String>>()
+        for ((key, pos) in anchors) {
+            anchorBlockIndices.getOrPut(pos.blockIndex) { ArrayList(2) }.add(key)
+        }
+
+        // Pass 1: resolve forward footnote references
+        for (link in internalLinks) {
+            if (link.blockIndex !in blocks.indices) continue
+            val blockText = extractBlockRichText(blocks[link.blockIndex]) ?: continue
+            val safeStart = link.start.coerceIn(0, blockText.length)
+            val safeEnd = link.end.coerceIn(safeStart, blockText.length)
+            if (safeEnd <= safeStart) continue
+
+            val rawLinkText = blockText.plainText.substring(safeStart, safeEnd)
+            val trimmedLinkText = rawLinkText.trim()
+            if (trimmedLinkText.isEmpty()) continue
+
+            if (link.isExplicitBacklink || isBacklinkText(trimmedLinkText)) {
+                continue
+            }
+
+            val outOfFlowMatch = lookupEntryWithNormalizedKeys(outOfFlowTargets, link.targetKey)
+            val scopeMatch = if (outOfFlowMatch == null) {
+                lookupEntryWithNormalizedKeys(anchorScopes, link.targetKey)
+            } else {
+                null
+            }
+            val anchorMatch = if (outOfFlowMatch == null) {
+                lookupEntryWithNormalizedKeys(anchors, link.targetKey)
+            } else {
+                null
+            }
+
+            if (outOfFlowMatch == null && scopeMatch == null && anchorMatch == null) {
+                link.fallbackExternalUrl?.let { fallbackUrl ->
+                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
+                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                }
+                continue
+            }
+
+            val resolvedLinearBlockIdx = when {
+                outOfFlowMatch != null -> null
+                scopeMatch != null && scopeMatch.value.startBlockIndex in blocks.indices -> scopeMatch.value.startBlockIndex
+                anchorMatch != null && anchorMatch.value.blockIndex in blocks.indices -> anchorMatch.value.blockIndex
+                else -> null
+            }
+
+            // Skip self-targeting links in the exact same block
+            if (resolvedLinearBlockIdx != null && resolvedLinearBlockIdx == link.blockIndex) {
+                link.fallbackExternalUrl?.let { fallbackUrl ->
+                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
+                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                }
+                continue
+            }
+
+            val targetIsOutOfFlow = outOfFlowMatch != null
+            val targetHasExplicitScope = scopeMatch?.value?.let {
+                it.isExplicitFootnote || it.insideFootnotesContainer
+            } == true
+            val targetInFootnotesContainer = resolvedLinearBlockIdx != null &&
+                resolvedLinearBlockIdx in footnoteContainerBlockIndices
+            val targetFragmentId = extractFragmentPart(link.targetKey)
+            val hasStrongFootnoteId = STRONG_FOOTNOTE_ID_REGEX.matches(targetFragmentId)
+            val targetFirstBlock = resolvedLinearBlockIdx?.let { blocks[it] }
+            val targetIsHeading = targetFirstBlock is DocBlock.Heading
+            val looksTypographicMarker = (link.inSup || isCompactMarker(trimmedLinkText)) && !targetIsHeading
+
+            val accepted = link.isExplicitNoteref ||
+                targetIsOutOfFlow ||
+                targetHasExplicitScope ||
+                targetInFootnotesContainer ||
+                (hasStrongFootnoteId && !targetIsHeading) ||
+                looksTypographicMarker
+
+            if (!accepted) {
+                link.fallbackExternalUrl?.let { fallbackUrl ->
+                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
+                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                }
+                continue
+            }
+
+            val rawCanonicalKey = outOfFlowMatch?.key ?: scopeMatch?.key ?: anchorMatch?.key ?: link.targetKey
+            val canonicalFnId = canonicalizeFootnoteKey(rawCanonicalKey)
+            val pillLabel = normalizePillLabel(rawLinkText)
+
+            val existingDef = footnotesMap[canonicalFnId]
+            if (existingDef != null) {
+                footnotesByBlock.getOrPut(link.blockIndex) { ArrayList() }.add(
+                    InlineFootnoteSpan(
+                        start = safeStart,
+                        end = safeEnd,
+                        footnoteId = canonicalFnId,
+                        label = pillLabel,
+                    ),
+                )
+                link.sourceAnchorId?.let { srcId ->
+                    val qualifiedSrc = qualifySourceAnchorId(link.targetKey, srcId)
+                    refAnchorBySourceId.putIfAbsent(srcId, AnchorPosition(link.blockIndex, safeStart))
+                    if (qualifiedSrc != srcId) {
+                        refAnchorBySourceId.putIfAbsent(qualifiedSrc, AnchorPosition(link.blockIndex, safeStart))
+                    }
+                }
+                continue
+            }
+
+            if (footnotesMap.size >= MAX_FOOTNOTES_PER_DOC) {
+                link.fallbackExternalUrl?.let { fallbackUrl ->
+                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
+                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                }
+                continue
+            }
+
+            val extractedParagraphs: List<RichText>
+            val targetBlockIndexForJump: Int?
+            val targetCharOffsetForJump: Int
+
+            if (outOfFlowMatch != null) {
+                val target = outOfFlowMatch.value
+                val sliced = sliceTargetBlocks(
+                    sourceBlocks = target.blocks,
+                    startIdx = target.startBlockIndex,
+                    endExclusive = target.endBlockIndexExclusive,
+                )
+                extractedParagraphs = cleanExtractedParagraphs(
+                    slicedBlocks = sliced,
+                    startBlockIndex = target.startBlockIndex,
+                    pillLabel = pillLabel,
+                    linksByBlock = target.internalLinks.groupBy { it.blockIndex },
+                    sourceAnchorId = link.sourceAnchorId,
+                )
+                targetBlockIndexForJump = null
+                targetCharOffsetForJump = 0
+            } else {
+                val startIdx = resolvedLinearBlockIdx ?: continue
+                val endExclusive = resolveLinearFootnoteEndExclusive(
+                    blocks = blocks,
+                    startIdx = startIdx,
+                    scope = scopeMatch?.value,
+                    anchorScopes = anchorScopes,
+                    footnoteContainerBlockIndices = footnoteContainerBlockIndices,
+                    anchorBlockIndices = anchorBlockIndices,
+                    targetKey = canonicalFnId,
+                )
+                val sliced = sliceTargetBlocks(
+                    sourceBlocks = blocks,
+                    startIdx = startIdx,
+                    endExclusive = endExclusive,
+                )
+                extractedParagraphs = cleanExtractedParagraphs(
+                    slicedBlocks = sliced,
+                    startBlockIndex = startIdx,
+                    pillLabel = pillLabel,
+                    linksByBlock = linearLinksByBlock,
+                    sourceAnchorId = link.sourceAnchorId,
+                )
+                targetBlockIndexForJump = startIdx
+                targetCharOffsetForJump = anchorMatch?.value?.charOffset ?: 0
+                if (endExclusive > startIdx) {
+                    linearFootnoteBlockRangeByLinkBlock.add(startIdx until endExclusive)
+                }
+            }
+
+            if (extractedParagraphs.isEmpty()) {
+                link.fallbackExternalUrl?.let { fallbackUrl ->
+                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
+                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                }
+                continue
+            }
+
+            footnotesMap[canonicalFnId] = FootnoteDefinition(
+                id = canonicalFnId,
+                label = pillLabel,
+                paragraphs = extractedParagraphs,
+                targetBlockIndex = targetBlockIndexForJump,
+                targetCharOffset = targetCharOffsetForJump,
+            )
+            footnotesByBlock.getOrPut(link.blockIndex) { ArrayList() }.add(
+                InlineFootnoteSpan(
+                    start = safeStart,
+                    end = safeEnd,
+                    footnoteId = canonicalFnId,
+                    label = pillLabel,
+                ),
+            )
+            link.sourceAnchorId?.let { srcId ->
+                val qualifiedSrc = qualifySourceAnchorId(link.targetKey, srcId)
+                refAnchorBySourceId.putIfAbsent(srcId, AnchorPosition(link.blockIndex, safeStart))
+                if (qualifiedSrc != srcId) {
+                    refAnchorBySourceId.putIfAbsent(qualifiedSrc, AnchorPosition(link.blockIndex, safeStart))
+                }
+            }
+        }
+
+        // Pass 2: attach InlineBacklinkSpan to backlinks inside linear note blocks
+        for (link in internalLinks) {
+            if (link.blockIndex !in blocks.indices) continue
+            val blockText = extractBlockRichText(blocks[link.blockIndex]) ?: continue
+            val safeStart = link.start.coerceIn(0, blockText.length)
+            val safeEnd = link.end.coerceIn(safeStart, blockText.length)
+            if (safeEnd <= safeStart) continue
+            val trimmed = blockText.plainText.substring(safeStart, safeEnd).trim()
+            if (trimmed.isEmpty()) continue
+
+            val inLinearNote = link.blockIndex in footnoteContainerBlockIndices ||
+                linearFootnoteBlockRangeByLinkBlock.any { link.blockIndex in it }
+            val refDest = lookupEntryWithNormalizedKeys(refAnchorBySourceId, link.targetKey)?.value
+            val isBacklinkCandidate = link.isExplicitBacklink ||
+                isBacklinkText(trimmed) ||
+                (inLinearNote && refDest != null)
+            if (!isBacklinkCandidate) continue
+
+            val dest = refDest ?: lookupEntryWithNormalizedKeys(anchors, link.targetKey)?.value
+            if (dest != null && dest.blockIndex in blocks.indices && dest.blockIndex != link.blockIndex) {
+                backlinksByBlock.getOrPut(link.blockIndex) { ArrayList() }.add(
+                    InlineBacklinkSpan(
+                        start = safeStart,
+                        end = safeEnd,
+                        targetBlockIndex = dest.blockIndex,
+                        targetCharOffset = dest.charOffset,
+                    ),
+                )
+            } else if (link.fallbackExternalUrl != null) {
+                restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
+                    .add(InlineLinkSpan(safeStart, safeEnd, link.fallbackExternalUrl))
+            }
+        }
+
+        if (footnotesByBlock.isEmpty() && restoredLinksByBlock.isEmpty() && backlinksByBlock.isEmpty()) {
+            return ResolvedFootnotes(blocks = blocks, footnotes = footnotesMap)
+        }
+
+        val updatedBlocks = blocks.mapIndexed { idx, block ->
+            val fns = footnotesByBlock[idx]
+            val restoredLinks = restoredLinksByBlock[idx]
+            val bls = backlinksByBlock[idx]
+            if (fns == null && restoredLinks == null && bls == null) {
+                block
+            } else {
+                updateBlockWithResolvedSpans(
+                    block = block,
+                    footnotes = fns.orEmpty(),
+                    restoredLinks = restoredLinks.orEmpty(),
+                    backlinks = bls.orEmpty(),
+                )
+            }
+        }
+        return ResolvedFootnotes(blocks = updatedBlocks, footnotes = footnotesMap)
+    }
+
+    private fun resolveLinearFootnoteEndExclusive(
+        blocks: List<DocBlock>,
+        startIdx: Int,
+        scope: AnchorBlockScope?,
+        anchorScopes: Map<String, AnchorBlockScope>,
+        footnoteContainerBlockIndices: Set<Int>,
+        anchorBlockIndices: Map<Int, List<String>>,
+        targetKey: String,
+    ): Int {
+        if (scope != null && scope.endBlockIndexExclusive > scope.startBlockIndex) {
+            val spanLen = scope.endBlockIndexExclusive - scope.startBlockIndex
+            if (spanLen <= MAX_FOOTNOTE_BLOCKS && !isBroadWrapperScope(blocks, scope, anchorScopes)) {
+                return scope.endBlockIndexExclusive.coerceAtMost(blocks.size)
+            }
+        }
+
+        // Priority 3 fallback: take startIdx plus continuation blocks inside footnotes container up to next anchor/break
+        val maxEnd = minOf(blocks.size, startIdx + MAX_FOOTNOTE_BLOCKS)
+        var end = startIdx + 1
+        if (startIdx in footnoteContainerBlockIndices) {
+            val targetFrag = extractFragmentPart(targetKey)
+            while (end < maxEnd) {
+                val blk = blocks[end]
+                if (blk is DocBlock.Heading || blk is DocBlock.HorizontalRule || blk is DocBlock.PageBreak) break
+                if (end !in footnoteContainerBlockIndices) break
+                val blockAnchors = anchorBlockIndices[end]
+                if (blockAnchors != null && blockAnchors.any { extractFragmentPart(it) != targetFrag }) {
+                    break
+                }
+                end++
+            }
+        }
+        return end
+    }
+
+    internal fun isBroadWrapperScopePublic(
+        blocks: List<DocBlock>,
+        scope: AnchorBlockScope,
+        anchorScopes: Map<String, AnchorBlockScope>,
+    ): Boolean = isBroadWrapperScope(blocks, scope, anchorScopes)
+
+    private fun isBroadWrapperScope(
+        blocks: List<DocBlock>,
+        scope: AnchorBlockScope,
+        anchorScopes: Map<String, AnchorBlockScope>,
+    ): Boolean {
+        if (scope.tag != "div" && scope.tag != "section" && scope.tag != "article") return false
+        val start = scope.startBlockIndex.coerceAtLeast(0)
+        val end = scope.endBlockIndexExclusive.coerceAtMost(blocks.size)
+        for (i in start until end) {
+            if (blocks[i] is DocBlock.Heading) return true
+        }
+        if (end - start > 1) {
+            for ((_, other) in anchorScopes) {
+                if (other !== scope &&
+                    other.startBlockIndex > scope.startBlockIndex &&
+                    other.startBlockIndex < end &&
+                    other.tag in INNER_NOTE_TAGS
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun sliceTargetBlocks(
+        sourceBlocks: List<DocBlock>,
+        startIdx: Int,
+        endExclusive: Int,
+    ): List<DocBlock> {
+        if (startIdx !in sourceBlocks.indices) return emptyList()
+        val safeEnd = endExclusive.coerceIn(startIdx + 1, minOf(sourceBlocks.size, startIdx + MAX_FOOTNOTE_BLOCKS))
+        return sourceBlocks.subList(startIdx, safeEnd)
+    }
+
+    private fun cleanExtractedParagraphs(
+        slicedBlocks: List<DocBlock>,
+        startBlockIndex: Int,
+        pillLabel: String,
+        linksByBlock: Map<Int, List<RawInternalLink>>,
+        sourceAnchorId: String?,
+    ): List<RichText> {
+        if (slicedBlocks.isEmpty()) return emptyList()
+        val rawParagraphs = ArrayList<Pair<Int, RichText>>(slicedBlocks.size)
+        for ((offset, block) in slicedBlocks.withIndex()) {
+            val rich = when (block) {
+                is DocBlock.Paragraph -> block.text
+                is DocBlock.ListItem -> block.text
+                is DocBlock.Blockquote -> block.text
+                is DocBlock.Heading -> block.text
+                is DocBlock.CodeBlock -> RichText(
+                    plainText = block.code,
+                    spans = listOf(InlineStyleSpan(0, block.code.length, InlineStyle.CODE)),
+                )
+                is DocBlock.ArticleMeta -> block.text
+                DocBlock.HorizontalRule,
+                DocBlock.ArticleHeaderRule,
+                DocBlock.PageBreak,
+                is DocBlock.ImageBlock,
+                is DocBlock.EmbedBlock,
+                -> null
+            }
+            if (rich != null && !rich.isBlank()) {
+                rawParagraphs.add((startBlockIndex + offset) to rich)
+            }
+        }
+        if (rawParagraphs.isEmpty()) return emptyList()
+
+        val cleaned = ArrayList<RichText>(rawParagraphs.size)
+        var totalChars = 0
+
+        for (i in rawParagraphs.indices) {
+            val (origBlockIdx, origRich) = rawParagraphs[i]
+            var current = origRich
+            var shiftedByPrefix = 0
+
+            if (i == 0) {
+                val stripLen = computeLeadingDuplicateLabelLen(current.plainText, pillLabel)
+                if (stripLen > 0 && stripLen < current.length) {
+                    current = sliceRichText(current, stripLen, current.length)
+                    shiftedByPrefix = stripLen
+                }
+            }
+
+            if (i == rawParagraphs.lastIndex) {
+                val blockLinks = linksByBlock[origBlockIdx].orEmpty().map { lk ->
+                    lk.copy(
+                        start = (lk.start - shiftedByPrefix).coerceAtLeast(0),
+                        end = (lk.end - shiftedByPrefix).coerceAtLeast(0),
+                    )
+                }
+                current = stripTrailingBacklinks(current, blockLinks, sourceAnchorId)
+            }
+
+            val trimmed = trimRichTextHorizontalWhitespace(current)
+            if (trimmed != null && !trimmed.isBlank()) {
+                val remaining = MAX_FOOTNOTE_CHARS - totalChars
+                if (remaining <= 0) break
+                val capped = if (trimmed.length > remaining) {
+                    var cut = remaining
+                    if (cut > 0 && cut < trimmed.length &&
+                        Character.isHighSurrogate(trimmed.plainText[cut - 1]) &&
+                        Character.isLowSurrogate(trimmed.plainText[cut])
+                    ) {
+                        cut--
+                    }
+                    if (cut <= 0) break
+                    sliceRichText(trimmed, 0, cut)
+                } else {
+                    trimmed
+                }
+                if (!capped.isBlank()) {
+                    cleaned.add(capped)
+                    totalChars += capped.length
+                }
+            }
+        }
+        return cleaned
+    }
+
+    private fun computeLeadingDuplicateLabelLen(plainText: String, pillLabel: String): Int {
+        if (pillLabel.isEmpty() || plainText.isEmpty()) return 0
+        var i = 0
+        while (i < plainText.length && isHorizontalNoteWs(plainText[i])) {
+            i++
+        }
+        val rem = plainText.substring(i)
+        val afterLabelStart: Int = when {
+            rem.startsWith("[$pillLabel]") -> i + pillLabel.length + 2
+            rem.startsWith("($pillLabel)") -> i + pillLabel.length + 2
+            rem.startsWith(pillLabel) -> {
+                val after = i + pillLabel.length
+                if (after >= plainText.length) {
+                    return 0
+                }
+                val sep = plainText[after]
+                when {
+                    sep == '.' || sep == ')' || sep == ':' -> after + 1
+                    isHorizontalNoteWs(sep) && isNumericOrSymbolLabel(pillLabel) -> after
+                    else -> return 0
+                }
+            }
+            else -> return 0
+        }
+        var end = afterLabelStart
+        if (end < plainText.length && (plainText[end] == ':' || plainText[end] == '.')) {
+            end++
+        }
+        var consumedWs = 0
+        while (end < plainText.length && isHorizontalNoteWs(plainText[end])) {
+            end++
+            consumedWs++
+        }
+        val hadBracketOrPunct = afterLabelStart > i + pillLabel.length
+        return if (hadBracketOrPunct || consumedWs > 0) end else 0
+    }
+
+    private fun isNumericOrSymbolLabel(label: String): Boolean =
+        label.all { it.isDigit() || it in SYMBOL_LABEL_CHARS }
+
+    private fun stripTrailingBacklinks(
+        rich: RichText,
+        blockLinks: List<RawInternalLink>,
+        sourceAnchorId: String?,
+    ): RichText {
+        var end = rich.length
+        while (end > 0) {
+            var trimEnd = end
+            while (trimEnd > 0 && isTrailingBacklinkNoiseChar(rich.plainText[trimEnd - 1])) {
+                trimEnd--
+            }
+            if (trimEnd <= 0) return RichText.plain("")
+
+            val matchingLink = blockLinks.lastOrNull { lk ->
+                lk.end in (trimEnd - 1)..end && lk.end > lk.start && lk.start < trimEnd &&
+                    isBacklinkLink(lk, rich.plainText.substring(lk.start, lk.end), sourceAnchorId)
+            }
+            if (matchingLink != null) {
+                var newEnd = matchingLink.start
+                while (newEnd > 0 && (rich.plainText[newEnd - 1] == '[' || rich.plainText[newEnd - 1] == '(')) {
+                    newEnd--
+                }
+                end = newEnd
+                continue
+            }
+
+            // Also strip standalone trailing ↩ / ↩︎ even if wrapped without an internal link
+            val ch = rich.plainText[trimEnd - 1]
+            if (ch == '↩' || ch == '↵') {
+                end = trimEnd - 1
+                continue
+            }
+            end = trimEnd
+            break
+        }
+        return if (end == rich.length) rich else sliceRichText(rich, 0, end)
+    }
+
+    private fun isBacklinkLink(
+        link: RawInternalLink,
+        linkText: String,
+        sourceAnchorId: String?,
+    ): Boolean {
+        if (link.isExplicitBacklink || isBacklinkText(linkText)) return true
+        if (!sourceAnchorId.isNullOrBlank()) {
+            val targetFrag = extractFragmentPart(link.targetKey)
+            if (targetFrag.equals(sourceAnchorId, ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun trimRichTextHorizontalWhitespace(rich: RichText): RichText? {
+        val raw = rich.plainText
+        var start = 0
+        while (start < raw.length && isHorizontalNoteWs(raw[start])) {
+            start++
+        }
+        var end = raw.length
+        while (end > start && isHorizontalNoteWs(raw[end - 1])) {
+            end--
+        }
+        if (end <= start) return null
+        return if (start == 0 && end == raw.length) rich else sliceRichText(rich, start, end)
+    }
+
+    private fun sliceRichText(rich: RichText, start: Int, end: Int): RichText {
+        val safeStart = start.coerceIn(0, rich.length)
+        val safeEnd = end.coerceIn(safeStart, rich.length)
+        val sub = rich.plainText.substring(safeStart, safeEnd)
+        val newLen = sub.length
+        if (newLen == 0) return RichText.plain("")
+        val spans = rich.spans.mapNotNull { sp ->
+            val ns = (sp.start - safeStart).coerceIn(0, newLen)
+            val ne = (sp.end - safeStart).coerceIn(0, newLen)
+            if (ne > ns) sp.copy(start = ns, end = ne) else null
+        }
+        val links = rich.links.mapNotNull { lk ->
+            val ns = (lk.start - safeStart).coerceIn(0, newLen)
+            val ne = (lk.end - safeStart).coerceIn(0, newLen)
+            if (ne > ns) InlineLinkSpan(ns, ne, lk.url) else null
+        }
+        return RichText(
+            plainText = sub,
+            spans = HtmlSocialAndMediaEmbedParser.mergeAdjacentSpans(spans),
+            links = HtmlSocialAndMediaEmbedParser.mergeAdjacentLinks(links),
+        )
+    }
+
+    private fun updateBlockWithResolvedSpans(
+        block: DocBlock,
+        footnotes: List<InlineFootnoteSpan>,
+        restoredLinks: List<InlineLinkSpan>,
+        backlinks: List<InlineBacklinkSpan>,
+    ): DocBlock {
+        fun RichText.mergeAdditions(): RichText {
+            val mergedLinks = if (restoredLinks.isEmpty()) {
+                links
+            } else {
+                HtmlSocialAndMediaEmbedParser.mergeAdjacentLinks(links + restoredLinks)
+            }
+            val mergedFootnotes = if (footnotes.isEmpty()) {
+                this.footnotes
+            } else {
+                (this.footnotes + footnotes).sortedWith(compareBy<InlineFootnoteSpan> { it.start }.thenBy { it.end })
+            }
+            val mergedBacklinks = if (backlinks.isEmpty()) {
+                this.backlinks
+            } else {
+                (this.backlinks + backlinks).sortedWith(compareBy<InlineBacklinkSpan> { it.start }.thenBy { it.end })
+            }
+            return copy(
+                links = mergedLinks,
+                footnotes = mergedFootnotes,
+                backlinks = mergedBacklinks,
+            )
+        }
+        return when (block) {
+            is DocBlock.Heading -> block.copy(text = block.text.mergeAdditions())
+            is DocBlock.Paragraph -> block.copy(text = block.text.mergeAdditions())
+            is DocBlock.Blockquote -> block.copy(text = block.text.mergeAdditions())
+            is DocBlock.ListItem -> block.copy(text = block.text.mergeAdditions())
+            is DocBlock.ArticleMeta -> block.copy(text = block.text.mergeAdditions())
+            is DocBlock.CodeBlock,
+            DocBlock.HorizontalRule,
+            DocBlock.ArticleHeaderRule,
+            DocBlock.PageBreak,
+            is DocBlock.ImageBlock,
+            is DocBlock.EmbedBlock,
+            -> block
+        }
+    }
+
+    private fun extractBlockRichText(block: DocBlock): RichText? = when (block) {
+        is DocBlock.Heading -> block.text
+        is DocBlock.Paragraph -> block.text
+        is DocBlock.Blockquote -> block.text
+        is DocBlock.ListItem -> block.text
+        is DocBlock.ArticleMeta -> block.text
+        is DocBlock.CodeBlock,
+        DocBlock.HorizontalRule,
+        DocBlock.ArticleHeaderRule,
+        DocBlock.PageBreak,
+        is DocBlock.ImageBlock,
+        is DocBlock.EmbedBlock,
+        -> null
+    }
+
+    private fun isBacklinkText(trimmed: String): Boolean {
+        val norm = trimmed.lowercase(Locale.US)
+            .replace("\uFE0E", "")
+            .replace("\uFE0F", "")
+            .trim('[', ']', '(', ')', ' ')
+        return norm in BACKLINK_WORDS || trimmed.lowercase(Locale.US) in BACKLINK_WORDS
+    }
+
+    private fun isCompactMarker(trimmed: String): Boolean =
+        trimmed.length <= MAX_PILL_LABEL_CHARS && COMPACT_MARKER_REGEX.matches(trimmed)
+
+    private fun extractFragmentPart(targetKey: String): String {
+        val hash = targetKey.indexOf('#')
+        return if (hash >= 0) targetKey.substring(hash + 1) else targetKey
+    }
+
+    private fun canonicalizeFootnoteKey(key: String): String {
+        val hash = key.indexOf('#')
+        return if (hash > 0) {
+            "${key.substring(0, hash).lowercase(Locale.US)}${key.substring(hash)}"
+        } else {
+            key
+        }
+    }
+
+    private fun qualifySourceAnchorId(referenceTargetKey: String, sourceAnchorId: String): String {
+        val hash = referenceTargetKey.indexOf('#')
+        return if (hash >= 0) {
+            "${referenceTargetKey.substring(0, hash)}#$sourceAnchorId"
+        } else {
+            sourceAnchorId
+        }
+    }
+
+    private data class KeyedValue<V>(
+        val key: String,
+        val value: V,
+    )
+
+    private fun <V> lookupEntryWithNormalizedKeys(
+        map: Map<String, V>,
+        rawKey: String,
+    ): KeyedValue<V>? {
+        if (map.isEmpty() || rawKey.isEmpty()) return null
+        val candidates = buildKeyCandidates(rawKey)
+        for (cand in candidates) {
+            val found = map[cand]
+            if (found != null) {
+                return KeyedValue(cand, found)
+            }
+        }
+        return null
+    }
+
+    private fun buildKeyCandidates(rawKey: String): List<String> {
+        val out = ArrayList<String>(6)
+        out.add(rawKey)
+        val hash = rawKey.indexOf('#')
+        if (hash >= 0) {
+            val path = rawKey.substring(0, hash)
+            val frag = rawKey.substring(hash + 1)
+            val decFrag = decodePercentSafe(frag)
+            if (decFrag != frag) out.add("$path#$decFrag")
+            val lowerPath = path.lowercase(Locale.US)
+            if (lowerPath != path) {
+                out.add("$lowerPath#$frag")
+                if (decFrag != frag) out.add("$lowerPath#$decFrag")
+            }
+            val lowerFrag = decFrag.lowercase(Locale.US)
+            if (lowerFrag != decFrag) {
+                out.add("$path#$lowerFrag")
+                if (lowerPath != path) out.add("$lowerPath#$lowerFrag")
+            }
+        } else {
+            val dec = decodePercentSafe(rawKey)
+            if (dec != rawKey) out.add(dec)
+            val lower = dec.lowercase(Locale.US)
+            if (lower != dec) out.add(lower)
+        }
+        return out
+    }
+
+    internal fun decodePercentSafe(raw: String): String =
+        if (!raw.contains('%')) {
+            raw
+        } else {
+            runCatching {
+                URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+            }.getOrDefault(raw)
+        }
+
+    private fun isHorizontalNoteWs(ch: Char): Boolean =
+        ch == ' ' || ch == '\t' || ch == '\u00A0' || ch == '\u200B' || ch == '\r' || ch == '\n'
+
+    private fun isTrailingBacklinkNoiseChar(ch: Char): Boolean =
+        isHorizontalNoteWs(ch) || ch == '\uFE0E' || ch == '\uFE0F' || ch == ']' || ch == ')'
+
+    private fun splitTokens(raw: String?): Set<String> =
+        HtmlSocialAndMediaEmbedParser.splitClassTokens(raw)
+
+    private val SYMBOL_LABEL_CHARS = setOf('*', '†', '‡', '§', '#')
+    private val CONTAINER_CANDIDATE_TAGS = setOf("div", "section", "ol", "ul", "aside")
+    private val INNER_NOTE_TAGS = setOf("li", "p", "aside", "dd", "div")
+}

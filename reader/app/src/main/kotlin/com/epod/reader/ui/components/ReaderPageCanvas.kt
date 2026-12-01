@@ -61,6 +61,7 @@ internal data class ReaderDrawPaints(
     val inkArgb: Int,
     val secondaryInkArgb: Int,
     val accentArgb: Int,
+    val footnotePillColors: AndroidStaticLayoutMeasurer.FootnotePillColors,
     val badgeTextPaint: Paint,
     val fallbackTextPaint: TextPaint,
     val embedMetrics: EmbedCardMetrics,
@@ -79,6 +80,28 @@ internal fun rememberReaderDrawPaints(
     formatting: ReaderFormatting,
 ): ReaderDrawPaints {
     val density = LocalDensity.current
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val pillBackgroundArgb = colors.background.toArgb()
+    val pillSurfaceSubtleArgb = colors.surfaceSubtle.toArgb()
+    val pillAccentBorderArgb = colors.accent.copy(alpha = 0.55f).toArgb()
+    val footnotePillColors = remember(
+        style.isTonal,
+        inkArgb,
+        accentArgb,
+        pillBackgroundArgb,
+        pillSurfaceSubtleArgb,
+        pillAccentBorderArgb,
+        density.density,
+    ) {
+        AndroidStaticLayoutMeasurer.FootnotePillColors(
+            isTonal = style.isTonal,
+            textColorArgb = if (style.isTonal) accentArgb else inkArgb,
+            fillColorArgb = if (style.isTonal) pillSurfaceSubtleArgb else pillBackgroundArgb,
+            borderColorArgb = if (style.isTonal) pillAccentBorderArgb else inkArgb,
+            strokeWidthPx = with(density) { (if (style.isTonal) 1.dp else 1.25.dp).toPx() },
+        )
+    }
     val badgeTextPaint = remember(secondaryInkArgb, density.density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = secondaryInkArgb
@@ -138,6 +161,7 @@ internal fun rememberReaderDrawPaints(
         inkArgb,
         secondaryInkArgb,
         accentArgb,
+        footnotePillColors,
         badgeTextPaint,
         fallbackTextPaint,
         embedMetrics,
@@ -151,6 +175,7 @@ internal fun rememberReaderDrawPaints(
             inkArgb = inkArgb,
             secondaryInkArgb = secondaryInkArgb,
             accentArgb = accentArgb,
+            footnotePillColors = footnotePillColors,
             badgeTextPaint = badgeTextPaint,
             fallbackTextPaint = fallbackTextPaint,
             embedMetrics = embedMetrics,
@@ -183,6 +208,22 @@ internal data class PageLinkHit(
     val isArticleTitleLink: Boolean = false,
 )
 
+internal sealed interface PageTapHit {
+    data class ExternalLink(
+        val url: String,
+        val isArticleTitleLink: Boolean = false,
+    ) : PageTapHit
+
+    data class Footnote(
+        val footnoteId: String,
+    ) : PageTapHit
+
+    data class Backlink(
+        val targetBlockIndex: Int,
+        val targetCharOffset: Int,
+    ) : PageTapHit
+}
+
 internal fun findPageLinkOrEmbedUrl(
     page: RenderedPage,
     tapX: Float,
@@ -204,77 +245,155 @@ internal fun findPageLinkOrEmbedHit(
     horizontalSlopPx: Float = 0f,
     verticalSlopPx: Float = 0f,
 ): PageLinkHit? {
-    val embedHit = page.items
-        .filterIsInstance<PageSlice.EmbedSlice>()
-        .firstOrNull { slice ->
-            tapX >= slice.xPx &&
-                tapX <= slice.xPx + slice.widthPx &&
-                tapY >= slice.yPx &&
-                tapY <= slice.yPx + slice.heightPx
+    val hit = findPageTapHit(
+        page = page,
+        tapX = tapX,
+        tapY = tapY,
+        horizontalSlopPx = horizontalSlopPx,
+        verticalSlopPx = verticalSlopPx,
+        includeFootnotesAndBacklinks = false,
+        includeExternalLinks = true,
+    ) as? PageTapHit.ExternalLink ?: return null
+    return PageLinkHit(url = hit.url, isArticleTitleLink = hit.isArticleTitleLink)
+}
+
+internal fun findPageTapHit(
+    page: RenderedPage,
+    tapX: Float,
+    tapY: Float,
+    horizontalSlopPx: Float = 0f,
+    verticalSlopPx: Float = 0f,
+    footnoteHorizontalSlopPx: Float = horizontalSlopPx,
+    footnoteVerticalSlopPx: Float = verticalSlopPx,
+    includeFootnotesAndBacklinks: Boolean = true,
+    includeExternalLinks: Boolean = true,
+): PageTapHit? {
+    if (includeExternalLinks) {
+        val embedHit = page.items
+            .filterIsInstance<PageSlice.EmbedSlice>()
+            .firstOrNull { slice ->
+                tapX >= slice.xPx &&
+                    tapX <= slice.xPx + slice.widthPx &&
+                    tapY >= slice.yPx &&
+                    tapY <= slice.yPx + slice.heightPx
+            }
+        if (embedHit != null) {
+            if (embedHit.measuredBody != null && embedHit.bodyLinks.isNotEmpty() && embedHit.bodyHeightPx > 0) {
+                val innerW = (embedHit.widthPx - embedHit.paddingPx * 2).coerceAtLeast(24)
+                val bodyMatch = AndroidStaticLayoutMeasurer.findLinkMatchAt(
+                    measuredParagraph = embedHit.measuredBody,
+                    firstLine = embedHit.bodyFirstLine,
+                    lastLine = embedHit.bodyLastLine,
+                    xPx = embedHit.xPx + embedHit.paddingPx,
+                    yPx = embedHit.yPx + embedHit.bodyTopOffsetPx,
+                    widthPx = innerW,
+                    heightPx = embedHit.bodyHeightPx,
+                    links = embedHit.bodyLinks,
+                    blockLinkUrl = null,
+                    tapX = tapX,
+                    tapY = tapY,
+                    horizontalSlopPx = 1f,
+                    verticalSlopPx = 0f,
+                )
+                if (bodyMatch != null) {
+                    return PageTapHit.ExternalLink(url = bodyMatch.url, isArticleTitleLink = false)
+                }
+            }
+            return PageTapHit.ExternalLink(url = embedHit.url, isArticleTitleLink = false)
         }
-    if (embedHit != null) {
-        if (embedHit.measuredBody != null && embedHit.bodyLinks.isNotEmpty() && embedHit.bodyHeightPx > 0) {
-            val innerW = (embedHit.widthPx - embedHit.paddingPx * 2).coerceAtLeast(24)
-            val bodyMatch = AndroidStaticLayoutMeasurer.findLinkMatchAt(
-                measuredParagraph = embedHit.measuredBody,
-                firstLine = embedHit.bodyFirstLine,
-                lastLine = embedHit.bodyLastLine,
-                xPx = embedHit.xPx + embedHit.paddingPx,
-                yPx = embedHit.yPx + embedHit.bodyTopOffsetPx,
-                widthPx = innerW,
-                heightPx = embedHit.bodyHeightPx,
-                links = embedHit.bodyLinks,
-                blockLinkUrl = null,
-                tapX = tapX,
-                tapY = tapY,
-                horizontalSlopPx = 1f,
-                verticalSlopPx = 0f,
-            )
-            if (bodyMatch != null) {
-                return PageLinkHit(url = bodyMatch.url, isArticleTitleLink = false)
+        val imageHit = page.items
+            .filterIsInstance<PageSlice.ImageSlice>()
+            .firstOrNull { slice ->
+                slice.linkUrl != null &&
+                    tapX >= slice.xPx &&
+                    tapX <= slice.xPx + slice.widthPx &&
+                    tapY >= slice.yPx &&
+                    tapY <= slice.yPx + slice.heightPx
+            }
+        val imageUrl = imageHit?.linkUrl
+        if (imageUrl != null) {
+            return PageTapHit.ExternalLink(url = imageUrl, isArticleTitleLink = false)
+        }
+    }
+
+    val textSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
+    if (textSlices.isEmpty()) return null
+
+    fun bestTextHit(
+        fnHSlop: Float,
+        fnVSlop: Float,
+        linkHSlop: Float,
+        linkVSlop: Float,
+    ): PageTapHit? {
+        var bestHit: PageTapHit? = null
+        var bestDist = Float.POSITIVE_INFINITY
+        var bestPriority = Int.MAX_VALUE // 0 = footnote, 1 = backlink, 2 = link
+
+        fun consider(hit: PageTapHit, distSq: Float, priority: Int) {
+            if (distSq < bestDist || (distSq == bestDist && priority < bestPriority)) {
+                bestDist = distSq
+                bestHit = hit
+                bestPriority = priority
             }
         }
-        return PageLinkHit(url = embedHit.url, isArticleTitleLink = false)
-    }
-    val imageHit = page.items
-        .filterIsInstance<PageSlice.ImageSlice>()
-        .firstOrNull { slice ->
-            slice.linkUrl != null &&
-                tapX >= slice.xPx &&
-                tapX <= slice.xPx + slice.widthPx &&
-                tapY >= slice.yPx &&
-                tapY <= slice.yPx + slice.heightPx
+
+        if (includeFootnotesAndBacklinks) {
+            for (slice in textSlices) {
+                AndroidStaticLayoutMeasurer.findFootnoteMatchAt(
+                    slice = slice,
+                    tapX = tapX,
+                    tapY = tapY,
+                    horizontalSlopPx = fnHSlop,
+                    verticalSlopPx = fnVSlop,
+                )?.let { consider(PageTapHit.Footnote(it.footnoteId), it.distanceSq, 0) }
+                AndroidStaticLayoutMeasurer.findBacklinkMatchAt(
+                    slice = slice,
+                    tapX = tapX,
+                    tapY = tapY,
+                    horizontalSlopPx = fnHSlop,
+                    verticalSlopPx = fnVSlop,
+                )?.let {
+                    consider(
+                        PageTapHit.Backlink(it.targetBlockIndex, it.targetCharOffset),
+                        it.distanceSq,
+                        1,
+                    )
+                }
+            }
         }
-    val imageUrl = imageHit?.linkUrl
-    if (imageUrl != null) {
-        return PageLinkHit(url = imageUrl, isArticleTitleLink = false)
+        if (includeExternalLinks) {
+            for (slice in textSlices) {
+                AndroidStaticLayoutMeasurer.findLinkMatchAt(
+                    slice = slice,
+                    tapX = tapX,
+                    tapY = tapY,
+                    horizontalSlopPx = linkHSlop,
+                    verticalSlopPx = linkVSlop,
+                )?.let {
+                    consider(
+                        PageTapHit.ExternalLink(it.url, it.isBlockLink),
+                        it.distanceSq,
+                        2,
+                    )
+                }
+            }
+        }
+        return bestHit
     }
-    val textSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
-    val exactMatch = textSlices.mapNotNull { slice ->
-        AndroidStaticLayoutMeasurer.findLinkMatchAt(
-            slice = slice,
-            tapX = tapX,
-            tapY = tapY,
-            horizontalSlopPx = 1f,
-            verticalSlopPx = 0f,
+
+    bestTextHit(fnHSlop = 1f, fnVSlop = 0f, linkHSlop = 1f, linkVSlop = 0f)?.let { return it }
+
+    val hasSlop = horizontalSlopPx > 1f ||
+        verticalSlopPx > 0f ||
+        footnoteHorizontalSlopPx > 1f ||
+        footnoteVerticalSlopPx > 0f
+    if (hasSlop) {
+        return bestTextHit(
+            fnHSlop = maxOf(1f, footnoteHorizontalSlopPx),
+            fnVSlop = maxOf(0f, footnoteVerticalSlopPx),
+            linkHSlop = maxOf(1f, horizontalSlopPx),
+            linkVSlop = maxOf(0f, verticalSlopPx),
         )
-    }.minByOrNull { it.distanceSq }
-    if (exactMatch != null) {
-        return PageLinkHit(url = exactMatch.url, isArticleTitleLink = exactMatch.isBlockLink)
-    }
-    if (horizontalSlopPx > 1f || verticalSlopPx > 0f) {
-        val sloppyMatch = textSlices.mapNotNull { slice ->
-            AndroidStaticLayoutMeasurer.findLinkMatchAt(
-                slice = slice,
-                tapX = tapX,
-                tapY = tapY,
-                horizontalSlopPx = maxOf(1f, horizontalSlopPx),
-                verticalSlopPx = maxOf(0f, verticalSlopPx),
-            )
-        }.minByOrNull { it.distanceSq }
-        if (sloppyMatch != null) {
-            return PageLinkHit(url = sloppyMatch.url, isArticleTitleLink = sloppyMatch.isBlockLink)
-        }
     }
     return null
 }
@@ -422,6 +541,7 @@ internal fun ReaderPageView(
                                 slice = slice,
                                 textColorArgb = textColorArgb,
                                 linkColorArgb = paints.accentArgb,
+                                footnotePillColors = paints.footnotePillColors,
                             )
                         }
 

@@ -3302,6 +3302,92 @@ class PageLayoutEngineTest {
         assertEquals(wideContentWidth, wideSlices[3].widthPx)
     }
 
+    @Test
+    fun paginate_preservesAndFiltersFootnotesAndBacklinksAcrossSplitsAndInvalidatesStamp() {
+        val longText = buildString {
+            append("Start1 here. ")
+            repeat(55) { idx ->
+                append("Sentence number $idx continues across multiple measured lines for pagination. ")
+            }
+            append("End2 here.")
+        }
+        val fn1Start = longText.indexOf("1")
+        val fn2Start = longText.indexOf("2", startIndex = longText.length - 12)
+        val bodyPara = DocBlock.Paragraph(
+            text = RichText(
+                plainText = longText,
+                footnotes = listOf(
+                    InlineFootnoteSpan(start = fn1Start, end = fn1Start + 1, footnoteId = "fn1", label = "1"),
+                    InlineFootnoteSpan(start = fn2Start, end = fn2Start + 1, footnoteId = "fn2", label = "2"),
+                ),
+            ),
+        )
+        val noteText = "1. Clarification note text ↩"
+        val blStart = noteText.indexOf("↩")
+        val notePara = DocBlock.Paragraph(
+            text = RichText(
+                plainText = noteText,
+                backlinks = listOf(
+                    InlineBacklinkSpan(
+                        start = blStart,
+                        end = blStart + 1,
+                        targetBlockIndex = 0,
+                        targetCharOffset = fn1Start,
+                    ),
+                ),
+            ),
+        )
+
+        val def1 = FootnoteDefinition("fn1", "1", listOf(RichText.plain("Clarification note text")), targetBlockIndex = 1)
+        val def2 = FootnoteDefinition("fn2", "2", listOf(RichText.plain("Second note")), targetBlockIndex = null)
+        val doc = ParsedDocument.create(
+            docId = "fn_split_doc",
+            title = "Footnote Splits",
+            author = null,
+            blocks = listOf(bodyPara, notePara),
+            footnotes = mapOf("fn1" to def1, "fn2" to def2),
+        )
+
+        val fmt = ReaderFormatting(fontSizeSp = 18, lineHeightMultiplier = 1.4f)
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 420,
+            viewportHeightPx = 480,
+            formatting = fmt,
+            finalPageFooterReservePx = 140,
+        )
+        assertTrue(paginated.pageCount >= 2)
+
+        val block0Slices = paginated.pages
+            .flatMap { it.items }
+            .filterIsInstance<PageSlice.TextSlice>()
+            .filter { it.blockIndex == 0 }
+        assertTrue(block0Slices.size >= 2)
+
+        val firstSliceFootnotes = block0Slices.first().footnotes.map { it.footnoteId }
+        val lastSliceFootnotes = block0Slices.last().footnotes.map { it.footnoteId }
+        assertTrue("fn1" in firstSliceFootnotes)
+        assertFalse("fn2" in firstSliceFootnotes)
+        assertTrue("fn2" in lastSliceFootnotes)
+        assertFalse("fn1" in lastSliceFootnotes)
+
+        val backlinkSlices = paginated.pages
+            .flatMap { it.items }
+            .filterIsInstance<PageSlice.TextSlice>()
+            .filter { it.blockIndex == 1 }
+        assertEquals(1, backlinkSlices.single().backlinks.size)
+
+        val alteredFnMap = doc.copy(
+            footnotes = mapOf("fn1" to def1.copy(label = "a"), "fn2" to def2),
+        )
+        assertFalse(PageLayoutEngine.computeContentStamp(doc) == PageLayoutEngine.computeContentStamp(alteredFnMap))
+
+        val docWithoutBacklink = doc.copy(
+            blocks = listOf(bodyPara, DocBlock.Paragraph(text = RichText.plain(noteText))),
+        )
+        assertFalse(PageLayoutEngine.computeContentStamp(doc) == PageLayoutEngine.computeContentStamp(docWithoutBacklink))
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

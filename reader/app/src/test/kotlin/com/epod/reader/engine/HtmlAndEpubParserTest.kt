@@ -2708,6 +2708,229 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun htmlBlockParser_extractsDaringFireballFootnotesStripsDuplicateLabelsAndBacklinksAndPreservesHeaderOffset() {
+        val html = """
+            <p>Things that are clickable should look clickable.<sup id="fnr1-2026"><a href="#fn1-2026">1</a></sup></p>
+            <div class="footnotes">
+              <hr/>
+              <ol>
+                <li id="fn1-2026">
+                  <p>1. Yes, even <strong>Apple</strong> admits <a href="https://example.com/docs">this</a>.&nbsp;<a href="#fnr1-2026">&#8617;</a></p>
+                </li>
+              </ol>
+            </div>
+        """.trimIndent()
+
+        val doc = HtmlBlockParser.parseDocument(
+            docId = "df_fn",
+            title = "DF Post",
+            author = "John",
+            html = html,
+            baseUrl = "https://daringfireball.net/2026/05/test",
+        )
+
+        assertEquals(1, doc.footnotes.size)
+        val def = doc.footnotes.getValue("fn1-2026")
+        assertEquals("1", def.label)
+        assertNotNull(def.targetBlockIndex)
+        assertEquals(1, def.paragraphs.size)
+        val notePara = def.paragraphs.single()
+        assertEquals("Yes, even Apple admits this.", notePara.plainText)
+        assertTrue(notePara.spans.any {
+            it.style == InlineStyle.BOLD &&
+                notePara.plainText.substring(it.start, it.end) == "Apple"
+        })
+        assertEquals(1, notePara.links.size)
+        assertEquals("https://example.com/docs", notePara.links.single().url)
+        assertEquals("this", notePara.plainText.substring(notePara.links.single().start, notePara.links.single().end))
+
+        val bodyPara = doc.blocks[0] as DocBlock.Paragraph
+        assertTrue(bodyPara.text.links.isEmpty())
+        assertEquals(1, bodyPara.text.footnotes.size)
+        val refSpan = bodyPara.text.footnotes.single()
+        assertEquals("fn1-2026", refSpan.footnoteId)
+        assertEquals("1", refSpan.label)
+        assertEquals("1", bodyPara.text.plainText.substring(refSpan.start, refSpan.end))
+
+        val targetNoteBlock = doc.blocks[def.targetBlockIndex!!] as DocBlock.ListItem
+        assertEquals(1, targetNoteBlock.text.backlinks.size)
+        val backlinkSpan = targetNoteBlock.text.backlinks.single()
+        assertEquals(0, backlinkSpan.targetBlockIndex)
+        assertEquals(refSpan.start, backlinkSpan.targetCharOffset)
+
+        val withHeader = doc.withArticleHeader(
+            title = "DF Post",
+            metaLine = "Daring Fireball · 1 min",
+            titleUrl = "https://daringfireball.net/2026/05/test",
+        )
+        val headerDef = withHeader.footnotes.getValue("fn1-2026")
+        assertEquals(def.targetBlockIndex!! + 3, headerDef.targetBlockIndex)
+        val shiftedNoteBlock = withHeader.blocks[headerDef.targetBlockIndex!!] as DocBlock.ListItem
+        assertEquals(3, shiftedNoteBlock.text.backlinks.single().targetBlockIndex)
+    }
+
+    @Test
+    fun htmlBlockParser_resolvesSameArticleFragmentUrlToFootnoteAndRestoresUnresolvedFragmentAsExternalLink() {
+        val html = """
+            <p>Claim<sup><a href="https://example.com/2026/05/post#fn1">1</a></sup>, <a href="https://example.com/2026/05/post#comments">read comments</a>, and <a href="#missing-local">skip</a>.</p>
+            <div class="footnotes"><p id="fn1">Clarification here.</p></div>
+        """.trimIndent()
+
+        val doc = HtmlBlockParser.parseDocument(
+            docId = "frag_doc",
+            title = "Post",
+            author = null,
+            html = html,
+            baseUrl = "https://example.com/2026/05/post",
+        )
+
+        assertEquals(1, doc.footnotes.size)
+        val def = doc.footnotes.getValue("fn1")
+        assertEquals("Clarification here.", def.paragraphs.single().plainText)
+
+        val p0 = doc.blocks[0] as DocBlock.Paragraph
+        assertEquals(1, p0.text.footnotes.size)
+        assertEquals("fn1", p0.text.footnotes.single().footnoteId)
+        assertEquals(1, p0.text.links.size)
+        assertEquals("https://example.com/2026/05/post#comments", p0.text.links.single().url)
+    }
+
+    @Test
+    fun htmlBlockParser_skipsHeadingTargetsSelfLinksAndEnforcesFootnoteCap() {
+        val guardHtml = """
+            <p>Jump <a href="#sec1">1</a> and self <span id="self_ref"><a href="#self_ref">2</a></span>.</p>
+            <h2 id="sec1">Section One</h2>
+            <p id="self_para">Self in same block <a href="#self_para">3</a></p>
+        """.trimIndent()
+        val guardDoc = HtmlBlockParser.parseDocument(
+            docId = "guard_doc",
+            title = "Guards",
+            author = null,
+            html = guardHtml,
+        )
+        assertTrue(guardDoc.footnotes.isEmpty())
+
+        val capCount = HtmlFootnoteExtractor.MAX_FOOTNOTES_PER_DOC + 5
+        val refs = (1..capCount).joinToString(" ") { idx -> "Item $idx<sup><a href=\"#fn$idx\">$idx</a></sup>" }
+        val notes = (1..capCount).joinToString("") { idx -> "<li id=\"fn$idx\">Note $idx</li>" }
+        val capHtml = "<p>$refs</p><ol class=\"footnotes\">$notes</ol>"
+        val capDoc = HtmlBlockParser.parseDocument(
+            docId = "cap_doc",
+            title = "Cap",
+            author = null,
+            html = capHtml,
+        )
+        assertEquals(HtmlFootnoteExtractor.MAX_FOOTNOTES_PER_DOC, capDoc.footnotes.size)
+    }
+
+    @Test
+    fun epubParser_extractsEpub3AsideAndEpub2LinearAndNonLinearFootnotes() {
+        val tempDir = Files.createTempDirectory("epub_fn_test").toFile()
+        try {
+            val epubFile = File(tempDir, "footnotes.epub")
+            val entries = linkedMapOf<String, ByteArray>(
+                "META-INF/container.xml" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles>
+                        <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                      </rootfiles>
+                    </container>
+                """.trimIndent().toByteArray(),
+                "OEBPS/content.opf" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                        <dc:title>Footnotes Book</dc:title>
+                        <dc:creator>Author</dc:creator>
+                      </metadata>
+                      <manifest>
+                        <item id="ch1" href="xhtml/ch1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="ch2" href="xhtml/ch2.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="notes" href="xhtml/notes.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine>
+                        <itemref idref="ch1"/>
+                        <itemref idref="ch2"/>
+                        <itemref idref="notes" linear="no"/>
+                      </spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch1.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                    <body>
+                      <p>First ref<a epub:type="noteref" href="#aside1">1</a>, second ref<a epub:type="noteref" href="notes.xhtml#nonlin1">2</a>, linear ref<a id="ref_lin" href="ch2.xhtml#lin1">[3]</a>.</p>
+                      <aside id="aside1" epub:type="footnote"><p>Hidden out-of-flow <em>aside</em> note.</p></aside>
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch2.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                    <body>
+                      <h2>Endnotes</h2>
+                      <ol class="footnotes">
+                        <li id="lin1"><p>Linear endnote.&nbsp;<a href="ch1.xhtml#ref_lin">&#8617;</a></p></li>
+                      </ol>
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/notes.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                    <body>
+                      <aside id="nonlin1" epub:type="footnote"><p>Non-linear chapter note.</p></aside>
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+            )
+            writeZip(epubFile, entries)
+
+            val parsed = EpubParser.parse(
+                docId = "epub_fn",
+                epubFile = epubFile,
+                assetCacheRootDir = File(tempDir, "assets"),
+            )
+            val doc = parsed.document
+            val allPlainText = doc.blocks.mapNotNull { blk ->
+                when (blk) {
+                    is DocBlock.Paragraph -> blk.text.plainText
+                    is DocBlock.Heading -> blk.text.plainText
+                    is DocBlock.ListItem -> blk.text.plainText
+                    else -> null
+                }
+            }.joinToString("\n")
+            assertFalse(allPlainText.contains("Hidden out-of-flow aside note."))
+            assertFalse(allPlainText.contains("Non-linear chapter note."))
+            assertTrue(allPlainText.contains("Linear endnote."))
+
+            val asideDef = doc.footnotes.getValue("oebps/xhtml/ch1.xhtml#aside1")
+            assertNull(asideDef.targetBlockIndex)
+            assertEquals("1", asideDef.label)
+            assertEquals("Hidden out-of-flow aside note.", asideDef.paragraphs.single().plainText)
+            assertTrue(asideDef.paragraphs.single().spans.any { it.style == InlineStyle.ITALIC })
+
+            val nonLinDef = doc.footnotes.getValue("oebps/xhtml/notes.xhtml#nonlin1")
+            assertNull(nonLinDef.targetBlockIndex)
+            assertEquals("2", nonLinDef.label)
+            assertEquals("Non-linear chapter note.", nonLinDef.paragraphs.single().plainText)
+
+            val linearDef = doc.footnotes.getValue("oebps/xhtml/ch2.xhtml#lin1")
+            assertNotNull(linearDef.targetBlockIndex)
+            assertEquals("3", linearDef.label)
+            assertEquals("Linear endnote.", linearDef.paragraphs.single().plainText)
+
+            val noteTargetBlock = doc.blocks[linearDef.targetBlockIndex!!] as DocBlock.ListItem
+            assertEquals(1, noteTargetBlock.text.backlinks.size)
+            val backlink = noteTargetBlock.text.backlinks.single()
+            assertEquals(0, backlink.targetBlockIndex)
+
+            val ch1Para = doc.blocks[0] as DocBlock.Paragraph
+            assertEquals(3, ch1Para.text.footnotes.size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

@@ -2189,4 +2189,216 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.ALL_OFF, harness.viewModel.uiState.value.formatting.publisherStyles)
     }
+
+    @Test
+    fun footnotes_openDismissJumpToNoteReturnPillBackAndVolumePagingLifecycle() = runTest(testDispatcher) {
+        var clockMs = 1_850_000_000_000L
+        val filler = List(22) { idx ->
+            "Filler paragraph $idx containing enough text to stretch this article across multiple pages for testing."
+        }.joinToString("") { "<p>$it</p>" }
+        val htmlFile = File(tempDir, "fn_vm_article.html").apply {
+            writeText(
+                "<p>Intro paragraph with footnote marker<sup id=\"fnr1\"><a href=\"#fn1\">1</a></sup>.</p>" +
+                    filler +
+                    "<div class=\"footnotes\"><ol><li id=\"fn1\"><p>1. Clarification note text " +
+                    "<a href=\"https://example.com/cite\">cite</a> <a href=\"#fnr1\">&#8617;</a></p></li></ol></div>",
+            )
+        }
+        val doc = ReaderDocumentEntity(
+            id = "fn_art_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Footnote Article",
+            sourceName = "Example",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+            nowMs = { clockMs },
+            sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+
+        val initialState = harness.viewModel.uiState.value
+        val paginated = initialState.paginatedDocument!!
+        assertTrue(paginated.pageCount >= 2)
+        val fnDef = initialState.parsedDocument!!.footnotes.getValue("fn1")
+        assertNotNull(fnDef.targetBlockIndex)
+        val initialProgress = initialState.anchoredProgress
+
+        // 1. Open footnote pauses reading pace tracker and Volume keys step multi-page footnotes
+        clockMs += 1_000L
+        harness.viewModel.openFootnote("fn1")
+        assertEquals("fn1", harness.viewModel.uiState.value.activeFootnote?.id)
+        harness.viewModel.setActiveFootnoteTotalPages(2)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(1, harness.viewModel.uiState.value.activeFootnotePage)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertEquals(0, harness.viewModel.uiState.value.activeFootnotePage)
+
+        clockMs += 60_000L // Paused while footnote box is visible
+        harness.viewModel.setActiveFootnoteTotalPages(1)
+        assertTrue(harness.viewModel.onVolumeDownPressed()) // Single-page footnote dismisses on Volume press
+        assertNull(harness.viewModel.uiState.value.activeFootnoteId)
+
+        clockMs += 1_000L // Total active dwell = 2s < MIN_DWELL_MS (2.5s), pace unchanged
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+        harness.viewModel.prevReaderPage()
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        // 2. Back button dismisses active footnote first without leaving Reader
+        harness.viewModel.openFootnote("fn1")
+        assertNotNull(harness.viewModel.uiState.value.activeFootnoteId)
+        harness.viewModel.navigateBack()
+        assertNull(harness.viewModel.uiState.value.activeFootnoteId)
+        assertEquals(AppRoute.Reader("fn_art_1"), harness.viewModel.uiState.value.route)
+
+        // 3. Go to note jumps to target page, preserves progress, sets return anchor, and Back returns to origin
+        val preJumpProgress = harness.viewModel.uiState.value.anchoredProgress
+        harness.viewModel.openFootnote("fn1")
+        harness.viewModel.jumpToActiveFootnote()
+        advanceUntilIdle()
+        val jumpedState = harness.viewModel.uiState.value
+        assertNull(jumpedState.activeFootnoteId)
+        assertTrue(jumpedState.currentReaderPage > 0)
+        assertEquals(preJumpProgress, jumpedState.anchoredProgress, 0.0001f)
+        assertEquals(1, jumpedState.footnoteReturnAnchor?.sourcePageNumber)
+        assertEquals(0, jumpedState.footnoteReturnAnchor?.charOffset)
+
+        // Page navigation while return anchor is active still preserves pre-jump reading progress
+        if (jumpedState.currentReaderPage > 1) {
+            harness.viewModel.prevReaderPage()
+            advanceUntilIdle()
+            assertEquals(preJumpProgress, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+        }
+
+        // First Back triggers returnFromFootnoteJump instead of closing Reader
+        harness.viewModel.navigateBack()
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
+        assertEquals(AppRoute.Reader("fn_art_1"), harness.viewModel.uiState.value.route)
+
+        // Next Back closes to Home
+        harness.viewModel.navigateBack()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+    }
+
+    @Test
+    fun footnotes_wtrBookSuppressesAutoPromoteOnJumpDismissStayBacklinkJumpAndContinuousMode() = runTest(testDispatcher) {
+        val longCh1Filler = List(22) { idx ->
+            "<p>Chapter one filler paragraph $idx for pushing endnotes onto a second page cleanly.</p>"
+        }.joinToString("")
+        val epubFile = File(tempDir, "fn_book.epub")
+        ReaderTestFixtures.writeZip(
+            epubFile,
+            linkedMapOf(
+                "META-INF/container.xml" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles>
+                        <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                      </rootfiles>
+                    </container>
+                """.trimIndent().toByteArray(),
+                "OEBPS/content.opf" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Footnote Book</dc:title></metadata>
+                      <manifest>
+                        <item id="ch1" href="xhtml/ch1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="notes" href="xhtml/notes.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine><itemref idref="ch1"/><itemref idref="notes"/></spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch1.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                    <body>
+                      <p>Lead quote<a id="ref1" href="notes.xhtml#n1">1</a>.</p>
+                      $longCh1Filler
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/notes.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                    <body>
+                      <ol class="footnotes">
+                        <li id="n1"><p>Book endnote <a href="https://example.com/book">link</a> <a href="ch1.xhtml#ref1">&#8617;</a></p></li>
+                      </ol>
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+            ),
+        )
+        val book = ReaderDocumentEntity(
+            id = "fn_wtr_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.WANT_TO_READ.mcpShelf,
+            title = "Footnote Book",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(initialDocs = listOf(book))
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+
+        val fnId = "oebps/xhtml/notes.xhtml#n1"
+        val noteBlockIdx = harness.viewModel.uiState.value.parsedDocument!!.footnotes.getValue(fnId).targetBlockIndex!!
+        val noteBlock = harness.viewModel.uiState.value.parsedDocument!!.blocks[noteBlockIdx] as com.epod.reader.engine.DocBlock.ListItem
+        val backlink = noteBlock.text.backlinks.single()
+
+        // Jump to note on WTR book suppresses automatic WTR -> Reading promotion
+        harness.viewModel.openFootnote(fnId)
+        harness.viewModel.jumpToActiveFootnote()
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.currentReaderPage > 0)
+        assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
+        assertNotNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
+
+        // Tapping Stay (dismissFootnoteReturnAnchor) commits current page progress
+        harness.viewModel.dismissFootnoteReturnAnchor()
+        assertNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
+        assertTrue(harness.viewModel.uiState.value.anchoredProgress > 0f)
+
+        // Backlink jump returns to chapter 1
+        harness.viewModel.jumpToBacklink(backlink.targetBlockIndex, backlink.targetCharOffset)
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
+
+        // Opening link action sheet while footnote is open clears activeFootnoteId
+        harness.viewModel.openFootnote(fnId)
+        harness.viewModel.openLinkActionSheet("https://example.com/book")
+        assertNull(harness.viewModel.uiState.value.activeFootnoteId)
+        assertEquals("https://example.com/book", harness.viewModel.uiState.value.selectedLinkUrl)
+        harness.viewModel.dismissLinkActionSheet()
+
+        // Continuous scroll mode sets sourcePageNumber = null on Footnote Return Anchor ("Back to text")
+        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.setReaderPaginationEnabled(false)
+        advanceUntilIdle()
+        harness.viewModel.openFootnote(fnId)
+        harness.viewModel.jumpToActiveFootnote()
+        advanceUntilIdle()
+        val continuousAnchor = harness.viewModel.uiState.value.footnoteReturnAnchor
+        assertNotNull(continuousAnchor)
+        assertNull(continuousAnchor?.sourcePageNumber)
+    }
 }

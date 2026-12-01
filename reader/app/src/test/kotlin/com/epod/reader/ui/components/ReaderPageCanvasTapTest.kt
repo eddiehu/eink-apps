@@ -3,13 +3,24 @@ package com.epod.reader.ui.components
 import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.text.style.SuperscriptSpan
+import android.text.style.UnderlineSpan
+import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.EmbedKind
+import com.epod.reader.engine.FootnotePillSpan
+import com.epod.reader.engine.InlineBacklinkSpan
+import com.epod.reader.engine.InlineFootnoteSpan
 import com.epod.reader.engine.InlineLinkSpan
+import com.epod.reader.engine.InlineStyle
+import com.epod.reader.engine.InlineStyleSpan
+import com.epod.reader.engine.LinkAccentSpan
 import com.epod.reader.engine.MeasuredParagraph
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
@@ -699,5 +710,244 @@ class ReaderPageCanvasTapTest {
         assertEquals(inkArgb, resolveTextSliceColorArgb(TextSliceRole.CODE_BLOCK, inkArgb, secondaryInkArgb))
         assertEquals(secondaryInkArgb, resolveTextSliceColorArgb(TextSliceRole.META, inkArgb, secondaryInkArgb))
         assertEquals(secondaryInkArgb, resolveTextSliceColorArgb(TextSliceRole.CAPTION, inkArgb, secondaryInkArgb))
+    }
+
+    private fun fakeSingleLineLayout(text: String, charWidthPx: Float = 10f): Pair<AndroidStaticLayoutMeasurer.LinkHitLayout, MeasuredParagraph> {
+        val hitLayout = object : AndroidStaticLayoutMeasurer.LinkHitLayout {
+            override val textLength: Int = text.length
+            override fun getLineForVertical(vertical: Int): Int = 0
+            override fun getLineTop(line: Int): Int = 0
+            override fun getLineBottom(line: Int): Int = 24
+            override fun getLineLeft(line: Int): Float = 0f
+            override fun getLineRight(line: Int): Float = text.length * charWidthPx
+            override fun getLineStart(line: Int): Int = 0
+            override fun getLineEnd(line: Int): Int = text.length
+            override fun charAt(index: Int): Char = text[index]
+            override fun getLineForOffset(offset: Int): Int = 0
+            override fun getParagraphDirection(line: Int): Int = 1
+            override fun getPrimaryHorizontal(offset: Int): Float = offset * charWidthPx
+        }
+        val mp = object : MeasuredParagraph {
+            override val lineCount: Int = 1
+            override val totalHeightPx: Int = 24
+            override val renderHandle: Any = hitLayout
+            override fun getLineTop(line: Int): Int = 0
+            override fun getLineBottom(line: Int): Int = 24
+            override fun getLineCharStart(line: Int): Int = 0
+            override fun getLineCharEnd(line: Int): Int = text.length
+        }
+        return hitLayout to mp
+    }
+
+    @Test
+    fun findPageTapHit_usesGenerousFootnoteAndBacklinkSlopSupportsOfflineTapsAndCloserLinkTieBreak() {
+        val lineText = "Read docs right here.1 Note ↩"
+        val linkStart = lineText.indexOf("docs")
+        val linkEnd = linkStart + 4
+        val fnStart = lineText.indexOf("1")
+        val blStart = lineText.indexOf("↩")
+        val (_, mp) = fakeSingleLineLayout(lineText, charWidthPx = 10f)
+
+        val slice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 100,
+            yPx = 100,
+            widthPx = lineText.length * 10,
+            heightPx = 24,
+            measuredParagraph = mp,
+            firstLine = 0,
+            lastLine = 0,
+            plainTextSlice = lineText,
+            links = listOf(InlineLinkSpan(linkStart, linkEnd, "https://example.com/docs")),
+            footnotes = listOf(InlineFootnoteSpan(fnStart, fnStart + 1, "fn1", "1")),
+            backlinks = listOf(InlineBacklinkSpan(blStart, blStart + 1, targetBlockIndex = 2, targetCharOffset = 40)),
+        )
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(slice),
+            startCharOffset = 0,
+            endCharOffset = lineText.length,
+            contentBottomPx = 140,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        val metrics = PageLayoutMetrics(
+            dualPane = false,
+            outerHorizontalMarginPx = 16,
+            outerVerticalMarginPx = 16,
+            centerGutterPx = 0,
+            paneWidthPx = 420,
+        )
+
+        // Tap within generous footnote slop (16px away horizontally on same line; footnote right = 100 + 220 = 320, link ends at 190)
+        // With linkHSlop=8, fnHSlop=21, tap at x=336 is outside linkHSlop and hits footnote even when offline!
+        val fnX = 100f + fnStart * 10f
+        val offlineDecision = resolvePaginatedReaderTapDecision(
+            tapX = fnX + 20f,
+            tapY = 112f,
+            viewportWidthPx = 420,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = false,
+            horizontalSlopPx = 8f,
+            verticalSlopPx = 4f,
+            footnoteHorizontalSlopPx = 21f,
+            footnoteVerticalSlopPx = 12f,
+        )
+        assertEquals(ReaderTapAction.OPEN_FOOTNOTE, offlineDecision.action)
+        assertEquals("fn1", offlineDecision.hitFootnoteId)
+
+        // Backlink ↩ uses generous fnHSlop=21px and remains clickable offline
+        val blX = 100f + blStart * 10f
+        val backlinkDecision = resolvePaginatedReaderTapDecision(
+            tapX = blX + 18f,
+            tapY = 112f,
+            viewportWidthPx = 420,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = false,
+            horizontalSlopPx = 8f,
+            verticalSlopPx = 4f,
+            footnoteHorizontalSlopPx = 21f,
+            footnoteVerticalSlopPx = 12f,
+        )
+        assertEquals(ReaderTapAction.JUMP_BACKLINK, backlinkDecision.action)
+        assertEquals(2, backlinkDecision.backlinkBlockIndex)
+        assertEquals(40, backlinkDecision.backlinkCharOffset)
+
+        // Strictly closer link wins over footnote
+        val closeLinkHit = findPageTapHit(
+            page = page,
+            tapX = 100f + linkStart * 10f + 5f,
+            tapY = 112f,
+            horizontalSlopPx = 8f,
+            verticalSlopPx = 4f,
+            footnoteHorizontalSlopPx = 21f,
+            footnoteVerticalSlopPx = 12f,
+        )
+        assertTrue(closeLinkHit is PageTapHit.ExternalLink)
+    }
+
+    @Test
+    fun resolvePaginatedReaderTapDecision_dualPaneRoutesRightPaneFootnoteAndBlocksWhileFootnoteBoxOpen() {
+        val text = "Note 1"
+        val (_, mp) = fakeSingleLineLayout(text, charWidthPx = 10f)
+        val rightSlice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 20,
+            yPx = 40,
+            widthPx = 60,
+            heightPx = 24,
+            measuredParagraph = mp,
+            firstLine = 0,
+            lastLine = 0,
+            plainTextSlice = text,
+            footnotes = listOf(InlineFootnoteSpan(5, 6, "fn_right", "1")),
+        )
+        val leftPage = RenderedPage(
+            pageIndex = 0,
+            items = emptyList(),
+            startCharOffset = 0,
+            endCharOffset = 0,
+            activeChapterTitle = null,
+            isFinalPage = false,
+            contentBottomPx = 100,
+        )
+        val rightPage = RenderedPage(
+            pageIndex = 1,
+            items = listOf(rightSlice),
+            startCharOffset = 0,
+            endCharOffset = text.length,
+            activeChapterTitle = null,
+            isFinalPage = true,
+            contentBottomPx = 100,
+        )
+        val metrics = PageLayoutMetrics(
+            dualPane = true,
+            outerHorizontalMarginPx = 20,
+            outerVerticalMarginPx = 16,
+            centerGutterPx = 40,
+            paneWidthPx = 360,
+        )
+        // Right pane starts at 20 + 360 + 40 = 420; slice xPx=20, pill at index 5..6 -> local [70..80] -> viewport [490..500]
+        val decision = resolvePaginatedReaderTapDecision(
+            tapX = 495f,
+            tapY = 52f,
+            viewportWidthPx = 800,
+            metrics = metrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_FOOTNOTE, decision.action)
+        assertEquals("fn_right", decision.hitFootnoteId)
+
+        // When footnote box is open, taps toggle/dismiss overlay rather than activating underlying span
+        val blockedDecision = resolvePaginatedReaderTapDecision(
+            tapX = 495f,
+            tapY = 52f,
+            viewportWidthPx = 800,
+            metrics = metrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+            showFootnoteBox = true,
+        )
+        assertEquals(ReaderTapAction.TOGGLE_OVERLAY, blockedDecision.action)
+        assertNull(blockedDecision.hitFootnoteId)
+    }
+
+    @Test
+    fun androidStaticLayoutMeasurer_buildSpannableAttachesPillForShortLabelsUnderlineForLongLabelsAndStylesBacklinks() {
+        val measurer = AndroidStaticLayoutMeasurer(context = null)
+        val emitted = mutableListOf<Triple<Any, Int, Int>>()
+        // "A 12 and Note Twelve and ↩"
+        val plain = "A 12 and Note Twelve and ↩"
+        val shortStart = plain.indexOf("12")
+        val longStart = plain.indexOf("Note Twelve")
+        val blStart = plain.indexOf("↩")
+        measurer.buildSpannable(
+            rich = RichText(
+                plainText = plain,
+                spans = listOf(
+                    InlineStyleSpan(shortStart, shortStart + 2, InlineStyle.SUPERSCRIPT),
+                    InlineStyleSpan(shortStart, shortStart + 2, InlineStyle.UNDERLINE),
+                ),
+                footnotes = listOf(
+                    InlineFootnoteSpan(shortStart, shortStart + 2, "fn_short", "12"),
+                    InlineFootnoteSpan(longStart, longStart + 11, "fn_long", "Note Twelve"),
+                ),
+                backlinks = listOf(
+                    InlineBacklinkSpan(blStart, blStart + 1, targetBlockIndex = 0, targetCharOffset = 2),
+                ),
+            ),
+            baseFontId = "literata",
+            baseFontWeight = EInkFontWeight.REGULAR,
+            baseStyle = Typeface.NORMAL,
+            codeFontId = "hack",
+            codeFontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration = 0L,
+            onSpanAdded = { span, start, end -> emitted += Triple(span, start, end) },
+        )
+
+        // Short label gets FootnotePillSpan and skips contained SuperscriptSpan / UnderlineSpan
+        assertTrue(emitted.any { it.first is FootnotePillSpan && it.second == shortStart && it.third == shortStart + 2 })
+        assertFalse(emitted.any { it.first is SuperscriptSpan && it.second == shortStart && it.third == shortStart + 2 })
+        assertFalse(emitted.any { it.first is UnderlineSpan && it.second == shortStart && it.third == shortStart + 2 })
+
+        // Long label (>6 chars) falls back to UnderlineSpan + LinkAccentSpan without pill
+        assertFalse(emitted.any { it.first is FootnotePillSpan && it.second == longStart })
+        assertTrue(emitted.any { it.first is UnderlineSpan && it.second == longStart && it.third == longStart + 11 })
+        assertTrue(emitted.any { it.first is LinkAccentSpan && it.second == longStart && it.third == longStart + 11 })
+
+        // Backlink gets UnderlineSpan + LinkAccentSpan
+        assertTrue(emitted.any { it.first is UnderlineSpan && it.second == blStart && it.third == blStart + 1 })
+        assertTrue(emitted.any { it.first is LinkAccentSpan && it.second == blStart && it.third == blStart + 1 })
     }
 }

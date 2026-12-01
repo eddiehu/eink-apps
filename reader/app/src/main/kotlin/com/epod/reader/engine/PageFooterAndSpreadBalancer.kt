@@ -277,6 +277,8 @@ internal object PageFooterAndSpreadBalancer {
                 lastLine = splitAfter,
                 plainTextSlice = slicePlainText(mp, rawPlain, textSlice.firstLine, splitAfter),
                 links = filterLinksForRange(textSlice.links, headStart, headEnd),
+                footnotes = filterFootnotesForRange(textSlice.footnotes, headStart, headEnd),
+                backlinks = filterBacklinksForRange(textSlice.backlinks, headStart, headEnd),
             ),
             charStart = targetBounds.charStart,
             charEnd = midChar,
@@ -292,6 +294,8 @@ internal object PageFooterAndSpreadBalancer {
                 plainTextSlice = slicePlainText(mp, rawPlain, splitAfter + 1, textSlice.lastLine),
                 listPrefix = null,
                 links = filterLinksForRange(textSlice.links, tailStart, tailEnd),
+                footnotes = filterFootnotesForRange(textSlice.footnotes, tailStart, tailEnd),
+                backlinks = filterBacklinksForRange(textSlice.backlinks, tailStart, tailEnd),
             ),
             charStart = midChar,
             charEnd = targetBounds.charEnd,
@@ -310,6 +314,24 @@ internal object PageFooterAndSpreadBalancer {
     ): List<InlineLinkSpan> {
         if (links.isEmpty() || rangeEnd <= rangeStart) return emptyList()
         return links.filter { it.end > rangeStart && it.start < rangeEnd }
+    }
+
+    fun filterFootnotesForRange(
+        footnotes: List<InlineFootnoteSpan>,
+        rangeStart: Int,
+        rangeEnd: Int,
+    ): List<InlineFootnoteSpan> {
+        if (footnotes.isEmpty() || rangeEnd <= rangeStart) return emptyList()
+        return footnotes.filter { it.end > rangeStart && it.start < rangeEnd }
+    }
+
+    fun filterBacklinksForRange(
+        backlinks: List<InlineBacklinkSpan>,
+        rangeStart: Int,
+        rangeEnd: Int,
+    ): List<InlineBacklinkSpan> {
+        if (backlinks.isEmpty() || rangeEnd <= rangeStart) return emptyList()
+        return backlinks.filter { it.end > rangeStart && it.start < rangeEnd }
     }
 
     fun slicePlainText(

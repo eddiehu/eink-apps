@@ -79,10 +79,34 @@ data class InlineLinkSpan(
     val url: String,
 )
 
+data class InlineFootnoteSpan(
+    val start: Int,
+    val end: Int,
+    val footnoteId: String,
+    val label: String,
+)
+
+data class InlineBacklinkSpan(
+    val start: Int,
+    val end: Int,
+    val targetBlockIndex: Int,
+    val targetCharOffset: Int,
+)
+
+data class FootnoteDefinition(
+    val id: String,
+    val label: String,
+    val paragraphs: List<RichText>,
+    val targetBlockIndex: Int? = null,
+    val targetCharOffset: Int = 0,
+)
+
 data class RichText(
     val plainText: String,
     val spans: List<InlineStyleSpan> = emptyList(),
     val links: List<InlineLinkSpan> = emptyList(),
+    val footnotes: List<InlineFootnoteSpan> = emptyList(),
+    val backlinks: List<InlineBacklinkSpan> = emptyList(),
 ) {
     val length: Int
         get() = plainText.length
@@ -203,6 +227,7 @@ data class ParsedDocument(
     val blocks: List<DocBlock>,
     val toc: List<TocEntry>,
     val totalChars: Int,
+    val footnotes: Map<String, FootnoteDefinition> = emptyMap(),
 ) {
     val blockStartOffsets: IntArray = IntArray(blocks.size).also { offsets ->
         var running = 0
@@ -222,7 +247,7 @@ data class ParsedDocument(
 
     /**
      * Prepends a title + metadata + divider header for articles while deduplicating a matching
-     * leading H1/H2 heading and shifting [toc] block indices to stay aligned.
+     * leading H1/H2 heading and shifting [toc] and footnote block indices to stay aligned.
      */
     fun withArticleHeader(
         title: String,
@@ -248,7 +273,20 @@ data class ParsedDocument(
             null
         }
 
-        val bodyBlocks = if (dropLeadingHeading) blocks.drop(1) else blocks
+        val delta = if (dropLeadingHeading) {
+            val headerCount = (if (cleanTitle.isNotEmpty()) 1 else 0) +
+                (if (cleanMeta != null) 1 else 0) + 1
+            headerCount - 1
+        } else {
+            (if (cleanTitle.isNotEmpty()) 1 else 0) +
+                (if (cleanMeta != null) 1 else 0) + 1
+        }
+        val rawBodyBlocks = if (dropLeadingHeading) blocks.drop(1) else blocks
+        val bodyBlocks = if (delta == 0) {
+            rawBodyBlocks
+        } else {
+            rawBodyBlocks.map { it.shiftBacklinkBlockIndices(delta) }
+        }
         val headerBlocks = buildList {
             if (cleanTitle.isNotEmpty()) {
                 add(DocBlock.Heading(level = 1, text = RichText.plain(cleanTitle), linkUrl = resolvedTitleUrl))
@@ -260,17 +298,28 @@ data class ParsedDocument(
         }
 
         val shiftedToc = if (dropLeadingHeading) {
-            val delta = headerBlocks.size - 1
             toc.map { entry ->
                 if (entry.blockIndex == 0) {
                     entry.copy(title = cleanTitle, blockIndex = 0, charOffset = 0)
                 } else {
-                    entry.copy(blockIndex = entry.blockIndex + delta)
+                    entry.copy(blockIndex = (entry.blockIndex + delta).coerceAtLeast(0))
                 }
             }
         } else {
-            val delta = headerBlocks.size
-            toc.map { entry -> entry.copy(blockIndex = entry.blockIndex + delta) }
+            toc.map { entry -> entry.copy(blockIndex = (entry.blockIndex + delta).coerceAtLeast(0)) }
+        }
+
+        val shiftedFootnotes = if (footnotes.isEmpty() || delta == 0) {
+            footnotes
+        } else {
+            footnotes.mapValues { (_, def) ->
+                val shiftedTarget = def.targetBlockIndex?.let { idx -> (idx + delta).coerceAtLeast(0) }
+                if (shiftedTarget == def.targetBlockIndex) {
+                    def
+                } else {
+                    def.copy(targetBlockIndex = shiftedTarget)
+                }
+            }
         }
 
         return create(
@@ -279,6 +328,7 @@ data class ParsedDocument(
             author = author,
             blocks = headerBlocks + bodyBlocks,
             toc = shiftedToc,
+            footnotes = shiftedFootnotes,
         )
     }
 
@@ -289,6 +339,7 @@ data class ParsedDocument(
             author: String?,
             blocks: List<DocBlock>,
             toc: List<TocEntry> = emptyList(),
+            footnotes: Map<String, FootnoteDefinition> = emptyMap(),
         ): ParsedDocument {
             val sumChars = blocks.sumOf { it.charLength() }.coerceAtLeast(1)
             return ParsedDocument(
@@ -298,7 +349,32 @@ data class ParsedDocument(
                 blocks = blocks,
                 toc = toc,
                 totalChars = sumChars,
+                footnotes = footnotes,
             )
         }
     }
+}
+
+private fun RichText.shiftBacklinkBlockIndices(delta: Int): RichText {
+    if (backlinks.isEmpty() || delta == 0) return this
+    return copy(
+        backlinks = backlinks.map { bl ->
+            bl.copy(targetBlockIndex = (bl.targetBlockIndex + delta).coerceAtLeast(0))
+        },
+    )
+}
+
+private fun DocBlock.shiftBacklinkBlockIndices(delta: Int): DocBlock = when (this) {
+    is DocBlock.Heading -> if (text.backlinks.isEmpty()) this else copy(text = text.shiftBacklinkBlockIndices(delta))
+    is DocBlock.Paragraph -> if (text.backlinks.isEmpty()) this else copy(text = text.shiftBacklinkBlockIndices(delta))
+    is DocBlock.Blockquote -> if (text.backlinks.isEmpty()) this else copy(text = text.shiftBacklinkBlockIndices(delta))
+    is DocBlock.ListItem -> if (text.backlinks.isEmpty()) this else copy(text = text.shiftBacklinkBlockIndices(delta))
+    is DocBlock.ArticleMeta -> if (text.backlinks.isEmpty()) this else copy(text = text.shiftBacklinkBlockIndices(delta))
+    is DocBlock.CodeBlock,
+    DocBlock.HorizontalRule,
+    DocBlock.ArticleHeaderRule,
+    DocBlock.PageBreak,
+    is DocBlock.ImageBlock,
+    is DocBlock.EmbedBlock,
+    -> this
 }
