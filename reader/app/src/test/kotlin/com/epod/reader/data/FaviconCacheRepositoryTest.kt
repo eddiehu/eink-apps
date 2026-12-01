@@ -1362,6 +1362,12 @@ class FaviconCacheRepositoryTest {
             assertEquals(1, fetchCounts[tier1GoneUrl])
             assertEquals(1, fetchCounts[tier2GlobeUrl])
 
+            // clearFailureMarkers() invalidates in-memory knownFailedKeys & failStateGeneration cleanly
+            repo.clearFailureMarkers()
+            assertNull(repo.getOrLoadFavicon(permDoc))
+            assertEquals(2, fetchCounts[tier1GoneUrl])
+            assertEquals(2, fetchCounts[tier2GlobeUrl])
+
             // 2. Transient 503 with no sibling populates transientCooldownUntilMs + transientNoSiblingModeMask
             val transientDoc = articleDoc("trans_short", sourceIconUrl = transientUrl, sourceUrl = null)
             assertNull(repo.getOrLoadFavicon(transientDoc))

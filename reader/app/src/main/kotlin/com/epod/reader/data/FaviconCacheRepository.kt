@@ -102,6 +102,7 @@ class FaviconCacheRepository(
     val cacheVersionFlow: StateFlow<Int> = _cacheVersionFlow.asStateFlow()
 
     private val cacheGeneration = AtomicLong(0L)
+    private val failStateGeneration = AtomicLong(0L)
     private val writeEpoch = AtomicLong(0L)
     private val memoryBitmapCache = BoundedMemoryCache<String, FaviconBitmap>(
         maxBytes = MAX_FAVICON_MEMORY_BYTES,
@@ -300,8 +301,11 @@ class FaviconCacheRepository(
 
     fun clearGReaderAuthCooldowns(accountId: AccountId) {
         val prefix = "greader:${accountId.value}:"
-        transientCooldownUntilMs.keys.removeIf { it.startsWith(prefix) }
-        transientNoSiblingModeMask.keys.removeIf { it.startsWith(prefix) }
+        synchronized(cacheClearLock) {
+            failStateGeneration.incrementAndGet()
+            transientCooldownUntilMs.keys.removeIf { it.startsWith(prefix) }
+            transientNoSiblingModeMask.keys.removeIf { it.startsWith(prefix) }
+        }
     }
 
     suspend fun clearFailureMarkers() = withContext(ioDispatcher) {
@@ -317,9 +321,12 @@ class FaviconCacheRepository(
             if (estimatedDiskFileCount >= 0) {
                 estimatedDiskFileCount = listRegularFaviconFilesLocked().size
             }
-            knownFailedKeys.clear()
-            transientCooldownUntilMs.clear()
-            transientNoSiblingModeMask.clear()
+            synchronized(cacheClearLock) {
+                failStateGeneration.incrementAndGet()
+                knownFailedKeys.clear()
+                transientCooldownUntilMs.clear()
+                transientNoSiblingModeMask.clear()
+            }
         }
     }
 
@@ -376,6 +383,7 @@ class FaviconCacheRepository(
         val activeJobs: List<Deferred<SourceOutcome>>
         synchronized(cacheClearLock) {
             cacheGeneration.incrementAndGet()
+            failStateGeneration.incrementAndGet()
             memoryBitmapCache.clear()
             knownFailedKeys.clear()
             transientCooldownUntilMs.clear()
@@ -391,6 +399,7 @@ class FaviconCacheRepository(
         withContext(ioDispatcher) {
             diskWriteMutex.withLock {
                 synchronized(cacheClearLock) {
+                    failStateGeneration.incrementAndGet()
                     memoryBitmapCache.clear()
                     knownFailedKeys.clear()
                     transientCooldownUntilMs.clear()
@@ -588,15 +597,17 @@ class FaviconCacheRepository(
         }
 
         val now = nowMs()
+        val failGenBeforeRead = failStateGeneration.get()
         CacheFailureMarkers.freshUntilMs(failFile, now, FAILURE_MARKER_TTL_MS)?.let { expiresAt ->
-            markKeyFailedIfCurrent(source.cacheKey, colorMode, expiresAt, expectedGen)
+            markKeyFailedIfCurrent(source.cacheKey, colorMode, expiresAt, expectedGen, failGenBeforeRead)
             return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
         }
 
+        val cooldownFailGen = failStateGeneration.get()
         if (isInTransientCooldown(source.cacheKey, now) || !refreshConnectivityEdge()) {
             val siblingFavicon = tryDecodeSiblingFallback(source.cacheKey, colorMode, expectedGen)
             if (siblingFavicon == null && isInTransientCooldown(source.cacheKey, now)) {
-                markTransientNoSiblingIfCurrent(source.cacheKey, colorMode, expectedGen)
+                markTransientNoSiblingIfCurrent(source.cacheKey, colorMode, expectedGen, cooldownFailGen)
             }
             return SourceOutcome(
                 favicon = siblingFavicon,
@@ -641,9 +652,10 @@ class FaviconCacheRepository(
 
         return when (fetchOutcome) {
             FetchOutcome.TransientFailure -> {
+                val transientFailGen = failStateGeneration.get()
                 val siblingFavicon = tryDecodeSiblingFallback(source.cacheKey, colorMode, expectedGen)
                 if (siblingFavicon == null && isInTransientCooldown(source.cacheKey, nowMs())) {
-                    markTransientNoSiblingIfCurrent(source.cacheKey, colorMode, expectedGen)
+                    markTransientNoSiblingIfCurrent(source.cacheKey, colorMode, expectedGen, transientFailGen)
                 }
                 SourceOutcome(
                     favicon = siblingFavicon,
@@ -653,42 +665,32 @@ class FaviconCacheRepository(
             }
 
             FetchOutcome.PermanentFailure -> {
-                writeFailMarkerLocked(failFile, expectedGen)?.let { expiresAt ->
-                    markKeyFailedIfCurrent(source.cacheKey, colorMode, expiresAt, expectedGen)
-                }
+                writeFailMarkerAndMarkKnown(source.cacheKey, colorMode, failFile, expectedGen)
                 SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
             }
 
             is FetchOutcome.Success -> {
                 val rawBytes = fetchOutcome.rawBytes
                 if (rawBytes.isEmpty()) {
-                    writeFailMarkerLocked(failFile, expectedGen)?.let { expiresAt ->
-                        markKeyFailedIfCurrent(source.cacheKey, colorMode, expiresAt, expectedGen)
-                    }
+                    writeFailMarkerAndMarkKnown(source.cacheKey, colorMode, failFile, expectedGen)
                     return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
                 }
                 if (source is FaviconSource.GoogleFaviconHost && defaultGlobeSha256 != null) {
                     val rawSha256 = sha256Hex(rawBytes)
                     if (rawSha256 == defaultGlobeSha256) {
-                        writeFailMarkerLocked(failFile, expectedGen)?.let { expiresAt ->
-                            markKeyFailedIfCurrent(source.cacheKey, colorMode, expiresAt, expectedGen)
-                        }
+                        writeFailMarkerAndMarkKnown(source.cacheKey, colorMode, failFile, expectedGen)
                         return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
                     }
                 }
                 if (rawBytes.size > MAX_FAVICON_DOWNLOAD_BYTES ||
                     IcoDecoder.isXmlOrTextMarkupPrefix(rawBytes)
                 ) {
-                    writeFailMarkerLocked(failFile, expectedGen)?.let { expiresAt ->
-                        markKeyFailedIfCurrent(source.cacheKey, colorMode, expiresAt, expectedGen)
-                    }
+                    writeFailMarkerAndMarkKnown(source.cacheKey, colorMode, failFile, expectedGen)
                     return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
                 }
                 val pngBytes = faviconTranscoder(rawBytes, colorMode)
                 if (pngBytes == null || pngBytes.isEmpty() || pngBytes.size > MAX_FAVICON_DOWNLOAD_BYTES) {
-                    writeFailMarkerLocked(failFile, expectedGen)?.let { expiresAt ->
-                        markKeyFailedIfCurrent(source.cacheKey, colorMode, expiresAt, expectedGen)
-                    }
+                    writeFailMarkerAndMarkKnown(source.cacheKey, colorMode, failFile, expectedGen)
                     return SourceOutcome(favicon = null, hasCachedEntry = false, permanentFailed = true)
                 }
 
@@ -868,9 +870,12 @@ class FaviconCacheRepository(
         val existed = destFile.exists()
         val failExisted = staleFailFile.exists()
         SafeKey.writeBytesAtomically(destFile, bytes)
-        knownFailedKeys.remove(cacheKey)
-        transientCooldownUntilMs.remove(cacheKey)
-        transientNoSiblingModeMask.remove(cacheKey)
+        synchronized(cacheClearLock) {
+            failStateGeneration.incrementAndGet()
+            knownFailedKeys.remove(cacheKey)
+            transientCooldownUntilMs.remove(cacheKey)
+            transientNoSiblingModeMask.remove(cacheKey)
+        }
         val now = nowMs()
         runCatching { destFile.setLastModified(now) }
         val deletedFail = failExisted && staleFailFile.delete()
@@ -891,16 +896,26 @@ class FaviconCacheRepository(
         true
     }
 
-    private suspend fun writeFailMarkerLocked(
+    private suspend fun writeFailMarkerAndMarkKnown(
+        cacheKey: String,
+        colorMode: Boolean,
         failFile: File,
         expectedGen: Long,
-    ): Long? {
-        return diskWriteMutex.withLock {
-            if (cacheGeneration.get() != expectedGen) return@withLock null
+    ) {
+        diskWriteMutex.withLock {
+            if (cacheGeneration.get() != expectedGen) return@withLock
             ensureDiskCountInitializedLocked()
             val existed = failFile.exists()
             val now = nowMs()
             CacheFailureMarkers.writeTimestampAtomically(failFile, now)
+            val expiresAt = now + FAILURE_MARKER_TTL_MS
+            markKeyFailedIfCurrent(
+                cacheKey = cacheKey,
+                colorMode = colorMode,
+                expiresAtMs = expiresAt,
+                expectedGen = expectedGen,
+                expectedFailGen = failStateGeneration.get(),
+            )
             val epoch = writeEpoch.incrementAndGet()
             lastWriteEpochByFileName[failFile.name] = epoch
             if (!existed) {
@@ -909,7 +924,6 @@ class FaviconCacheRepository(
             if (estimatedDiskFileCount > maxDiskFiles) {
                 enforceDiskLimitLocked(now)
             }
-            now + FAILURE_MARKER_TTL_MS
         }
     }
 
@@ -1036,9 +1050,10 @@ class FaviconCacheRepository(
         colorMode: Boolean,
         expiresAtMs: Long,
         expectedGen: Long,
+        expectedFailGen: Long,
     ) {
         synchronized(cacheClearLock) {
-            if (cacheGeneration.get() == expectedGen) {
+            if (cacheGeneration.get() == expectedGen && failStateGeneration.get() == expectedFailGen) {
                 val bit = modeBit(colorMode)
                 knownFailedKeys.compute(cacheKey) { _, existing ->
                     if (existing != null && existing.expiresAtMs > expiresAtMs) {
@@ -1064,9 +1079,13 @@ class FaviconCacheRepository(
         cacheKey: String,
         colorMode: Boolean,
         expectedGen: Long,
+        expectedFailGen: Long,
     ) {
         synchronized(cacheClearLock) {
-            if (cacheGeneration.get() == expectedGen && isInTransientCooldown(cacheKey, nowMs())) {
+            if (cacheGeneration.get() == expectedGen &&
+                failStateGeneration.get() == expectedFailGen &&
+                isInTransientCooldown(cacheKey, nowMs())
+            ) {
                 val bit = modeBit(colorMode)
                 transientNoSiblingModeMask.merge(cacheKey, bit) { prev, next -> prev or next }
             }
@@ -1078,8 +1097,11 @@ class FaviconCacheRepository(
         if (!online) {
             lastConnected.set(false)
         } else if (lastConnected.compareAndSet(false, true)) {
-            transientCooldownUntilMs.clear()
-            transientNoSiblingModeMask.clear()
+            synchronized(cacheClearLock) {
+                failStateGeneration.incrementAndGet()
+                transientCooldownUntilMs.clear()
+                transientNoSiblingModeMask.clear()
+            }
         }
         return online
     }
@@ -1117,8 +1139,10 @@ class FaviconCacheRepository(
 
     private fun hasFreshFailMarkerForKey(cacheKey: String, colorMode: Boolean, now: Long): Boolean {
         val file = runCatching { failMarkerFileFor(cacheKey) }.getOrNull() ?: return false
+        val expectedGen = cacheGeneration.get()
+        val expectedFailGen = failStateGeneration.get()
         val expiresAt = CacheFailureMarkers.freshUntilMs(file, now, FAILURE_MARKER_TTL_MS) ?: return false
-        markKeyFailedIfCurrent(cacheKey, colorMode, expiresAt, cacheGeneration.get())
+        markKeyFailedIfCurrent(cacheKey, colorMode, expiresAt, expectedGen, expectedFailGen)
         return true
     }
 
