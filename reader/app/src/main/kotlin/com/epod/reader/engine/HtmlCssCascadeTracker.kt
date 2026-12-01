@@ -1,0 +1,571 @@
+package com.epod.reader.engine
+
+import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.splitClassTokens
+
+internal data class OpenInlineSpan(
+    val style: InlineStyle,
+    val start: Int,
+    val fromCss: Boolean = false,
+    val sizeScale: Float = 1f,
+    val ownerId: Int = 0,
+    val openSeq: Int = 0,
+) {
+    fun toInlineStyleSpan(endPos: Int): InlineStyleSpan = InlineStyleSpan(
+        start = start,
+        end = endPos,
+        style = style,
+        fromCss = fromCss,
+        sizeScale = sizeScale,
+    )
+}
+
+internal data class OrderedInlineSpan(
+    val span: InlineStyleSpan,
+    val openSeq: Int,
+)
+
+internal fun closeOpenSpanTo(
+    opened: OpenInlineSpan,
+    endPos: Int,
+    outClosedSpans: MutableList<OrderedInlineSpan>,
+    maxSpansPerBlock: Int = HtmlBlockParser.MAX_SPANS_PER_BLOCK,
+) {
+    if (endPos > opened.start && outClosedSpans.size < maxSpansPerBlock) {
+        outClosedSpans.add(OrderedInlineSpan(opened.toInlineStyleSpan(endPos), opened.openSeq))
+    }
+}
+
+internal fun incrementTagCount(counts: MutableMap<String, Int>, tag: String) {
+    counts[tag] = (counts[tag] ?: 0) + 1
+}
+
+internal fun decrementTagCount(counts: MutableMap<String, Int>, tag: String) {
+    val prev = counts[tag] ?: return
+    if (prev <= 1) {
+        counts.remove(tag)
+    } else {
+        counts[tag] = prev - 1
+    }
+}
+
+internal data class SuspendedCssSpan(
+    val style: InlineStyle,
+    val sizeScale: Float,
+    val ownerId: Int,
+    val openSeq: Int,
+)
+
+internal class ContainerCssFrame(
+    val tag: String,
+    val ownerId: Int,
+    val ownBlockStyle: PublisherBlockStyle?,
+    val inheritedFontSizeScale: Float,
+    val inheritedFontWeight: CssFontWeight?,
+    val inheritedFontStyle: CssFontStyle?,
+    val inheritedTextAlign: BlockTextAlign?,
+    val inheritedTextTransform: CssTextTransform?,
+    val inheritedSmallCaps: Boolean,
+    val accumulatedMarginLeftEm: Float,
+    val accumulatedMarginRightEm: Float,
+    val suspendedSpans: List<SuspendedCssSpan>? = null,
+    var lastChildBlockTag: String? = null,
+)
+
+internal class LeafCssEntry(
+    val tag: String,
+    val ownerId: Int,
+    val suspendedSpans: List<SuspendedCssSpan>? = null,
+)
+
+internal class InlineCssEntry(
+    val tag: String,
+    val ownerId: Int,
+    val suspendedSpans: List<SuspendedCssSpan>? = null,
+)
+
+/**
+ * Tracks EPUB CSS container/leaf/inline cascade stacks, inherited block properties, bounded stack
+ * depths, O(1) tag-close checks, and suspension/resumption of ancestor CSS spans on resets.
+ */
+internal class HtmlCssCascadeTracker(
+    private val cssStylesheet: EpubCssStylesheet?,
+    private val activeText: StringBuilder,
+    private val openInlineStack: ArrayList<OpenInlineSpan>,
+    private val closedSpans: ArrayList<OrderedInlineSpan>,
+    private val nextSpanSeq: () -> Int,
+) {
+    private val containerCssStack = ArrayList<ContainerCssFrame>()
+    private val containerTagCounts = HashMap<String, Int>()
+    private var activeLeafBlockCss: LeafCssEntry? = null
+    private val inlineCssTagStack = ArrayList<InlineCssEntry>()
+    private val inlineTagCounts = HashMap<String, Int>()
+    private val activeCssOwnerIds = HashSet<Int>()
+
+    var activeBlockPublisherStyle: PublisherBlockStyle? = null
+        private set
+    private var rootLastBlockTag: String? = null
+    private var nextCssOwnerId = 1
+
+    private fun allocOwnerId(): Int {
+        val id = nextCssOwnerId++
+        activeCssOwnerIds.add(id)
+        return id
+    }
+
+    private fun pushCssInlineStyle(
+        style: InlineStyle,
+        sizeScale: Float = 1f,
+        ownerId: Int,
+    ) {
+        if (openInlineStack.size >= HtmlBlockParser.MAX_OPEN_INLINE_STACK_DEPTH) return
+        openInlineStack.add(
+            OpenInlineSpan(
+                style = style,
+                start = activeText.length,
+                fromCss = true,
+                sizeScale = sizeScale,
+                ownerId = ownerId,
+                openSeq = nextSpanSeq(),
+            ),
+        )
+    }
+
+    private fun closeCssOwnerSpans(ownerId: Int) {
+        if (ownerId == 0) return
+        activeCssOwnerIds.remove(ownerId)
+        if (openInlineStack.isEmpty()) return
+        val endPos = activeText.length
+        for (i in openInlineStack.lastIndex downTo 0) {
+            if (openInlineStack[i].ownerId == ownerId) {
+                val opened = openInlineStack.removeAt(i)
+                closeOpenSpanTo(opened, endPos, closedSpans)
+            }
+        }
+    }
+
+    private fun suspendMatchingCssSpans(
+        suspendTransform: Boolean,
+        suspendSmallCaps: Boolean,
+        suspendUnderline: Boolean,
+        suspendStrike: Boolean,
+    ): List<SuspendedCssSpan>? {
+        if ((!suspendTransform && !suspendSmallCaps && !suspendUnderline && !suspendStrike) ||
+            openInlineStack.isEmpty()
+        ) {
+            return null
+        }
+        val endPos = activeText.length
+        var suspended: ArrayList<SuspendedCssSpan>? = null
+        var writeIdx = 0
+        for (readIdx in openInlineStack.indices) {
+            val opened = openInlineStack[readIdx]
+            val matches = opened.fromCss && when (opened.style) {
+                InlineStyle.UPPERCASE, InlineStyle.LOWERCASE, InlineStyle.CAPITALIZE -> suspendTransform
+                InlineStyle.SMALL_CAPS -> suspendSmallCaps
+                InlineStyle.UNDERLINE -> suspendUnderline
+                InlineStyle.STRIKETHROUGH -> suspendStrike
+                else -> false
+            }
+            if (matches) {
+                closeOpenSpanTo(opened, endPos, closedSpans)
+                if (suspended == null) suspended = ArrayList(2)
+                suspended.add(
+                    SuspendedCssSpan(
+                        style = opened.style,
+                        sizeScale = opened.sizeScale,
+                        ownerId = opened.ownerId,
+                        openSeq = opened.openSeq,
+                    ),
+                )
+            } else {
+                openInlineStack[writeIdx++] = opened
+            }
+        }
+        while (openInlineStack.size > writeIdx) {
+            openInlineStack.removeAt(openInlineStack.lastIndex)
+        }
+        return suspended
+    }
+
+    private fun resumeSuspendedCssSpans(suspended: List<SuspendedCssSpan>?) {
+        if (suspended.isNullOrEmpty()) return
+        val pos = activeText.length
+        for (item in suspended) {
+            if (item.ownerId != 0 && item.ownerId !in activeCssOwnerIds) continue
+            if (openInlineStack.size >= HtmlBlockParser.MAX_OPEN_INLINE_STACK_DEPTH) break
+            openInlineStack.add(
+                OpenInlineSpan(
+                    style = item.style,
+                    start = pos,
+                    fromCss = true,
+                    sizeScale = item.sizeScale,
+                    ownerId = item.ownerId,
+                    openSeq = item.openSeq,
+                ),
+            )
+        }
+    }
+
+    private fun hasActiveFromCssSpan(style: InlineStyle): Boolean =
+        openInlineStack.any { it.fromCss && it.style == style }
+
+    private fun pushBlockCssInlineSpans(
+        textTransform: CssTextTransform?,
+        smallCaps: Boolean?,
+        textUnderline: Boolean?,
+        textStrikethrough: Boolean?,
+        ownerId: Int,
+    ) {
+        when (textTransform) {
+            CssTextTransform.UPPERCASE -> pushCssInlineStyle(InlineStyle.UPPERCASE, ownerId = ownerId)
+            CssTextTransform.LOWERCASE -> pushCssInlineStyle(InlineStyle.LOWERCASE, ownerId = ownerId)
+            CssTextTransform.CAPITALIZE -> pushCssInlineStyle(InlineStyle.CAPITALIZE, ownerId = ownerId)
+            CssTextTransform.NONE, null -> Unit
+        }
+        if (smallCaps == true) {
+            pushCssInlineStyle(InlineStyle.SMALL_CAPS, ownerId = ownerId)
+        }
+        if (textUnderline == true) {
+            pushCssInlineStyle(InlineStyle.UNDERLINE, ownerId = ownerId)
+        }
+        if (textStrikethrough == true) {
+            pushCssInlineStyle(InlineStyle.STRIKETHROUGH, ownerId = ownerId)
+        }
+    }
+
+    fun closeActiveLeafBlockCss() {
+        val prevLeaf = activeLeafBlockCss ?: return
+        activeLeafBlockCss = null
+        closeCssOwnerSpans(prevLeaf.ownerId)
+        resumeSuspendedCssSpans(prevLeaf.suspendedSpans)
+        val parent = containerCssStack.lastOrNull()
+        if (parent != null) {
+            parent.lastChildBlockTag = prevLeaf.tag
+            activeBlockPublisherStyle = parent.ownBlockStyle
+        } else {
+            rootLastBlockTag = prevLeaf.tag
+            activeBlockPublisherStyle = null
+        }
+    }
+
+    fun openCssBlockElement(
+        tag: String,
+        attrs: Map<String, String>,
+        isSelfClosing: Boolean,
+        isContainer: Boolean,
+    ) {
+        if (cssStylesheet == null) return
+        closeActiveLeafBlockCss()
+        val isBody = (tag == "body")
+        val inlineStyle = attrs["style"]
+        if (cssStylesheet.ruleCount == 0 && inlineStyle.isNullOrBlank() && containerCssStack.isEmpty()) {
+            if (!isBody) {
+                rootLastBlockTag = tag
+            }
+            activeBlockPublisherStyle = null
+            return
+        }
+        if (!isSelfClosing && isContainer && containerCssStack.size >= MAX_CSS_CONTAINER_STACK_DEPTH) {
+            activeBlockPublisherStyle = containerCssStack.lastOrNull()?.ownBlockStyle
+            return
+        }
+
+        val parent = containerCssStack.lastOrNull()
+        val prevSibling = parent?.lastChildBlockTag ?: rootLastBlockTag
+        val classes = if (cssStylesheet.ruleCount > 0) splitClassTokens(attrs["class"]) else emptySet()
+        val id = attrs["id"]
+        val computed = cssStylesheet.resolve(
+            tag = tag,
+            classes = classes,
+            id = id,
+            inlineStyle = inlineStyle,
+            prevSiblingTag = prevSibling,
+        )
+
+        if (isBody) {
+            if (!isSelfClosing) {
+                val bodyAlign = computed.textAlign?.takeIf {
+                    it == BlockTextAlign.CENTER || it == BlockTextAlign.RIGHT
+                }
+                val suspendedSpans = suspendMatchingCssSpans(
+                    suspendTransform = computed.textTransform != null,
+                    suspendSmallCaps = computed.smallCaps == false,
+                    suspendUnderline = computed.textUnderline == false,
+                    suspendStrike = computed.textStrikethrough == false,
+                )
+                val pushTransform = computed.textTransform?.takeUnless { it == CssTextTransform.NONE }
+                val ownerId = if (pushTransform != null ||
+                    computed.smallCaps == true ||
+                    computed.textUnderline == true ||
+                    computed.textStrikethrough == true
+                ) {
+                    allocOwnerId()
+                } else {
+                    0
+                }
+                if (ownerId != 0) {
+                    pushBlockCssInlineSpans(
+                        textTransform = pushTransform,
+                        smallCaps = computed.smallCaps,
+                        textUnderline = computed.textUnderline,
+                        textStrikethrough = computed.textStrikethrough,
+                        ownerId = ownerId,
+                    )
+                }
+                val bodyOwnStyle = PublisherBlockStyle(
+                    fontWeight = computed.fontWeight,
+                    fontStyle = computed.fontStyle,
+                    textAlign = bodyAlign,
+                ).takeUnless { it.isEmpty() }
+                containerCssStack.add(
+                    ContainerCssFrame(
+                        tag = tag,
+                        ownerId = ownerId,
+                        ownBlockStyle = bodyOwnStyle,
+                        inheritedFontSizeScale = 1f,
+                        inheritedFontWeight = computed.fontWeight,
+                        inheritedFontStyle = computed.fontStyle,
+                        inheritedTextAlign = bodyAlign,
+                        inheritedTextTransform = pushTransform,
+                        inheritedSmallCaps = computed.smallCaps == true,
+                        accumulatedMarginLeftEm = 0f,
+                        accumulatedMarginRightEm = 0f,
+                        suspendedSpans = suspendedSpans,
+                    ),
+                )
+                incrementTagCount(containerTagCounts, tag)
+                activeBlockPublisherStyle = bodyOwnStyle
+            }
+            return
+        }
+
+        val parentScale = parent?.inheritedFontSizeScale ?: 1f
+        val combinedScale = if (computed.fontSizeScale != null) {
+            (parentScale * computed.fontSizeScale).coerceIn(
+                EpubCssParser.MIN_TEXT_SIZE_SCALE,
+                EpubCssParser.MAX_TEXT_SIZE_SCALE,
+            )
+        } else {
+            parentScale
+        }
+        val effectiveScale = combinedScale.takeUnless { it in 0.97f..1.03f }
+        val effWeight = computed.fontWeight ?: parent?.inheritedFontWeight
+        val effStyle = computed.fontStyle ?: parent?.inheritedFontStyle
+        val isDifferentiated = tag in HEADING_TAGS ||
+            tag == "blockquote" ||
+            classes.isNotEmpty() ||
+            !id.isNullOrBlank() ||
+            !inlineStyle.isNullOrBlank() ||
+            parent?.inheritedTextAlign != null ||
+            effectiveScale != null
+        val effAlign = when {
+            computed.textAlign == BlockTextAlign.LEFT && !isDifferentiated -> null
+            computed.textAlign != null -> computed.textAlign
+            else -> parent?.inheritedTextAlign
+        }
+        val effMarginLeft = ((parent?.accumulatedMarginLeftEm ?: 0f) + (computed.marginLeftEm ?: 0f))
+            .coerceIn(0f, EpubCssParser.MAX_HORIZONTAL_INDENT_EM)
+        val effMarginRight = ((parent?.accumulatedMarginRightEm ?: 0f) + (computed.marginRightEm ?: 0f))
+            .coerceIn(0f, EpubCssParser.MAX_HORIZONTAL_INDENT_EM)
+        val blockStyle = PublisherBlockStyle(
+            fontSizeScale = effectiveScale,
+            fontWeight = effWeight,
+            fontStyle = effStyle,
+            textAlign = effAlign,
+            marginTopEm = computed.marginTopEm,
+            marginBottomEm = computed.marginBottomEm,
+            marginLeftEm = effMarginLeft.takeIf { it > 0f || computed.marginLeftEm != null },
+            marginRightEm = effMarginRight.takeIf { it > 0f || computed.marginRightEm != null },
+            textIndentEm = computed.textIndentEm,
+        ).takeUnless { it.isEmpty() }
+
+        if (isSelfClosing) {
+            if (parent != null) parent.lastChildBlockTag = tag else rootLastBlockTag = tag
+            return
+        }
+
+        val suspendedSpans = suspendMatchingCssSpans(
+            suspendTransform = computed.textTransform != null,
+            suspendSmallCaps = computed.smallCaps == false,
+            suspendUnderline = computed.textUnderline == false,
+            suspendStrike = computed.textStrikethrough == false,
+        )
+        val pushTransform = computed.textTransform?.takeUnless { it == CssTextTransform.NONE }
+        val pushSmallCaps = computed.smallCaps == true &&
+            (isContainer || !hasActiveFromCssSpan(InlineStyle.SMALL_CAPS))
+        val needsInlineSpan = pushTransform != null ||
+            pushSmallCaps ||
+            computed.textUnderline == true ||
+            computed.textStrikethrough == true
+        val ownerId = if (needsInlineSpan) allocOwnerId() else 0
+        if (ownerId != 0) {
+            pushBlockCssInlineSpans(
+                textTransform = pushTransform,
+                smallCaps = if (pushSmallCaps) true else null,
+                textUnderline = computed.textUnderline,
+                textStrikethrough = computed.textStrikethrough,
+                ownerId = ownerId,
+            )
+        }
+
+        if (isContainer) {
+            val containerTransform = when (computed.textTransform) {
+                CssTextTransform.NONE -> null
+                null -> parent?.inheritedTextTransform
+                else -> computed.textTransform
+            }
+            val containerSmallCaps = computed.smallCaps ?: (parent?.inheritedSmallCaps ?: false)
+            containerCssStack.add(
+                ContainerCssFrame(
+                    tag = tag,
+                    ownerId = ownerId,
+                    ownBlockStyle = blockStyle,
+                    inheritedFontSizeScale = combinedScale,
+                    inheritedFontWeight = effWeight,
+                    inheritedFontStyle = effStyle,
+                    inheritedTextAlign = effAlign,
+                    inheritedTextTransform = containerTransform,
+                    inheritedSmallCaps = containerSmallCaps,
+                    accumulatedMarginLeftEm = effMarginLeft,
+                    accumulatedMarginRightEm = effMarginRight,
+                    suspendedSpans = suspendedSpans,
+                ),
+            )
+            incrementTagCount(containerTagCounts, tag)
+            activeBlockPublisherStyle = blockStyle
+        } else {
+            activeLeafBlockCss = LeafCssEntry(
+                tag = tag,
+                ownerId = ownerId,
+                suspendedSpans = suspendedSpans,
+            )
+            activeBlockPublisherStyle = blockStyle
+        }
+    }
+
+    fun closeCssContainerElement(tag: String) {
+        if (cssStylesheet == null) return
+        closeActiveLeafBlockCss()
+        if ((containerTagCounts[tag] ?: 0) <= 0) return
+        val matchIdx = containerCssStack.indexOfLast { it.tag == tag }
+        if (matchIdx >= 0) {
+            while (containerCssStack.size > matchIdx) {
+                val popped = containerCssStack.removeAt(containerCssStack.lastIndex)
+                decrementTagCount(containerTagCounts, popped.tag)
+                closeCssOwnerSpans(popped.ownerId)
+                resumeSuspendedCssSpans(popped.suspendedSpans)
+            }
+            val newParent = containerCssStack.lastOrNull()
+            if (tag != "body") {
+                if (newParent != null) {
+                    newParent.lastChildBlockTag = tag
+                } else {
+                    rootLastBlockTag = tag
+                }
+            }
+            activeBlockPublisherStyle = newParent?.ownBlockStyle
+        }
+    }
+
+    fun openCssInlineElement(
+        tag: String,
+        attrs: Map<String, String>,
+        semanticSkipMask: Int = 0,
+    ) {
+        if (cssStylesheet == null) return
+        val inlineStyle = attrs["style"]
+        if (cssStylesheet.ruleCount == 0 && inlineStyle.isNullOrBlank()) return
+        if (inlineCssTagStack.size >= MAX_CSS_INLINE_TAG_STACK_DEPTH) return
+
+        val classes = if (cssStylesheet.ruleCount > 0) splitClassTokens(attrs["class"]) else emptySet()
+        val computed = cssStylesheet.resolve(
+            tag = tag,
+            classes = classes,
+            id = attrs["id"],
+            inlineStyle = inlineStyle,
+            prevSiblingTag = null,
+        )
+
+        val suspendedSpans = suspendMatchingCssSpans(
+            suspendTransform = computed.textTransform != null,
+            suspendSmallCaps = computed.smallCaps == false,
+            suspendUnderline = computed.textUnderline == false,
+            suspendStrike = computed.textStrikethrough == false,
+        )
+
+        var ownerId = 0
+        fun ensureOwnerId(): Int {
+            if (ownerId == 0) ownerId = allocOwnerId()
+            return ownerId
+        }
+
+        if (computed.fontWeight == CssFontWeight.BOLD && (semanticSkipMask and SKIP_SEMANTIC_BOLD) == 0) {
+            pushCssInlineStyle(InlineStyle.BOLD, ownerId = ensureOwnerId())
+        }
+        if (computed.fontStyle == CssFontStyle.ITALIC && (semanticSkipMask and SKIP_SEMANTIC_ITALIC) == 0) {
+            pushCssInlineStyle(InlineStyle.ITALIC, ownerId = ensureOwnerId())
+        }
+        if (computed.textUnderline == true && (semanticSkipMask and SKIP_SEMANTIC_UNDERLINE) == 0) {
+            pushCssInlineStyle(InlineStyle.UNDERLINE, ownerId = ensureOwnerId())
+        }
+        if (computed.textStrikethrough == true && (semanticSkipMask and SKIP_SEMANTIC_STRIKE) == 0) {
+            pushCssInlineStyle(InlineStyle.STRIKETHROUGH, ownerId = ensureOwnerId())
+        }
+        when (computed.textTransform) {
+            CssTextTransform.UPPERCASE -> pushCssInlineStyle(InlineStyle.UPPERCASE, ownerId = ensureOwnerId())
+            CssTextTransform.LOWERCASE -> pushCssInlineStyle(InlineStyle.LOWERCASE, ownerId = ensureOwnerId())
+            CssTextTransform.CAPITALIZE -> pushCssInlineStyle(InlineStyle.CAPITALIZE, ownerId = ensureOwnerId())
+            CssTextTransform.NONE, null -> Unit
+        }
+        if (computed.smallCaps == true) {
+            pushCssInlineStyle(InlineStyle.SMALL_CAPS, ownerId = ensureOwnerId())
+        }
+        val scale = computed.fontSizeScale
+        if (scale != null && scale !in 0.97f..1.03f && (semanticSkipMask and SKIP_SEMANTIC_FONT_SIZE) == 0) {
+            pushCssInlineStyle(
+                style = InlineStyle.FONT_SIZE,
+                sizeScale = scale,
+                ownerId = ensureOwnerId(),
+            )
+        }
+
+        if (ownerId != 0 || !suspendedSpans.isNullOrEmpty() || inlineCssTagStack.isNotEmpty()) {
+            inlineCssTagStack.add(
+                InlineCssEntry(
+                    tag = tag,
+                    ownerId = ownerId,
+                    suspendedSpans = suspendedSpans,
+                ),
+            )
+            incrementTagCount(inlineTagCounts, tag)
+        }
+    }
+
+    fun closeCssInlineElement(tag: String) {
+        if (cssStylesheet == null || inlineCssTagStack.isEmpty()) return
+        if ((inlineTagCounts[tag] ?: 0) <= 0) return
+        val matchIdx = inlineCssTagStack.indexOfLast { it.tag == tag }
+        if (matchIdx >= 0) {
+            while (inlineCssTagStack.size > matchIdx) {
+                val popped = inlineCssTagStack.removeAt(inlineCssTagStack.lastIndex)
+                decrementTagCount(inlineTagCounts, popped.tag)
+                closeCssOwnerSpans(popped.ownerId)
+                resumeSuspendedCssSpans(popped.suspendedSpans)
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_CSS_CONTAINER_STACK_DEPTH = 128
+        const val MAX_CSS_INLINE_TAG_STACK_DEPTH = 64
+
+        const val SKIP_SEMANTIC_BOLD = 1 shl 0
+        const val SKIP_SEMANTIC_ITALIC = 1 shl 1
+        const val SKIP_SEMANTIC_UNDERLINE = 1 shl 2
+        const val SKIP_SEMANTIC_STRIKE = 1 shl 3
+        const val SKIP_SEMANTIC_FONT_SIZE = 1 shl 4
+
+        val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+        val CSS_CONTAINER_TAGS = setOf("body", "div", "section", "article", "main", "header", "address", "blockquote")
+    }
+}

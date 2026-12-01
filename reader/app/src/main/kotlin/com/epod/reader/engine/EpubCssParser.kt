@@ -147,34 +147,42 @@ class EpubCssStylesheet internal constructor(
         inlineStyle: String? = null,
         prevSiblingTag: String? = null,
     ): CssComputedDeclaration {
-        val normTag = tag.lowercase(Locale.US)
-        val normId = id?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.US)
-        val normPrevTag = prevSiblingTag?.lowercase(Locale.US)
+        if (rules.isEmpty() && inlineStyle.isNullOrBlank()) {
+            return EMPTY_DECLARATION
+        }
+        val candidates = if (rules.isEmpty()) {
+            emptyList()
+        } else {
+            val normTag = tag.lowercase(Locale.US)
+            val normId = id?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.US)
+            val normPrevTag = prevSiblingTag?.lowercase(Locale.US)
 
-        val candidates = ArrayList<CssRule>(8)
-        byTag[normTag]?.forEach { rule ->
-            if (rule.selector.matches(normTag, classes, normId, normPrevTag)) {
-                candidates.add(rule)
-            }
-        }
-        if (normPrevTag != null) {
-            byAdjacentTag[normTag]?.forEach { rule ->
-                if (rule.selector.matches(normTag, classes, normId, normPrevTag)) {
-                    candidates.add(rule)
+            ArrayList<CssRule>(8).also { list ->
+                byTag[normTag]?.forEach { rule ->
+                    if (rule.selector.matches(normTag, classes, normId, normPrevTag)) {
+                        list.add(rule)
+                    }
                 }
-            }
-        }
-        for (cls in classes) {
-            byClass[cls]?.forEach { rule ->
-                if (rule.selector.matches(normTag, classes, normId, normPrevTag)) {
-                    candidates.add(rule)
+                if (normPrevTag != null) {
+                    byAdjacentTag[normTag]?.forEach { rule ->
+                        if (rule.selector.matches(normTag, classes, normId, normPrevTag)) {
+                            list.add(rule)
+                        }
+                    }
                 }
-            }
-        }
-        if (normId != null) {
-            byId[normId]?.forEach { rule ->
-                if (rule.selector.matches(normTag, classes, normId, normPrevTag)) {
-                    candidates.add(rule)
+                for (cls in classes) {
+                    byClass[cls]?.forEach { rule ->
+                        if (rule.selector.matches(normTag, classes, normId, normPrevTag)) {
+                            list.add(rule)
+                        }
+                    }
+                }
+                if (normId != null) {
+                    byId[normId]?.forEach { rule ->
+                        if (rule.selector.matches(normTag, classes, normId, normPrevTag)) {
+                            list.add(rule)
+                        }
+                    }
                 }
             }
         }
@@ -695,22 +703,8 @@ object EpubCssParser {
         var smallCapsImportant = false
         var textAlign: BlockTextAlign? = null
         var textAlignImportant = false
-        var marginTopEm: Float? = null
-        var marginTopImportant = false
-        var marginBottomEm: Float? = null
-        var marginBottomImportant = false
-        var marginLeftEm: Float? = null
-        var marginLeftImportant = false
-        var marginRightEm: Float? = null
-        var marginRightImportant = false
-        var paddingTopEm: Float? = null
-        var paddingTopImportant = false
-        var paddingBottomEm: Float? = null
-        var paddingBottomImportant = false
-        var paddingLeftEm: Float? = null
-        var paddingLeftImportant = false
-        var paddingRightEm: Float? = null
-        var paddingRightImportant = false
+        val marginBox = MutableCssBox()
+        val paddingBox = MutableCssBox()
         var textIndentEm: Float? = null
         var textIndentImportant = false
 
@@ -783,144 +777,16 @@ object EpubCssParser {
                         textAlignImportant = isImportant
                     }
                 }
-                "margin" -> {
-                    val box = parseBoxShorthand(valueStr)
-                    if (box != null) {
-                        box.top?.takeIf { it >= 0f }?.let { v ->
-                            if (isImportant || !marginTopImportant) {
-                                marginTopEm = v.coerceIn(0f, MAX_VERTICAL_MARGIN_EM)
-                                marginTopImportant = isImportant
-                            }
-                        }
-                        box.right?.takeIf { it >= 0f }?.let { v ->
-                            if (isImportant || !marginRightImportant) {
-                                marginRightEm = v.coerceIn(0f, MAX_HORIZONTAL_INDENT_EM)
-                                marginRightImportant = isImportant
-                            }
-                        }
-                        box.bottom?.takeIf { it >= 0f }?.let { v ->
-                            if (isImportant || !marginBottomImportant) {
-                                marginBottomEm = v.coerceIn(0f, MAX_VERTICAL_MARGIN_EM)
-                                marginBottomImportant = isImportant
-                            }
-                        }
-                        box.left?.takeIf { it >= 0f }?.let { v ->
-                            if (isImportant || !marginLeftImportant) {
-                                marginLeftEm = v.coerceIn(0f, MAX_HORIZONTAL_INDENT_EM)
-                                marginLeftImportant = isImportant
-                            }
-                        }
-                    }
-                }
-                "margin-top" -> {
-                    parseLengthEm(valueStr, allowPercentAsHorizontal = false)
-                        ?.takeIf { it >= 0f }
-                        ?.let { v ->
-                            if (isImportant || !marginTopImportant) {
-                                marginTopEm = v.coerceIn(0f, MAX_VERTICAL_MARGIN_EM)
-                                marginTopImportant = isImportant
-                            }
-                        }
-                }
-                "margin-bottom" -> {
-                    parseLengthEm(valueStr, allowPercentAsHorizontal = false)
-                        ?.takeIf { it >= 0f }
-                        ?.let { v ->
-                            if (isImportant || !marginBottomImportant) {
-                                marginBottomEm = v.coerceIn(0f, MAX_VERTICAL_MARGIN_EM)
-                                marginBottomImportant = isImportant
-                            }
-                        }
-                }
-                "margin-left" -> {
-                    parseLengthEm(valueStr, allowPercentAsHorizontal = true)
-                        ?.takeIf { it >= 0f }
-                        ?.let { v ->
-                            if (isImportant || !marginLeftImportant) {
-                                marginLeftEm = v.coerceIn(0f, MAX_HORIZONTAL_INDENT_EM)
-                                marginLeftImportant = isImportant
-                            }
-                        }
-                }
-                "margin-right" -> {
-                    parseLengthEm(valueStr, allowPercentAsHorizontal = true)
-                        ?.takeIf { it >= 0f }
-                        ?.let { v ->
-                            if (isImportant || !marginRightImportant) {
-                                marginRightEm = v.coerceIn(0f, MAX_HORIZONTAL_INDENT_EM)
-                                marginRightImportant = isImportant
-                            }
-                        }
-                }
-                "padding" -> {
-                    val box = parseBoxShorthand(valueStr)
-                    if (box != null) {
-                        box.top?.takeIf { it >= 0f }?.let { v ->
-                            if (isImportant || !paddingTopImportant) {
-                                paddingTopEm = v.coerceIn(0f, MAX_VERTICAL_MARGIN_EM)
-                                paddingTopImportant = isImportant
-                            }
-                        }
-                        box.right?.takeIf { it >= 0f }?.let { v ->
-                            if (isImportant || !paddingRightImportant) {
-                                paddingRightEm = v.coerceIn(0f, MAX_HORIZONTAL_INDENT_EM)
-                                paddingRightImportant = isImportant
-                            }
-                        }
-                        box.bottom?.takeIf { it >= 0f }?.let { v ->
-                            if (isImportant || !paddingBottomImportant) {
-                                paddingBottomEm = v.coerceIn(0f, MAX_VERTICAL_MARGIN_EM)
-                                paddingBottomImportant = isImportant
-                            }
-                        }
-                        box.left?.takeIf { it >= 0f }?.let { v ->
-                            if (isImportant || !paddingLeftImportant) {
-                                paddingLeftEm = v.coerceIn(0f, MAX_HORIZONTAL_INDENT_EM)
-                                paddingLeftImportant = isImportant
-                            }
-                        }
-                    }
-                }
-                "padding-top" -> {
-                    parseLengthEm(valueStr, allowPercentAsHorizontal = false)
-                        ?.takeIf { it >= 0f }
-                        ?.let { v ->
-                            if (isImportant || !paddingTopImportant) {
-                                paddingTopEm = v.coerceIn(0f, MAX_VERTICAL_MARGIN_EM)
-                                paddingTopImportant = isImportant
-                            }
-                        }
-                }
-                "padding-bottom" -> {
-                    parseLengthEm(valueStr, allowPercentAsHorizontal = false)
-                        ?.takeIf { it >= 0f }
-                        ?.let { v ->
-                            if (isImportant || !paddingBottomImportant) {
-                                paddingBottomEm = v.coerceIn(0f, MAX_VERTICAL_MARGIN_EM)
-                                paddingBottomImportant = isImportant
-                            }
-                        }
-                }
-                "padding-left" -> {
-                    parseLengthEm(valueStr, allowPercentAsHorizontal = true)
-                        ?.takeIf { it >= 0f }
-                        ?.let { v ->
-                            if (isImportant || !paddingLeftImportant) {
-                                paddingLeftEm = v.coerceIn(0f, MAX_HORIZONTAL_INDENT_EM)
-                                paddingLeftImportant = isImportant
-                            }
-                        }
-                }
-                "padding-right" -> {
-                    parseLengthEm(valueStr, allowPercentAsHorizontal = true)
-                        ?.takeIf { it >= 0f }
-                        ?.let { v ->
-                            if (isImportant || !paddingRightImportant) {
-                                paddingRightEm = v.coerceIn(0f, MAX_HORIZONTAL_INDENT_EM)
-                                paddingRightImportant = isImportant
-                            }
-                        }
-                }
+                "margin" -> marginBox.applyShorthand(valueStr, isImportant)
+                "margin-top" -> marginBox.applySingleEdge(CssEdge.TOP, valueStr, isImportant)
+                "margin-bottom" -> marginBox.applySingleEdge(CssEdge.BOTTOM, valueStr, isImportant)
+                "margin-left" -> marginBox.applySingleEdge(CssEdge.LEFT, valueStr, isImportant)
+                "margin-right" -> marginBox.applySingleEdge(CssEdge.RIGHT, valueStr, isImportant)
+                "padding" -> paddingBox.applyShorthand(valueStr, isImportant)
+                "padding-top" -> paddingBox.applySingleEdge(CssEdge.TOP, valueStr, isImportant)
+                "padding-bottom" -> paddingBox.applySingleEdge(CssEdge.BOTTOM, valueStr, isImportant)
+                "padding-left" -> paddingBox.applySingleEdge(CssEdge.LEFT, valueStr, isImportant)
+                "padding-right" -> paddingBox.applySingleEdge(CssEdge.RIGHT, valueStr, isImportant)
                 "text-indent" -> {
                     parseLengthEm(valueStr, allowPercentAsHorizontal = true)?.let { v ->
                         if (isImportant || !textIndentImportant) {
@@ -948,24 +814,24 @@ object EpubCssParser {
             smallCapsImportant = smallCapsImportant,
             textAlign = textAlign,
             textAlignImportant = textAlignImportant,
-            marginTopEm = marginTopEm,
-            marginTopImportant = marginTopImportant,
-            marginBottomEm = marginBottomEm,
-            marginBottomImportant = marginBottomImportant,
-            marginLeftEm = marginLeftEm,
-            marginLeftImportant = marginLeftImportant,
-            marginRightEm = marginRightEm,
-            marginRightImportant = marginRightImportant,
+            marginTopEm = marginBox.top,
+            marginTopImportant = marginBox.topImportant,
+            marginBottomEm = marginBox.bottom,
+            marginBottomImportant = marginBox.bottomImportant,
+            marginLeftEm = marginBox.left,
+            marginLeftImportant = marginBox.leftImportant,
+            marginRightEm = marginBox.right,
+            marginRightImportant = marginBox.rightImportant,
             textIndentEm = textIndentEm,
             textIndentImportant = textIndentImportant,
-            paddingTopEm = paddingTopEm,
-            paddingTopImportant = paddingTopImportant,
-            paddingBottomEm = paddingBottomEm,
-            paddingBottomImportant = paddingBottomImportant,
-            paddingLeftEm = paddingLeftEm,
-            paddingLeftImportant = paddingLeftImportant,
-            paddingRightEm = paddingRightEm,
-            paddingRightImportant = paddingRightImportant,
+            paddingTopEm = paddingBox.top,
+            paddingTopImportant = paddingBox.topImportant,
+            paddingBottomEm = paddingBox.bottom,
+            paddingBottomImportant = paddingBox.bottomImportant,
+            paddingLeftEm = paddingBox.left,
+            paddingLeftImportant = paddingBox.leftImportant,
+            paddingRightEm = paddingBox.right,
+            paddingRightImportant = paddingBox.rightImportant,
         )
     }
 
@@ -1075,6 +941,60 @@ object EpubCssParser {
         "right", "end" -> BlockTextAlign.RIGHT
         "justify" -> BlockTextAlign.JUSTIFY
         else -> null
+    }
+
+    private enum class CssEdge(val isHorizontal: Boolean, val maxEm: Float) {
+        TOP(false, MAX_VERTICAL_MARGIN_EM),
+        RIGHT(true, MAX_HORIZONTAL_INDENT_EM),
+        BOTTOM(false, MAX_VERTICAL_MARGIN_EM),
+        LEFT(true, MAX_HORIZONTAL_INDENT_EM),
+    }
+
+    private class MutableCssBox {
+        var top: Float? = null
+        var topImportant = false
+        var right: Float? = null
+        var rightImportant = false
+        var bottom: Float? = null
+        var bottomImportant = false
+        var left: Float? = null
+        var leftImportant = false
+
+        fun applySingleEdge(edge: CssEdge, rawValue: String, isImportant: Boolean) {
+            val parsed = parseLengthEm(rawValue, allowPercentAsHorizontal = edge.isHorizontal) ?: return
+            applyEdgeValue(edge, parsed, isImportant)
+        }
+
+        fun applyShorthand(rawValue: String, isImportant: Boolean) {
+            val box = parseBoxShorthand(rawValue) ?: return
+            box.top?.let { applyEdgeValue(CssEdge.TOP, it, isImportant) }
+            box.right?.let { applyEdgeValue(CssEdge.RIGHT, it, isImportant) }
+            box.bottom?.let { applyEdgeValue(CssEdge.BOTTOM, it, isImportant) }
+            box.left?.let { applyEdgeValue(CssEdge.LEFT, it, isImportant) }
+        }
+
+        private fun applyEdgeValue(edge: CssEdge, rawEm: Float, isImportant: Boolean) {
+            if (rawEm < 0f) return
+            val clamped = rawEm.coerceIn(0f, edge.maxEm)
+            when (edge) {
+                CssEdge.TOP -> if (isImportant || !topImportant) {
+                    top = clamped
+                    topImportant = isImportant
+                }
+                CssEdge.RIGHT -> if (isImportant || !rightImportant) {
+                    right = clamped
+                    rightImportant = isImportant
+                }
+                CssEdge.BOTTOM -> if (isImportant || !bottomImportant) {
+                    bottom = clamped
+                    bottomImportant = isImportant
+                }
+                CssEdge.LEFT -> if (isImportant || !leftImportant) {
+                    left = clamped
+                    leftImportant = isImportant
+                }
+            }
+        }
     }
 
     private data class BoxShorthand(

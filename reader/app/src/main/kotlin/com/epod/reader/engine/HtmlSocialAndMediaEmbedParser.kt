@@ -91,31 +91,52 @@ internal object HtmlSocialAndMediaEmbedParser {
     private val SUBSTACK_VIDEO_ID = Regex("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"")
     private val SUBSTACK_URL = Regex("\"url\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.){1,2048})\"")
 
+    private data class IndexedInlineSpan(
+        val span: InlineStyleSpan,
+        val orderIndex: Int,
+    )
+
+    private data class MergedOrderedSpan(
+        val span: InlineStyleSpan,
+        val firstOrderIndex: Int,
+    )
+
     fun mergeAdjacentSpans(spans: List<InlineStyleSpan>): List<InlineStyleSpan> {
         if (spans.size <= 1) return spans
-        val sorted = spans.sortedWith(
-            compareBy<InlineStyleSpan> { it.style.ordinal }
-                .thenBy { it.fromCss }
-                .thenBy { it.sizeScale }
-                .thenBy { it.start }
-                .thenBy { it.end },
+        val sorted = spans.mapIndexed { idx, sp -> IndexedInlineSpan(sp, idx) }.sortedWith(
+            compareBy<IndexedInlineSpan> { it.span.style.ordinal }
+                .thenBy { it.span.fromCss }
+                .thenBy { it.span.sizeScale }
+                .thenBy { it.span.start }
+                .thenBy { it.span.end }
+                .thenBy { it.orderIndex },
         )
-        val merged = ArrayList<InlineStyleSpan>(sorted.size)
-        for (sp in sorted) {
+        val merged = ArrayList<MergedOrderedSpan>(sorted.size)
+        for (item in sorted) {
+            val sp = item.span
             if (sp.end <= sp.start) continue
             val last = merged.lastOrNull()
             if (last != null &&
-                last.style == sp.style &&
-                last.fromCss == sp.fromCss &&
-                last.sizeScale == sp.sizeScale &&
-                sp.start <= last.end
+                last.span.style == sp.style &&
+                last.span.fromCss == sp.fromCss &&
+                last.span.sizeScale == sp.sizeScale &&
+                sp.start <= last.span.end
             ) {
-                merged[merged.lastIndex] = last.copy(end = maxOf(last.end, sp.end))
+                merged[merged.lastIndex] = MergedOrderedSpan(
+                    span = last.span.copy(end = maxOf(last.span.end, sp.end)),
+                    firstOrderIndex = minOf(last.firstOrderIndex, item.orderIndex),
+                )
             } else {
-                merged.add(sp)
+                merged.add(MergedOrderedSpan(span = sp, firstOrderIndex = item.orderIndex))
             }
         }
-        return merged.sortedWith(compareBy<InlineStyleSpan> { it.start }.thenBy { it.end })
+        return merged
+            .sortedWith(
+                compareBy<MergedOrderedSpan> { it.span.start }
+                    .thenByDescending { it.span.end }
+                    .thenBy { it.firstOrderIndex },
+            )
+            .map { it.span }
     }
 
     fun mergeAdjacentLinks(links: List<InlineLinkSpan>): List<InlineLinkSpan> {

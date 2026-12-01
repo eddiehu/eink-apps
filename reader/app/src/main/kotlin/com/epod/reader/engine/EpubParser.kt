@@ -807,46 +807,78 @@ object EpubParser {
         ) {
             return EpubCssStylesheet.EMPTY to 0L
         }
+        val headCloseIdx = chapterHtml.indexOf("</head", ignoreCase = true)
+        val scanHtml = if (headCloseIdx >= 0) {
+            val headCloseEnd = chapterHtml.indexOf('>', startIndex = headCloseIdx)
+            val sliceEnd = if (headCloseEnd >= 0) headCloseEnd + 1 else headCloseIdx + 6
+            if (chapterHtml.indexOf("<style", startIndex = sliceEnd, ignoreCase = true) < 0) {
+                chapterHtml.substring(0, sliceEnd)
+            } else {
+                chapterHtml
+            }
+        } else {
+            chapterHtml
+        }
+
         val sheets = ArrayList<EpubCssStylesheet>(4)
         var consumedBytes = 0L
+        var accumulatedRules = 0
         var inStyleTag = false
         val styleBuffer = StringBuilder()
 
+        fun appendBoundedSheet(sheet: EpubCssStylesheet) {
+            if (sheet.ruleCount <= 0) return
+            val headroom = EpubCssParser.MAX_RULES_PER_STYLESHEET - accumulatedRules
+            if (headroom <= 0) return
+            if (sheet.ruleCount <= headroom) {
+                sheets.add(sheet)
+                accumulatedRules += sheet.ruleCount
+            } else {
+                sheets.add(EpubCssStylesheet(sheet.rules.subList(0, headroom).toList()))
+                accumulatedRules += headroom
+            }
+        }
+
+        fun appendStyleChunk(rawChunk: String, decodeEntities: Boolean) {
+            if (accumulatedRules >= EpubCssParser.MAX_RULES_PER_STYLESHEET) return
+            val budgetChars = (remainingTotalCssBudget - consumedBytes)
+                .coerceAtMost(EpubCssParser.MAX_SINGLE_CSS_BYTES.toLong())
+                .toInt()
+            val remainingChars = budgetChars - styleBuffer.length
+            if (remainingChars <= 0) return
+            val decoded = if (decodeEntities) HtmlEntities.decode(rawChunk) else rawChunk
+            if (decoded.isEmpty()) return
+            styleBuffer.append(
+                if (decoded.length > remainingChars) decoded.substring(0, remainingChars) else decoded,
+            )
+        }
+
         MarkupTokenizer.tokenize(
-            input = chapterHtml,
+            input = scanHtml,
             rawTextTags = MarkupTokenizer.HTML_RAW_TEXT_TAGS,
             voidTags = MarkupTokenizer.HTML_VOID_TAGS,
             allowDotInTagName = false,
-            decodeEntities = true,
+            decodeEntities = false,
             emitStrayLtAsText = false,
         ) { token ->
+            if (accumulatedRules >= EpubCssParser.MAX_RULES_PER_STYLESHEET) return@tokenize
             when (token) {
                 is MarkupToken.Text -> if (inStyleTag) {
-                    val remaining = EpubCssParser.MAX_SINGLE_CSS_BYTES - styleBuffer.length
-                    if (remaining > 0) {
-                        styleBuffer.append(
-                            if (token.text.length > remaining) token.text.substring(0, remaining) else token.text,
-                        )
-                    }
+                    appendStyleChunk(token.text, decodeEntities = true)
                 }
                 is MarkupToken.CData -> if (inStyleTag) {
-                    val remaining = EpubCssParser.MAX_SINGLE_CSS_BYTES - styleBuffer.length
-                    if (remaining > 0) {
-                        styleBuffer.append(
-                            if (token.content.length > remaining) token.content.substring(0, remaining) else token.content,
-                        )
-                    }
+                    appendStyleChunk(token.content, decodeEntities = false)
                 }
                 is MarkupToken.Tag -> {
                     val tag = token.localName
                     if (!token.isClosing) {
                         if (tag == "style" && !token.isSelfClosing) {
-                            inStyleTag = true
                             styleBuffer.setLength(0)
+                            inStyleTag = (remainingTotalCssBudget - consumedBytes) > 0L
                         } else if (tag == "link") {
-                            val rel = token.attrs["rel"]?.lowercase().orEmpty()
-                            val type = token.attrs["type"]?.lowercase().orEmpty()
-                            val href = token.attrs["href"]?.trim().orEmpty()
+                            val rel = token.attrs["rel"]?.let(HtmlEntities::decode)?.lowercase().orEmpty()
+                            val type = token.attrs["type"]?.let(HtmlEntities::decode)?.lowercase().orEmpty()
+                            val href = token.attrs["href"]?.let(HtmlEntities::decode)?.trim().orEmpty()
                             val isCssLink = href.isNotEmpty() &&
                                 !href.startsWith("http://", ignoreCase = true) &&
                                 !href.startsWith("https://", ignoreCase = true) &&
@@ -862,7 +894,7 @@ object EpubParser {
                                 if (cssZipPath.isNotEmpty()) {
                                     val cached = parsedCssCache[cssZipPath]
                                     if (cached != null) {
-                                        if (cached.ruleCount > 0) sheets.add(cached)
+                                        appendBoundedSheet(cached)
                                     } else {
                                         val budget = (remainingTotalCssBudget - consumedBytes)
                                             .coerceAtMost(EpubCssParser.MAX_SINGLE_CSS_BYTES.toLong())
@@ -873,7 +905,7 @@ object EpubParser {
                                                 consumedBytes += read.second
                                                 val parsed = EpubCssParser.parse(read.first)
                                                 parsedCssCache[cssZipPath] = parsed
-                                                if (parsed.ruleCount > 0) sheets.add(parsed)
+                                                appendBoundedSheet(parsed)
                                             }
                                         }
                                     }
@@ -883,8 +915,23 @@ object EpubParser {
                     } else if (tag == "style" && inStyleTag) {
                         inStyleTag = false
                         if (styleBuffer.isNotEmpty()) {
-                            val parsed = EpubCssParser.parse(styleBuffer.toString())
-                            if (parsed.ruleCount > 0) sheets.add(parsed)
+                            val remainingBudget = (remainingTotalCssBudget - consumedBytes).coerceAtLeast(0L)
+                            if (remainingBudget > 0L && accumulatedRules < EpubCssParser.MAX_RULES_PER_STYLESHEET) {
+                                val rawText = styleBuffer.toString()
+                                val rawBytes = rawText.toByteArray(StandardCharsets.UTF_8)
+                                val maxAllowedBytes = minOf(
+                                    remainingBudget,
+                                    EpubCssParser.MAX_SINGLE_CSS_BYTES.toLong(),
+                                ).toInt()
+                                val boundedCssText = if (rawBytes.size > maxAllowedBytes) {
+                                    consumedBytes += maxAllowedBytes.toLong()
+                                    String(rawBytes, 0, maxAllowedBytes, StandardCharsets.UTF_8)
+                                } else {
+                                    consumedBytes += rawBytes.size.toLong()
+                                    rawText
+                                }
+                                appendBoundedSheet(EpubCssParser.parse(boundedCssText))
+                            }
                             styleBuffer.setLength(0)
                         }
                     }

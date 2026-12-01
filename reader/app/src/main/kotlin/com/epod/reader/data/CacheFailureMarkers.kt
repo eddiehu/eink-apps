@@ -14,13 +14,19 @@ internal object CacheFailureMarkers {
         markerFile: File,
         currentMs: Long,
         ttlMs: Long = FAILURE_MARKER_TTL_MS,
-    ): Boolean {
-        if (!markerFile.exists() || !markerFile.isFile) return false
+    ): Boolean = freshUntilMs(markerFile, currentMs, ttlMs) != null
+
+    fun freshUntilMs(
+        markerFile: File,
+        currentMs: Long,
+        ttlMs: Long = FAILURE_MARKER_TTL_MS,
+    ): Long? {
+        if (!markerFile.exists() || !markerFile.isFile) return null
         val recordedMs = runCatching {
             markerFile.readText(StandardCharsets.UTF_8).trim().toLongOrNull()
-        }.getOrNull() ?: return false
+        }.getOrNull() ?: return null
         val ageMs = currentMs - recordedMs
-        return ageMs in 0L until ttlMs
+        return if (ageMs in 0L until ttlMs) recordedMs + ttlMs else null
     }
 
     fun writeTimestampAtomically(

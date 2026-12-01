@@ -306,10 +306,10 @@ class AppContainer(context: Context) {
                 readingPaceTracker
                 syncCoordinator
                 runCatching { syncCoordinator.ensureIntegrity() }
+                runCatching { appPreferences.warmForStartup() }
             } finally {
                 _isCoreReadyFlow.value = true
             }
-            appPreferences.warmForStartup()
             val userFonts = customFontStore.state.value.userFonts
             for (tabKey in HomeTabKey.entries) {
                 val sel = appPreferences.readingFontSelectionFor(tabKey)

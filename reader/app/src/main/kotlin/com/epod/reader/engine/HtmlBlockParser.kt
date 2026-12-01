@@ -37,6 +37,7 @@ object HtmlBlockParser {
 
     internal const val MAX_OPEN_INLINE_STACK_DEPTH = 32
     internal const val MAX_SPANS_PER_BLOCK = 4_096
+    internal const val MAX_AUX_TAG_STACK_DEPTH = 128
 
     fun parseDocument(
         docId: String,
@@ -78,7 +79,8 @@ object HtmlBlockParser {
 
         val activeText = StringBuilder()
         val openInlineStack = ArrayList<OpenInlineSpan>()
-        val closedSpans = ArrayList<InlineStyleSpan>()
+        val closedSpans = ArrayList<OrderedInlineSpan>()
+        var nextSpanSeq = 0
         val openLinkStack = ArrayList<OpenLinkSpan>()
         val closedLinks = ArrayList<InlineLinkSpan>()
 
@@ -89,12 +91,14 @@ object HtmlBlockParser {
         var currentQuoteGroupId = 0
         var preDepth = 0
         val preBuffer = StringBuilder()
-        var ignoredTagStack = ArrayList<String>()
+        val ignoredTagStack = ArrayList<String>()
+        val ignoredTagCounts = HashMap<String, Int>()
 
         val listStack = ArrayList<ListContext>()
         var figureDepth = 0
         var figcaptionDepth = 0
         val captionTagStack = ArrayList<Pair<String, Boolean>>()
+        val captionTagCounts = HashMap<String, Int>()
 
         var inTable = false
         var inTableCell = false
@@ -111,12 +115,31 @@ object HtmlBlockParser {
         var wpEmbedWrapper: WpEmbedWrapper? = null
         var ignoredWrapperDivDepth = 0
 
-        val containerCssStack = ArrayList<ContainerCssFrame>()
-        var activeLeafBlockCss: LeafCssEntry? = null
-        val inlineCssTagStack = ArrayList<InlineCssEntry>()
-        var activeBlockPublisherStyle: PublisherBlockStyle? = null
-        var rootLastBlockTag: String? = null
-        var nextCssOwnerId = 1
+        val cssCascade = HtmlCssCascadeTracker(
+            cssStylesheet = cssStylesheet,
+            activeText = activeText,
+            openInlineStack = openInlineStack,
+            closedSpans = closedSpans,
+            nextSpanSeq = { nextSpanSeq++ },
+        )
+
+        fun pushIgnoredTag(tag: String) {
+            if (ignoredTagStack.size < MAX_AUX_TAG_STACK_DEPTH) {
+                ignoredTagStack.add(tag)
+                incrementTagCount(ignoredTagCounts, tag)
+            }
+        }
+
+        fun popIgnoredTag(tag: String) {
+            if ((ignoredTagCounts[tag] ?: 0) <= 0) return
+            val matchIdx = ignoredTagStack.lastIndexOf(tag)
+            if (matchIdx >= 0) {
+                while (ignoredTagStack.size > matchIdx) {
+                    val removed = ignoredTagStack.removeAt(ignoredTagStack.lastIndex)
+                    decrementTagCount(ignoredTagCounts, removed)
+                }
+            }
+        }
 
         fun currentCharOffsetForAnchor(): Int {
             return if (preDepth > 0) preBuffer.length else activeText.length
@@ -164,28 +187,17 @@ object HtmlBlockParser {
 
         fun buildNormalizedRichText(): RichText? {
             if (activeText.isEmpty()) {
-                openInlineStack.clear()
                 closedSpans.clear()
                 closedLinks.clear()
-                for (i in openLinkStack.indices) {
-                    openLinkStack[i] = openLinkStack[i].copy(start = 0)
-                }
+                carryOverInlineAndLinkStacks()
                 return null
             }
             val rawLen = activeText.length
-            val allSpans = ArrayList<InlineStyleSpan>(closedSpans.size + openInlineStack.size)
+            val allSpans = ArrayList<OrderedInlineSpan>(closedSpans.size + openInlineStack.size)
             allSpans.addAll(closedSpans)
             for (open in openInlineStack) {
                 if (rawLen > open.start && allSpans.size < MAX_SPANS_PER_BLOCK) {
-                    allSpans.add(
-                        InlineStyleSpan(
-                            start = open.start,
-                            end = rawLen,
-                            style = open.style,
-                            fromCss = open.fromCss,
-                            sizeScale = open.sizeScale,
-                        ),
-                    )
+                    allSpans.add(OrderedInlineSpan(open.toInlineStyleSpan(rawLen), open.openSeq))
                 }
             }
             val allLinks = ArrayList<InlineLinkSpan>(closedLinks.size + openLinkStack.size)
@@ -239,12 +251,12 @@ object HtmlBlockParser {
                 indexMap[i] = finalLen
             }
 
-            val remappedSpans = ArrayList<InlineStyleSpan>(allSpans.size)
-            for (span in allSpans) {
-                val ns = indexMap[span.start.coerceIn(0, rawLen)]
-                val ne = indexMap[span.end.coerceIn(0, rawLen)]
+            val remappedSpans = ArrayList<OrderedInlineSpan>(allSpans.size)
+            for (entry in allSpans) {
+                val ns = indexMap[entry.span.start.coerceIn(0, rawLen)]
+                val ne = indexMap[entry.span.end.coerceIn(0, rawLen)]
                 if (ne > ns) {
-                    remappedSpans.add(span.copy(start = ns, end = ne))
+                    remappedSpans.add(OrderedInlineSpan(entry.span.copy(start = ns, end = ne), entry.openSeq))
                 }
             }
             val remappedLinks = ArrayList<InlineLinkSpan>(allLinks.size)
@@ -262,9 +274,12 @@ object HtmlBlockParser {
             carryOverInlineAndLinkStacks()
 
             if (finalLen == 0) return null
+            val orderedSpans = remappedSpans
+                .sortedBy { it.openSeq }
+                .map { it.span }
             return RichText(
                 plainText = cleaned.toString(),
-                spans = mergeAdjacentSpans(remappedSpans),
+                spans = mergeAdjacentSpans(orderedSpans),
                 links = mergeAdjacentLinks(remappedLinks),
             )
         }
@@ -356,7 +371,7 @@ object HtmlBlockParser {
                         blocks.lastOrNull() is DocBlock.ImageBlock
                     )
 
-            val blockPubStyle = activeBlockPublisherStyle?.takeUnless { it.isEmpty() }
+            val blockPubStyle = cssCascade.activeBlockPublisherStyle?.takeUnless { it.isEmpty() }
 
             when {
                 activeBlockKind == ActiveBlockKind.HEADING -> {
@@ -482,7 +497,7 @@ object HtmlBlockParser {
                 val offset = sb.length
                 sb.append(cell.plainText.replace('\n', ' '))
                 for (sp in cell.spans) {
-                    spans.add(InlineStyleSpan(offset + sp.start, offset + sp.end, sp.style))
+                    spans.add(sp.copy(start = offset + sp.start, end = offset + sp.end))
                 }
                 for (lk in cell.links) {
                     links.add(InlineLinkSpan(offset + lk.start, offset + lk.end, lk.url))
@@ -522,6 +537,7 @@ object HtmlBlockParser {
                     fromCss = fromCss,
                     sizeScale = sizeScale,
                     ownerId = ownerId,
+                    openSeq = nextSpanSeq++,
                 ),
             )
         }
@@ -530,335 +546,7 @@ object HtmlBlockParser {
             val idx = openInlineStack.indexOfLast { it.style == style && it.ownerId == 0 }
             if (idx >= 0) {
                 val opened = openInlineStack.removeAt(idx)
-                val endPos = activeText.length
-                if (endPos > opened.start && closedSpans.size < MAX_SPANS_PER_BLOCK) {
-                    closedSpans.add(
-                        InlineStyleSpan(
-                            start = opened.start,
-                            end = endPos,
-                            style = opened.style,
-                            fromCss = opened.fromCss,
-                            sizeScale = opened.sizeScale,
-                        ),
-                    )
-                }
-            }
-        }
-
-        fun closeCssOwnerSpans(ownerId: Int) {
-            if (ownerId == 0 || openInlineStack.isEmpty()) return
-            for (i in openInlineStack.lastIndex downTo 0) {
-                if (openInlineStack[i].ownerId == ownerId) {
-                    val opened = openInlineStack.removeAt(i)
-                    val endPos = activeText.length
-                    if (endPos > opened.start && closedSpans.size < MAX_SPANS_PER_BLOCK) {
-                        closedSpans.add(
-                            InlineStyleSpan(
-                                start = opened.start,
-                                end = endPos,
-                                style = opened.style,
-                                fromCss = opened.fromCss,
-                                sizeScale = opened.sizeScale,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-
-        fun pushBlockCssInlineSpans(
-            textTransform: CssTextTransform?,
-            smallCaps: Boolean?,
-            textUnderline: Boolean?,
-            textStrikethrough: Boolean?,
-            ownerId: Int,
-        ) {
-            when (textTransform) {
-                CssTextTransform.UPPERCASE -> pushInlineStyle(InlineStyle.UPPERCASE, fromCss = true, ownerId = ownerId)
-                CssTextTransform.LOWERCASE -> pushInlineStyle(InlineStyle.LOWERCASE, fromCss = true, ownerId = ownerId)
-                CssTextTransform.CAPITALIZE -> pushInlineStyle(InlineStyle.CAPITALIZE, fromCss = true, ownerId = ownerId)
-                CssTextTransform.NONE, null -> Unit
-            }
-            if (smallCaps == true) {
-                pushInlineStyle(InlineStyle.SMALL_CAPS, fromCss = true, ownerId = ownerId)
-            }
-            if (textUnderline == true) {
-                pushInlineStyle(InlineStyle.UNDERLINE, fromCss = true, ownerId = ownerId)
-            }
-            if (textStrikethrough == true) {
-                pushInlineStyle(InlineStyle.STRIKETHROUGH, fromCss = true, ownerId = ownerId)
-            }
-        }
-
-        fun closeActiveLeafBlockCss() {
-            val prevLeaf = activeLeafBlockCss ?: return
-            activeLeafBlockCss = null
-            closeCssOwnerSpans(prevLeaf.ownerId)
-            val parent = containerCssStack.lastOrNull()
-            if (parent != null) {
-                parent.lastChildBlockTag = prevLeaf.tag
-                activeBlockPublisherStyle = parent.ownBlockStyle
-            } else {
-                rootLastBlockTag = prevLeaf.tag
-                activeBlockPublisherStyle = null
-            }
-        }
-
-        fun openCssBlockElement(
-            tag: String,
-            attrs: Map<String, String>,
-            isSelfClosing: Boolean,
-            isContainer: Boolean,
-        ) {
-            if (cssStylesheet == null) return
-            closeActiveLeafBlockCss()
-            val isBody = (tag == "body")
-            val parent = containerCssStack.lastOrNull()
-            val prevSibling = parent?.lastChildBlockTag ?: rootLastBlockTag
-            val classes = splitClassTokens(attrs["class"])
-            val id = attrs["id"]
-            val inlineStyle = attrs["style"]
-            val computed = cssStylesheet.resolve(
-                tag = tag,
-                classes = classes,
-                id = id,
-                inlineStyle = inlineStyle,
-                prevSiblingTag = prevSibling,
-            )
-
-            if (isBody) {
-                if (!isSelfClosing) {
-                    val bodyAlign = computed.textAlign?.takeIf {
-                        it == BlockTextAlign.CENTER || it == BlockTextAlign.RIGHT
-                    }
-                    val ownerId = if (computed.textTransform != null && computed.textTransform != CssTextTransform.NONE ||
-                        computed.smallCaps == true ||
-                        computed.textUnderline == true ||
-                        computed.textStrikethrough == true
-                    ) {
-                        nextCssOwnerId++
-                    } else {
-                        0
-                    }
-                    if (ownerId != 0) {
-                        pushBlockCssInlineSpans(
-                            textTransform = computed.textTransform,
-                            smallCaps = computed.smallCaps,
-                            textUnderline = computed.textUnderline,
-                            textStrikethrough = computed.textStrikethrough,
-                            ownerId = ownerId,
-                        )
-                    }
-                    val bodyOwnStyle = PublisherBlockStyle(
-                        fontWeight = computed.fontWeight,
-                        fontStyle = computed.fontStyle,
-                        textAlign = bodyAlign,
-                    ).takeUnless { it.isEmpty() }
-                    containerCssStack.add(
-                        ContainerCssFrame(
-                            tag = tag,
-                            ownerId = ownerId,
-                            ownBlockStyle = bodyOwnStyle,
-                            inheritedFontSizeScale = 1f,
-                            inheritedFontWeight = computed.fontWeight,
-                            inheritedFontStyle = computed.fontStyle,
-                            inheritedTextAlign = bodyAlign,
-                            inheritedTextTransform = computed.textTransform?.takeUnless { it == CssTextTransform.NONE },
-                            inheritedSmallCaps = computed.smallCaps == true,
-                            accumulatedMarginLeftEm = 0f,
-                            accumulatedMarginRightEm = 0f,
-                        ),
-                    )
-                    activeBlockPublisherStyle = bodyOwnStyle
-                }
-                return
-            }
-
-            val parentScale = parent?.inheritedFontSizeScale ?: 1f
-            val combinedScale = if (computed.fontSizeScale != null) {
-                (parentScale * computed.fontSizeScale).coerceIn(
-                    EpubCssParser.MIN_TEXT_SIZE_SCALE,
-                    EpubCssParser.MAX_TEXT_SIZE_SCALE,
-                )
-            } else {
-                parentScale
-            }
-            val effectiveScale = combinedScale.takeUnless { it in 0.97f..1.03f }
-            val effWeight = computed.fontWeight ?: parent?.inheritedFontWeight
-            val effStyle = computed.fontStyle ?: parent?.inheritedFontStyle
-            val isDifferentiated = tag in HEADING_TAGS ||
-                tag == "blockquote" ||
-                classes.isNotEmpty() ||
-                !id.isNullOrBlank() ||
-                !inlineStyle.isNullOrBlank() ||
-                parent?.inheritedTextAlign != null ||
-                effectiveScale != null
-            val effAlign = when {
-                computed.textAlign == BlockTextAlign.LEFT && !isDifferentiated -> null
-                computed.textAlign != null -> computed.textAlign
-                else -> parent?.inheritedTextAlign
-            }
-            val effMarginLeft = ((parent?.accumulatedMarginLeftEm ?: 0f) + (computed.marginLeftEm ?: 0f))
-                .coerceIn(0f, EpubCssParser.MAX_HORIZONTAL_INDENT_EM)
-            val effMarginRight = ((parent?.accumulatedMarginRightEm ?: 0f) + (computed.marginRightEm ?: 0f))
-                .coerceIn(0f, EpubCssParser.MAX_HORIZONTAL_INDENT_EM)
-            val blockStyle = PublisherBlockStyle(
-                fontSizeScale = effectiveScale,
-                fontWeight = effWeight,
-                fontStyle = effStyle,
-                textAlign = effAlign,
-                marginTopEm = computed.marginTopEm,
-                marginBottomEm = computed.marginBottomEm,
-                marginLeftEm = effMarginLeft.takeIf { it > 0f || computed.marginLeftEm != null },
-                marginRightEm = effMarginRight.takeIf { it > 0f || computed.marginRightEm != null },
-                textIndentEm = computed.textIndentEm,
-            ).takeUnless { it.isEmpty() }
-
-            if (isSelfClosing) {
-                if (parent != null) parent.lastChildBlockTag = tag else rootLastBlockTag = tag
-                return
-            }
-
-            // Determine CSS inline-like effects (text-transform, small-caps, underline, strikethrough)
-            val ownOrInheritedTransform = computed.textTransform?.takeUnless { it == CssTextTransform.NONE }
-            val pushTransform = if (isContainer) {
-                ownOrInheritedTransform
-            } else {
-                ownOrInheritedTransform?.takeIf { it != parent?.inheritedTextTransform }
-            }
-            val pushSmallCaps = if (isContainer) {
-                computed.smallCaps == true
-            } else {
-                computed.smallCaps == true && parent?.inheritedSmallCaps != true
-            }
-            val needsInlineSpan = pushTransform != null ||
-                pushSmallCaps ||
-                computed.textUnderline == true ||
-                computed.textStrikethrough == true
-            val ownerId = if (needsInlineSpan) nextCssOwnerId++ else 0
-            if (ownerId != 0) {
-                pushBlockCssInlineSpans(
-                    textTransform = pushTransform,
-                    smallCaps = if (pushSmallCaps) true else null,
-                    textUnderline = computed.textUnderline,
-                    textStrikethrough = computed.textStrikethrough,
-                    ownerId = ownerId,
-                )
-            }
-
-            if (isContainer) {
-                val containerTransform = when (computed.textTransform) {
-                    CssTextTransform.NONE -> null
-                    null -> parent?.inheritedTextTransform
-                    else -> computed.textTransform
-                }
-                val containerSmallCaps = computed.smallCaps ?: (parent?.inheritedSmallCaps ?: false)
-                containerCssStack.add(
-                    ContainerCssFrame(
-                        tag = tag,
-                        ownerId = ownerId,
-                        ownBlockStyle = blockStyle,
-                        inheritedFontSizeScale = combinedScale,
-                        inheritedFontWeight = effWeight,
-                        inheritedFontStyle = effStyle,
-                        inheritedTextAlign = effAlign,
-                        inheritedTextTransform = containerTransform,
-                        inheritedSmallCaps = containerSmallCaps,
-                        accumulatedMarginLeftEm = effMarginLeft,
-                        accumulatedMarginRightEm = effMarginRight,
-                    ),
-                )
-                activeBlockPublisherStyle = blockStyle
-            } else {
-                activeLeafBlockCss = LeafCssEntry(tag = tag, ownerId = ownerId)
-                activeBlockPublisherStyle = blockStyle
-            }
-        }
-
-        fun closeCssContainerElement(tag: String) {
-            if (cssStylesheet == null) return
-            closeActiveLeafBlockCss()
-            val matchIdx = containerCssStack.indexOfLast { it.tag == tag }
-            if (matchIdx >= 0) {
-                while (containerCssStack.size > matchIdx) {
-                    val popped = containerCssStack.removeAt(containerCssStack.lastIndex)
-                    closeCssOwnerSpans(popped.ownerId)
-                }
-                val newParent = containerCssStack.lastOrNull()
-                if (tag != "body") {
-                    if (newParent != null) {
-                        newParent.lastChildBlockTag = tag
-                    } else {
-                        rootLastBlockTag = tag
-                    }
-                }
-                activeBlockPublisherStyle = newParent?.ownBlockStyle
-            }
-        }
-
-        fun openCssInlineElement(
-            tag: String,
-            attrs: Map<String, String>,
-            semanticSkipMask: Int = 0,
-        ) {
-            if (cssStylesheet == null) return
-            val classes = splitClassTokens(attrs["class"])
-            val id = attrs["id"]
-            val inlineStyle = attrs["style"]
-            val computed = cssStylesheet.resolve(
-                tag = tag,
-                classes = classes,
-                id = id,
-                inlineStyle = inlineStyle,
-                prevSiblingTag = null,
-            )
-            var ownerId = 0
-            fun ensureOwnerId(): Int {
-                if (ownerId == 0) ownerId = nextCssOwnerId++
-                return ownerId
-            }
-
-            if (computed.fontWeight == CssFontWeight.BOLD && (semanticSkipMask and SKIP_SEMANTIC_BOLD) == 0) {
-                pushInlineStyle(InlineStyle.BOLD, fromCss = true, ownerId = ensureOwnerId())
-            }
-            if (computed.fontStyle == CssFontStyle.ITALIC && (semanticSkipMask and SKIP_SEMANTIC_ITALIC) == 0) {
-                pushInlineStyle(InlineStyle.ITALIC, fromCss = true, ownerId = ensureOwnerId())
-            }
-            if (computed.textUnderline == true && (semanticSkipMask and SKIP_SEMANTIC_UNDERLINE) == 0) {
-                pushInlineStyle(InlineStyle.UNDERLINE, fromCss = true, ownerId = ensureOwnerId())
-            }
-            if (computed.textStrikethrough == true && (semanticSkipMask and SKIP_SEMANTIC_STRIKE) == 0) {
-                pushInlineStyle(InlineStyle.STRIKETHROUGH, fromCss = true, ownerId = ensureOwnerId())
-            }
-            when (computed.textTransform) {
-                CssTextTransform.UPPERCASE -> pushInlineStyle(InlineStyle.UPPERCASE, fromCss = true, ownerId = ensureOwnerId())
-                CssTextTransform.LOWERCASE -> pushInlineStyle(InlineStyle.LOWERCASE, fromCss = true, ownerId = ensureOwnerId())
-                CssTextTransform.CAPITALIZE -> pushInlineStyle(InlineStyle.CAPITALIZE, fromCss = true, ownerId = ensureOwnerId())
-                CssTextTransform.NONE, null -> Unit
-            }
-            if (computed.smallCaps == true) {
-                pushInlineStyle(InlineStyle.SMALL_CAPS, fromCss = true, ownerId = ensureOwnerId())
-            }
-            val scale = computed.fontSizeScale
-            if (scale != null && scale !in 0.97f..1.03f && (semanticSkipMask and SKIP_SEMANTIC_FONT_SIZE) == 0) {
-                pushInlineStyle(
-                    style = InlineStyle.FONT_SIZE,
-                    fromCss = true,
-                    sizeScale = scale,
-                    ownerId = ensureOwnerId(),
-                )
-            }
-            inlineCssTagStack.add(InlineCssEntry(tag = tag, ownerId = ownerId))
-        }
-
-        fun closeCssInlineElement(tag: String) {
-            if (cssStylesheet == null || inlineCssTagStack.isEmpty()) return
-            val matchIdx = inlineCssTagStack.indexOfLast { it.tag == tag }
-            if (matchIdx >= 0) {
-                while (inlineCssTagStack.size > matchIdx) {
-                    val popped = inlineCssTagStack.removeAt(inlineCssTagStack.lastIndex)
-                    closeCssOwnerSpans(popped.ownerId)
-                }
+                closeOpenSpanTo(opened, activeText.length, closedSpans)
             }
         }
 
@@ -1002,14 +690,9 @@ object HtmlBlockParser {
                     val tag = token.localName
                     if (ignoredTagStack.isNotEmpty()) {
                         if (token.isClosing) {
-                            val matchIdx = ignoredTagStack.lastIndexOf(tag)
-                            if (matchIdx >= 0) {
-                                while (ignoredTagStack.size > matchIdx) {
-                                    ignoredTagStack.removeAt(ignoredTagStack.lastIndex)
-                                }
-                            }
+                            popIgnoredTag(tag)
                         } else if (!token.isSelfClosing && tag in IGNORED_OR_EMBED_CONTAINER_TAGS) {
-                            ignoredTagStack.add(tag)
+                            pushIgnoredTag(tag)
                         }
                         return@tokenize
                     }
@@ -1054,7 +737,7 @@ object HtmlBlockParser {
                         if (tag == "iframe") {
                             if (socialCapture != null || substackTweetCapture != null) {
                                 if (!token.isSelfClosing) {
-                                    ignoredTagStack.add(tag)
+                                    pushIgnoredTag(tag)
                                 }
                                 return@tokenize
                             }
@@ -1074,7 +757,7 @@ object HtmlBlockParser {
                             }
                             // Fallback text inside <iframe>…</iframe> must never become stray paragraphs
                             if (!token.isSelfClosing) {
-                                ignoredTagStack.add(tag)
+                                pushIgnoredTag(tag)
                             }
                             return@tokenize
                         }
@@ -1082,7 +765,7 @@ object HtmlBlockParser {
                         if (tag == "lite-youtube" || tag == "lite-vimeo") {
                             if (socialCapture != null || substackTweetCapture != null) {
                                 if (!token.isSelfClosing) {
-                                    ignoredTagStack.add(tag)
+                                    pushIgnoredTag(tag)
                                 }
                                 return@tokenize
                             }
@@ -1103,7 +786,7 @@ object HtmlBlockParser {
                             if (embed != null) {
                                 addEmbedBlock(embed)
                                 if (!token.isSelfClosing) {
-                                    ignoredTagStack.add(tag)
+                                    pushIgnoredTag(tag)
                                 }
                             }
                             return@tokenize
@@ -1112,7 +795,7 @@ object HtmlBlockParser {
                         if (tag in IGNORED_SUBTREE_TAGS) {
                             flushActiveBlock()
                             if (!token.isSelfClosing) {
-                                ignoredTagStack.add(tag)
+                                pushIgnoredTag(tag)
                             }
                             return@tokenize
                         }
@@ -1130,7 +813,7 @@ object HtmlBlockParser {
                                 activeBlockKind = ActiveBlockKind.HEADING
                                 activeHeadingLevel = tag[1].digitToIntOrNull() ?: 2
                                 if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
-                                    openCssBlockElement(
+                                    cssCascade.openCssBlockElement(
                                         tag = tag,
                                         attrs = token.attrs,
                                         isSelfClosing = token.isSelfClosing,
@@ -1140,7 +823,7 @@ object HtmlBlockParser {
                             }
                             "body" -> {
                                 if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
-                                    openCssBlockElement(
+                                    cssCascade.openCssBlockElement(
                                         tag = tag,
                                         attrs = token.attrs,
                                         isSelfClosing = token.isSelfClosing,
@@ -1214,15 +897,19 @@ object HtmlBlockParser {
                                     }
                                     if ((tag == "p" || tag == "div") && !token.isSelfClosing) {
                                         if (tag == "p" && captionTagStack.lastOrNull()?.first == "p") {
-                                            captionTagStack.removeAt(captionTagStack.lastIndex)
+                                            val popped = captionTagStack.removeAt(captionTagStack.lastIndex)
+                                            decrementTagCount(captionTagCounts, popped.first)
                                         }
-                                        captionTagStack.add(tag to hasCaptionClassToken(token.attrs["class"]))
+                                        if (captionTagStack.size < MAX_AUX_TAG_STACK_DEPTH) {
+                                            captionTagStack.add(tag to hasCaptionClassToken(token.attrs["class"]))
+                                            incrementTagCount(captionTagCounts, tag)
+                                        }
                                     }
-                                    openCssBlockElement(
+                                    cssCascade.openCssBlockElement(
                                         tag = tag,
                                         attrs = token.attrs,
                                         isSelfClosing = token.isSelfClosing,
-                                        isContainer = tag in CSS_CONTAINER_TAGS,
+                                        isContainer = tag in HtmlCssCascadeTracker.CSS_CONTAINER_TAGS,
                                     )
                                 }
                             }
@@ -1242,7 +929,7 @@ object HtmlBlockParser {
                                                 currentQuoteGroupId = nextQuoteGroupId
                                             }
                                             blockquoteDepth++
-                                            openCssBlockElement(
+                                            cssCascade.openCssBlockElement(
                                                 tag = tag,
                                                 attrs = token.attrs,
                                                 isSelfClosing = false,
@@ -1260,18 +947,18 @@ object HtmlBlockParser {
                             }
                             "ul" -> {
                                 flushActiveBlock()
-                                closeActiveLeafBlockCss()
+                                cssCascade.closeActiveLeafBlockCss()
                                 listStack.add(ListContext(ordered = false))
                             }
                             "ol" -> {
                                 flushActiveBlock()
-                                closeActiveLeafBlockCss()
+                                cssCascade.closeActiveLeafBlockCss()
                                 val startNum = token.attrs["start"]?.toIntOrNull() ?: 1
                                 listStack.add(ListContext(ordered = true, nextIndex = startNum - 1))
                             }
                             "li" -> {
                                 flushActiveBlock()
-                                closeActiveLeafBlockCss()
+                                cssCascade.closeActiveLeafBlockCss()
                                 val top = listStack.lastOrNull()
                                 if (top != null) {
                                     top.advanceItem()
@@ -1282,12 +969,12 @@ object HtmlBlockParser {
                             }
                             "pre" -> {
                                 flushActiveBlock()
-                                closeActiveLeafBlockCss()
+                                cssCascade.closeActiveLeafBlockCss()
                                 preDepth++
                             }
                             "hr" -> {
                                 flushActiveBlock()
-                                closeActiveLeafBlockCss()
+                                cssCascade.closeActiveLeafBlockCss()
                                 if (socialCapture == null && substackTweetCapture == null) {
                                     blocks.add(DocBlock.HorizontalRule)
                                 }
@@ -1388,7 +1075,7 @@ object HtmlBlockParser {
                                         }
                                     }
                                     if (!token.isSelfClosing) {
-                                        ignoredTagStack.add(tag)
+                                        pushIgnoredTag(tag)
                                     }
                                     return@tokenize
                                 }
@@ -1441,7 +1128,7 @@ object HtmlBlockParser {
                                 }
                                 if (socialCapture != null || substackTweetCapture != null) {
                                     if (!token.isSelfClosing) {
-                                        ignoredTagStack.add(tag)
+                                        pushIgnoredTag(tag)
                                     }
                                     return@tokenize
                                 }
@@ -1491,32 +1178,56 @@ object HtmlBlockParser {
                                     val decodedHref = token.attrs["href"]?.let(HtmlEntities::decode)
                                     val resolvedUrl = resolveExternalHttpUrl(decodedHref, baseUrl)
                                     openLinkStack.add(OpenLinkSpan(url = resolvedUrl, start = activeText.length))
-                                    openCssInlineElement(tag = tag, attrs = token.attrs)
+                                    cssCascade.openCssInlineElement(tag = tag, attrs = token.attrs)
                                 }
                             }
                             "b", "strong" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(InlineStyle.BOLD)
-                                openCssInlineElement(tag = tag, attrs = token.attrs, semanticSkipMask = SKIP_SEMANTIC_BOLD)
+                                cssCascade.openCssInlineElement(
+                                    tag = tag,
+                                    attrs = token.attrs,
+                                    semanticSkipMask = HtmlCssCascadeTracker.SKIP_SEMANTIC_BOLD,
+                                )
                             }
                             "i", "em", "cite", "dfn" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(InlineStyle.ITALIC)
-                                openCssInlineElement(tag = tag, attrs = token.attrs, semanticSkipMask = SKIP_SEMANTIC_ITALIC)
+                                cssCascade.openCssInlineElement(
+                                    tag = tag,
+                                    attrs = token.attrs,
+                                    semanticSkipMask = HtmlCssCascadeTracker.SKIP_SEMANTIC_ITALIC,
+                                )
                             }
                             "u", "ins" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(InlineStyle.UNDERLINE)
-                                openCssInlineElement(tag = tag, attrs = token.attrs, semanticSkipMask = SKIP_SEMANTIC_UNDERLINE)
+                                cssCascade.openCssInlineElement(
+                                    tag = tag,
+                                    attrs = token.attrs,
+                                    semanticSkipMask = HtmlCssCascadeTracker.SKIP_SEMANTIC_UNDERLINE,
+                                )
                             }
                             "s", "del", "strike" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(InlineStyle.STRIKETHROUGH)
-                                openCssInlineElement(tag = tag, attrs = token.attrs, semanticSkipMask = SKIP_SEMANTIC_STRIKE)
+                                cssCascade.openCssInlineElement(
+                                    tag = tag,
+                                    attrs = token.attrs,
+                                    semanticSkipMask = HtmlCssCascadeTracker.SKIP_SEMANTIC_STRIKE,
+                                )
                             }
                             "sup" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(InlineStyle.SUPERSCRIPT)
-                                openCssInlineElement(tag = tag, attrs = token.attrs, semanticSkipMask = SKIP_SEMANTIC_FONT_SIZE)
+                                cssCascade.openCssInlineElement(
+                                    tag = tag,
+                                    attrs = token.attrs,
+                                    semanticSkipMask = HtmlCssCascadeTracker.SKIP_SEMANTIC_FONT_SIZE,
+                                )
                             }
                             "sub" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(InlineStyle.SUBSCRIPT)
-                                openCssInlineElement(tag = tag, attrs = token.attrs, semanticSkipMask = SKIP_SEMANTIC_FONT_SIZE)
+                                cssCascade.openCssInlineElement(
+                                    tag = tag,
+                                    attrs = token.attrs,
+                                    semanticSkipMask = HtmlCssCascadeTracker.SKIP_SEMANTIC_FONT_SIZE,
+                                )
                             }
                             "small" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(
@@ -1524,14 +1235,18 @@ object HtmlBlockParser {
                                     fromCss = true,
                                     sizeScale = SMALL_TAG_SIZE_SCALE,
                                 )
-                                openCssInlineElement(tag = tag, attrs = token.attrs, semanticSkipMask = SKIP_SEMANTIC_FONT_SIZE)
+                                cssCascade.openCssInlineElement(
+                                    tag = tag,
+                                    attrs = token.attrs,
+                                    semanticSkipMask = HtmlCssCascadeTracker.SKIP_SEMANTIC_FONT_SIZE,
+                                )
                             }
                             "code", "kbd", "samp", "tt" -> if (preDepth == 0 && !token.isSelfClosing) {
                                 pushInlineStyle(InlineStyle.CODE)
-                                openCssInlineElement(tag = tag, attrs = token.attrs)
+                                cssCascade.openCssInlineElement(tag = tag, attrs = token.attrs)
                             }
                             "span", "abbr", "q", "mark", "font" -> if (preDepth == 0 && !token.isSelfClosing) {
-                                openCssInlineElement(tag = tag, attrs = token.attrs)
+                                cssCascade.openCssInlineElement(tag = tag, attrs = token.attrs)
                             }
                         }
                     } else {
@@ -1541,13 +1256,13 @@ object HtmlBlockParser {
                                 flushActiveBlock()
                                 activeBlockKind = ActiveBlockKind.PARAGRAPH
                                 if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
-                                    closeActiveLeafBlockCss()
+                                    cssCascade.closeActiveLeafBlockCss()
                                 }
                             }
                             "body" -> {
                                 if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
                                     flushActiveBlock()
-                                    closeCssContainerElement(tag)
+                                    cssCascade.closeCssContainerElement(tag)
                                 }
                             }
                             "p", "div", "section", "article", "main", "header", "address", "dd", "dt" -> {
@@ -1569,11 +1284,12 @@ object HtmlBlockParser {
                                     if (socialCapture != null) {
                                         return@tokenize
                                     }
-                                    if (tag == "p" || tag == "div") {
+                                    if ((tag == "p" || tag == "div") && (captionTagCounts[tag] ?: 0) > 0) {
                                         val matchIdx = captionTagStack.indexOfLast { it.first == tag }
                                         if (matchIdx >= 0) {
                                             while (captionTagStack.size > matchIdx) {
-                                                captionTagStack.removeAt(captionTagStack.lastIndex)
+                                                val popped = captionTagStack.removeAt(captionTagStack.lastIndex)
+                                                decrementTagCount(captionTagCounts, popped.first)
                                             }
                                         }
                                     }
@@ -1587,10 +1303,10 @@ object HtmlBlockParser {
                                             }
                                         }
                                     }
-                                    if (tag in CSS_CONTAINER_TAGS) {
-                                        closeCssContainerElement(tag)
+                                    if (tag in HtmlCssCascadeTracker.CSS_CONTAINER_TAGS) {
+                                        cssCascade.closeCssContainerElement(tag)
                                     } else {
-                                        closeActiveLeafBlockCss()
+                                        cssCascade.closeActiveLeafBlockCss()
                                     }
                                 }
                             }
@@ -1622,7 +1338,7 @@ object HtmlBlockParser {
                                     if (blockquoteDepth == 0) {
                                         currentQuoteGroupId = 0
                                     }
-                                    closeCssContainerElement(tag)
+                                    cssCascade.closeCssContainerElement(tag)
                                 }
                             }
                             "ul", "ol" -> {
@@ -1672,43 +1388,43 @@ object HtmlBlockParser {
                                             closedLinks.add(InlineLinkSpan(opened.start, endPos, opened.url))
                                         }
                                     }
-                                    closeCssInlineElement(tag)
+                                    cssCascade.closeCssInlineElement(tag)
                                 }
                             }
                             "b", "strong" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.BOLD)
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                             "i", "em", "cite", "dfn" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.ITALIC)
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                             "u", "ins" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.UNDERLINE)
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                             "s", "del", "strike" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.STRIKETHROUGH)
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                             "sup" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.SUPERSCRIPT)
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                             "sub" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.SUBSCRIPT)
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                             "small" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.FONT_SIZE)
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                             "code", "kbd", "samp", "tt" -> if (preDepth == 0) {
                                 popInlineStyle(InlineStyle.CODE)
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                             "span", "abbr", "q", "mark", "font" -> if (preDepth == 0) {
-                                closeCssInlineElement(tag)
+                                cssCascade.closeCssInlineElement(tag)
                             }
                         }
                     }
@@ -1922,39 +1638,6 @@ object HtmlBlockParser {
         LIST_ITEM,
     }
 
-    private data class OpenInlineSpan(
-        val style: InlineStyle,
-        val start: Int,
-        val fromCss: Boolean = false,
-        val sizeScale: Float = 1f,
-        val ownerId: Int = 0,
-    )
-
-    private class ContainerCssFrame(
-        val tag: String,
-        val ownerId: Int,
-        val ownBlockStyle: PublisherBlockStyle?,
-        val inheritedFontSizeScale: Float,
-        val inheritedFontWeight: CssFontWeight?,
-        val inheritedFontStyle: CssFontStyle?,
-        val inheritedTextAlign: BlockTextAlign?,
-        val inheritedTextTransform: CssTextTransform?,
-        val inheritedSmallCaps: Boolean,
-        val accumulatedMarginLeftEm: Float,
-        val accumulatedMarginRightEm: Float,
-        var lastChildBlockTag: String? = null,
-    )
-
-    private class LeafCssEntry(
-        val tag: String,
-        val ownerId: Int,
-    )
-
-    private class InlineCssEntry(
-        val tag: String,
-        val ownerId: Int,
-    )
-
     private data class OpenLinkSpan(
         val url: String?,
         val start: Int,
@@ -2001,14 +1684,6 @@ object HtmlBlockParser {
     )
 
     private const val SMALL_TAG_SIZE_SCALE = 0.82f
-    private const val SKIP_SEMANTIC_BOLD = 1 shl 0
-    private const val SKIP_SEMANTIC_ITALIC = 1 shl 1
-    private const val SKIP_SEMANTIC_UNDERLINE = 1 shl 2
-    private const val SKIP_SEMANTIC_STRIKE = 1 shl 3
-    private const val SKIP_SEMANTIC_FONT_SIZE = 1 shl 4
-
-    private val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
-    private val CSS_CONTAINER_TAGS = setOf("body", "div", "section", "article", "main", "header", "address", "blockquote")
 
     private val STANDALONE_WRAPPER_EMBED_KINDS = setOf(
         EmbedKind.YOUTUBE,

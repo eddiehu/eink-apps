@@ -202,11 +202,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             applyPublisherTextTransform = request.style.applyPublisherTextTransform,
             applyPublisherTextDecorations = request.style.applyPublisherTextDecorations,
         )
-        val effectiveAlignment = if (request.style.centerAlign) {
-            BlockAlignment.CENTER
-        } else {
-            request.style.alignment
-        }
+        val effectiveAlignment = request.style.alignment
         val justify = request.style.justify &&
             !request.style.isCodeBlock &&
             effectiveAlignment == BlockAlignment.NORMAL

@@ -25,17 +25,19 @@ data class BlockTextStyle(
     val italic: Boolean = false,
     val justify: Boolean = false,
     val isCodeBlock: Boolean = false,
-    val centerAlign: Boolean = false,
     val fontId: String = fontFamily.defaultFontId,
     val fontWeight: EInkFontWeight = EInkFontWeight.REGULAR,
     val customFontGeneration: Long = 0L,
-    val alignment: BlockAlignment = if (centerAlign) BlockAlignment.CENTER else BlockAlignment.NORMAL,
+    val alignment: BlockAlignment = BlockAlignment.NORMAL,
     val firstLineIndentPx: Int = 0,
     val hangingIndentPx: Int = 0,
     val applyPublisherTextSizing: Boolean = false,
     val applyPublisherTextTransform: Boolean = false,
     val applyPublisherTextDecorations: Boolean = false,
-)
+) {
+    val centerAlign: Boolean
+        get() = alignment == BlockAlignment.CENTER
+}
 
 data class MeasureRequest(
     val text: RichText,
@@ -893,11 +895,11 @@ class PageLayoutEngine(
                     // Keep headings from stranding at the very bottom of a page without a body line below
                     if (spec.isHeading && currentPage.items.isNotEmpty()) {
                         val totalH = measured.getLineBottom(lineCount - 1) - measured.getLineTop(0)
-                        val collapsedTopGap = if (spec.usesCssVerticalMargins && currentPage.lastCssBottomGapPx > 0) {
-                            (spec.topGapPx - currentPage.lastCssBottomGapPx).coerceAtLeast(0)
-                        } else {
-                            spec.topGapPx
-                        }
+                        val collapsedTopGap = collapseCssTopGap(
+                            topGapPx = spec.topGapPx,
+                            usesCssVerticalMargins = spec.usesCssVerticalMargins,
+                            lastCssBottomGapPx = currentPage.lastCssBottomGapPx,
+                        )
                         val minNeededWithFollow = collapsedTopGap + totalH + spec.bottomGapPx + bodyLineApproxPx
                         if (currentPage.cursorY + minNeededWithFollow > contentBottomLimitPx) {
                             commitCurrentPageAndReset()
@@ -908,10 +910,12 @@ class PageLayoutEngine(
                     while (firstLine < lineCount) {
                         val gapBefore = if (currentPage.items.isEmpty() || firstLine > 0) {
                             0
-                        } else if (spec.usesCssVerticalMargins && currentPage.lastCssBottomGapPx > 0) {
-                            (spec.topGapPx - currentPage.lastCssBottomGapPx).coerceAtLeast(0)
                         } else {
-                            spec.topGapPx
+                            collapseCssTopGap(
+                                topGapPx = spec.topGapPx,
+                                usesCssVerticalMargins = spec.usesCssVerticalMargins,
+                                lastCssBottomGapPx = currentPage.lastCssBottomGapPx,
+                            )
                         }
                         val availablePx = contentBottomLimitPx - (currentPage.cursorY + gapBefore)
                         val firstLineHeight = measured.getLineBottom(firstLine) - measured.getLineTop(firstLine)
@@ -1116,49 +1120,21 @@ class PageLayoutEngine(
                 } else {
                     defaultScale
                 }
-                val bold = if (opts.textDecorations && ps?.fontWeight != null) {
-                    ps.fontWeight == CssFontWeight.BOLD
-                } else {
-                    true
-                }
-                val italic = opts.textDecorations && ps?.fontStyle == CssFontStyle.ITALIC
-                val (alignment, _) = resolveBlockAlignmentAndJustify(
-                    ps = ps,
-                    opts = opts,
-                    userJustified = false,
-                    allowUserJustify = false,
-                )
-                val (leftIndentPx, rightIndentPx, hangingPx) = computeHorizontalBlockIndents(
+                val resolved = resolveBlockCssTextProps(
                     ps = ps,
                     opts = opts,
                     bodyTextSizePx = bodyTextSizePx,
                     availableWidthPx = contentWidthPx,
+                    defaultBold = true,
+                    defaultItalic = false,
+                    userJustified = false,
+                    allowUserJustify = false,
                 )
                 val usesCssMargins = opts.paragraphSpacing &&
                     ps != null &&
                     (ps.marginTopEm != null || ps.marginBottomEm != null)
-                val topGap = if (usesCssMargins) {
-                    ((ps?.marginTopEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
-                        .roundToInt()
-                        .coerceAtLeast(0)
-                } else {
-                    headingTopGapPx
-                }
-                val bottomGap = if (usesCssMargins) {
-                    ((ps?.marginBottomEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
-                        .roundToInt()
-                        .coerceAtLeast(0)
-                } else {
-                    headingBottomGapPx
-                }
-                val textWidth = (contentWidthPx - leftIndentPx - rightIndentPx).coerceAtLeast(48)
-                val firstLineIndentPx = computeFirstLineIndentPx(
-                    ps = ps,
-                    opts = opts,
-                    alignment = alignment,
-                    bodyTextSizePx = bodyTextSizePx,
-                    textWidthPx = textWidth,
-                )
+                val topGap = if (usesCssMargins) cssVerticalMarginPx(ps?.marginTopEm, bodyTextSizePx) else headingTopGapPx
+                val bottomGap = if (usesCssMargins) cssVerticalMarginPx(ps?.marginBottomEm, bodyTextSizePx) else headingBottomGapPx
                 TextBlockSpec(
                     richText = block.text,
                     style = BlockTextStyle(
@@ -1166,22 +1142,21 @@ class PageLayoutEngine(
                         textSizePx = (bodyTextSizePx * scale).coerceAtLeast(10f),
                         lineHeightMultiplier = (formatting.lineHeightMultiplier * 0.92f)
                             .coerceAtLeast(ReaderFormatting.MIN_LINE_HEIGHT),
-                        bold = bold,
-                        italic = italic,
+                        bold = resolved.bold,
+                        italic = resolved.italic,
                         justify = false,
-                        centerAlign = alignment == BlockAlignment.CENTER,
                         fontId = formatting.fontId,
                         fontWeight = formatting.fontWeight,
                         customFontGeneration = formatting.customFontGeneration,
-                        alignment = alignment,
-                        firstLineIndentPx = firstLineIndentPx,
-                        hangingIndentPx = hangingPx,
+                        alignment = resolved.alignment,
+                        firstLineIndentPx = resolved.firstLineIndentPx,
+                        hangingIndentPx = resolved.hangingIndentPx,
                         applyPublisherTextSizing = opts.textSizing,
                         applyPublisherTextTransform = opts.textTransform,
                         applyPublisherTextDecorations = opts.textDecorations,
                     ),
-                    textLeftPx = contentLeftPx + leftIndentPx,
-                    textWidthPx = textWidth,
+                    textLeftPx = contentLeftPx + resolved.leftIndentPx,
+                    textWidthPx = resolved.textWidthPx,
                     topGapPx = topGap,
                     bottomGapPx = bottomGap,
                     isHeading = true,
@@ -1200,7 +1175,6 @@ class PageLayoutEngine(
                         bold = false,
                         italic = false,
                         justify = false,
-                        centerAlign = false,
                         fontId = EInkFontCatalog.DEFAULT_READING_SANS_ID,
                         fontWeight = EInkFontWeight.REGULAR,
                         customFontGeneration = formatting.customFontGeneration,
@@ -1223,7 +1197,6 @@ class PageLayoutEngine(
                             lineHeightMultiplier = formatting.lineHeightMultiplier,
                             italic = true,
                             justify = false,
-                            centerAlign = true,
                             fontId = formatting.fontId,
                             fontWeight = formatting.fontWeight,
                             customFontGeneration = formatting.customFontGeneration,
@@ -1256,27 +1229,15 @@ class PageLayoutEngine(
                     } else {
                         formatting.lineHeightMultiplier
                     }
-                    val effectiveBold = opts.textDecorations && ps?.fontWeight == CssFontWeight.BOLD
-                    val effectiveItalic = opts.textDecorations && ps?.fontStyle == CssFontStyle.ITALIC
-                    val (alignment, justify) = resolveBlockAlignmentAndJustify(
-                        ps = ps,
-                        opts = opts,
-                        userJustified = formatting.justified,
-                        allowUserJustify = true,
-                    )
-                    val (leftIndentPx, rightIndentPx, hangingPx) = computeHorizontalBlockIndents(
+                    val resolved = resolveBlockCssTextProps(
                         ps = ps,
                         opts = opts,
                         bodyTextSizePx = bodyTextSizePx,
                         availableWidthPx = contentWidthPx,
-                    )
-                    val textWidth = (contentWidthPx - leftIndentPx - rightIndentPx).coerceAtLeast(48)
-                    val firstLineIndentPx = computeFirstLineIndentPx(
-                        ps = ps,
-                        opts = opts,
-                        alignment = alignment,
-                        bodyTextSizePx = bodyTextSizePx,
-                        textWidthPx = textWidth,
+                        defaultBold = false,
+                        defaultItalic = false,
+                        userJustified = formatting.justified,
+                        allowUserJustify = true,
                     )
                     val usesCssMargins = opts.paragraphSpacing &&
                         ps != null &&
@@ -1284,18 +1245,12 @@ class PageLayoutEngine(
                     val topGap: Int
                     val bottomGap: Int
                     if (usesCssMargins) {
-                        topGap = ((ps?.marginTopEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
-                            .roundToInt()
-                            .coerceAtLeast(0)
-                        var rawBottom = ((ps?.marginBottomEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
-                            .roundToInt()
-                            .coerceAtLeast(0)
+                        topGap = cssVerticalMarginPx(ps?.marginTopEm, bodyTextSizePx)
+                        var rawBottom = cssVerticalMarginPx(ps?.marginBottomEm, bodyTextSizePx)
                         if (rawBottom == 0 && nextBlock is DocBlock.Paragraph && !nextBlock.isCaption) {
                             val nextPs = nextBlock.publisherStyle
                             val nextTopPx = if (nextPs != null && (nextPs.marginTopEm != null || nextPs.marginBottomEm != null)) {
-                                ((nextPs.marginTopEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
-                                    .roundToInt()
-                                    .coerceAtLeast(0)
+                                cssVerticalMarginPx(nextPs.marginTopEm, bodyTextSizePx)
                             } else {
                                 0
                             }
@@ -1317,22 +1272,21 @@ class PageLayoutEngine(
                             fontFamily = formatting.fontFamily,
                             textSizePx = effectiveTextSizePx,
                             lineHeightMultiplier = effectiveLineHeight,
-                            bold = effectiveBold,
-                            italic = effectiveItalic,
-                            justify = justify,
-                            centerAlign = alignment == BlockAlignment.CENTER,
+                            bold = resolved.bold,
+                            italic = resolved.italic,
+                            justify = resolved.justify,
                             fontId = formatting.fontId,
                             fontWeight = formatting.fontWeight,
                             customFontGeneration = formatting.customFontGeneration,
-                            alignment = alignment,
-                            firstLineIndentPx = firstLineIndentPx,
-                            hangingIndentPx = hangingPx,
+                            alignment = resolved.alignment,
+                            firstLineIndentPx = resolved.firstLineIndentPx,
+                            hangingIndentPx = resolved.hangingIndentPx,
                             applyPublisherTextSizing = opts.textSizing,
                             applyPublisherTextTransform = opts.textTransform,
                             applyPublisherTextDecorations = opts.textDecorations,
                         ),
-                        textLeftPx = contentLeftPx + leftIndentPx,
-                        textWidthPx = textWidth,
+                        textLeftPx = contentLeftPx + resolved.leftIndentPx,
+                        textWidthPx = resolved.textWidthPx,
                         topGapPx = topGap,
                         bottomGapPx = bottomGap,
                         isHeading = isPromotedHeading,
@@ -1353,16 +1307,13 @@ class PageLayoutEngine(
                     nextBlock is DocBlock.Blockquote &&
                     nextBlock.quoteGroupId == block.quoteGroupId
                 val baseWidth = (contentWidthPx - indentPx).coerceAtLeast(48)
-                val (extraLeftPx, rightIndentPx, hangingPx) = computeHorizontalBlockIndents(
+                val resolved = resolveBlockCssTextProps(
                     ps = ps,
                     opts = opts,
                     bodyTextSizePx = bodyTextSizePx,
                     availableWidthPx = baseWidth,
-                )
-                val textWidth = (baseWidth - extraLeftPx - rightIndentPx).coerceAtLeast(48)
-                val (alignment, justify) = resolveBlockAlignmentAndJustify(
-                    ps = ps,
-                    opts = opts,
+                    defaultBold = false,
+                    defaultItalic = true,
                     userJustified = formatting.justified,
                     allowUserJustify = true,
                 )
@@ -1374,41 +1325,27 @@ class PageLayoutEngine(
                 } else {
                     0.96f
                 }
-                val bold = opts.textDecorations && ps?.fontWeight == CssFontWeight.BOLD
-                val italic = if (opts.textDecorations && ps?.fontStyle != null) {
-                    ps.fontStyle == CssFontStyle.ITALIC
-                } else {
-                    true
-                }
-                val firstLineIndentPx = computeFirstLineIndentPx(
-                    ps = ps,
-                    opts = opts,
-                    alignment = alignment,
-                    bodyTextSizePx = bodyTextSizePx,
-                    textWidthPx = textWidth,
-                )
                 TextBlockSpec(
                     richText = block.text,
                     style = BlockTextStyle(
                         fontFamily = formatting.fontFamily,
                         textSizePx = (bodyTextSizePx * scale).coerceAtLeast(10f),
                         lineHeightMultiplier = formatting.lineHeightMultiplier,
-                        bold = bold,
-                        italic = italic,
-                        justify = justify,
-                        centerAlign = alignment == BlockAlignment.CENTER,
+                        bold = resolved.bold,
+                        italic = resolved.italic,
+                        justify = resolved.justify,
                         fontId = formatting.fontId,
                         fontWeight = formatting.fontWeight,
                         customFontGeneration = formatting.customFontGeneration,
-                        alignment = alignment,
-                        firstLineIndentPx = firstLineIndentPx,
-                        hangingIndentPx = hangingPx,
+                        alignment = resolved.alignment,
+                        firstLineIndentPx = resolved.firstLineIndentPx,
+                        hangingIndentPx = resolved.hangingIndentPx,
                         applyPublisherTextSizing = opts.textSizing,
                         applyPublisherTextTransform = opts.textTransform,
                         applyPublisherTextDecorations = opts.textDecorations,
                     ),
-                    textLeftPx = contentLeftPx + indentPx + extraLeftPx,
-                    textWidthPx = textWidth,
+                    textLeftPx = contentLeftPx + indentPx + resolved.leftIndentPx,
+                    textWidthPx = resolved.textWidthPx,
                     topGapPx = if (sameAsPrev) 0 else (paragraphGapPx / 2),
                     bottomGapPx = if (sameAsNext) (paragraphGapPx * 0.7f).roundToInt().coerceAtLeast(4) else paragraphGapPx,
                     quoteBarX = contentLeftPx + (4f * density).roundToInt(),
@@ -1470,6 +1407,86 @@ class PageLayoutEngine(
 
             else -> error("Non-text block passed to buildTextBlockSpec: $block")
         }
+    }
+
+    private data class ResolvedBlockCssTextProps(
+        val bold: Boolean,
+        val italic: Boolean,
+        val alignment: BlockAlignment,
+        val justify: Boolean,
+        val leftIndentPx: Int,
+        val rightIndentPx: Int,
+        val textWidthPx: Int,
+        val firstLineIndentPx: Int,
+        val hangingIndentPx: Int,
+    )
+
+    private fun resolveBlockCssTextProps(
+        ps: PublisherBlockStyle?,
+        opts: PublisherStyleOptions,
+        bodyTextSizePx: Float,
+        availableWidthPx: Int,
+        defaultBold: Boolean,
+        defaultItalic: Boolean,
+        userJustified: Boolean,
+        allowUserJustify: Boolean,
+    ): ResolvedBlockCssTextProps {
+        val bold = if (opts.textDecorations && ps?.fontWeight != null) {
+            ps.fontWeight == CssFontWeight.BOLD
+        } else {
+            defaultBold
+        }
+        val italic = if (opts.textDecorations && ps?.fontStyle != null) {
+            ps.fontStyle == CssFontStyle.ITALIC
+        } else {
+            defaultItalic
+        }
+        val (alignment, justify) = resolveBlockAlignmentAndJustify(
+            ps = ps,
+            opts = opts,
+            userJustified = userJustified,
+            allowUserJustify = allowUserJustify,
+        )
+        val (leftIndentPx, rightIndentPx, hangingPx) = computeHorizontalBlockIndents(
+            ps = ps,
+            opts = opts,
+            bodyTextSizePx = bodyTextSizePx,
+            availableWidthPx = availableWidthPx,
+        )
+        val textWidthPx = (availableWidthPx - leftIndentPx - rightIndentPx).coerceAtLeast(48)
+        val firstLineIndentPx = computeFirstLineIndentPx(
+            ps = ps,
+            opts = opts,
+            alignment = alignment,
+            bodyTextSizePx = bodyTextSizePx,
+            textWidthPx = textWidthPx,
+        )
+        return ResolvedBlockCssTextProps(
+            bold = bold,
+            italic = italic,
+            alignment = alignment,
+            justify = justify,
+            leftIndentPx = leftIndentPx,
+            rightIndentPx = rightIndentPx,
+            textWidthPx = textWidthPx,
+            firstLineIndentPx = firstLineIndentPx,
+            hangingIndentPx = hangingPx,
+        )
+    }
+
+    private fun cssVerticalMarginPx(marginEm: Float?, bodyTextSizePx: Float): Int =
+        ((marginEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
+            .roundToInt()
+            .coerceAtLeast(0)
+
+    private fun collapseCssTopGap(
+        topGapPx: Int,
+        usesCssVerticalMargins: Boolean,
+        lastCssBottomGapPx: Int,
+    ): Int = if (usesCssVerticalMargins && lastCssBottomGapPx > 0) {
+        (topGapPx - lastCssBottomGapPx).coerceAtLeast(0)
+    } else {
+        topGapPx
     }
 
     private fun resolveBlockAlignmentAndJustify(
