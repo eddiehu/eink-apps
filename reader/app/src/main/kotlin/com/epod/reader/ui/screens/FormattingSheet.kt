@@ -643,8 +643,8 @@ private fun BookPublisherStylesSubSheet(
         Triple("Decorations", options.textDecorations) { onChange(options.copy(textDecorations = it)) },
         Triple("Alignment", options.alignment) { onChange(options.copy(alignment = it)) },
         Triple("Paragraph spacing", options.paragraphSpacing) { onChange(options.copy(paragraphSpacing = it)) },
+        Triple("Paragraph indents", options.firstLineIndent) { onChange(options.copy(firstLineIndent = it)) },
         Triple("Block indents", options.blockIndents) { onChange(options.copy(blockIndents = it)) },
-        Triple("Indent paragraph", options.firstLineIndent) { onChange(options.copy(firstLineIndent = it)) },
     )
 
     BoxWithConstraints(

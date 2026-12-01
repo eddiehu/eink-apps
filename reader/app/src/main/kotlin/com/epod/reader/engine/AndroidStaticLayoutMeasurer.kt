@@ -823,10 +823,14 @@ class AndroidStaticLayoutMeasurer internal constructor(
         internal const val SUP_SUB_SCALE = 0.72f
 
         /**
-         * Android `StaticLayout` omits spacing-multiplier extra on the last line. Restores that
-         * missing line-spacing tail (minus any padding already included in the last line box and
-         * the next block's top padding) so consecutive zero-margin paragraphs never pack tighter
-         * than intra-paragraph line spacing.
+         * Android `StaticLayout` omits spacing-multiplier extra on the last line and, with
+         * `setIncludePad(true)`, replaces the first line's ascent with `fm.top` (`topPadding = top - ascent`)
+         * and the last line's descent with `fm.bottom` (`bottomPadding = bottom - descent`). Fonts whose
+         * `head` bbox is tighter than `hhea`/`OS/2` ascent/descent (e.g. Vollkorn, Literata, Alegreya)
+         * yield inverted padding signs (`topPadding > 0` and/or `bottomPadding < 0`), shrinking the
+         * zero-gap boundary step `belowLast + aboveFirst = raw + bottomPadding - topPadding`. Restores
+         * the exact missing pixels so consecutive zero-margin paragraphs match intra-paragraph baseline
+         * rhythm (`raw + round(raw * (mult - 1))`) across all fonts and multipliers >= 1.0x.
          */
         internal fun computeStaticLayoutTrailingLineExtraPx(
             lastLineHeightPx: Int,
@@ -835,14 +839,22 @@ class AndroidStaticLayoutMeasurer internal constructor(
             lineCount: Int,
             lineHeightMultiplier: Float,
         ): Int {
-            if (!lineHeightMultiplier.isFinite() || lineHeightMultiplier <= 1.0f || lineCount <= 0) return 0
-            val absTopPad = (-topPaddingPx).coerceAtLeast(0)
-            val absBottomPad = bottomPaddingPx.coerceAtLeast(0)
+            if (!lineHeightMultiplier.isFinite() ||
+                lineHeightMultiplier < 1.0f ||
+                lineCount <= 0 ||
+                lastLineHeightPx <= 0
+            ) {
+                return 0
+            }
             val rawLastLineHeight = (
-                lastLineHeightPx - absBottomPad - (if (lineCount == 1) absTopPad else 0)
+                lastLineHeightPx - bottomPaddingPx + (if (lineCount == 1) topPaddingPx else 0)
             ).coerceAtLeast(0)
-            val missingExtra = (rawLastLineHeight * (lineHeightMultiplier - 1.0f)).roundToInt()
-            return (missingExtra - absBottomPad - absTopPad).coerceAtLeast(0)
+            val missingExtra = if (lineHeightMultiplier > 1.0f) {
+                (rawLastLineHeight * (lineHeightMultiplier - 1.0f)).roundToInt()
+            } else {
+                0
+            }
+            return (missingExtra - bottomPaddingPx + topPaddingPx).coerceAtLeast(0)
         }
 
         internal fun transformCharSameLength(ch: Char, toUpper: Boolean): Char {

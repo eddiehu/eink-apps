@@ -3401,15 +3401,16 @@ class PageLayoutEngineTest {
 
     @Test
     fun `computeStaticLayoutTrailingLineExtraPx matches Android StaticLayout intra-paragraph line spacing for single and multi-line blocks`() {
-        // Guard inputs: <= 1.0x, non-finite, or empty lineCount return 0
+        // Guard inputs: < 1.0x, non-finite, non-positive height, or empty lineCount return 0
         assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(30, -2, 2, 1, 1.0f))
         assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(30, -2, 2, 2, 0.9f))
         assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(30, -2, 2, 2, Float.NaN))
         assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(30, -2, 2, 0, 1.4f))
+        assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(0, -7, -9, 2, 1.2f))
 
         // Multi-line: lastLineHeight = raw (28) + bottomPad (2) = 30.
-        // At 1.4x: missingExtra = round(28 * 0.4) = 11 -> subtract bottomPad (2) + next topPad (2) = 7.
-        // Baseline step across boundary = 28 + 2 (bottomPad) + 2 (next topPad) + 7 = 39 == round(28 * 1.4).
+        // At 1.4x: missingExtra = round(28 * 0.4) = 11 -> subtract bottomPad (2) - topPad (-2) = 7.
+        // Baseline step across boundary = 28 + 2 (bottomPad) + 2 (-topPad) + 7 = 39 == round(28 * 1.4).
         val multi14 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
             lastLineHeightPx = 30,
             topPaddingPx = -2,
@@ -3433,6 +3434,68 @@ class PageLayoutEngineTest {
         // Small multiplier (1.2x, 0 pad): round(20 * 0.2) = 4; larger (1.8x): round(20 * 0.8) = 16
         assertEquals(4, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(20, 0, 0, 2, 1.2f))
         assertEquals(16, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(20, 0, 0, 1, 1.8f))
+
+        // Mixed/inverted StaticLayout padding: Vollkorn (topPad=-7, botPad=-9, raw=76 -> inter0=74)
+        val vollkornMulti11 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx = 67, // raw 76 + botPad(-9)
+            topPaddingPx = -7,
+            bottomPaddingPx = -9,
+            lineCount = 5,
+            lineHeightMultiplier = 1.1f,
+        )
+        assertEquals(10, vollkornMulti11)
+        assertEquals((76 * 1.1f).roundToInt(), 74 + vollkornMulti11)
+
+        val vollkornSingle11 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx = 74, // raw 76 + botPad(-9) - topPad(-7)
+            topPaddingPx = -7,
+            bottomPaddingPx = -9,
+            lineCount = 1,
+            lineHeightMultiplier = 1.1f,
+        )
+        assertEquals(10, vollkornSingle11)
+        assertEquals((76 * 1.1f).roundToInt(), 74 + vollkornSingle11)
+
+        val vollkornMulti10 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx = 67,
+            topPaddingPx = -7,
+            bottomPaddingPx = -9,
+            lineCount = 5,
+            lineHeightMultiplier = 1.0f,
+        )
+        assertEquals(2, vollkornMulti10)
+        assertEquals(76, 74 + vollkornMulti10)
+
+        // Both-inverted StaticLayout padding: Literata (topPad=+2, botPad=-2, raw=81 -> inter0=77)
+        val literataMulti10 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx = 79, // raw 81 + botPad(-2)
+            topPaddingPx = 2,
+            bottomPaddingPx = -2,
+            lineCount = 5,
+            lineHeightMultiplier = 1.0f,
+        )
+        assertEquals(4, literataMulti10)
+        assertEquals(81, 77 + literataMulti10)
+
+        val literataMulti12 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx = 79,
+            topPaddingPx = 2,
+            bottomPaddingPx = -2,
+            lineCount = 5,
+            lineHeightMultiplier = 1.2f,
+        )
+        assertEquals(20, literataMulti12)
+        assertEquals((81 * 1.2f).roundToInt(), 77 + literataMulti12)
+
+        val literataSingle12 = AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx = 77, // raw 81 + botPad(-2) - topPad(+2)
+            topPaddingPx = 2,
+            bottomPaddingPx = -2,
+            lineCount = 1,
+            lineHeightMultiplier = 1.2f,
+        )
+        assertEquals(20, literataSingle12)
+        assertEquals((81 * 1.2f).roundToInt(), 77 + literataSingle12)
     }
 
     @Test
