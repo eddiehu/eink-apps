@@ -399,9 +399,9 @@ internal fun ReaderFootnoteBox(
         val cardWidthDp = minOf(maxViewportW, 680.dp)
         val hPadDp = 14.dp + horizontalCutoutInset
         val bodyWidthPx = with(density) { (cardWidthDp - hPadDp * 2).coerceAtLeast(80.dp).roundToPx() }
-        val headerAndChromeReserveDp = 66.dp
+        val headerAndChromeReserveDp = 74.dp
         val maxBodyHeightPx = with(density) { (maxCardHeight - headerAndChromeReserveDp).coerceAtLeast(72.dp).roundToPx() }
-        val pagerBarHeightPx = with(density) { 42.dp.roundToPx() }
+        val pagerBarHeightPx = with(density) { 44.dp.roundToPx() }
         val paragraphGapPx = with(density) { 8.dp.roundToPx() }
 
         val shape = if (style.isTonal) RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp) else RectangleShape
@@ -534,6 +534,7 @@ internal fun ReaderFootnoteBox(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .eInkHorizontalSwipe(
                             threshold = 56.dp,
                             onSwipeLeft = if (totalPages > 1) {

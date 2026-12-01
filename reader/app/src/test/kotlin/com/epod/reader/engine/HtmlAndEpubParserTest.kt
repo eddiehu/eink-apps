@@ -2931,6 +2931,100 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun htmlBlockParser_flushesPrecedingUnclosedTextBeforeAnchorDivAndExtractsMultiParagraphNote() {
+        val html = """
+            <p>Unclosed body paragraph with ref<a href="#fn_multi">[1]</a>
+            <div id="fn_multi" class="footnote">
+              <p>[1] First note paragraph.</p>
+              <p>Second note paragraph.</p>
+            </div>
+        """.trimIndent()
+
+        val doc = HtmlBlockParser.parseDocument(
+            docId = "unclosed_div_fn",
+            title = "Unclosed",
+            author = null,
+            html = html,
+        )
+        val def = doc.footnotes.getValue("fn_multi")
+        assertEquals(1, def.targetBlockIndex)
+        assertEquals(0, def.targetCharOffset)
+        assertEquals(
+            listOf("First note paragraph.", "Second note paragraph."),
+            def.paragraphs.map { it.plainText },
+        )
+    }
+
+    @Test
+    fun epubParser_attachesNonSymbolCrossChapterBacklinkUsingSourceChapterPath() {
+        val tempDir = Files.createTempDirectory("epub_cross_bl_test").toFile()
+        try {
+            val epubFile = File(tempDir, "cross_backlink.epub")
+            val entries = linkedMapOf<String, ByteArray>(
+                "META-INF/container.xml" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles>
+                        <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                      </rootfiles>
+                    </container>
+                """.trimIndent().toByteArray(),
+                "OEBPS/content.opf" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Cross Backlink</dc:title></metadata>
+                      <manifest>
+                        <item id="ch1" href="xhtml/ch1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="ch2" href="xhtml/ch2.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch1.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                    <body>
+                      <p>Cross-chapter claim<a id="ref1" href="ch2.xhtml#n1">[1]</a>.</p>
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch2.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                    <body>
+                      <div id="n1" class="footnote">
+                        <p><a href="ch1.xhtml#ref1">1</a> Cross-chapter note first paragraph.</p>
+                        <p>Cross-chapter note second paragraph.</p>
+                      </div>
+                    </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+            )
+            writeZip(epubFile, entries)
+
+            val doc = EpubParser.parse(
+                docId = "epub_cross_bl",
+                epubFile = epubFile,
+                assetCacheRootDir = File(tempDir, "assets"),
+            ).document
+
+            assertEquals(1, doc.footnotes.size)
+            val def = doc.footnotes.getValue("oebps/xhtml/ch2.xhtml#n1")
+            assertEquals("1", def.label)
+            assertEquals(
+                listOf("Cross-chapter note first paragraph.", "Cross-chapter note second paragraph."),
+                def.paragraphs.map { it.plainText },
+            )
+            val noteBlock = doc.blocks[def.targetBlockIndex!!] as DocBlock.Paragraph
+            assertTrue(noteBlock.text.footnotes.isEmpty())
+            assertEquals(1, noteBlock.text.backlinks.size)
+            val backlink = noteBlock.text.backlinks.single()
+            assertEquals(0, backlink.targetBlockIndex)
+            assertEquals("1", noteBlock.text.plainText.substring(backlink.start, backlink.end))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

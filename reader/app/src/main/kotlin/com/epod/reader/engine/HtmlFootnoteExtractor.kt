@@ -278,7 +278,10 @@ internal object HtmlFootnoteExtractor {
             val trimmedLinkText = rawLinkText.trim()
             if (trimmedLinkText.isEmpty()) continue
 
-            if (link.isExplicitBacklink || isBacklinkText(trimmedLinkText)) {
+            if (link.isExplicitBacklink ||
+                isBacklinkText(trimmedLinkText) ||
+                lookupEntryWithNormalizedKeys(refAnchorBySourceId, link.targetKey) != null
+            ) {
                 continue
             }
 
@@ -359,11 +362,12 @@ internal object HtmlFootnoteExtractor {
                         label = pillLabel,
                     ),
                 )
-                link.sourceAnchorId?.let { srcId ->
-                    val qualifiedSrc = qualifySourceAnchorId(link.targetKey, srcId)
-                    refAnchorBySourceId.putIfAbsent(srcId, AnchorPosition(link.blockIndex, safeStart))
-                    if (qualifiedSrc != srcId) {
-                        refAnchorBySourceId.putIfAbsent(qualifiedSrc, AnchorPosition(link.blockIndex, safeStart))
+                link.sourceAnchorId?.let { srcKey ->
+                    val pos = AnchorPosition(link.blockIndex, safeStart)
+                    refAnchorBySourceId.putIfAbsent(srcKey, pos)
+                    val canonicalSrc = canonicalizeFootnoteKey(srcKey)
+                    if (canonicalSrc != srcKey) {
+                        refAnchorBySourceId.putIfAbsent(canonicalSrc, pos)
                     }
                 }
                 continue
@@ -450,11 +454,12 @@ internal object HtmlFootnoteExtractor {
                     label = pillLabel,
                 ),
             )
-            link.sourceAnchorId?.let { srcId ->
-                val qualifiedSrc = qualifySourceAnchorId(link.targetKey, srcId)
-                refAnchorBySourceId.putIfAbsent(srcId, AnchorPosition(link.blockIndex, safeStart))
-                if (qualifiedSrc != srcId) {
-                    refAnchorBySourceId.putIfAbsent(qualifiedSrc, AnchorPosition(link.blockIndex, safeStart))
+            link.sourceAnchorId?.let { srcKey ->
+                val pos = AnchorPosition(link.blockIndex, safeStart)
+                refAnchorBySourceId.putIfAbsent(srcKey, pos)
+                val canonicalSrc = canonicalizeFootnoteKey(srcKey)
+                if (canonicalSrc != srcKey) {
+                    refAnchorBySourceId.putIfAbsent(canonicalSrc, pos)
                 }
             }
         }
@@ -762,7 +767,8 @@ internal object HtmlFootnoteExtractor {
         if (link.isExplicitBacklink || isBacklinkText(linkText)) return true
         if (!sourceAnchorId.isNullOrBlank()) {
             val targetFrag = extractFragmentPart(link.targetKey)
-            if (targetFrag.equals(sourceAnchorId, ignoreCase = true)) return true
+            val sourceFrag = extractFragmentPart(sourceAnchorId)
+            if (targetFrag.equals(sourceFrag, ignoreCase = true)) return true
         }
         return false
     }
@@ -885,15 +891,6 @@ internal object HtmlFootnoteExtractor {
             "${key.substring(0, hash).lowercase(Locale.US)}${key.substring(hash)}"
         } else {
             key
-        }
-    }
-
-    private fun qualifySourceAnchorId(referenceTargetKey: String, sourceAnchorId: String): String {
-        val hash = referenceTargetKey.indexOf('#')
-        return if (hash >= 0) {
-            "${referenceTargetKey.substring(0, hash)}#$sourceAnchorId"
-        } else {
-            sourceAnchorId
         }
     }
 

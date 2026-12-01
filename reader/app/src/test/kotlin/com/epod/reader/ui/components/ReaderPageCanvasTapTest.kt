@@ -949,5 +949,27 @@ class ReaderPageCanvasTapTest {
         // Backlink gets UnderlineSpan + LinkAccentSpan
         assertTrue(emitted.any { it.first is UnderlineSpan && it.second == blStart && it.third == blStart + 1 })
         assertTrue(emitted.any { it.first is LinkAccentSpan && it.second == blStart && it.third == blStart + 1 })
+
+        // Superscript wrapping outer brackets around a short footnote pill applies superscript only outside the pill
+        val bracketEmitted = mutableListOf<Triple<Any, Int, Int>>()
+        val bracketPlain = "Word [2] end" // indices: '['=5, '2'=6..7, ']'=7..8
+        measurer.buildSpannable(
+            rich = RichText(
+                plainText = bracketPlain,
+                spans = listOf(InlineStyleSpan(5, 8, InlineStyle.SUPERSCRIPT)),
+                footnotes = listOf(InlineFootnoteSpan(6, 7, "fn_br", "2")),
+            ),
+            baseFontId = "literata",
+            baseFontWeight = EInkFontWeight.REGULAR,
+            baseStyle = Typeface.NORMAL,
+            codeFontId = "hack",
+            codeFontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration = 0L,
+            onSpanAdded = { span, start, end -> bracketEmitted += Triple(span, start, end) },
+        )
+        assertTrue(bracketEmitted.any { it.first is FootnotePillSpan && it.second == 6 && it.third == 7 })
+        assertTrue(bracketEmitted.any { it.first is SuperscriptSpan && it.second == 5 && it.third == 6 })
+        assertTrue(bracketEmitted.any { it.first is SuperscriptSpan && it.second == 7 && it.third == 8 })
+        assertFalse(bracketEmitted.any { it.first is SuperscriptSpan && it.second < 7 && it.third > 6 })
     }
 }

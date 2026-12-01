@@ -548,12 +548,37 @@ class AndroidStaticLayoutMeasurer internal constructor(
             }
         }
         val pillRanges = rich.footnotes
+            .asSequence()
             .filter { it.label.length <= HtmlFootnoteExtractor.MAX_PILL_LABEL_CHARS && it.end > it.start }
             .map { it.start.coerceIn(0, len) until it.end.coerceIn(0, len) }
             .filter { !it.isEmpty() }
+            .sortedWith(compareBy<IntRange> { it.first }.thenBy { it.last })
+            .toList()
 
-        fun isInsidePillRange(s: Int, e: Int): Boolean =
-            pillRanges.any { r -> s >= r.first && e <= r.last + 1 }
+        fun forEachRangeOutsidePills(start: Int, end: Int, onSegment: (Int, Int) -> Unit) {
+            if (end <= start) return
+            if (pillRanges.isEmpty()) {
+                onSegment(start, end)
+                return
+            }
+            var cursor = start
+            for (pill in pillRanges) {
+                val pStart = pill.first
+                val pEnd = pill.last + 1
+                if (pEnd <= cursor) continue
+                if (pStart >= end) break
+                if (pStart > cursor) {
+                    onSegment(cursor, pStart)
+                }
+                if (pEnd > cursor) {
+                    cursor = pEnd
+                }
+                if (cursor >= end) break
+            }
+            if (cursor < end) {
+                onSegment(cursor, end)
+            }
+        }
 
         for (span in rich.spans) {
             val s = span.start.coerceIn(0, len)
@@ -562,8 +587,9 @@ class AndroidStaticLayoutMeasurer internal constructor(
             when (span.style) {
                 InlineStyle.UNDERLINE -> {
                     if (span.fromCss && !applyPublisherTextDecorations) continue
-                    if (isInsidePillRange(s, e)) continue
-                    addSpan(UnderlineSpan(), s, e)
+                    forEachRangeOutsidePills(s, e) { segStart, segEnd ->
+                        addSpan(UnderlineSpan(), segStart, segEnd)
+                    }
                 }
 
                 InlineStyle.STRIKETHROUGH -> {
@@ -613,23 +639,26 @@ class AndroidStaticLayoutMeasurer internal constructor(
 
                 InlineStyle.FONT_SIZE -> {
                     if (span.fromCss && !applyPublisherTextSizing) continue
-                    if (isInsidePillRange(s, e)) continue
                     val clampedScale = span.sizeScale.takeIf { it.isFinite() && it > 0f }
                         ?.coerceIn(0.65f, 1.65f)
                         ?: continue
-                    addSpan(ScaledTextSizeSpan(clampedScale), s, e)
+                    forEachRangeOutsidePills(s, e) { segStart, segEnd ->
+                        addSpan(ScaledTextSizeSpan(clampedScale), segStart, segEnd)
+                    }
                 }
 
                 InlineStyle.SUPERSCRIPT -> {
-                    if (isInsidePillRange(s, e)) continue
-                    addSpan(SuperscriptSpan(), s, e)
-                    addSpan(ScaledTextSizeSpan(SUP_SUB_SCALE), s, e)
+                    forEachRangeOutsidePills(s, e) { segStart, segEnd ->
+                        addSpan(SuperscriptSpan(), segStart, segEnd)
+                        addSpan(ScaledTextSizeSpan(SUP_SUB_SCALE), segStart, segEnd)
+                    }
                 }
 
                 InlineStyle.SUBSCRIPT -> {
-                    if (isInsidePillRange(s, e)) continue
-                    addSpan(SubscriptSpan(), s, e)
-                    addSpan(ScaledTextSizeSpan(SUP_SUB_SCALE), s, e)
+                    forEachRangeOutsidePills(s, e) { segStart, segEnd ->
+                        addSpan(SubscriptSpan(), segStart, segEnd)
+                        addSpan(ScaledTextSizeSpan(SUP_SUB_SCALE), segStart, segEnd)
+                    }
                 }
 
                 InlineStyle.UPPERCASE,

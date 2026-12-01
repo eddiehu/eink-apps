@@ -1057,7 +1057,18 @@ object HtmlBlockParser {
 
                         // Record anchor id/name on opening/self-closing element
                         val idAttr = token.attrs["id"] ?: token.attrs["name"]
-                        if (idAttr != null && tag in BLOCK_LEVEL_TAGS && preDepth == 0 && !inTableCell) {
+                        val willOpenAnchorScope = !token.isSelfClosing &&
+                            idAttr != null &&
+                            tag in SCOPE_TRACKED_TAGS &&
+                            preDepth == 0 &&
+                            !inTableCell &&
+                            socialCapture == null &&
+                            substackTweetCapture == null
+                        if (idAttr != null &&
+                            (tag in BLOCK_LEVEL_TAGS || willOpenAnchorScope) &&
+                            preDepth == 0 &&
+                            !inTableCell
+                        ) {
                             flushActiveBlock()
                         }
                         if (tag == "p" && preDepth == 0 && !inTableCell && socialCapture == null && substackTweetCapture == null) {
@@ -1067,16 +1078,7 @@ object HtmlBlockParser {
                             }
                         }
                         recordAnchor(idAttr)
-                        if (!token.isSelfClosing &&
-                            idAttr != null &&
-                            tag in SCOPE_TRACKED_TAGS &&
-                            preDepth == 0 &&
-                            !inTableCell &&
-                            socialCapture == null &&
-                            substackTweetCapture == null
-                        ) {
-                            // Flush preceding text first if needed before recording scope startBlockIndex
-                            flushActiveBlock()
+                        if (willOpenAnchorScope && idAttr != null) {
                             pushAnchorScope(idAttr, tag, token.attrs)
                         }
                         if (!token.isSelfClosing &&
@@ -1489,10 +1491,13 @@ object HtmlBlockParser {
                                     )
                                     when (classified) {
                                         is ClassifiedHref.Internal -> {
-                                            val linkId = (token.attrs["id"] ?: token.attrs["name"])
+                                            val rawLinkId = (token.attrs["id"] ?: token.attrs["name"])
                                                 ?.trim()
                                                 ?.takeIf { it.isNotEmpty() }
                                                 ?: openInlineAnchorStack.lastOrNull()?.second
+                                            val qualifiedSourceAnchorId = rawLinkId?.let { id ->
+                                                if (chapterZipPath != null) "$chapterZipPath#$id" else id
+                                            }
                                             openInternalLinkStack.add(
                                                 OpenInternalLinkSpan(
                                                     start = activeText.length,
@@ -1501,7 +1506,7 @@ object HtmlBlockParser {
                                                     isExplicitNoteref = HtmlFootnoteExtractor.isExplicitNoterefAttr(token.attrs),
                                                     isExplicitBacklink = HtmlFootnoteExtractor.isExplicitBacklinkAttr(token.attrs),
                                                     inSup = openInlineStack.any { it.style == InlineStyle.SUPERSCRIPT },
-                                                    sourceAnchorId = linkId,
+                                                    sourceAnchorId = qualifiedSourceAnchorId,
                                                 ),
                                             )
                                         }
