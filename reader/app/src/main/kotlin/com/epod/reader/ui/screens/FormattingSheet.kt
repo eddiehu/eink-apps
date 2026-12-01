@@ -371,7 +371,7 @@ fun FormattingSheet(
                 val stylesSummary = formatting.publisherStyles.summaryLabel()
                 val stylesControl: @Composable (Boolean) -> Unit = { _ ->
                     EInkSelectButton(
-                        selectedLabel = stylesSummary,
+                        selectedLabel = "Configure",
                         isOpen = false,
                         trailingChevronSideways = true,
                         onClick = {
@@ -628,7 +628,7 @@ private fun BookPublisherStylesSubSheet(
             text = if (options.allDisabled) "All On" else "All Off",
             onClick = {
                 onChange(
-                    if (options.allDisabled) PublisherStyleOptions.DEFAULT else PublisherStyleOptions.ALL_OFF,
+                    if (options.allDisabled) PublisherStyleOptions.ALL_ON else PublisherStyleOptions.ALL_OFF,
                 )
             },
             minHeight = 28.dp,
@@ -644,7 +644,7 @@ private fun BookPublisherStylesSubSheet(
         Triple("Alignment", options.alignment) { onChange(options.copy(alignment = it)) },
         Triple("Paragraph spacing", options.paragraphSpacing) { onChange(options.copy(paragraphSpacing = it)) },
         Triple("Block indents", options.blockIndents) { onChange(options.copy(blockIndents = it)) },
-        Triple("First-line indent", options.firstLineIndent) { onChange(options.copy(firstLineIndent = it)) },
+        Triple("Indent paragraph", options.firstLineIndent) { onChange(options.copy(firstLineIndent = it)) },
     )
 
     BoxWithConstraints(

@@ -764,6 +764,20 @@ class AndroidStaticLayoutMeasurer internal constructor(
             get() = layout.height
         override val renderHandle: Any
             get() = layout
+        override val lastLineTrailingExtraPx: Int
+            get() {
+                val count = layout.lineCount
+                if (count <= 0) return 0
+                val last = count - 1
+                val lastH = (layout.getLineBottom(last) - layout.getLineTop(last)).coerceAtLeast(0)
+                return computeStaticLayoutTrailingLineExtraPx(
+                    lastLineHeightPx = lastH,
+                    topPaddingPx = layout.topPadding,
+                    bottomPaddingPx = layout.bottomPadding,
+                    lineCount = count,
+                    lineHeightMultiplier = layout.spacingMultiplier,
+                )
+            }
 
         override fun getLineTop(line: Int): Int = layout.getLineTop(line)
         override fun getLineBottom(line: Int): Int = layout.getLineBottom(line)
@@ -807,6 +821,29 @@ class AndroidStaticLayoutMeasurer internal constructor(
         internal const val MAX_TYPEFACE_CACHE_ENTRIES = 48
         internal const val SMALL_CAPS_SCALE = 0.78f
         internal const val SUP_SUB_SCALE = 0.72f
+
+        /**
+         * Android `StaticLayout` omits spacing-multiplier extra on the last line. Restores that
+         * missing line-spacing tail (minus any padding already included in the last line box and
+         * the next block's top padding) so consecutive zero-margin paragraphs never pack tighter
+         * than intra-paragraph line spacing.
+         */
+        internal fun computeStaticLayoutTrailingLineExtraPx(
+            lastLineHeightPx: Int,
+            topPaddingPx: Int,
+            bottomPaddingPx: Int,
+            lineCount: Int,
+            lineHeightMultiplier: Float,
+        ): Int {
+            if (!lineHeightMultiplier.isFinite() || lineHeightMultiplier <= 1.0f || lineCount <= 0) return 0
+            val absTopPad = (-topPaddingPx).coerceAtLeast(0)
+            val absBottomPad = bottomPaddingPx.coerceAtLeast(0)
+            val rawLastLineHeight = (
+                lastLineHeightPx - absBottomPad - (if (lineCount == 1) absTopPad else 0)
+            ).coerceAtLeast(0)
+            val missingExtra = (rawLastLineHeight * (lineHeightMultiplier - 1.0f)).roundToInt()
+            return (missingExtra - absBottomPad - absTopPad).coerceAtLeast(0)
+        }
 
         internal fun transformCharSameLength(ch: Char, toUpper: Boolean): Char {
             val converted = if (toUpper) {

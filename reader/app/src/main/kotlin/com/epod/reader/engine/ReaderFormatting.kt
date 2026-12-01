@@ -124,7 +124,7 @@ data class PublisherStyleOptions(
     val textTransform: Boolean = true,
     val textDecorations: Boolean = true,
     val alignment: Boolean = true,
-    val paragraphSpacing: Boolean = true,
+    val paragraphSpacing: Boolean = false,
     val blockIndents: Boolean = true,
     val firstLineIndent: Boolean = true,
 ) {
@@ -165,6 +165,15 @@ data class PublisherStyleOptions(
 
     companion object {
         val DEFAULT = PublisherStyleOptions()
+        val ALL_ON = PublisherStyleOptions(
+            textSizing = true,
+            textTransform = true,
+            textDecorations = true,
+            alignment = true,
+            paragraphSpacing = true,
+            blockIndents = true,
+            firstLineIndent = true,
+        )
         val ALL_OFF = PublisherStyleOptions(
             textSizing = false,
             textTransform = false,

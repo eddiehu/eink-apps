@@ -2090,9 +2090,10 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
 
     @Test
     fun bookPublisherStyleOverrides_repaginateLiveAndIsolatePerBookAndArticlesStayOff() = runTest(testDispatcher) {
-        assertEquals("All", PublisherStyleOptions.DEFAULT.summaryLabel())
+        assertEquals("All", PublisherStyleOptions.ALL_ON.summaryLabel())
+        assertEquals("6/7", PublisherStyleOptions.DEFAULT.summaryLabel())
         assertEquals("Off", PublisherStyleOptions.ALL_OFF.summaryLabel())
-        assertEquals("5/7", PublisherStyleOptions(firstLineIndent = false, alignment = false).summaryLabel())
+        assertEquals("4/7", PublisherStyleOptions(firstLineIndent = false, alignment = false).summaryLabel())
 
         val epubFileA = File(tempDir, "book_a.epub").apply { writeBytes(buildMinimalEpubBytes()) }
         val epubFileB = File(tempDir, "book_b.epub").apply { writeBytes(buildMinimalEpubBytes()) }

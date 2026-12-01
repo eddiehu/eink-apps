@@ -51,6 +51,8 @@ interface MeasuredParagraph {
     val lineCount: Int
     val totalHeightPx: Int
     val renderHandle: Any?
+    val lastLineTrailingExtraPx: Int
+        get() = 0
 
     fun getLineTop(line: Int): Int
     fun getLineBottom(line: Int): Int
@@ -904,7 +906,8 @@ class PageLayoutEngine(
                             usesCssVerticalMargins = spec.usesCssVerticalMargins,
                             lastCssBottomGapPx = currentPage.lastCssBottomGapPx,
                         )
-                        val minNeededWithFollow = collapsedTopGap + totalH + spec.bottomGapPx + bodyLineApproxPx
+                        val minNeededWithFollow =
+                            collapsedTopGap + totalH + measured.lastLineTrailingExtraPx + spec.bottomGapPx + bodyLineApproxPx
                         if (currentPage.cursorY + minNeededWithFollow > contentBottomLimitPx) {
                             commitCurrentPageAndReset()
                         }
@@ -983,7 +986,9 @@ class PageLayoutEngine(
                             ),
                             charStart = blockGlobalStart + localStart,
                             charEnd = blockGlobalStart + localEnd,
-                            nextCursorY = y + sliceHeight + (if (lastLine == lineCount - 1) spec.bottomGapPx else 0),
+                            nextCursorY = y + sliceHeight + (
+                                if (lastLine == lineCount - 1) measured.lastLineTrailingExtraPx + spec.bottomGapPx else 0
+                            ),
                         )
                         if (lastLine == lineCount - 1) {
                             currentPage.lastCssBottomGapPx = if (spec.usesCssVerticalMargins) spec.bottomGapPx else 0
