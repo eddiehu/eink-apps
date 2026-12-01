@@ -2144,6 +2144,19 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
         assertFalse(harness.viewModel.uiState.value.paginatedDocument === initialPaginatedA)
 
+        // Changing size, justification, and reading font preserves Book A's override
+        harness.viewModel.setFontSizeSp(22)
+        harness.viewModel.setJustified(true)
+        harness.viewModel.setReadingFontSelection(
+            EInkFontSelection(EInkFontCatalog.DEFAULT_READING_SANS_ID, EInkFontWeight.MEDIUM),
+        )
+        advanceUntilIdle()
+        assertEquals(overrideA, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertTrue(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
+        assertEquals(22, harness.viewModel.uiState.value.formatting.fontSizeSp)
+        assertTrue(harness.viewModel.uiState.value.formatting.justified)
+        assertEquals(EInkFontCatalog.DEFAULT_READING_SANS_ID, harness.viewModel.uiState.value.formatting.fontId)
+
         // Open Book B -> isolated at default
         harness.viewModel.openDocument(bookB)
         advanceUntilIdle()

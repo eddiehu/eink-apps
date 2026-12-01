@@ -2845,6 +2845,97 @@ class PageLayoutEngineTest {
         assertEquals(16, recording.capturedRequests[1].style.firstLineIndentPx)
     }
 
+    @Test
+    fun `publisherStyles computeContentStamp invalidates cache on block publisherStyle and inline fromCss or sizeScale changes`() {
+        val localEngine = PageLayoutEngine(RecordingParagraphMeasurer())
+        val fmt = ReaderFormatting(fontSizeSp = 16, publisherStyles = PublisherStyleOptions.DEFAULT)
+
+        val baseHeading = DocBlock.Heading(
+            level = 2,
+            text = RichText.plain("Heading"),
+            publisherStyle = PublisherBlockStyle(fontSizeScale = 1.2f),
+        )
+        val baseParagraph = DocBlock.Paragraph(
+            text = RichText(
+                plainText = "Body text",
+                spans = listOf(InlineStyleSpan(0, 4, InlineStyle.FONT_SIZE, fromCss = true, sizeScale = 0.8f)),
+            ),
+            publisherStyle = PublisherBlockStyle(textIndentEm = 1.0f),
+        )
+        val baseQuote = DocBlock.Blockquote(
+            text = RichText.plain("Quote"),
+            publisherStyle = PublisherBlockStyle(marginLeftEm = 1.5f),
+        )
+
+        val docBase = ParsedDocument.create(
+            docId = "stamp_pub",
+            title = "Stamp",
+            author = null,
+            blocks = listOf(baseHeading, baseParagraph, baseQuote),
+        )
+        val resBase = localEngine.paginate(docBase, 480, 800, fmt, finalPageFooterReservePx = 0)
+        assertSame(resBase, localEngine.paginate(docBase, 480, 800, fmt, finalPageFooterReservePx = 0))
+
+        // 1. Block publisherStyle change on Paragraph
+        val docDiffParaStyle = docBase.copy(
+            blocks = listOf(
+                baseHeading,
+                baseParagraph.copy(publisherStyle = PublisherBlockStyle(textIndentEm = 2.0f)),
+                baseQuote,
+            ),
+        )
+        assertFalse(resBase === localEngine.paginate(docDiffParaStyle, 480, 800, fmt, finalPageFooterReservePx = 0))
+
+        // 2. Block publisherStyle change on Heading and Blockquote
+        val docDiffHeadingStyle = docBase.copy(
+            blocks = listOf(
+                baseHeading.copy(publisherStyle = PublisherBlockStyle(fontSizeScale = 1.4f)),
+                baseParagraph,
+                baseQuote,
+            ),
+        )
+        assertFalse(resBase === localEngine.paginate(docDiffHeadingStyle, 480, 800, fmt, finalPageFooterReservePx = 0))
+
+        val docDiffQuoteStyle = docBase.copy(
+            blocks = listOf(
+                baseHeading,
+                baseParagraph,
+                baseQuote.copy(publisherStyle = PublisherBlockStyle(marginLeftEm = 2.5f)),
+            ),
+        )
+        assertFalse(resBase === localEngine.paginate(docDiffQuoteStyle, 480, 800, fmt, finalPageFooterReservePx = 0))
+
+        // 3. InlineStyleSpan.fromCss change
+        val docDiffFromCss = docBase.copy(
+            blocks = listOf(
+                baseHeading,
+                baseParagraph.copy(
+                    text = RichText(
+                        plainText = "Body text",
+                        spans = listOf(InlineStyleSpan(0, 4, InlineStyle.FONT_SIZE, fromCss = false, sizeScale = 0.8f)),
+                    ),
+                ),
+                baseQuote,
+            ),
+        )
+        assertFalse(resBase === localEngine.paginate(docDiffFromCss, 480, 800, fmt, finalPageFooterReservePx = 0))
+
+        // 4. InlineStyleSpan.sizeScale change
+        val docDiffSizeScale = docBase.copy(
+            blocks = listOf(
+                baseHeading,
+                baseParagraph.copy(
+                    text = RichText(
+                        plainText = "Body text",
+                        spans = listOf(InlineStyleSpan(0, 4, InlineStyle.FONT_SIZE, fromCss = true, sizeScale = 0.9f)),
+                    ),
+                ),
+                baseQuote,
+            ),
+        )
+        assertFalse(resBase === localEngine.paginate(docDiffSizeScale, 480, 800, fmt, finalPageFooterReservePx = 0))
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

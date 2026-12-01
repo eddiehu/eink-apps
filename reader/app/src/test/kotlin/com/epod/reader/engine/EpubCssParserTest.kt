@@ -169,4 +169,17 @@ class EpubCssParserTest {
         assertTrue(bounded.ruleCount > 0)
         assertTrue(bounded.ruleCount <= EpubCssParser.MAX_RULES_PER_STYLESHEET)
     }
+
+    @Test
+    fun resolve_capsInlineStyleLengthAtMaxInlineStyleChars() {
+        val padding = " ".repeat(EpubCssParser.MAX_INLINE_STYLE_CHARS)
+        val oversizedInline = "text-align: right;$padding font-size: 150%;"
+        val resolved = EpubCssStylesheet.EMPTY.resolve(
+            tag = "p",
+            classes = emptySet(),
+            inlineStyle = oversizedInline,
+        )
+        assertEquals(BlockTextAlign.RIGHT, resolved.textAlign)
+        assertNull(resolved.fontSizeScale)
+    }
 }

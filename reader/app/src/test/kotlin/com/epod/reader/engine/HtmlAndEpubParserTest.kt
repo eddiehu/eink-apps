@@ -2373,6 +2373,83 @@ class HtmlAndEpubParserTest {
         assertTrue(para.text.spans.any { it.style == InlineStyle.SUPERSCRIPT && !it.fromCss })
     }
 
+    @Test
+    fun epubParser_isolatesBodyFontSizeRejectsUnsafeCssLinksAndCapsTotalCssBytes() {
+        val tempDir = Files.createTempDirectory("epub_css_caps_test").toFile()
+        try {
+            val epubFile = File(tempDir, "css_caps.epub")
+            val chunkSize = 450_000 // < MAX_SINGLE_CSS_BYTES (512 KB); 4 * 450 KB = 1.8 MB < 2 MB, 5th exceeds 2 MB
+            val entries = linkedMapOf<String, ByteArray>(
+                "META-INF/container.xml" to """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray(),
+            )
+            val manifestItems = StringBuilder()
+            val spineItems = StringBuilder()
+            for (i in 1..5) {
+                val bodyRule = if (i == 1) "body { font-size: 150%; margin-left: 2em; }\n" else ""
+                val cssText = "${bodyRule}.ch$i { font-size: 130%; }\n".padEnd(chunkSize, ' ')
+                entries["OEBPS/css/c$i.css"] = cssText.toByteArray()
+                val unsafeLinks = if (i == 1) {
+                    """
+                    <link rel="stylesheet" href="https://evil.example.com/remote.css"/>
+                    <link rel="stylesheet" href="http://evil.example.com/plain.css"/>
+                    <link rel="stylesheet" href="data:text/css,.x%7Bfont-size:150%25%7D"/>
+                    <link rel="stylesheet" href="../../../../outside.css"/>
+                    """.trimIndent()
+                } else {
+                    ""
+                }
+                val extraPara = if (i == 1) """<p>Plain body text</p>""" else ""
+                val xhtml = """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                    <head>
+                      $unsafeLinks
+                      <link rel="stylesheet" href="../css/c$i.css"/>
+                    </head>
+                    <body>
+                      $extraPara
+                      <p class="ch$i">Styled chapter $i</p>
+                    </body>
+                    </html>
+                """.trimIndent()
+                entries["OEBPS/xhtml/ch$i.xhtml"] = xhtml.toByteArray()
+                manifestItems.append("""<item id="css$i" href="css/c$i.css" media-type="text/css"/>""")
+                manifestItems.append("""<item id="ch$i" href="xhtml/ch$i.xhtml" media-type="application/xhtml+xml"/>""")
+                spineItems.append("""<itemref idref="ch$i"/>""")
+            }
+            entries["OEBPS/content.opf"] = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>CSS Caps Book</dc:title>
+                  </metadata>
+                  <manifest>$manifestItems</manifest>
+                  <spine>$spineItems</spine>
+                </package>
+            """.trimIndent().toByteArray()
+
+            writeZip(epubFile, entries)
+            val parsed = EpubParser.parse(
+                docId = "css_caps_doc",
+                epubFile = epubFile,
+                assetCacheRootDir = File(tempDir, "assets"),
+            )
+            val paragraphs = parsed.document.blocks.filterIsInstance<DocBlock.Paragraph>()
+            assertEquals(6, paragraphs.size)
+
+            // body font-size and horizontal margin must NOT inherit/leak onto plain paragraphs
+            val plainBody = paragraphs[0]
+            assertNull(plainBody.publisherStyle?.fontSizeScale)
+            assertNull(plainBody.publisherStyle?.marginLeftEm)
+
+            // Chapters 1..4 fit within MAX_TOTAL_CSS_BYTES (2 MB), while chapter 5's 450 KB CSS exceeds remaining budget
+            assertEquals(1.30f, paragraphs[1].publisherStyle?.fontSizeScale!!, 0.001f)
+            assertEquals(1.30f, paragraphs[4].publisherStyle?.fontSizeScale!!, 0.001f)
+            assertNull(paragraphs[5].publisherStyle?.fontSizeScale)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)
