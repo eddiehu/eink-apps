@@ -32,6 +32,7 @@ import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
 import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
+import com.epod.reader.ui.screens.FinalPageActionGlyph
 import com.epod.reader.ui.screens.FORMATTING_CONTROL_MAX_WIDTH_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
@@ -52,7 +53,8 @@ import com.epod.reader.ui.screens.quantizeReaderProgressFraction
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveDualPaneTapTarget
-import com.epod.reader.ui.screens.resolveFeedFinalPageFavoriteButtonSpec
+import com.epod.reader.ui.screens.resolveFinalPageFavoriteButtonSpec
+import com.epod.reader.ui.screens.resolveFinalPagePrimaryActionSpec
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
@@ -1062,18 +1064,98 @@ class ResponsiveLayoutHelperTest {
     }
 
     @Test
-    fun `resolveFeedFinalPageFavoriteButtonSpec maps unfavorited and favorited feed states`() {
-        val unfavorited = resolveFeedFinalPageFavoriteButtonSpec(isFavorite = false)
-        assertEquals("Add to Favorites", unfavorited.label)
+    fun `resolveFinalPageFavoriteButtonSpec maps unfavorited and favorited states`() {
+        val unfavorited = resolveFinalPageFavoriteButtonSpec(isFavorite = false)
+        assertEquals("Favorite", unfavorited.label)
         assertEquals("Add to favorites", unfavorited.contentDescription)
         assertFalse(unfavorited.filled)
         assertFalse(unfavorited.heartFilled)
 
-        val favorited = resolveFeedFinalPageFavoriteButtonSpec(isFavorite = true)
+        val favorited = resolveFinalPageFavoriteButtonSpec(isFavorite = true)
         assertEquals("Favorited", favorited.label)
         assertEquals("Remove from favorites", favorited.contentDescription)
         assertTrue(favorited.filled)
         assertTrue(favorited.heartFilled)
+    }
+
+    @Test
+    fun `resolveFinalPagePrimaryActionSpec maps all document locations and book statuses`() {
+        val feedSpec = resolveFinalPagePrimaryActionSpec(
+            ReaderDocumentEntity(
+                id = "feed_doc",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Feed",
+            ),
+        )
+        assertEquals("Unseen", feedSpec.label)
+        assertEquals("Mark unseen", feedSpec.contentDescription)
+        assertEquals(FinalPageActionGlyph.EYE_OFF, feedSpec.glyph)
+
+        val laterSpec = resolveFinalPagePrimaryActionSpec(
+            ReaderDocumentEntity(
+                id = "later_doc",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Later",
+            ),
+        )
+        assertEquals("Archive", laterSpec.label)
+        assertEquals("Archive article", laterSpec.contentDescription)
+        assertEquals(FinalPageActionGlyph.CHECKMARK, laterSpec.glyph)
+
+        val archivedSpec = resolveFinalPagePrimaryActionSpec(
+            ReaderDocumentEntity(
+                id = "archive_doc",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Archive",
+            ),
+        )
+        assertEquals("Later", archivedSpec.label)
+        assertEquals("Move article to Later", archivedSpec.contentDescription)
+        assertEquals(FinalPageActionGlyph.CLOCK, archivedSpec.glyph)
+
+        for (activeShelf in listOf("want_to_read", "currently_reading")) {
+            val activeBookSpec = resolveFinalPagePrimaryActionSpec(
+                ReaderDocumentEntity(
+                    id = "book_$activeShelf",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = activeShelf,
+                    title = "Active Book",
+                ),
+            )
+            assertEquals("Finish", activeBookSpec.label)
+            assertEquals("Mark book finished", activeBookSpec.contentDescription)
+            assertEquals(FinalPageActionGlyph.CHECKMARK, activeBookSpec.glyph)
+        }
+
+        val finishedBookSpec = resolveFinalPagePrimaryActionSpec(
+            ReaderDocumentEntity(
+                id = "book_finished",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "finished",
+                title = "Finished Book",
+            ),
+        )
+        assertEquals("Read Again", finishedBookSpec.label)
+        assertEquals("Read book again", finishedBookSpec.contentDescription)
+        assertEquals(FinalPageActionGlyph.RESTART, finishedBookSpec.glyph)
+
+        val dnfBookSpec = resolveFinalPagePrimaryActionSpec(
+            ReaderDocumentEntity(
+                id = "book_dnf",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "did_not_finish",
+                title = "DNF Book",
+            ),
+        )
+        assertEquals("Read Again", dnfBookSpec.label)
+        assertEquals("Read book again", dnfBookSpec.contentDescription)
+        assertEquals(FinalPageActionGlyph.RESTART, dnfBookSpec.glyph)
     }
 
     @Test

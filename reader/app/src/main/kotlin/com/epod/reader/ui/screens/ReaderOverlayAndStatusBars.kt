@@ -71,6 +71,7 @@ import com.epod.reader.ui.components.ExternalLinkGlyph
 import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.FullTextDownloadGlyph
 import com.epod.reader.ui.components.HeartGlyph
+import com.epod.reader.ui.components.RestartGlyph
 import com.epod.reader.ui.components.TocListGlyph
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -151,28 +152,71 @@ internal fun ReaderErrorBox(
     }
 }
 
-internal data class FeedFinalPageFavoriteButtonSpec(
+internal enum class FinalPageActionGlyph {
+    EYE_OFF,
+    CHECKMARK,
+    CLOCK,
+    RESTART,
+}
+
+internal data class FinalPageFavoriteButtonSpec(
     val label: String,
     val contentDescription: String,
     val filled: Boolean,
     val heartFilled: Boolean,
 )
 
-internal fun resolveFeedFinalPageFavoriteButtonSpec(
+internal fun resolveFinalPageFavoriteButtonSpec(
     isFavorite: Boolean,
-): FeedFinalPageFavoriteButtonSpec = if (isFavorite) {
-    FeedFinalPageFavoriteButtonSpec(
+): FinalPageFavoriteButtonSpec = if (isFavorite) {
+    FinalPageFavoriteButtonSpec(
         label = "Favorited",
         contentDescription = "Remove from favorites",
         filled = true,
         heartFilled = true,
     )
 } else {
-    FeedFinalPageFavoriteButtonSpec(
-        label = "Add to Favorites",
+    FinalPageFavoriteButtonSpec(
+        label = "Favorite",
         contentDescription = "Add to favorites",
         filled = false,
         heartFilled = false,
+    )
+}
+
+internal data class FinalPagePrimaryActionSpec(
+    val label: String,
+    val contentDescription: String,
+    val glyph: FinalPageActionGlyph,
+)
+
+internal fun resolveFinalPagePrimaryActionSpec(
+    doc: ReaderDocumentEntity,
+): FinalPagePrimaryActionSpec = when {
+    doc.isFeed -> FinalPagePrimaryActionSpec(
+        label = "Unseen",
+        contentDescription = "Mark unseen",
+        glyph = FinalPageActionGlyph.EYE_OFF,
+    )
+    doc.isDoneBook -> FinalPagePrimaryActionSpec(
+        label = "Read Again",
+        contentDescription = "Read book again",
+        glyph = FinalPageActionGlyph.RESTART,
+    )
+    doc.isBook -> FinalPagePrimaryActionSpec(
+        label = "Finish",
+        contentDescription = "Mark book finished",
+        glyph = FinalPageActionGlyph.CHECKMARK,
+    )
+    doc.isArchived -> FinalPagePrimaryActionSpec(
+        label = "Later",
+        contentDescription = "Move article to Later",
+        glyph = FinalPageActionGlyph.CLOCK,
+    )
+    else -> FinalPagePrimaryActionSpec(
+        label = "Archive",
+        contentDescription = "Archive article",
+        glyph = FinalPageActionGlyph.CHECKMARK,
     )
 }
 
@@ -185,78 +229,69 @@ internal fun FinalPageInlineActionBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
-    val buttonLabel = when {
-        doc.isDoneBook -> "Read Again"
-        doc.isBook -> "Mark Book Finished"
-        doc.isArchived -> "Move to Later"
-        else -> "Archive Article"
-    }
-
-    val feedButtonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
+    val favoriteSpec = resolveFinalPageFavoriteButtonSpec(doc.isFavorite)
+    val primarySpec = resolveFinalPagePrimaryActionSpec(doc)
+    val actionButtonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
+    val actionButtonPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
 
     Box(
         modifier = modifier.background(colors.background),
         contentAlignment = Alignment.Center,
     ) {
-        if (doc.isFeed) {
-            val favoriteSpec = resolveFeedFinalPageFavoriteButtonSpec(doc.isFavorite)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                EInkButton(
-                    text = favoriteSpec.label,
-                    contentDescription = favoriteSpec.contentDescription,
-                    onClick = onToggleFavorite,
-                    filled = favoriteSpec.filled,
-                    minHeight = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                    textStyle = feedButtonTextStyle,
-                    leadingIcon = { fgColor ->
-                        HeartGlyph(
-                            filled = favoriteSpec.heartFilled,
+        Row(
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            EInkButton(
+                text = favoriteSpec.label,
+                contentDescription = favoriteSpec.contentDescription,
+                onClick = onToggleFavorite,
+                filled = favoriteSpec.filled,
+                minHeight = 40.dp,
+                contentPadding = actionButtonPadding,
+                textStyle = actionButtonTextStyle,
+                leadingIcon = { fgColor ->
+                    HeartGlyph(
+                        filled = favoriteSpec.heartFilled,
+                        color = fgColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            )
+            EInkButton(
+                text = primarySpec.label,
+                contentDescription = primarySpec.contentDescription,
+                onClick = if (doc.isFeed) onMarkFeedUnseen else onCompleteAction,
+                filled = false,
+                minHeight = 40.dp,
+                contentPadding = actionButtonPadding,
+                textStyle = actionButtonTextStyle,
+                leadingIcon = { fgColor ->
+                    when (primarySpec.glyph) {
+                        FinalPageActionGlyph.EYE_OFF -> EyeOffGlyph(
                             color = fgColor,
                             modifier = Modifier.size(14.dp),
                         )
-                    },
-                    modifier = Modifier.weight(1.35f),
-                )
-                EInkButton(
-                    text = "Mark Unseen",
-                    onClick = onMarkFeedUnseen,
-                    filled = false,
-                    minHeight = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                    textStyle = feedButtonTextStyle,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                EInkIconButton(
-                    contentDescription = if (doc.isFavorite) "Remove from favorites" else "Add to favorites",
-                    onClick = onToggleFavorite,
-                    buttonSize = 40.dp,
-                    modifier = Modifier.size(40.dp),
-                ) { fgColor ->
-                    HeartGlyph(
-                        filled = doc.isFavorite,
-                        color = if (doc.isFavorite) colors.accent else fgColor,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                EInkButton(
-                    text = buttonLabel,
-                    onClick = onCompleteAction,
-                    filled = false,
-                    minHeight = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                )
-            }
+                        FinalPageActionGlyph.CHECKMARK -> CheckmarkGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        FinalPageActionGlyph.CLOCK -> ClockGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        FinalPageActionGlyph.RESTART -> RestartGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -901,9 +936,9 @@ private fun confirmPromptLabel(
     }
 }
 
-@Preview(widthDp = 320, heightDp = 112, showBackground = true)
+@Preview(widthDp = 320, heightDp = 320, showBackground = true)
 @Composable
-private fun FinalPageInlineActionBarFeedKompaktPreview() {
+private fun FinalPageInlineActionBarKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         Column(
             modifier = Modifier
@@ -933,6 +968,68 @@ private fun FinalPageInlineActionBarFeedKompaktPreview() {
                     kind = DocumentKinds.ARTICLE,
                     location = DocumentLocations.FEED,
                     title = "Favorited Feed Article",
+                    isFavorite = true,
+                ),
+                onCompleteAction = {},
+                onMarkFeedUnseen = {},
+                onToggleFavorite = {},
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            )
+            FinalPageInlineActionBar(
+                doc = ReaderDocumentEntity(
+                    id = "preview_later",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Later Article",
+                    isFavorite = false,
+                ),
+                onCompleteAction = {},
+                onMarkFeedUnseen = {},
+                onToggleFavorite = {},
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            )
+            FinalPageInlineActionBar(
+                doc = ReaderDocumentEntity(
+                    id = "preview_archive",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.ARCHIVE,
+                    title = "Archived Article",
+                    isFavorite = false,
+                ),
+                onCompleteAction = {},
+                onMarkFeedUnseen = {},
+                onToggleFavorite = {},
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            )
+            FinalPageInlineActionBar(
+                doc = ReaderDocumentEntity(
+                    id = "preview_book_active",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Active Book",
+                    isFavorite = false,
+                ),
+                onCompleteAction = {},
+                onMarkFeedUnseen = {},
+                onToggleFavorite = {},
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            )
+            FinalPageInlineActionBar(
+                doc = ReaderDocumentEntity(
+                    id = "preview_book_done",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.ARCHIVE,
+                    shelf = "finished",
+                    title = "Done Book",
                     isFavorite = true,
                 ),
                 onCompleteAction = {},
