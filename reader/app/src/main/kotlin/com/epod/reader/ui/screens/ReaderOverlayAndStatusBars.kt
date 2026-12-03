@@ -301,16 +301,19 @@ internal fun ReaderTopOverlayBar(
     title: String,
     horizontalCutoutInset: Dp = 0.dp,
     showExternalLinkIndicator: Boolean = false,
+    showTitle: Boolean = true,
+    showBottomDivider: Boolean = true,
     onTitleClick: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val barBackground = if (showBottomDivider) colors.surface else colors.background
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
-            .background(colors.surface)
+            .background(barBackground)
             .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -329,43 +332,56 @@ internal fun ReaderTopOverlayBar(
                 modifier = Modifier.size(16.dp),
             )
         }
-        if (onTitleClick != null) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 32.dp)
-                    .eInkClickable(
-                        contentDescription = "Open original article in browser: $title",
-                        onClick = onTitleClick,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        if (showTitle) {
+            if (onTitleClick != null) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 32.dp)
+                        .eInkClickable(
+                            contentDescription = "Open original article in browser: $title",
+                            onClick = onTitleClick,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BasicText(
+                        text = title,
+                        style = EInkTypography.headerTitle.copy(color = colors.ink),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (showExternalLinkIndicator) {
+                        ExternalLinkGlyph(
+                            color = colors.accent,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                }
+            } else {
                 BasicText(
                     text = title,
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 )
-                if (showExternalLinkIndicator) {
-                    ExternalLinkGlyph(
-                        color = colors.accent,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
             }
         } else {
-            BasicText(
-                text = title,
-                style = EInkTypography.headerTitle.copy(color = colors.ink),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
-    EInkDivider(thickness = style.barDividerWidth)
+    if (showBottomDivider) {
+        EInkDivider(thickness = style.barDividerWidth)
+    } else {
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(style.barDividerWidth)
+                .background(colors.background),
+        )
+    }
 }
 
 internal fun shouldShowFetchFullArticle(

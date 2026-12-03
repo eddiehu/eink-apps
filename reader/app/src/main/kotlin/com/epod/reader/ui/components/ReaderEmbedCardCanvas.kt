@@ -576,7 +576,7 @@ private fun ReaderSocialEmbedCardKompaktPreview() {
                 paints = paints,
                 peekInlineImageBitmap = { null },
                 loadInlineImageBitmap = { null },
-                loadAnimatedMediaFile = { _, _ -> null },
+                loadAnimatedMediaFile = { _, _, _ -> null },
                 modifier = Modifier
                     .fillMaxSize()
                     .background(EInkTheme.colors.background),

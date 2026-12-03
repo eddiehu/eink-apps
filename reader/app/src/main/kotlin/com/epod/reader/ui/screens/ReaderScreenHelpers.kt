@@ -22,6 +22,7 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.TableRenderMode
+import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.PageTapHit
@@ -415,6 +416,7 @@ internal fun computeContinuousScrollProgressFraction(
     viewportHeightPx: Int,
     canScrollForward: Boolean,
     canScrollBackward: Boolean,
+    beforeContentPaddingPx: Int = 0,
 ): Float {
     if (pageItemHeightsPx.isEmpty()) return 0f
     var totalContentPx = 0L
@@ -424,7 +426,8 @@ internal fun computeContinuousScrollProgressFraction(
     if (totalContentPx <= 0L) return 0f
     if (!canScrollForward) return 1f
     val safeViewportPx = viewportHeightPx.coerceAtLeast(0).toLong()
-    if (totalContentPx <= safeViewportPx) return 1f
+    val totalScrollableContentPx = totalContentPx + beforeContentPaddingPx.coerceAtLeast(0).toLong()
+    if (totalScrollableContentPx <= safeViewportPx) return 1f
     if (!canScrollBackward && firstVisibleItemIndex <= 0 && firstVisibleItemScrollOffsetPx <= 0) {
         return 0f
     }
@@ -436,8 +439,76 @@ internal fun computeContinuousScrollProgressFraction(
     if (idx < pageItemHeightsPx.size) {
         scrolledPx += firstVisibleItemScrollOffsetPx.coerceAtLeast(0).toLong()
     }
-    val maxScrollablePx = (totalContentPx - safeViewportPx).coerceAtLeast(1L)
+    val maxScrollablePx = (totalScrollableContentPx - safeViewportPx).coerceAtLeast(1L)
     return (scrolledPx.toDouble() / maxScrollablePx.toDouble()).toFloat().coerceIn(0f, 1f)
+}
+
+internal fun computeContinuousScrollPage0CutoutTrimPx(
+    outerVerticalMarginPx: Int,
+    userVerticalMarginPx: Int,
+    firstSliceYPx: Int?,
+): Int {
+    val cutoutExtraPx = (outerVerticalMarginPx - userVerticalMarginPx.coerceAtLeast(0)).coerceAtLeast(0)
+    val maxSafeTrimPx = firstSliceYPx?.coerceAtLeast(0) ?: Int.MAX_VALUE
+    return cutoutExtraPx.coerceAtMost(maxSafeTrimPx)
+}
+
+internal fun computeContinuousScrollArticleTitleBottomInItemPx(
+    page0: RenderedPage?,
+    page0Metrics: ContinuousScrollPageMetrics?,
+    isBook: Boolean,
+): Int? {
+    if (isBook || page0 == null || page0Metrics == null) return null
+    var maxBottomYPx = -1
+    for (slice in page0.items) {
+        if (slice is PageSlice.TextSlice &&
+            slice.blockIndex == 0 &&
+            (slice.role == TextSliceRole.HEADING || slice.isHeading)
+        ) {
+            val sliceBottom = slice.yPx + slice.heightPx
+            if (sliceBottom > maxBottomYPx) {
+                maxBottomYPx = sliceBottom
+            }
+        }
+    }
+    if (maxBottomYPx < 0) return null
+    return (maxBottomYPx - page0Metrics.trimTopPx + page0Metrics.topGapPx).coerceAtLeast(1)
+}
+
+internal fun isContinuousReaderTopHeaderDocked(
+    enableScrollOverlayChrome: Boolean,
+    firstVisibleItemIndex: Int?,
+    firstVisibleItemOffsetPx: Int,
+    beforeContentPaddingPx: Int,
+    fallbackCurrentPage: Int,
+): Boolean {
+    if (!enableScrollOverlayChrome) return false
+    if (firstVisibleItemIndex == null) return fallbackCurrentPage == 0
+    if (beforeContentPaddingPx <= 0) return false
+    return firstVisibleItemIndex == 0 && (firstVisibleItemOffsetPx + beforeContentPaddingPx) > 0
+}
+
+internal fun shouldShowContinuousTopBarTitle(
+    enableScrollOverlayChrome: Boolean,
+    articleTitleBottomInItemPx: Int?,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffsetPx: Int,
+): Boolean {
+    if (!enableScrollOverlayChrome || articleTitleBottomInItemPx == null) return true
+    return firstVisibleItemIndex > 0 ||
+        firstVisibleItemScrollOffsetPx >= articleTitleBottomInItemPx
+}
+
+internal fun shouldShowContinuousTopBarDivider(
+    showTopBarTitle: Boolean,
+    enableScrollOverlayChrome: Boolean,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffsetPx: Int,
+    page0TopMarginPx: Int,
+): Boolean {
+    if (!enableScrollOverlayChrome || showTopBarTitle) return true
+    return firstVisibleItemIndex > 0 ||
+        firstVisibleItemScrollOffsetPx > page0TopMarginPx.coerceAtLeast(0)
 }
 
 internal fun shouldShowReaderOverlayDismissScrim(

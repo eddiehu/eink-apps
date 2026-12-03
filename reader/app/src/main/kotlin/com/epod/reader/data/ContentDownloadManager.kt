@@ -577,6 +577,7 @@ class ContentDownloadManager(
     suspend fun getOrFetchAnimatedMediaFile(
         src: String,
         localPath: String?,
+        fallbackAnimatedUrl: String? = null,
     ): File? {
         val expectedGen = downloadGeneration.get()
         return withContext(ioDispatcher) {
@@ -608,29 +609,41 @@ class ContentDownloadManager(
                 }
             }
 
-            val trimmedSrc = src.trim()
-            if (!isSupportedHttpImageUrl(trimmedSrc)) {
+            val candidates = GifFirstFrameExtractor.buildAnimatedMediaCandidateUrls(
+                src = src,
+                fallbackAnimatedUrl = fallbackAnimatedUrl,
+            )
+            if (candidates.isEmpty()) {
                 return@withContext null
+            }
+            val trimmedSrc = src.trim()
+            val trimmedFallback = fallbackAnimatedUrl?.trim()?.takeIf {
+                isSupportedHttpImageUrl(it) && GifFirstFrameExtractor.isLikelyAnimatedUrl(it)
+            }
+            val cacheKeyUrl = when {
+                isSupportedHttpImageUrl(trimmedSrc) &&
+                    (trimmedFallback == null || GifFirstFrameExtractor.isLikelyAnimatedUrl(trimmedSrc)) -> trimmedSrc
+                trimmedFallback != null -> trimmedFallback
+                else -> candidates.first()
             }
 
             animatedMediaCacheDir.mkdirs()
             val dest = runCatching {
-                SafeKey.resolveChildFile(animatedMediaCacheDir, trimmedSrc, ANIMATED_MEDIA_SUFFIX)
-            }.getOrNull() ?: return@withContext null
-            val part = runCatching {
-                SafeKey.resolveChildFile(animatedMediaCacheDir, trimmedSrc, ANIMATED_MEDIA_PART_SUFFIX)
+                SafeKey.resolveChildFile(animatedMediaCacheDir, cacheKeyUrl, ANIMATED_MEDIA_SUFFIX)
             }.getOrNull() ?: return@withContext null
             val failMarker = runCatching {
-                SafeKey.resolveChildFile(animatedMediaCacheDir, trimmedSrc, ANIMATED_FAIL_MARKER_SUFFIX)
+                SafeKey.resolveChildFile(animatedMediaCacheDir, cacheKeyUrl, ANIMATED_FAIL_MARKER_SUFFIX)
             }.getOrNull() ?: return@withContext null
+            deleteLegacyAnimatedFailMarkers(cacheKeyUrl, trimmedSrc)
             if (hasFreshFailureMarker(failMarker)) {
                 return@withContext null
             }
-            val stemKey = SafeKey.toSafeFileStem(trimmedSrc)
+            val stemKey = SafeKey.toSafeFileStem(cacheKeyUrl)
 
             animatedMutexFor(stemKey).withLock {
                 currentCoroutineContext().ensureActive()
                 if (downloadGeneration.get() != expectedGen) return@withLock null
+                deleteLegacyAnimatedFailMarkers(cacheKeyUrl, trimmedSrc)
                 if (dest.exists() && dest.length() > 0L) {
                     if (GifFirstFrameExtractor.isAnimatedFile(dest)) {
                         runCatching { failMarker.delete() }
@@ -644,51 +657,104 @@ class ContentDownloadManager(
                     return@withLock null
                 }
 
-                val downloaded = try {
-                    assetDownloader.downloadToFile(
-                        url = trimmedSrc,
-                        destFile = dest,
-                        resumePartFile = part,
-                        maxBytes = MAX_ANIMATED_MEDIA_BYTES,
-                        account = null,
-                        includeAccountAuthIfSameOrigin = false,
-                        acceptHeader = ANIMATED_MEDIA_ACCEPT_HEADER,
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    null
-                }
-                if (downloaded == null) {
-                    dest.delete()
-                    part.delete()
-                    if (downloadGeneration.get() == expectedGen) {
-                        writeFailureMarker(failMarker)
-                        pruneAnimatedMediaCacheIfNeeded(keepFile = null, keepMarkerFile = failMarker)
+                var sawTransientFailure = false
+                for (candidateUrl in candidates) {
+                    currentCoroutineContext().ensureActive()
+                    if (downloadGeneration.get() != expectedGen) return@withLock null
+                    val candidatePart = runCatching {
+                        SafeKey.resolveChildFile(animatedMediaCacheDir, candidateUrl, ANIMATED_MEDIA_PART_SUFFIX)
+                    }.getOrNull() ?: continue
+
+                    var attempt = 0
+                    while (attempt < 2) {
+                        currentCoroutineContext().ensureActive()
+                        if (downloadGeneration.get() != expectedGen) return@withLock null
+                        val hadExistingPart = candidatePart.exists() && candidatePart.length() > 0L
+                        var errorForCandidate: Throwable? = null
+                        val downloaded = try {
+                            assetDownloader.downloadToFile(
+                                url = candidateUrl,
+                                destFile = dest,
+                                resumePartFile = candidatePart,
+                                maxBytes = MAX_ANIMATED_MEDIA_BYTES,
+                                account = null,
+                                includeAccountAuthIfSameOrigin = false,
+                                acceptHeader = ANIMATED_MEDIA_ACCEPT_HEADER,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            errorForCandidate = t
+                            null
+                        }
+
+                        if (downloaded == null) {
+                            dest.delete()
+                            if (downloadGeneration.get() != expectedGen) {
+                                candidatePart.delete()
+                                return@withLock null
+                            }
+                            val err = errorForCandidate
+                            if (err == null || isPermanentAssetFailure(err)) {
+                                candidatePart.delete()
+                            } else {
+                                sawTransientFailure = true
+                            }
+                            break
+                        }
+
+                        if (downloadGeneration.get() != expectedGen) {
+                            downloaded.delete()
+                            dest.delete()
+                            candidatePart.delete()
+                            return@withLock null
+                        }
+                        currentCoroutineContext().ensureActive()
+
+                        if (GifFirstFrameExtractor.isAnimatedFile(downloaded)) {
+                            runCatching { failMarker.delete() }
+                            runCatching { downloaded.setLastModified(nowMs()) }
+                            pruneAnimatedMediaCacheIfNeeded(keepFile = downloaded)
+                            return@withLock downloaded
+                        }
+
+                        downloaded.delete()
+                        dest.delete()
+                        candidatePart.delete()
+                        if (hadExistingPart && attempt == 0) {
+                            attempt++
+                            continue
+                        }
+                        break
                     }
-                    return@withLock null
                 }
 
-                if (downloadGeneration.get() != expectedGen) {
-                    downloaded.delete()
-                    part.delete()
-                    return@withLock null
-                }
-                currentCoroutineContext().ensureActive()
-
-                if (!GifFirstFrameExtractor.isAnimatedFile(downloaded)) {
-                    downloaded.delete()
-                    dest.delete()
-                    part.delete()
+                val shouldPersistFailureMarker = !sawTransientFailure && downloadGeneration.get() == expectedGen
+                if (shouldPersistFailureMarker) {
                     writeFailureMarker(failMarker)
                     pruneAnimatedMediaCacheIfNeeded(keepFile = null, keepMarkerFile = failMarker)
-                    return@withLock null
+                } else {
+                    pruneAnimatedMediaCacheIfNeeded(keepFile = null, keepMarkerFile = null)
                 }
+                null
+            }
+        }
+    }
 
-                runCatching { failMarker.delete() }
-                runCatching { downloaded.setLastModified(nowMs()) }
-                pruneAnimatedMediaCacheIfNeeded(keepFile = downloaded)
-                downloaded
+    private fun isPermanentAssetFailure(error: Throwable): Boolean = when (error) {
+        is BackendException.PermanentProtocol,
+        is BackendException.Unauthorized,
+        -> true
+        else -> false
+    }
+
+    private fun deleteLegacyAnimatedFailMarkers(cacheKeyUrl: String, rawSrc: String) {
+        runCatching {
+            SafeKey.resolveChildFile(animatedMediaCacheDir, cacheKeyUrl, LEGACY_ANIMATED_FAIL_MARKER_SUFFIX).delete()
+        }
+        if (rawSrc.isNotEmpty() && rawSrc != cacheKeyUrl && isSupportedHttpImageUrl(rawSrc)) {
+            runCatching {
+                SafeKey.resolveChildFile(animatedMediaCacheDir, rawSrc, LEGACY_ANIMATED_FAIL_MARKER_SUFFIX).delete()
             }
         }
     }
@@ -708,6 +774,9 @@ class ContentDownloadManager(
                         file.delete()
                         continue
                     }
+                } else if (name.endsWith(LEGACY_ANIMATED_FAIL_MARKER_SUFFIX)) {
+                    file.delete()
+                    continue
                 } else if (name.endsWith(ANIMATED_FAIL_MARKER_SUFFIX)) {
                     if (!hasFreshFailureMarker(file, now)) {
                         file.delete()
@@ -1158,6 +1227,7 @@ class ContentDownloadManager(
         private const val INLINE_FAIL_MARKER_SUFFIX = ".fail"
         private const val ANIMATED_MEDIA_SUFFIX = ".animbin"
         private const val ANIMATED_MEDIA_PART_SUFFIX = ".animbin.part"
-        private const val ANIMATED_FAIL_MARKER_SUFFIX = ".animfail"
+        private const val LEGACY_ANIMATED_FAIL_MARKER_SUFFIX = ".animfail"
+        private const val ANIMATED_FAIL_MARKER_SUFFIX = ".animfail2"
     }
 }

@@ -25,6 +25,7 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
+import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.engine.TocEntry
 import com.epod.eink.ui.components.EINK_EXPANDED_MIN_EDGE_GUTTER_DP
 import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
@@ -32,6 +33,7 @@ import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
 import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
+import com.epod.reader.ui.screens.ContinuousScrollPageMetrics
 import com.epod.reader.ui.screens.FinalPageActionGlyph
 import com.epod.reader.ui.screens.FORMATTING_CONTROL_MAX_WIDTH_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
@@ -43,12 +45,15 @@ import com.epod.reader.ui.screens.computeAdaptiveBookListRowsPerPage
 import com.epod.reader.ui.screens.computeArticleItemsPerPage
 import com.epod.reader.ui.screens.computeBookListRowLayout
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
+import com.epod.reader.ui.screens.computeContinuousScrollArticleTitleBottomInItemPx
+import com.epod.reader.ui.screens.computeContinuousScrollPage0CutoutTrimPx
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
 import com.epod.reader.ui.screens.computeContinuousScrollProgressFraction
 import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
 import com.epod.reader.ui.screens.computeMinExposedReadingTextHeightDp
 import com.epod.reader.ui.screens.computeScrollableBookColumns
 import com.epod.reader.ui.screens.computeStatusStripSideMaxWidthsPx
+import com.epod.reader.ui.screens.isContinuousReaderTopHeaderDocked
 import com.epod.reader.ui.screens.quantizeReaderProgressFraction
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveActiveTocIndex
@@ -58,6 +63,8 @@ import com.epod.reader.ui.screens.resolveFinalPagePrimaryActionSpec
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
+import com.epod.reader.ui.screens.shouldShowContinuousTopBarDivider
+import com.epod.reader.ui.screens.shouldShowContinuousTopBarTitle
 import com.epod.reader.ui.screens.shouldShowHomeSyncBanner
 import com.epod.reader.ui.screens.shouldShowReaderOverlayDismissScrim
 import com.epod.reader.ui.screens.shouldStackFormattingRow
@@ -1423,5 +1430,98 @@ class ResponsiveLayoutHelperTest {
                 sessionSeenIds = setOf("ss3"),
             ),
         )
+    }
+
+    @Test
+    fun `continuous scroll Option 1 large-title header helpers coordinate clearance, docked state, title visibility, divider, and progress`() {
+        // 1. Cutout trim removes redundant cutout padding above user margin on Page 0
+        assertEquals(42, computeContinuousScrollPage0CutoutTrimPx(outerVerticalMarginPx = 66, userVerticalMarginPx = 24, firstSliceYPx = 66))
+        assertEquals(0, computeContinuousScrollPage0CutoutTrimPx(outerVerticalMarginPx = 24, userVerticalMarginPx = 24, firstSliceYPx = 24))
+        assertEquals(10, computeContinuousScrollPage0CutoutTrimPx(outerVerticalMarginPx = 66, userVerticalMarginPx = 24, firstSliceYPx = 10))
+        assertEquals(66, computeContinuousScrollPage0CutoutTrimPx(outerVerticalMarginPx = 66, userVerticalMarginPx = -10, firstSliceYPx = null))
+
+        // 2. Article H1 bottom threshold in Page 0 coordinates (books return null so title stays visible)
+        val measurer = com.epod.reader.testutil.DeterministicTestMeasurer()
+        val measuredH1 = measurer.measure(
+            com.epod.reader.engine.MeasureRequest(
+                text = RichText.plain("Why I Still Won't Count Out the Warriors"),
+                style = com.epod.reader.engine.BlockTextStyle(
+                    fontFamily = com.epod.reader.engine.ReaderFontFamily.SANS,
+                    textSizePx = 28f,
+                    lineHeightMultiplier = 1.2f,
+                ),
+                maxWidthPx = 300,
+            ),
+        )
+        val h1Slice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 16,
+            yPx = 66,
+            widthPx = 300,
+            heightPx = 72,
+            measuredParagraph = measuredH1,
+            firstLine = 0,
+            lastLine = 1,
+            plainTextSlice = "Why I Still Won't Count Out the Warriors",
+            isHeading = true,
+            role = TextSliceRole.HEADING,
+        )
+        val metaSlice = PageSlice.TextSlice(
+            blockIndex = 1,
+            xPx = 16,
+            yPx = 148,
+            widthPx = 300,
+            heightPx = 24,
+            measuredParagraph = measuredH1,
+            firstLine = 0,
+            lastLine = 0,
+            plainTextSlice = "The Lowe Post · Dec 1",
+            role = TextSliceRole.META,
+        )
+        val page0 = RenderedPage(
+            pageIndex = 0,
+            items = listOf(h1Slice, metaSlice),
+            startCharOffset = 0,
+            endCharOffset = 80,
+            activeChapterTitle = null,
+            isFinalPage = false,
+            contentBottomPx = 600,
+        )
+        val page0Metrics = ContinuousScrollPageMetrics(trimTopPx = 42, topGapPx = 0, contentHeightPx = 558)
+        // bottom of H1 = 66 + 72 = 138; minus trimTopPx 42 = 96
+        assertEquals(96, computeContinuousScrollArticleTitleBottomInItemPx(page0, page0Metrics, isBook = false))
+        assertNull(computeContinuousScrollArticleTitleBottomInItemPx(page0, page0Metrics, isBook = true))
+        assertNull(computeContinuousScrollArticleTitleBottomInItemPx(page0.copy(items = listOf(metaSlice)), page0Metrics, isBook = false))
+
+        // 3. Docked header state: only active in continuous scroll when exposing top padding (or pre-layout page 0)
+        assertFalse(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = false, firstVisibleItemIndex = 0, firstVisibleItemOffsetPx = 0, beforeContentPaddingPx = 120, fallbackCurrentPage = 0))
+        assertTrue(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = true, firstVisibleItemIndex = null, firstVisibleItemOffsetPx = 0, beforeContentPaddingPx = 0, fallbackCurrentPage = 0))
+        assertFalse(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = true, firstVisibleItemIndex = null, firstVisibleItemOffsetPx = 0, beforeContentPaddingPx = 0, fallbackCurrentPage = 3))
+        assertTrue(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemOffsetPx = 0, beforeContentPaddingPx = 120, fallbackCurrentPage = 0))
+        assertTrue(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemOffsetPx = -96, beforeContentPaddingPx = 120, fallbackCurrentPage = 0))
+        assertFalse(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemOffsetPx = -120, beforeContentPaddingPx = 120, fallbackCurrentPage = 0))
+        assertFalse(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = true, firstVisibleItemIndex = 1, firstVisibleItemOffsetPx = 0, beforeContentPaddingPx = 120, fallbackCurrentPage = 0))
+
+        // 4. Duplicate title suppression while H1 is visible below top bar
+        assertTrue(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = false, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0))
+        assertTrue(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = null, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0))
+        assertFalse(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0))
+        assertFalse(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 95))
+        assertTrue(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 96))
+        assertTrue(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 1, firstVisibleItemScrollOffsetPx = 0))
+
+        // 5. Divider & surface elevation stay hidden at scroll <= top margin, then appear once scrolled into H1 or title is shown
+        assertFalse(shouldShowContinuousTopBarDivider(showTopBarTitle = false, enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0, page0TopMarginPx = 24))
+        assertFalse(shouldShowContinuousTopBarDivider(showTopBarTitle = false, enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 24, page0TopMarginPx = 24))
+        assertTrue(shouldShowContinuousTopBarDivider(showTopBarTitle = false, enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 25, page0TopMarginPx = 24))
+        assertTrue(shouldShowContinuousTopBarDivider(showTopBarTitle = true, enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0, page0TopMarginPx = 24))
+        assertTrue(shouldShowContinuousTopBarDivider(showTopBarTitle = false, enableScrollOverlayChrome = false, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0, page0TopMarginPx = 24))
+
+        // 6. Progress fraction accounts accurately for beforeContentPaddingPx
+        // pageItemHeights=[500, 500], beforeContentPadding=100, viewport=500 -> total=1100, maxScroll=600
+        val paddedPages = intArrayOf(500, 500)
+        assertEquals(0f, computeContinuousScrollProgressFraction(paddedPages, 0, 0, 500, canScrollForward = true, canScrollBackward = false, beforeContentPaddingPx = 100), 1e-6f)
+        assertEquals(0.5f, computeContinuousScrollProgressFraction(paddedPages, 0, 300, 500, canScrollForward = true, canScrollBackward = true, beforeContentPaddingPx = 100), 1e-6f)
+        assertEquals(1f, computeContinuousScrollProgressFraction(paddedPages, 1, 100, 500, canScrollForward = false, canScrollBackward = true, beforeContentPaddingPx = 100), 1e-6f)
     }
 }

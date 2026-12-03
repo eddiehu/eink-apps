@@ -571,11 +571,54 @@ class HtmlAndEpubParserTest {
             "https://substackcdn.com/image/fetch/w_848,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fsrcset_clip.gif"
         val substackGifLarge =
             "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fsrcset_clip.gif"
+        val userLoweGifUrl =
+            "https://substackcdn.com/image/fetch/\$s_!He7O!,f_auto,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fa6cd92bc-c2f1-478b-8994-c656822d9b22_550x367.gif"
+        val rawLoweS3GifUrl =
+            "https://substack-post-media.s3.amazonaws.com/public/images/a6cd92bc-c2f1-478b-8994-c656822d9b22_550x367.gif"
 
         assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl(substackGifUrl))
+        assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl(userLoweGifUrl))
         assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl("https://cdn.example.com/anim.GIF?v=1#top"))
         assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl("https://media.example.com/render?id=9&format=gif"))
+        assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl("https://proxy.example.com/img?url=https%3A%2F%2Fs3.example.com%2Fclip.gif%3Fw%3D400"))
+        assertTrue(GifFirstFrameExtractor.isLikelyAnimatedUrl("https://cdn.example.com/render?fm=gif&q=80"))
         assertFalse(GifFirstFrameExtractor.isLikelyAnimatedUrl("https://substackcdn.com/image/fetch/f_auto/https%3A%2F%2Fs3.example.com%2Fstill.png"))
+
+        val substackCandidates = GifFirstFrameExtractor.buildAnimatedMediaCandidateUrls(userLoweGifUrl)
+        assertEquals(
+            listOf(
+                "https://substackcdn.com/image/fetch/\$s_!He7O!,f_webp,q_auto:good,fl_lossy/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fa6cd92bc-c2f1-478b-8994-c656822d9b22_550x367.gif",
+                userLoweGifUrl,
+                rawLoweS3GifUrl,
+            ),
+            substackCandidates,
+        )
+
+        // Static Readwise img[src] paired with Substack animated <a href> prioritizes animated candidates;
+        // non-animated <a href> is never added.
+        val readwiseStaticSrc = "https://readwise-assets.s3.amazonaws.com/media/uploaded_book_covers/still_thumb.jpg"
+        assertEquals(
+            substackCandidates + readwiseStaticSrc,
+            GifFirstFrameExtractor.buildAnimatedMediaCandidateUrls(
+                src = readwiseStaticSrc,
+                fallbackAnimatedUrl = userLoweGifUrl,
+            ),
+        )
+        assertEquals(
+            listOf(readwiseStaticSrc),
+            GifFirstFrameExtractor.buildAnimatedMediaCandidateUrls(
+                src = readwiseStaticSrc,
+                fallbackAnimatedUrl = "https://zachlowe.substack.com/p/some-post",
+            ),
+        )
+
+        // Non-HTTPS or userinfo inner URLs on substackcdn are never unwrapped
+        val unsafeUserinfoSubstack =
+            "https://substackcdn.com/image/fetch/f_auto/https%3A%2F%2Fuser%3Apass%40evil.example.com%2Fclip.gif"
+        assertEquals(listOf(unsafeUserinfoSubstack), GifFirstFrameExtractor.buildAnimatedMediaCandidateUrls(unsafeUserinfoSubstack))
+        val httpInnerSubstack =
+            "https://substackcdn.com/image/fetch/f_auto/http%3A%2F%2Finsecure.example.com%2Fclip.gif"
+        assertEquals(listOf(httpInnerSubstack), GifFirstFrameExtractor.buildAnimatedMediaCandidateUrls(httpInnerSubstack))
 
         val html = """
             <html><body>
@@ -590,13 +633,27 @@ class HtmlAndEpubParserTest {
               <video poster="https://cdn.example.com/video-poster.jpg" width="640" height="360" title="Clip preview">
                 <source src="https://cdn.example.com/video.mp4" type="video/mp4"/>
               </video>
+              <figure><a href="$userLoweGifUrl"><img src="$readwiseStaticSrc" width="550" height="367"/></a></figure>
+              <table><tr><td><a href="$userLoweGifUrl"><img src="$readwiseStaticSrc" width="550" height="367"/></a></td></tr></table>
               <p>Closing paragraph.</p>
             </body></html>
         """.trimIndent()
 
-        val parsed = HtmlBlockParser.parseBlocks(html)
+        val parsed = HtmlBlockParser.parseBlocks(html) { src ->
+            if (src == readwiseStaticSrc) {
+                ResolvedImageAsset(
+                    resolvedSrc = src,
+                    localPath = "/cache/static_thumb.color.png",
+                    intrinsicWidth = 550,
+                    intrinsicHeight = 367,
+                    isAnimated = false,
+                )
+            } else {
+                null
+            }
+        }
         val images = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>()
-        assertEquals(6, images.size)
+        assertEquals(8, images.size)
 
         assertEquals(substackGifUrl, images[0].src)
         assertTrue(images[0].isAnimated)
@@ -622,6 +679,15 @@ class HtmlAndEpubParserTest {
         assertEquals(640, images[5].intrinsicWidth)
         assertEquals(360, images[5].intrinsicHeight)
         assertEquals("Clip preview", images[5].alt)
+
+        // Both top-level <figure><a href="...gif"><img src="static"/></a></figure> and layout-table
+        // unwrapped equivalent keep isAnimated=true and linkUrl even when cached first-frame is static
+        for (linkedIdx in listOf(6, 7)) {
+            assertEquals(readwiseStaticSrc, images[linkedIdx].src)
+            assertEquals("/cache/static_thumb.color.png", images[linkedIdx].localPath)
+            assertEquals(userLoweGifUrl, images[linkedIdx].linkUrl)
+            assertTrue("Expected image[$linkedIdx] to be marked animated via <a href>", images[linkedIdx].isAnimated)
+        }
     }
 
     @Test

@@ -1206,9 +1206,10 @@ internal class HtmlTableParser {
                 if (outerBlocks.size >= blockCap) break
                 val resolvedBlk = if (!nestedInsideOuterTable && blk is DocBlock.ImageBlock && blk.localPath == null && imageResolver != null) {
                     val resolved = imageResolver.invoke(blk.src)
+                    val hasAnimatedLinkUrl = blk.linkUrl != null && GifFirstFrameExtractor.isLikelyAnimatedUrl(blk.linkUrl)
                     if (resolved != null) {
                         val finalSrc = resolved.resolvedSrc ?: blk.src
-                        val isAnimated = if (resolved.localPath != null) {
+                        val isAnimated = hasAnimatedLinkUrl || if (resolved.localPath != null) {
                             resolved.isAnimated
                         } else {
                             resolved.isAnimated ||
@@ -1222,6 +1223,8 @@ internal class HtmlTableParser {
                             intrinsicHeight = if (resolved.intrinsicHeight > 0) resolved.intrinsicHeight else blk.intrinsicHeight,
                             isAnimated = isAnimated,
                         )
+                    } else if (hasAnimatedLinkUrl && !blk.isAnimated) {
+                        blk.copy(isAnimated = true)
                     } else {
                         blk
                     }

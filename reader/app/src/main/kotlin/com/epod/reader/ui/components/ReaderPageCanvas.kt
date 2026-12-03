@@ -19,10 +19,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -541,7 +545,7 @@ internal fun ReaderPageView(
     paints: ReaderDrawPaints,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    loadAnimatedMediaFile: suspend (String, String?) -> File?,
+    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
     modifier: Modifier = Modifier,
     isScrollableMode: Boolean = false,
     wideTableScrollOffsets: SnapshotStateMap<Int, Int>? = null,
@@ -837,7 +841,7 @@ internal fun ReaderPageView(
                 .filterIsInstance<PageSlice.ImageSlice>()
                 .filter { it.isAnimated }
             for (slice in animatedSlices) {
-                key(slice.blockIndex, slice.src) {
+                key(slice.blockIndex, slice.src, slice.linkUrl) {
                     AnimatedGifSliceOverlay(
                         slice = slice,
                         yOffsetPx = -trimTopPx,
@@ -880,54 +884,52 @@ private fun AnimatedGifSliceOverlay(
     slice: PageSlice.ImageSlice,
     yOffsetPx: Int = 0,
     shouldPlay: Boolean,
-    loadAnimatedMediaFile: suspend (String, String?) -> File?,
+    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
 ) {
     val density = LocalDensity.current
+    var loadAttempt by remember(slice.src, slice.localPath, slice.linkUrl) { mutableIntStateOf(0) }
+    var lastLoadReturnedNull by remember(slice.src, slice.localPath, slice.linkUrl) { mutableStateOf(false) }
+    LaunchedEffect(shouldPlay) {
+        if (shouldPlay && lastLoadReturnedNull) {
+            lastLoadReturnedNull = false
+            loadAttempt++
+        }
+    }
     val drawable by produceState<AnimatedImageDrawable?>(
         initialValue = null,
         slice.src,
         slice.localPath,
+        slice.linkUrl,
         slice.widthPx,
         slice.heightPx,
+        loadAttempt,
     ) {
-        value = withContext(Dispatchers.IO) {
-            val file = loadAnimatedMediaFile(slice.src, slice.localPath) ?: return@withContext null
-            runCatching {
-                val source = ImageDecoder.createSource(file)
-                val decoded = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-                    val targetW = slice.widthPx.coerceAtLeast(1)
-                    val targetH = slice.heightPx.coerceAtLeast(1)
-                    val scaled = computeAspectPreservingGifTargetSize(
-                        srcWidth = info.size.width,
-                        srcHeight = info.size.height,
-                        maxWidth = targetW,
-                        maxHeight = targetH,
-                    )
-                    if (scaled != null) {
-                        decoder.setTargetSize(scaled.first, scaled.second)
-                    }
-                }
-                (decoded as? AnimatedImageDrawable)?.apply {
-                    repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                }
-            }.getOrNull()
+        val loaded = withContext(Dispatchers.IO) {
+            val file = loadAnimatedMediaFile(slice.src, slice.localPath, slice.linkUrl)
+                ?: return@withContext null
+            decodeAnimatedImageDrawable(
+                file = file,
+                maxWidthPx = slice.widthPx.coerceAtLeast(1),
+                maxHeightPx = slice.heightPx.coerceAtLeast(1),
+            )
         }
+        lastLoadReturnedNull = loaded == null
+        value = loaded
     }
 
-    DisposableEffect(drawable) {
+    val viewController = remember { AnimatedImageViewController() }
+
+    DisposableEffect(viewController, drawable) {
         onDispose {
             drawable?.stop()
         }
     }
 
-    DisposableEffect(drawable, shouldPlay) {
+    DisposableEffect(viewController, drawable, shouldPlay) {
         val current = drawable
+        viewController.shouldPlay = shouldPlay
         if (current != null) {
-            if (shouldPlay) {
-                current.start()
-            } else {
-                current.stop()
-            }
+            viewController.syncCurrentPlayback()
         }
         onDispose {
             current?.stop()
@@ -946,19 +948,15 @@ private fun AnimatedGifSliceOverlay(
                     isFocusable = false
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     scaleType = ImageView.ScaleType.FIT_XY
-                    setImageDrawable(activeDrawable)
+                    viewController.bind(this, activeDrawable, shouldPlay)
                 }
             },
             update = { view ->
                 view.setBackgroundColor(bgArgb)
-                if (view.drawable !== activeDrawable) {
-                    view.setImageDrawable(activeDrawable)
-                }
-                if (shouldPlay) {
-                    activeDrawable.start()
-                } else {
-                    activeDrawable.stop()
-                }
+                viewController.bind(view, activeDrawable, shouldPlay)
+            },
+            onRelease = {
+                viewController.release()
             },
             modifier = Modifier
                 .offset { IntOffset(slice.xPx, slice.yPx + yOffsetPx) }
@@ -967,6 +965,102 @@ private fun AnimatedGifSliceOverlay(
                     height = with(density) { slice.heightPx.toDp() },
                 ),
         )
+    }
+}
+
+private fun decodeAnimatedImageDrawable(
+    file: File,
+    maxWidthPx: Int,
+    maxHeightPx: Int,
+): AnimatedImageDrawable? {
+    val resized = runCatching {
+        val source = ImageDecoder.createSource(file)
+        ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+            val scaled = computeAspectPreservingGifTargetSize(
+                srcWidth = info.size.width,
+                srcHeight = info.size.height,
+                maxWidth = maxWidthPx,
+                maxHeight = maxHeightPx,
+            )
+            if (scaled != null) {
+                decoder.setTargetSize(scaled.first, scaled.second)
+            }
+        } as? AnimatedImageDrawable
+    }.getOrNull()
+    val resolved = resized ?: runCatching {
+        val source = ImageDecoder.createSource(file)
+        ImageDecoder.decodeDrawable(source) as? AnimatedImageDrawable
+    }.getOrNull()
+    return resolved?.apply {
+        repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+    }
+}
+
+private class AnimatedImageViewController : View.OnAttachStateChangeListener {
+    var activeDrawable: AnimatedImageDrawable? = null
+    var shouldPlay: Boolean = false
+    private var attachedView: ImageView? = null
+
+    fun bind(view: ImageView, drawable: AnimatedImageDrawable, play: Boolean) {
+        if (attachedView !== view) {
+            attachedView?.removeOnAttachStateChangeListener(this)
+            attachedView = view
+            view.addOnAttachStateChangeListener(this)
+        }
+        val prev = activeDrawable
+        if (prev !== drawable) {
+            prev?.stop()
+            activeDrawable = drawable
+        }
+        shouldPlay = play
+        if (view.drawable !== drawable) {
+            view.setImageDrawable(drawable)
+        }
+        syncPlaybackOnView(view)
+    }
+
+    fun syncCurrentPlayback() {
+        val view = attachedView
+        if (view != null) {
+            syncPlaybackOnView(view)
+        } else {
+            activeDrawable?.stop()
+        }
+    }
+
+    private fun syncPlaybackOnView(view: ImageView) {
+        val drawable = activeDrawable ?: return
+        if (shouldPlay && view.isAttachedToWindow) {
+            if (!drawable.isRunning) {
+                drawable.start()
+            }
+            view.post {
+                if (shouldPlay && activeDrawable === drawable && view.isAttachedToWindow && !drawable.isRunning) {
+                    drawable.start()
+                }
+            }
+        } else {
+            drawable.stop()
+        }
+    }
+
+    fun release() {
+        shouldPlay = false
+        val view = attachedView
+        attachedView = null
+        view?.removeOnAttachStateChangeListener(this)
+        activeDrawable?.stop()
+        activeDrawable = null
+        view?.setImageDrawable(null)
+    }
+
+    override fun onViewAttachedToWindow(v: View) {
+        val view = v as? ImageView ?: return
+        syncPlaybackOnView(view)
+    }
+
+    override fun onViewDetachedFromWindow(v: View) {
+        activeDrawable?.stop()
     }
 }
 

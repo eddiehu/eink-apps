@@ -223,12 +223,14 @@ internal fun computeOverlayBarOffsets(
     topBarHeightPx: Int,
     bottomBarHeightPx: Int,
     collapseFraction: Float,
+    bottomCollapseFraction: Float = collapseFraction,
 ): OverlayBarOffsets {
     val safeTop = topBarHeightPx.coerceAtLeast(0)
     val safeBottom = bottomBarHeightPx.coerceAtLeast(0)
-    val clamped = clampCollapseFraction(collapseFraction)
-    val topCollapsePx = (safeTop * clamped).roundToInt().coerceIn(0, safeTop)
-    val bottomCollapsePx = (safeBottom * clamped).roundToInt().coerceIn(0, safeBottom)
+    val clampedTop = clampCollapseFraction(collapseFraction)
+    val clampedBottom = clampCollapseFraction(bottomCollapseFraction)
+    val topCollapsePx = (safeTop * clampedTop).roundToInt().coerceIn(0, safeTop)
+    val bottomCollapsePx = (safeBottom * clampedBottom).roundToInt().coerceIn(0, safeBottom)
     val visibleTopBottom = (safeTop - topCollapsePx).coerceAtLeast(0)
     return OverlayBarOffsets(
         topOffsetYPx = -topCollapsePx,
@@ -619,6 +621,7 @@ private enum class CollapsibleChromeSlot {
  * Lays out [topBar], [content], and optional [bottomBar]. When [overlayBars] is true, [content]
  * spans the full viewport at `(0, 0)` with [PaddingValues] matching the bars while the bars
  * translate smoothly off-screen during placement without shifting or re-measuring [content].
+ * Passing [bottomCollapseFraction] allows the bottom chrome to collapse independently of [topBar].
  */
 @Composable
 fun EInkCollapsibleChromeLayout(
@@ -627,9 +630,11 @@ fun EInkCollapsibleChromeLayout(
     topBar: @Composable () -> Unit,
     bottomBar: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    bottomCollapseFraction: () -> Float = collapseFraction,
     content: @Composable (contentPadding: PaddingValues, visibleTopBarBottomPx: () -> Int) -> Unit,
 ) {
     val currentCollapseFraction by rememberUpdatedState(collapseFraction)
+    val currentBottomCollapseFraction by rememberUpdatedState(bottomCollapseFraction)
     val measurementHolder = remember { CollapsibleChromeMeasurementHolder() }
     val visibleTopBarBottomProvider = remember(measurementHolder) {
         {
@@ -750,6 +755,7 @@ fun EInkCollapsibleChromeLayout(
                     topBarHeightPx = topBarHeightPx,
                     bottomBarHeightPx = bottomBarHeightPx,
                     collapseFraction = currentCollapseFraction(),
+                    bottomCollapseFraction = currentBottomCollapseFraction(),
                 )
                 if (offsets.showTopBar) {
                     topBarPlaceables.forEach { it.placeRelative(0, offsets.topOffsetYPx) }

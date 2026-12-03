@@ -618,6 +618,40 @@ class EInkScrollableTest {
         assertEquals(0, noTopBar.visibleTopBarBottomPx)
         assertFalse(noTopBar.showTopBar)
         assertTrue(noTopBar.showBottomBar)
+
+        val independentTopOpenBottomHidden = computeOverlayBarOffsets(
+            topBarHeightPx = 100,
+            bottomBarHeightPx = 60,
+            collapseFraction = 0f,
+            bottomCollapseFraction = 1f,
+        )
+        assertEquals(0, independentTopOpenBottomHidden.topOffsetYPx)
+        assertEquals(100, independentTopOpenBottomHidden.visibleTopBarBottomPx)
+        assertTrue(independentTopOpenBottomHidden.showTopBar)
+        assertEquals(60, independentTopOpenBottomHidden.bottomOffsetYPx)
+        assertFalse(independentTopOpenBottomHidden.showBottomBar)
+
+        val independentTopHiddenBottomHalf = computeOverlayBarOffsets(
+            topBarHeightPx = 100,
+            bottomBarHeightPx = 60,
+            collapseFraction = 1f,
+            bottomCollapseFraction = 0.5f,
+        )
+        assertEquals(-100, independentTopHiddenBottomHalf.topOffsetYPx)
+        assertEquals(0, independentTopHiddenBottomHalf.visibleTopBarBottomPx)
+        assertFalse(independentTopHiddenBottomHalf.showTopBar)
+        assertEquals(30, independentTopHiddenBottomHalf.bottomOffsetYPx)
+        assertTrue(independentTopHiddenBottomHalf.showBottomBar)
+
+        val nonFiniteBottom = computeOverlayBarOffsets(
+            topBarHeightPx = 100,
+            bottomBarHeightPx = 60,
+            collapseFraction = 1f,
+            bottomCollapseFraction = Float.NaN,
+        )
+        assertFalse(nonFiniteBottom.showTopBar)
+        assertEquals(0, nonFiniteBottom.bottomOffsetYPx)
+        assertTrue(nonFiniteBottom.showBottomBar)
     }
 
     @Test

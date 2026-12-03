@@ -28,8 +28,10 @@ object GifFirstFrameExtractor {
 
     const val DEFAULT_MAX_NON_GIF_BYTES = 24 * 1024 * 1024
     const val DEFAULT_MAX_GIF_FRAME_BYTES = 16 * 1024 * 1024
+    const val MAX_MEDIA_URL_CHARS = 2048
     private const val MAX_POST_FRAME0_PEEK_BYTES = 4_096
     private const val GIF_HEADER_AND_LSD_BYTES = 13
+    private const val SUBSTACK_CDN_FETCH_PREFIX = "https://substackcdn.com/image/fetch/"
 
     fun extractFirstFrameOrBoundedBytes(
         input: InputStream,
@@ -137,6 +139,105 @@ object GifFirstFrameExtractor {
         return false
     }
 
+    fun buildAnimatedMediaCandidateUrls(
+        src: String,
+        fallbackAnimatedUrl: String? = null,
+    ): List<String> {
+        val trimmedSrc = src.trim().takeIf(::isSupportedHttpMediaUrl)
+        val trimmedFallback = fallbackAnimatedUrl?.trim()?.takeIf {
+            isSupportedHttpMediaUrl(it) && isLikelyAnimatedUrl(it)
+        }
+        val ordered = LinkedHashSet<String>(6)
+        if (trimmedSrc != null && isLikelyAnimatedUrl(trimmedSrc)) {
+            ordered.addAll(deriveSubstackAnimatedCandidates(trimmedSrc))
+            if (trimmedFallback != null) {
+                ordered.addAll(deriveSubstackAnimatedCandidates(trimmedFallback))
+            }
+        } else if (trimmedFallback != null) {
+            ordered.addAll(deriveSubstackAnimatedCandidates(trimmedFallback))
+            if (trimmedSrc != null) {
+                ordered.add(trimmedSrc)
+            }
+        } else if (trimmedSrc != null) {
+            ordered.add(trimmedSrc)
+        }
+        return ordered.toList()
+    }
+
+    private fun deriveSubstackAnimatedCandidates(url: String): List<String> {
+        val out = LinkedHashSet<String>(3)
+        if (url.startsWith(SUBSTACK_CDN_FETCH_PREFIX, ignoreCase = true)) {
+            val remainder = url.substring(SUBSTACK_CDN_FETCH_PREFIX.length)
+            val slashIdx = remainder.indexOf('/')
+            if (slashIdx > 0 && slashIdx + 1 < remainder.length) {
+                val paramsSegment = remainder.substring(0, slashIdx)
+                val encodedInner = remainder.substring(slashIdx + 1)
+                val decodedInner = decodeUrlSafely(encodedInner).trim()
+                if (isSafeSubstackInnerAnimatedHttpsUrl(decodedInner)) {
+                    val rewrittenTokens = ArrayList<String>(8)
+                    val seenTokens = HashSet<String>(8)
+                    var hasFormatToken = false
+                    var hasLossyToken = false
+                    for (rawTok in paramsSegment.split(',')) {
+                        val tok = rawTok.trim()
+                        if (tok.isEmpty()) continue
+                        if (tok.startsWith("pg_", ignoreCase = true)) continue
+                        if (tok.equals("fl_progressive", ignoreCase = true) ||
+                            tok.startsWith("fl_progressive:", ignoreCase = true)
+                        ) {
+                            continue
+                        }
+                        val mapped = if (tok.startsWith("f_", ignoreCase = true)) {
+                            hasFormatToken = true
+                            "f_webp"
+                        } else {
+                            tok
+                        }
+                        if (mapped.equals("fl_lossy", ignoreCase = true)) {
+                            hasLossyToken = true
+                        }
+                        if (seenTokens.add(mapped)) {
+                            rewrittenTokens.add(mapped)
+                        }
+                    }
+                    if (!hasFormatToken && seenTokens.add("f_webp")) {
+                        rewrittenTokens.add("f_webp")
+                    }
+                    if (!hasLossyToken && seenTokens.add("fl_lossy")) {
+                        rewrittenTokens.add("fl_lossy")
+                    }
+                    if (rewrittenTokens.isNotEmpty()) {
+                        val webpVariant = "$SUBSTACK_CDN_FETCH_PREFIX${rewrittenTokens.joinToString(",")}/$encodedInner"
+                        if (isSupportedHttpMediaUrl(webpVariant)) {
+                            out.add(webpVariant)
+                        }
+                    }
+                    out.add(url)
+                    out.add(decodedInner)
+                    return out.toList()
+                }
+            }
+        }
+        out.add(url)
+        return out.toList()
+    }
+
+    private fun isSafeSubstackInnerAnimatedHttpsUrl(candidate: String): Boolean {
+        if (!candidate.startsWith("https://", ignoreCase = true)) return false
+        if (!isSupportedHttpMediaUrl(candidate)) return false
+        if (candidate.any { it.isWhitespace() }) return false
+        val afterScheme = candidate.substring("https://".length)
+        val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
+        val authority = if (authorityEnd >= 0) afterScheme.substring(0, authorityEnd) else afterScheme
+        if (authority.isEmpty() || authority.contains('@')) return false
+        return isLikelyAnimatedUrl(candidate)
+    }
+
+    private fun isSupportedHttpMediaUrl(url: String): Boolean =
+        url.length in 8..MAX_MEDIA_URL_CHARS &&
+            (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) &&
+            url.none { it.code <= 0x1F || it.code == 0x7F }
+
     private fun hasGifPathOrFormatQuery(candidate: String): Boolean {
         val hashIdx = candidate.indexOf('#')
         val withoutFragment = if (hashIdx >= 0) candidate.substring(0, hashIdx) else candidate
@@ -147,12 +248,34 @@ object GifFirstFrameExtractor {
         if (queryIdx >= 0 && queryIdx + 1 < withoutFragment.length) {
             val queryPart = withoutFragment.substring(queryIdx + 1)
             for (param in queryPart.split('&')) {
-                if (param.equals("format=gif", ignoreCase = true)) {
+                val eqIdx = param.indexOf('=')
+                if (eqIdx <= 0 || eqIdx + 1 >= param.length) continue
+                val key = param.substring(0, eqIdx)
+                val value = param.substring(eqIdx + 1)
+                if ((key.equals("format", ignoreCase = true) ||
+                        key.equals("fm", ignoreCase = true) ||
+                        key.equals("f", ignoreCase = true)) &&
+                    value.equals("gif", ignoreCase = true)
+                ) {
                     return true
+                }
+                if (valueEndsWithGifPath(value)) {
+                    return true
+                }
+                if (value.contains('%')) {
+                    val decodedValue = decodeUrlSafely(value)
+                    if (decodedValue != value && valueEndsWithGifPath(decodedValue)) {
+                        return true
+                    }
                 }
             }
         }
         return false
+    }
+
+    private fun valueEndsWithGifPath(value: String): Boolean {
+        val valPath = value.substringBefore('#').substringBefore('?')
+        return valPath.endsWith(".gif", ignoreCase = true)
     }
 
     private fun decodeUrlSafely(raw: String): String = runCatching {

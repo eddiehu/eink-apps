@@ -1571,6 +1571,8 @@ object HtmlBlockParser {
                                     if (tableParser.hasActiveCell) {
                                         if (tableParser.canAddBlockToActiveCell()) {
                                             val activeLinkUrl = openLinkStack.lastOrNull { it.url != null }?.url
+                                            val isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc) ||
+                                                (activeLinkUrl != null && GifFirstFrameExtractor.isLikelyAnimatedUrl(activeLinkUrl))
                                             targetBlocks().add(
                                                 DocBlock.ImageBlock(
                                                     src = decodedSrc,
@@ -1578,7 +1580,7 @@ object HtmlBlockParser {
                                                     localPath = null,
                                                     intrinsicWidth = attrW,
                                                     intrinsicHeight = attrH,
-                                                    isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc),
+                                                    isAnimated = isAnimated,
                                                     isInlineGlyph = inlineGlyph,
                                                     linkUrl = activeLinkUrl,
                                                 ),
@@ -1587,16 +1589,18 @@ object HtmlBlockParser {
                                         }
                                         return@tokenize
                                     }
+                                    val activeLinkUrl = openLinkStack.lastOrNull { it.url != null }?.url
                                     val resolved = imageResolver?.invoke(decodedSrc)
                                     val finalSrc = resolved?.resolvedSrc ?: decodedSrc
-                                    val isAnimated = if (resolved?.localPath != null) {
+                                    val hasAnimatedLinkUrl =
+                                        activeLinkUrl != null && GifFirstFrameExtractor.isLikelyAnimatedUrl(activeLinkUrl)
+                                    val isAnimated = hasAnimatedLinkUrl || if (resolved?.localPath != null) {
                                         resolved.isAnimated
                                     } else {
                                         (resolved?.isAnimated == true) ||
                                             GifFirstFrameExtractor.isLikelyAnimatedUrl(finalSrc) ||
                                             GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc)
                                     }
-                                    val activeLinkUrl = openLinkStack.lastOrNull { it.url != null }?.url
                                     val outBlocks = targetBlocks()
                                     if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
                                         outBlocks.add(

@@ -225,7 +225,15 @@ private fun ReaderAppShell(
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
         val immersive = state.isImmersiveReader
-        val showStatusBar = state.isStatusBarVisible
+        var readerTopBarVisible by remember(state.route) {
+            mutableStateOf(
+                state.route is AppRoute.Reader &&
+                    !state.isEffectiveReaderPaginated &&
+                    state.anchoredProgress <= 0f,
+            )
+        }
+        val showStatusBar = state.isStatusBarVisible ||
+            (state.route is AppRoute.Reader && readerTopBarVisible)
 
         LaunchedEffect(colors.isNightMode, bgArgb, showStatusBar) {
             onApplySystemBars(colors.isNightMode, bgArgb, showStatusBar)
@@ -542,6 +550,7 @@ private fun ReaderAppShell(
                             onFetchFullArticle = viewModel::fetchFullArticleForActiveDoc,
                             toastMessage = state.readerToastMessage,
                             onDismissToast = viewModel::dismissReaderToast,
+                            onTopBarVisibleChanged = { readerTopBarVisible = it },
                             overlayTopInset = readerOverlayTopInset,
                         )
                     }

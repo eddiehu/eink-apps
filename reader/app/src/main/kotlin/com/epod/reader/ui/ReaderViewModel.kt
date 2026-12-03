@@ -1655,8 +1655,15 @@ class ReaderViewModel(
     suspend fun loadInlineImageBitmap(localPath: String): Bitmap? =
         artworkRepository.decodeLocalFileBitmap(localPath)
 
-    suspend fun loadAnimatedMediaFile(src: String, localPath: String?): File? =
-        downloadManager.getOrFetchAnimatedMediaFile(src, localPath)
+    suspend fun loadAnimatedMediaFile(
+        src: String,
+        localPath: String?,
+        fallbackAnimatedUrl: String? = null,
+    ): File? = downloadManager.getOrFetchAnimatedMediaFile(
+        src = src,
+        localPath = localPath,
+        fallbackAnimatedUrl = fallbackAnimatedUrl,
+    )
 
     override fun onCleared() {
         sessionController.onCleared(_uiState.value)

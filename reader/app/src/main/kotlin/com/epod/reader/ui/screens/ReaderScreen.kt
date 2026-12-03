@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -181,12 +183,13 @@ fun ReaderScreen(
     onCycleFooterMetricMode: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    loadAnimatedMediaFile: suspend (String, String?) -> File? = { _, _ -> null },
+    loadAnimatedMediaFile: suspend (String, String?, String?) -> File? = { _, _, _ -> null },
     showFetchFullArticle: Boolean = false,
     isFetchingFullArticle: Boolean = false,
     onFetchFullArticle: () -> Unit = {},
     toastMessage: String? = null,
     onDismissToast: () -> Unit = {},
+    onTopBarVisibleChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     overlayTopInset: Dp = 0.dp,
 ) {
@@ -259,18 +262,29 @@ fun ReaderScreen(
     val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
         .coerceAtLeast(10f)
     val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
+    val userVerticalMarginPx = with(density) { formatting.verticalMarginDp.dp.roundToPx() }
+        .coerceAtLeast(0)
+    val page0FirstSliceYPx = remember(activeContinuousPaginated) {
+        activeContinuousPaginated?.pages?.firstOrNull()?.items?.minOfOrNull { it.yPx }
+    }
     val continuousPageMetrics = remember(
         activeContinuousPaginated,
         paragraphGapPx,
+        userVerticalMarginPx,
     ) {
         if (activeContinuousPaginated == null) {
             emptyList()
         } else {
+            val page0CutoutTrimPx = computeContinuousScrollPage0CutoutTrimPx(
+                outerVerticalMarginPx = activeContinuousPaginated.layoutMetrics.outerVerticalMarginPx,
+                userVerticalMarginPx = userVerticalMarginPx,
+                firstSliceYPx = page0FirstSliceYPx,
+            )
             computeContinuousScrollPageMetrics(
                 pages = activeContinuousPaginated.pages,
                 outerVerticalMarginPx = activeContinuousPaginated.layoutMetrics.outerVerticalMarginPx,
                 paragraphGapPx = paragraphGapPx,
-                effectiveScrollTopCutoutPx = 0,
+                effectiveScrollTopCutoutPx = page0CutoutTrimPx,
             )
         }
     }
@@ -318,6 +332,7 @@ fun ReaderScreen(
                         viewportHeightPx = viewportHeightPx,
                         canScrollForward = continuousListState.canScrollForward,
                         canScrollBackward = continuousListState.canScrollBackward,
+                        beforeContentPaddingPx = layoutInfo.beforeContentPadding,
                     )
                 }
             }
@@ -332,7 +347,69 @@ fun ReaderScreen(
                 (continuousListState.canScrollForward || continuousListState.canScrollBackward)
         }
     }.value
+    val articleTitleBottomInItemPx = remember(
+        activeContinuousPaginated,
+        continuousPageMetrics,
+        doc?.isBook,
+    ) {
+        computeContinuousScrollArticleTitleBottomInItemPx(
+            page0 = activeContinuousPaginated?.pages?.firstOrNull(),
+            page0Metrics = continuousPageMetrics.firstOrNull(),
+            isBook = doc?.isBook == true,
+        )
+    }
+    val page0TopMarginPx = ((page0FirstSliceYPx ?: userVerticalMarginPx) -
+        (continuousPageMetrics.firstOrNull()?.trimTopPx ?: 0)).coerceAtLeast(0)
+    val isTopHeaderDocked = remember(
+        enableScrollOverlayChrome,
+        continuousListState,
+        currentPage,
+    ) {
+        derivedStateOf {
+            val layoutInfo = continuousListState?.layoutInfo
+            val firstVisible = layoutInfo?.visibleItemsInfo?.firstOrNull()
+            isContinuousReaderTopHeaderDocked(
+                enableScrollOverlayChrome = enableScrollOverlayChrome,
+                firstVisibleItemIndex = firstVisible?.index,
+                firstVisibleItemOffsetPx = firstVisible?.offset ?: 0,
+                beforeContentPaddingPx = layoutInfo?.beforeContentPadding ?: 0,
+                fallbackCurrentPage = currentPage,
+            )
+        }
+    }.value
+    val showTopBarTitle = remember(
+        enableScrollOverlayChrome,
+        continuousListState,
+        articleTitleBottomInItemPx,
+    ) {
+        derivedStateOf {
+            shouldShowContinuousTopBarTitle(
+                enableScrollOverlayChrome = enableScrollOverlayChrome,
+                articleTitleBottomInItemPx = articleTitleBottomInItemPx,
+                firstVisibleItemIndex = continuousListState?.firstVisibleItemIndex ?: 0,
+                firstVisibleItemScrollOffsetPx = continuousListState?.firstVisibleItemScrollOffset ?: 0,
+            )
+        }
+    }.value
+    val showTopBarDivider = remember(
+        enableScrollOverlayChrome,
+        continuousListState,
+        showTopBarTitle,
+        page0TopMarginPx,
+    ) {
+        derivedStateOf {
+            shouldShowContinuousTopBarDivider(
+                showTopBarTitle = showTopBarTitle,
+                enableScrollOverlayChrome = enableScrollOverlayChrome,
+                firstVisibleItemIndex = continuousListState?.firstVisibleItemIndex ?: 0,
+                firstVisibleItemScrollOffsetPx = continuousListState?.firstVisibleItemScrollOffset ?: 0,
+                page0TopMarginPx = page0TopMarginPx,
+            )
+        }
+    }.value
+    val showTopBar = showOverlay || isTopHeaderDocked
     val latestOnSetOverlayVisible by rememberUpdatedState(onSetOverlayVisible)
+    val latestOnTopBarVisibleChanged by rememberUpdatedState(onTopBarVisibleChanged)
     val lockOverlayExpanded = showFormattingSheet ||
         confirmAction != ConfirmAction.NONE ||
         pickerState.activePicker != null
@@ -349,11 +426,36 @@ fun ReaderScreen(
             latestOnSetOverlayVisible(!collapsed)
         },
     )
+    val topBarCollapseState = rememberEInkScrollBarCollapseState(
+        enabled = true,
+        lockExpanded = false,
+        canScroll = false,
+        isNearTop = { false },
+        resetKey = listOf(doc?.id, isPaginated, activeContinuousPaginated != null),
+        initialCollapsed = !showTopBar,
+        expandWhenCannotScroll = false,
+        allowBoundaryOverscroll = false,
+    )
     LaunchedEffect(showOverlay, isTonal) {
         if (showOverlay) {
             if (isTonal) barCollapseState.expand() else barCollapseState.snapExpanded()
         } else {
             if (isTonal) barCollapseState.collapse() else barCollapseState.snapCollapsed()
+        }
+    }
+    LaunchedEffect(showTopBar, isTonal) {
+        if (showTopBar) {
+            if (isTonal) topBarCollapseState.expand() else topBarCollapseState.snapExpanded()
+        } else {
+            if (isTonal) topBarCollapseState.collapse() else topBarCollapseState.snapCollapsed()
+        }
+    }
+    LaunchedEffect(showTopBar) {
+        latestOnTopBarVisibleChanged(showTopBar)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnTopBarVisibleChanged(false)
         }
     }
 
@@ -369,6 +471,9 @@ fun ReaderScreen(
             EInkCollapsibleChromeLayout(
                 overlayBars = true,
                 collapseFraction = {
+                    if (isTonal) topBarCollapseState.collapseFraction else if (showTopBar) 0f else 1f
+                },
+                bottomCollapseFraction = {
                     if (isTonal) barCollapseState.collapseFraction else if (showOverlay) 0f else 1f
                 },
                 modifier = Modifier
@@ -383,10 +488,11 @@ fun ReaderScreen(
                     ),
                 topBar = {
                     val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else overlayTopInset
+                    val topBarBg = if (showTopBarDivider) colors.surface else colors.background
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.surface),
+                            .background(topBarBg),
                     ) {
                         if (effectiveOverlayTopInset > 0.dp) {
                             Spacer(
@@ -399,6 +505,8 @@ fun ReaderScreen(
                             title = doc?.title.orEmpty(),
                             horizontalCutoutInset = symHorizontalCutoutDp,
                             showExternalLinkIndicator = articleOriginalUrl != null && canOpenExternalUrls,
+                            showTitle = showTopBarTitle,
+                            showBottomDivider = showTopBarDivider,
                             onTitleClick = if (articleOriginalUrl != null && canOpenExternalUrls) {
                                 { tryOpenExternalUrl(context, articleOriginalUrl) }
                             } else {
@@ -856,6 +964,7 @@ fun ReaderScreen(
                         ) {
                             LazyColumn(
                                 state = listState,
+                                contentPadding = PaddingValues(top = chromePadding.calculateTopPadding()),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 itemsIndexed(
@@ -1259,7 +1368,7 @@ private fun ReaderPaneSlot(
     paints: ReaderDrawPaints,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    loadAnimatedMediaFile: suspend (String, String?) -> File?,
+    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
     onConfirmPendingAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     onToggleFavorite: () -> Unit,

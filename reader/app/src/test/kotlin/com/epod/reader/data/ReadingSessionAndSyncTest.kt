@@ -1386,6 +1386,156 @@ class ReadingSessionAndSyncTest {
     }
 
     @Test
+    fun contentDownloadManager_animatedMediaHandlesFallbackCandidatesLegacyMarkersTransientRetriesAndCorruptPart() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("anim_fallback_retry_test").toFile()
+        try {
+            var now = 1_700_800_000_000L
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val animGif = ReaderTestFixtures.makeValidGif89a(12, 12, frameCount = 2)
+            val animWebp = ReaderTestFixtures.makeValidWebpVp8x(12, 12, animated = true)
+            val staticPng = ReaderTestFixtures.makeValidPngHeader(12, 12)
+
+            val staticThumbUrl = "https://readwise-assets.s3.amazonaws.com/still_thumb.png"
+            val substackGifUrl =
+                "https://substackcdn.com/image/fetch/\$s_!He7O!,f_auto,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fclip_550x367.gif"
+            val substackWebpUrl =
+                "https://substackcdn.com/image/fetch/\$s_!He7O!,f_webp,q_auto:good,fl_lossy/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fclip_550x367.gif"
+
+            val baseDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    staticThumbUrl to staticPng,
+                    substackGifUrl to animGif,
+                ),
+                // WebP 404s -> falls back to original Substack GIF seamlessly
+                failDownloadStatusByUrl = mutableMapOf(substackWebpUrl to 404),
+            )
+            var throwIoOnceForUrl: String? = null
+            var corruptedPartAttempted = false
+            val flakyDownloader = object : com.epod.reader.backends.api.AssetDownloader by baseDownloader {
+                override suspend fun downloadToFile(
+                    url: String,
+                    destFile: File,
+                    resumePartFile: File,
+                    maxBytes: Long,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                    acceptHeader: String?,
+                ): File {
+                    if (throwIoOnceForUrl == url) {
+                        throwIoOnceForUrl = null
+                        throw BackendException.Network("Temporary connection reset", IOException("reset"))
+                    }
+                    if (resumePartFile.exists() && resumePartFile.length() > 0L && !corruptedPartAttempted) {
+                        corruptedPartAttempted = true
+                        destFile.parentFile?.mkdirs()
+                        destFile.writeBytes("CORRUPT".toByteArray(StandardCharsets.UTF_8))
+                        return destFile
+                    }
+                    return baseDownloader.downloadToFile(
+                        url = url,
+                        destFile = destFile,
+                        resumePartFile = resumePartFile,
+                        maxBytes = maxBytes,
+                        account = account,
+                        includeAccountAuthIfSameOrigin = includeAccountAuthIfSameOrigin,
+                        acceptHeader = acceptHeader,
+                    )
+                }
+            }
+
+            val dao = InMemoryReaderDocumentDao()
+            val artwork = MonochromeArtworkRepository(
+                coversDir = File(tempDir, "covers"),
+                assetDownloader = flakyDownloader,
+                ioDispatcher = ioDispatcher,
+                imageTranscoder = { raw, _, _ -> raw },
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                assetDownloader = flakyDownloader,
+                resolveBackend = { _, _ -> ResolvedTabBackend(account = acc) },
+                documentDao = dao,
+                artworkRepository = artwork,
+                ioDispatcher = ioDispatcher,
+                nowMs = { now },
+            )
+
+            // 1. Legacy .animfail marker for substackGifUrl is purged immediately and fallbackAnimatedUrl succeeds
+            dm.animatedMediaCacheDir.mkdirs()
+            val legacyMarker = com.epod.eink.storage.SafeKey.resolveChildFile(
+                dm.animatedMediaCacheDir,
+                substackGifUrl,
+                ".animfail",
+            )
+            legacyMarker.writeText(now.toString())
+            assertTrue(legacyMarker.exists())
+
+            val resolvedFallback = dm.getOrFetchAnimatedMediaFile(
+                src = staticThumbUrl,
+                localPath = null,
+                fallbackAnimatedUrl = substackGifUrl,
+            )
+            assertNotNull("Expected fallbackAnimatedUrl GIF to resolve", resolvedFallback)
+            assertFalse("Legacy .animfail marker must be purged", legacyMarker.exists())
+            assertTrue(resolvedFallback!!.readBytes().contentEquals(animGif))
+
+            // 2. When Substack f_webp succeeds, preferred smaller WebP is cached
+            val directSubstackWebpOnly =
+                "https://substackcdn.com/image/fetch/\$s_!Abc!,f_auto/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fwebp_only.gif"
+            val directWebpRewritten =
+                "https://substackcdn.com/image/fetch/\$s_!Abc!,f_webp,fl_lossy/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fwebp_only.gif"
+            baseDownloader.binaryAssets[directWebpRewritten] = animWebp
+            baseDownloader.binaryAssets[directSubstackWebpOnly] = animGif
+            val fetchedWebp = dm.getOrFetchAnimatedMediaFile(directSubstackWebpOnly, localPath = null)
+            assertNotNull(fetchedWebp)
+            assertTrue(fetchedWebp!!.readBytes().contentEquals(animWebp))
+
+            // 3. Transient network error does NOT write .animfail2; immediate retry recovers cleanly
+            val transientUrl = "https://cdn.example.com/transient.gif"
+            baseDownloader.binaryAssets[transientUrl] = animGif
+            throwIoOnceForUrl = transientUrl
+            assertNull(dm.getOrFetchAnimatedMediaFile(transientUrl, localPath = null))
+            val transientFailMarker = com.epod.eink.storage.SafeKey.resolveChildFile(
+                dm.animatedMediaCacheDir,
+                transientUrl,
+                ".animfail2",
+            )
+            assertFalse("Transient network failure must NOT poison .animfail2 cache", transientFailMarker.exists())
+            val recoveredAfterTransient = dm.getOrFetchAnimatedMediaFile(transientUrl, localPath = null)
+            assertNotNull(recoveredAfterTransient)
+
+            // 4. Permanent 404 across all candidates DOES write .animfail2 within TTL
+            val permMissingUrl = "https://cdn.example.com/perm_404.gif"
+            baseDownloader.failDownloadStatusByUrl[permMissingUrl] = 404
+            assertNull(dm.getOrFetchAnimatedMediaFile(permMissingUrl, localPath = null))
+            val permFailMarker = com.epod.eink.storage.SafeKey.resolveChildFile(
+                dm.animatedMediaCacheDir,
+                permMissingUrl,
+                ".animfail2",
+            )
+            assertTrue("Permanent failure must write .animfail2", permFailMarker.exists())
+
+            // 5. Corrupted resumed .animbin.part deletes part and retries once cleanly from byte 0
+            val resumeRetryUrl = "https://cdn.example.com/resume_retry.gif"
+            baseDownloader.binaryAssets[resumeRetryUrl] = animGif
+            val stalePart = com.epod.eink.storage.SafeKey.resolveChildFile(
+                dm.animatedMediaCacheDir,
+                resumeRetryUrl,
+                ".animbin.part",
+            )
+            stalePart.writeBytes("BAD_PART".toByteArray(StandardCharsets.UTF_8))
+            val cleanRetryResult = dm.getOrFetchAnimatedMediaFile(resumeRetryUrl, localPath = null)
+            assertNotNull("Expected corrupted .part retry from byte 0 to succeed", cleanRetryResult)
+            assertTrue(corruptedPartAttempted)
+            assertTrue(cleanRetryResult!!.readBytes().contentEquals(animGif))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun syncBooks_skipsPreloadRawBookUrlsWhenAuthoritativeResultIncludesAllUrls_andPreloadsOtherwise() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("preload_raw_urls_flag").toFile()
