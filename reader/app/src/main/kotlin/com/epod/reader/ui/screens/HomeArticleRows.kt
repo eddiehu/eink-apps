@@ -36,11 +36,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -443,6 +446,8 @@ internal fun ArticleRowPage(
         }
     }
 
+    val textMeasurer = rememberTextMeasurer(cacheSize = 32)
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val adaptiveRowsPerPage = computeAdaptiveArticleRowsPerPage(
             availableHeightDp = maxHeight.value,
@@ -456,8 +461,14 @@ internal fun ArticleRowPage(
         )
         val titleMaxLines = rowLayout.titleMaxLines
         val snippetMaxLines = rowLayout.snippetMaxLines
+        val singleLineTitleSnippetMaxLines = rowLayout.singleLineTitleSnippetMaxLines
         val verticalPadding = rowLayout.verticalPaddingDp.dp
         val rowGap = rowLayout.rowGapDp.dp
+        val titleMaxWidthPx = with(density) {
+            val horizPadPx = horizontalPadding.roundToPx() * 2
+            val maxContentWidthPx = 680.dp.roundToPx()
+            (constraints.maxWidth - horizPadPx).coerceAtLeast(0).coerceAtMost(maxContentWidthPx)
+        }
 
         if (items.size > adaptiveRowsPerPage) {
             val minSlotDp = computeArticleMinSlotDp(density.fontScale).dp
@@ -474,6 +485,9 @@ internal fun ArticleRowPage(
                         isSeenDisplay = showSeenState && (doc.isSeen || doc.id in sessionSeenIds),
                         titleMaxLines = titleMaxLines,
                         snippetMaxLines = snippetMaxLines,
+                        singleLineTitleSnippetMaxLines = singleLineTitleSnippetMaxLines,
+                        titleMaxWidthPx = titleMaxWidthPx,
+                        textMeasurer = textMeasurer,
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
                         horizontalPadding = horizontalPadding,
@@ -498,6 +512,9 @@ internal fun ArticleRowPage(
                     isSeenDisplay = showSeenState && (doc.isSeen || doc.id in sessionSeenIds),
                     titleMaxLines = titleMaxLines,
                     snippetMaxLines = snippetMaxLines,
+                    singleLineTitleSnippetMaxLines = singleLineTitleSnippetMaxLines,
+                    titleMaxWidthPx = titleMaxWidthPx,
+                    textMeasurer = textMeasurer,
                     verticalPadding = verticalPadding,
                     rowGap = rowGap,
                     horizontalPadding = horizontalPadding,
@@ -580,6 +597,9 @@ internal fun ArticleRow(
     favicon: FaviconBitmap? = null,
     faviconMonogram: FaviconMonogram? = null,
     nonEInkMode: Boolean = false,
+    singleLineTitleSnippetMaxLines: Int = snippetMaxLines,
+    titleMaxWidthPx: Int = 0,
+    textMeasurer: TextMeasurer? = null,
 ) {
     val colors = EInkTheme.colors
     val metaTextStyle = EInkTypography.caption.copy(
@@ -587,6 +607,43 @@ internal fun ArticleRow(
         fontWeight = if (isSeenDisplay) FontWeight.Normal else EInkTypography.caption.fontWeight,
         fontFeatureSettings = "tnum",
     )
+    val titleText = doc.title.ifBlank { "Untitled Article" }
+    val titleStyle = EInkTypography.rowTitle.copy(
+        color = if (isSeenDisplay) colors.inkSecondary else colors.ink,
+        fontWeight = if (isSeenDisplay) FontWeight.Normal else FontWeight.Bold,
+    )
+    val clampedTitleMaxLines = titleMaxLines.coerceIn(1, 2)
+    val effectiveSnippetMaxLines = if (
+        doc.summary.isBlank() ||
+        singleLineTitleSnippetMaxLines <= snippetMaxLines
+    ) {
+        snippetMaxLines.coerceIn(1, 2)
+    } else if (clampedTitleMaxLines <= 1) {
+        singleLineTitleSnippetMaxLines.coerceIn(1, 2)
+    } else if (textMeasurer != null && titleMaxWidthPx > 0) {
+        val measuredTitleLines = remember(
+            textMeasurer,
+            titleText,
+            titleStyle,
+            clampedTitleMaxLines,
+            titleMaxWidthPx,
+        ) {
+            textMeasurer.measure(
+                text = titleText,
+                style = titleStyle,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = clampedTitleMaxLines,
+                constraints = Constraints(maxWidth = titleMaxWidthPx),
+            ).lineCount
+        }
+        resolveArticleSnippetMaxLines(
+            titleLineCount = measuredTitleLines,
+            snippetMaxLines = snippetMaxLines,
+            singleLineTitleSnippetMaxLines = singleLineTitleSnippetMaxLines,
+        )
+    } else {
+        snippetMaxLines.coerceIn(1, 2)
+    }
     HomeClickableRowShell(
         verticalPadding = verticalPadding,
         rowGap = rowGap,
@@ -638,12 +695,9 @@ internal fun ArticleRow(
             }
         }
         BasicText(
-            text = doc.title.ifBlank { "Untitled Article" },
-            style = EInkTypography.rowTitle.copy(
-                color = if (isSeenDisplay) colors.inkSecondary else colors.ink,
-                fontWeight = if (isSeenDisplay) FontWeight.Normal else FontWeight.Bold,
-            ),
-            maxLines = titleMaxLines.coerceIn(1, 2),
+            text = titleText,
+            style = titleStyle,
+            maxLines = clampedTitleMaxLines,
             overflow = TextOverflow.Ellipsis,
         )
         if (doc.summary.isNotBlank()) {
@@ -653,7 +707,7 @@ internal fun ArticleRow(
                     color = colors.inkSecondary,
                     fontWeight = FontWeight.Normal,
                 ),
-                maxLines = snippetMaxLines.coerceIn(1, 2),
+                maxLines = effectiveSnippetMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
         }

@@ -209,6 +209,9 @@ fun ReaderScreen(
             .toDp()
     }
     val canOpenExternalUrls = remember(context, isLifecycleResumed) { canResolveHttpViewIntent(context) }
+    val articleOriginalUrl = remember(doc?.isBook, doc?.sourceUrl, canOpenExternalUrls) {
+        resolveOpenArticleInBrowserUrl(doc = doc, canOpenExternalUrls = canOpenExternalUrls)
+    }
     val linkHorizontalSlopPx = with(density) { 8.dp.toPx() }
     val linkVerticalSlopPx = with(density) { 4.dp.toPx() }
     val footnoteHorizontalSlopPx = with(density) { 14.dp.toPx() }
@@ -528,6 +531,9 @@ fun ReaderScreen(
                                 }
                             },
                             onSetBookStatus = onSetBookStatus,
+                            onOpenInBrowser = articleOriginalUrl?.let { url ->
+                                { tryOpenExternalUrl(context, url) }
+                            },
                         )
                     }
                 },
