@@ -55,6 +55,7 @@ import com.epod.reader.ui.screens.isContinuousReaderTopHeaderDocked
 import com.epod.reader.ui.screens.quantizeReaderProgressFraction
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveActiveTocIndex
+import com.epod.reader.ui.screens.resolveArticleSnippetMaxLines
 import com.epod.reader.ui.screens.resolveDualPaneTapTarget
 import com.epod.reader.ui.screens.resolveFinalPageFavoriteButtonSpec
 import com.epod.reader.ui.screens.resolveFinalPagePrimaryActionSpec
@@ -1490,10 +1491,37 @@ class ResponsiveLayoutHelperTest {
             val spec = computeArticleRowLayout(availableHeightDp = heightDp, fontScale = 1.0f, rowsPerPage = 4)
             assertEquals("Expected 2-line title at height $heightDp", 2, spec.titleMaxLines)
             assertEquals("Expected 1-line snippet at height $heightDp", 1, spec.snippetMaxLines)
+            assertEquals(
+                "Expected single-line title to free a 2-line snippet at height $heightDp",
+                2,
+                spec.singleLineTitleSnippetMaxLines,
+            )
+            assertEquals(
+                2,
+                resolveArticleSnippetMaxLines(
+                    titleLineCount = 1,
+                    snippetMaxLines = spec.snippetMaxLines,
+                    singleLineTitleSnippetMaxLines = spec.singleLineTitleSnippetMaxLines,
+                ),
+            )
+            assertEquals(
+                1,
+                resolveArticleSnippetMaxLines(
+                    titleLineCount = 2,
+                    snippetMaxLines = spec.snippetMaxLines,
+                    singleLineTitleSnippetMaxLines = spec.singleLineTitleSnippetMaxLines,
+                ),
+            )
             val textHeightDp = 57f + computeArticleMetaRowHeightDp(1.0f)
             assertTrue(
                 "Expected no overflow at height $heightDp (spec=$spec)",
                 spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
+            )
+            val singleLineTitleExpandedHeightDp = 54f + computeArticleMetaRowHeightDp(1.0f)
+            assertTrue(
+                "Expected no overflow for 1-line title + 2-line snippet at height $heightDp (spec=$spec)",
+                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + singleLineTitleExpandedHeightDp <=
+                    spec.slotHeightDp + 0.01f,
             )
 
             // Even at 1.5x font scale, 4 rows still fit without scrolling on Kompakt Preview & gesture nav
@@ -1510,10 +1538,26 @@ class ResponsiveLayoutHelperTest {
         )
         assertEquals(1, threeButtonSpec.titleMaxLines)
         assertEquals(1, threeButtonSpec.snippetMaxLines)
+        assertEquals(1, threeButtonSpec.singleLineTitleSnippetMaxLines)
         assertTrue(
             threeButtonSpec.verticalPaddingDp * 2f + threeButtonSpec.rowGapDp * 2f +
                 37f + computeArticleMetaRowHeightDp(1.0f) <=
                 threeButtonSpec.slotHeightDp + 0.01f,
+        )
+
+        // When a 1-line-title slot has room for 2 snippet lines (80.5dp/slot >= 72 + 8 = 80dp), expand to 2 lines cleanly
+        val singleTitleTwoSnippetSpec = computeArticleRowLayout(
+            availableHeightDp = 325f,
+            fontScale = 1.0f,
+            rowsPerPage = 4,
+        )
+        assertEquals(1, singleTitleTwoSnippetSpec.titleMaxLines)
+        assertEquals(1, singleTitleTwoSnippetSpec.snippetMaxLines)
+        assertEquals(2, singleTitleTwoSnippetSpec.singleLineTitleSnippetMaxLines)
+        assertTrue(
+            singleTitleTwoSnippetSpec.verticalPaddingDp * 2f + singleTitleTwoSnippetSpec.rowGapDp * 2f +
+                54f + computeArticleMetaRowHeightDp(1.0f) <=
+                singleTitleTwoSnippetSpec.slotHeightDp + 0.01f,
         )
 
         // Larger fontScale on 3-button nav clamps rows < 4 and delegates cleanly to ArticleRowPage scroll fallback

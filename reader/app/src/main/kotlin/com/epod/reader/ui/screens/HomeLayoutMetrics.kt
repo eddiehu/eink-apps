@@ -33,6 +33,7 @@ internal data class ArticleRowLayoutSpec(
     val slotHeightDp: Float,
     val titleMaxLines: Int,
     val snippetMaxLines: Int,
+    val singleLineTitleSnippetMaxLines: Int = snippetMaxLines,
     val verticalPaddingDp: Float,
     val rowGapDp: Float,
 )
@@ -75,9 +76,11 @@ internal fun computeArticleRowLayout(
     val twoLineTitleTwoLineSnippetDp = (40f + 34f) * safeScale + metaRowDp
     // 2 lines title (40sp) + 1 line meta (max(17sp, 18dp)) + 1 line snippet (17sp)
     val twoLineTitleOneLineSnippetDp = (40f + 17f) * safeScale + metaRowDp
+    // 1 line title (20sp) + 1 line meta (max(17sp, 18dp)) + 2 lines snippet (34sp)
+    val oneLineTitleTwoLineSnippetDp = (20f + 34f) * safeScale + metaRowDp
     // 1 line title (20sp) + 1 line meta (max(17sp, 18dp)) + 1 line snippet (17sp)
     val oneLineTitleOneLineSnippetDp = (20f + 17f) * safeScale + metaRowDp
-    return when {
+    val baseSpec = when {
         slotHeightDp >= twoLineTitleTwoLineSnippetDp + 24f -> ArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
             titleMaxLines = 2,
@@ -128,6 +131,25 @@ internal fun computeArticleRowLayout(
             rowGapDp = 1f,
         )
     }
+    val singleLineTitleSnippetMaxLines = if (
+        baseSpec.snippetMaxLines < 2 &&
+        slotHeightDp >= oneLineTitleTwoLineSnippetDp + baseSpec.verticalPaddingDp * 2f + baseSpec.rowGapDp * 2f
+    ) {
+        2
+    } else {
+        baseSpec.snippetMaxLines
+    }
+    return baseSpec.copy(singleLineTitleSnippetMaxLines = singleLineTitleSnippetMaxLines)
+}
+
+internal fun resolveArticleSnippetMaxLines(
+    titleLineCount: Int,
+    snippetMaxLines: Int,
+    singleLineTitleSnippetMaxLines: Int,
+): Int {
+    val base = snippetMaxLines.coerceIn(1, 2)
+    val expanded = singleLineTitleSnippetMaxLines.coerceIn(base, 2)
+    return if (titleLineCount <= 1) expanded else base
 }
 
 internal fun computeAdaptiveArticleRowsPerPage(
