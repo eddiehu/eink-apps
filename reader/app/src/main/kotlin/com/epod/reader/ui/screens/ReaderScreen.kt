@@ -340,6 +340,8 @@ fun ReaderScreen(
     }
 
     val isTonal = EInkTheme.style.isTonal
+    val isContinuousReader = !isPaginated && loadError == null
+    val isContinuousContentLoaded = activeContinuousPaginated != null
     val enableScrollOverlayChrome = !isPaginated && activeContinuousPaginated != null
     val continuousCanScroll = remember(continuousListState) {
         derivedStateOf {
@@ -360,39 +362,42 @@ fun ReaderScreen(
     }
     val page0TopMarginPx = ((page0FirstSliceYPx ?: userVerticalMarginPx) -
         (continuousPageMetrics.firstOrNull()?.trimTopPx ?: 0)).coerceAtLeast(0)
+    val latestCurrentPageForTopHeader by rememberUpdatedState(currentPage)
     val isTopHeaderDocked = remember(
-        enableScrollOverlayChrome,
+        isContinuousReader,
         continuousListState,
-        currentPage,
     ) {
         derivedStateOf {
             val layoutInfo = continuousListState?.layoutInfo
             val firstVisible = layoutInfo?.visibleItemsInfo?.firstOrNull()
             isContinuousReaderTopHeaderDocked(
-                enableScrollOverlayChrome = enableScrollOverlayChrome,
+                enableScrollOverlayChrome = isContinuousReader,
                 firstVisibleItemIndex = firstVisible?.index,
                 firstVisibleItemOffsetPx = firstVisible?.offset ?: 0,
                 beforeContentPaddingPx = layoutInfo?.beforeContentPadding ?: 0,
-                fallbackCurrentPage = currentPage,
+                fallbackCurrentPage = latestCurrentPageForTopHeader,
             )
         }
     }.value
     val showTopBarTitle = remember(
-        enableScrollOverlayChrome,
+        isContinuousReader,
+        isContinuousContentLoaded,
         continuousListState,
         articleTitleBottomInItemPx,
     ) {
         derivedStateOf {
             shouldShowContinuousTopBarTitle(
-                enableScrollOverlayChrome = enableScrollOverlayChrome,
+                enableScrollOverlayChrome = isContinuousReader,
                 articleTitleBottomInItemPx = articleTitleBottomInItemPx,
                 firstVisibleItemIndex = continuousListState?.firstVisibleItemIndex ?: 0,
                 firstVisibleItemScrollOffsetPx = continuousListState?.firstVisibleItemScrollOffset ?: 0,
+                isContentLoaded = isContinuousContentLoaded,
             )
         }
     }.value
     val showTopBarDivider = remember(
-        enableScrollOverlayChrome,
+        isContinuousReader,
+        isContinuousContentLoaded,
         continuousListState,
         showTopBarTitle,
         page0TopMarginPx,
@@ -400,10 +405,11 @@ fun ReaderScreen(
         derivedStateOf {
             shouldShowContinuousTopBarDivider(
                 showTopBarTitle = showTopBarTitle,
-                enableScrollOverlayChrome = enableScrollOverlayChrome,
+                enableScrollOverlayChrome = isContinuousReader,
                 firstVisibleItemIndex = continuousListState?.firstVisibleItemIndex ?: 0,
                 firstVisibleItemScrollOffsetPx = continuousListState?.firstVisibleItemScrollOffset ?: 0,
                 page0TopMarginPx = page0TopMarginPx,
+                isContentLoaded = isContinuousContentLoaded,
             )
         }
     }.value
@@ -431,7 +437,7 @@ fun ReaderScreen(
         lockExpanded = false,
         canScroll = false,
         isNearTop = { false },
-        resetKey = listOf(doc?.id, isPaginated, activeContinuousPaginated != null),
+        resetKey = listOf(doc?.id, isPaginated),
         initialCollapsed = !showTopBar,
         expandWhenCannotScroll = false,
         allowBoundaryOverscroll = false,

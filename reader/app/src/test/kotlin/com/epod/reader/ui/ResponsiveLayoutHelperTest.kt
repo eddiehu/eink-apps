@@ -1502,15 +1502,17 @@ class ResponsiveLayoutHelperTest {
         assertFalse(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemOffsetPx = -120, beforeContentPaddingPx = 120, fallbackCurrentPage = 0))
         assertFalse(isContinuousReaderTopHeaderDocked(enableScrollOverlayChrome = true, firstVisibleItemIndex = 1, firstVisibleItemOffsetPx = 0, beforeContentPaddingPx = 120, fallbackCurrentPage = 0))
 
-        // 4. Duplicate title suppression while H1 is visible below top bar
+        // 4. Duplicate title suppression while H1 is visible below top bar (and during loading)
         assertTrue(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = false, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0))
+        assertFalse(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = null, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0, isContentLoaded = false))
         assertTrue(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = null, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0))
         assertFalse(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0))
         assertFalse(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 95))
         assertTrue(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 96))
         assertTrue(shouldShowContinuousTopBarTitle(enableScrollOverlayChrome = true, articleTitleBottomInItemPx = 96, firstVisibleItemIndex = 1, firstVisibleItemScrollOffsetPx = 0))
 
-        // 5. Divider & surface elevation stay hidden at scroll <= top margin, then appear once scrolled into H1 or title is shown
+        // 5. Divider & surface elevation stay hidden during loading / at scroll <= top margin, then appear once scrolled into H1 or title is shown
+        assertFalse(shouldShowContinuousTopBarDivider(showTopBarTitle = false, enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0, page0TopMarginPx = 0, isContentLoaded = false))
         assertFalse(shouldShowContinuousTopBarDivider(showTopBarTitle = false, enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0, page0TopMarginPx = 24))
         assertFalse(shouldShowContinuousTopBarDivider(showTopBarTitle = false, enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 24, page0TopMarginPx = 24))
         assertTrue(shouldShowContinuousTopBarDivider(showTopBarTitle = false, enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 25, page0TopMarginPx = 24))

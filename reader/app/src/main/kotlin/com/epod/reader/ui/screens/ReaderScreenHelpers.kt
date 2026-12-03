@@ -493,8 +493,11 @@ internal fun shouldShowContinuousTopBarTitle(
     articleTitleBottomInItemPx: Int?,
     firstVisibleItemIndex: Int,
     firstVisibleItemScrollOffsetPx: Int,
+    isContentLoaded: Boolean = true,
 ): Boolean {
-    if (!enableScrollOverlayChrome || articleTitleBottomInItemPx == null) return true
+    if (!enableScrollOverlayChrome) return true
+    if (!isContentLoaded) return false
+    if (articleTitleBottomInItemPx == null) return true
     return firstVisibleItemIndex > 0 ||
         firstVisibleItemScrollOffsetPx >= articleTitleBottomInItemPx
 }
@@ -505,8 +508,10 @@ internal fun shouldShowContinuousTopBarDivider(
     firstVisibleItemIndex: Int,
     firstVisibleItemScrollOffsetPx: Int,
     page0TopMarginPx: Int,
+    isContentLoaded: Boolean = true,
 ): Boolean {
     if (!enableScrollOverlayChrome || showTopBarTitle) return true
+    if (!isContentLoaded) return false
     return firstVisibleItemIndex > 0 ||
         firstVisibleItemScrollOffsetPx > page0TopMarginPx.coerceAtLeast(0)
 }

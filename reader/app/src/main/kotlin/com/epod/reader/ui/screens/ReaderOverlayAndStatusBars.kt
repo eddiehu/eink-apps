@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -369,7 +370,14 @@ internal fun ReaderTopOverlayBar(
                 )
             }
         } else {
-            Spacer(modifier = Modifier.weight(1f))
+            val minTitleLineHeightDp = with(LocalDensity.current) {
+                EInkTypography.headerTitle.lineHeight.toDp()
+            }
+            Spacer(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(maxOf(32.dp, minTitleLineHeightDp)),
+            )
         }
     }
     if (showBottomDivider) {
