@@ -68,7 +68,6 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
-import com.epod.reader.ui.components.ExternalLinkGlyph
 import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.FullTextDownloadGlyph
 import com.epod.reader.ui.components.HeartGlyph
@@ -297,100 +296,7 @@ internal fun FinalPageInlineActionBar(
     }
 }
 
-@Composable
-internal fun ReaderTopOverlayBar(
-    title: String,
-    horizontalCutoutInset: Dp = 0.dp,
-    showExternalLinkIndicator: Boolean = false,
-    showTitle: Boolean = true,
-    showBottomDivider: Boolean = true,
-    onTitleClick: (() -> Unit)? = null,
-    onBack: () -> Unit,
-) {
-    val colors = EInkTheme.colors
-    val style = EInkTheme.style
-    val barBackground = if (showBottomDivider) colors.surface else colors.background
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 46.dp)
-            .background(barBackground)
-            .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .eInkClickable(
-                    contentDescription = "Back",
-                    onClick = onBack,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            BackArrowGlyph(
-                color = colors.ink,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        if (showTitle) {
-            if (onTitleClick != null) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 32.dp)
-                        .eInkClickable(
-                            contentDescription = "Open original article in browser: $title",
-                            onClick = onTitleClick,
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    BasicText(
-                        text = title,
-                        style = EInkTypography.headerTitle.copy(color = colors.ink),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (showExternalLinkIndicator) {
-                        ExternalLinkGlyph(
-                            color = colors.accent,
-                            modifier = Modifier.size(12.dp),
-                        )
-                    }
-                }
-            } else {
-                BasicText(
-                    text = title,
-                    style = EInkTypography.headerTitle.copy(color = colors.ink),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        } else {
-            val minTitleLineHeightDp = with(LocalDensity.current) {
-                EInkTypography.headerTitle.lineHeight.toDp()
-            }
-            Spacer(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(maxOf(32.dp, minTitleLineHeightDp)),
-            )
-        }
-    }
-    if (showBottomDivider) {
-        EInkDivider(thickness = style.barDividerWidth)
-    } else {
-        Spacer(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(style.barDividerWidth)
-                .background(colors.background),
-        )
-    }
-}
+internal const val READER_TOP_BAR_BUTTON_SIZE_DP = 36
 
 internal fun shouldShowFetchFullArticle(
     doc: ReaderDocumentEntity?,
@@ -400,7 +306,7 @@ internal fun shouldShowFetchFullArticle(
     capabilities.supportsManualFullTextFetch &&
     !doc.isFullTextFetched
 
-internal fun countReaderBottomBarActions(
+internal fun countReaderTopBarActions(
     hasToc: Boolean,
     isFeedDoc: Boolean,
     isBook: Boolean,
@@ -419,48 +325,58 @@ internal fun countReaderBottomBarActions(
     return count
 }
 
-internal fun resolveReaderBottomBarButtonSpacingDp(visibleActionCount: Int): Int =
-    if (visibleActionCount >= 6) 8 else 14
+internal fun resolveReaderTopBarActionSpacingDp(visibleActionCount: Int): Int =
+    if (visibleActionCount >= 6) 6 else 8
 
 @Composable
-internal fun ReaderBottomOverlayBar(
+internal fun ReaderTopOverlayBar(
     doc: ReaderDocumentEntity?,
     hasToc: Boolean,
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
     horizontalCutoutInset: Dp = 0.dp,
+    showBottomDivider: Boolean = true,
     showFetchFullArticle: Boolean = false,
     isFetchingFullArticle: Boolean = false,
-    onOpenToc: () -> Unit,
-    onToggleFormatting: () -> Unit,
-    onRequestConfirm: () -> Unit,
-    onConfirm: () -> Unit,
-    onCancel: () -> Unit,
-    onSaveFeedToLater: () -> Unit,
-    onMarkFeedUnseen: () -> Unit,
+    onBack: () -> Unit,
+    onOpenToc: () -> Unit = {},
+    onToggleFormatting: () -> Unit = {},
+    onRequestConfirm: () -> Unit = {},
+    onConfirm: () -> Unit = {},
+    onCancel: () -> Unit = {},
+    onSaveFeedToLater: () -> Unit = {},
+    onMarkFeedUnseen: () -> Unit = {},
     onFetchFullArticle: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
+    onOpenBookStatusPicker: () -> Unit = {},
     onSetBookStatus: (BookStatus) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val barBackground = if (showBottomDivider) colors.surface else colors.background
+    val buttonSize = READER_TOP_BAR_BUTTON_SIZE_DP.dp
+    val minRowContentHeightDp = maxOf(
+        buttonSize,
+        with(LocalDensity.current) { EInkTypography.headerTitle.lineHeight.toDp() },
+    )
     val isFeedDoc = doc?.isFeed == true
     val isBookDoc = doc?.isBook == true
     val showFetchButton = doc != null && !isBookDoc && showFetchFullArticle
-    val visibleActionCount = countReaderBottomBarActions(
+    val visibleActionCount = countReaderTopBarActions(
         hasToc = hasToc,
         isFeedDoc = isFeedDoc,
         isBook = isBookDoc,
         showFetchFullArticle = showFetchButton,
     )
-    val buttonSpacing = resolveReaderBottomBarButtonSpacingDp(visibleActionCount).dp
+    val buttonSpacing = resolveReaderTopBarActionSpacingDp(visibleActionCount).dp
 
     if (!isFeedDoc && confirmAction != ConfirmAction.NONE && doc != null) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 52.dp)
-                .background(colors.surface)
-                .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 7.dp),
+                .defaultMinSize(minHeight = minRowContentHeightDp + 12.dp)
+                .background(barBackground)
+                .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -479,7 +395,7 @@ internal fun ReaderBottomOverlayBar(
                 text = "Yes",
                 onClick = onConfirm,
                 filled = true,
-                minHeight = 36.dp,
+                minHeight = buttonSize,
                 contentPadding = buttonPadding,
                 textStyle = buttonTextStyle,
                 modifier = Modifier.defaultMinSize(minWidth = 56.dp),
@@ -488,7 +404,7 @@ internal fun ReaderBottomOverlayBar(
                 text = "No",
                 onClick = onCancel,
                 filled = false,
-                minHeight = 36.dp,
+                minHeight = buttonSize,
                 contentPadding = buttonPadding,
                 textStyle = buttonTextStyle,
                 modifier = Modifier.defaultMinSize(minWidth = 56.dp),
@@ -498,138 +414,175 @@ internal fun ReaderBottomOverlayBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 52.dp)
-                .background(colors.surface)
+                .defaultMinSize(minHeight = minRowContentHeightDp + 12.dp)
+                .background(barBackground)
                 .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(buttonSpacing, Alignment.CenterHorizontally),
         ) {
-            if (hasToc) {
-                EInkIconButton(
-                    contentDescription = "Table of contents",
-                    onClick = onOpenToc,
-                    buttonSize = 40.dp,
-                    modifier = Modifier.size(40.dp),
-                ) { fgColor ->
-                    TocListGlyph(
-                        color = fgColor,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .size(buttonSize)
+                    .eInkClickable(
+                        contentDescription = "Back",
+                        onClick = onBack,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                BackArrowGlyph(
+                    color = colors.ink,
+                    modifier = Modifier.size(16.dp),
+                )
             }
-            EInkButton(
-                text = "Aa",
-                contentDescription = "Formatting options",
-                onClick = onToggleFormatting,
-                filled = showFormattingSheet,
-                minHeight = 40.dp,
-                contentPadding = PaddingValues(0.dp),
-                textStyle = EInkTypography.button.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.size(40.dp),
+            Spacer(
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(min = 6.dp)
+                    .height(minRowContentHeightDp),
             )
-            EInkIconButton(
-                contentDescription = if (doc?.isFavorite == true) "Remove from favorites" else "Add to favorites",
-                onClick = onToggleFavorite,
-                enabled = doc != null,
-                buttonSize = 40.dp,
-                modifier = Modifier.size(40.dp),
-            ) { fgColor ->
-                HeartGlyph(
-                    filled = doc?.isFavorite == true,
-                    color = if (doc?.isFavorite == true) colors.accent else fgColor,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            if (showFetchButton) {
-                EInkIconButton(
-                    contentDescription = "Fetch full article",
-                    onClick = onFetchFullArticle,
-                    enabled = !isFetchingFullArticle,
-                    buttonSize = 40.dp,
-                    modifier = Modifier.size(40.dp),
-                ) { fgColor ->
-                    FullTextDownloadGlyph(
-                        color = fgColor,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            if (isFeedDoc) {
-                EInkIconButton(
-                    contentDescription = "Save to Later",
-                    onClick = onSaveFeedToLater,
-                    buttonSize = 40.dp,
-                    modifier = Modifier.size(40.dp),
-                ) { fgColor ->
-                    ClockGlyph(
-                        color = fgColor,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                EInkIconButton(
-                    contentDescription = "Mark Unseen",
-                    onClick = onMarkFeedUnseen,
-                    buttonSize = 40.dp,
-                    modifier = Modifier.size(40.dp),
-                ) { fgColor ->
-                    EyeOffGlyph(
-                        color = fgColor,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            } else if (doc?.isBook == true) {
-                val pickerState = LocalEInkPickerState.current
-                val currentStatus = doc.resolvedBookStatus
-                val pickerId = "reader_book_status"
-                val isOpen = pickerState?.activePicker?.id == pickerId
-                EInkSelectButton(
-                    selectedLabel = currentStatus.shortLabel,
-                    isOpen = isOpen,
-                    minHeight = 40.dp,
-                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                    pickerId = pickerId,
-                    contentDescription = "Book status: ${currentStatus.label}",
-                    onClick = {
-                        val statuses = BookStatus.entries
-                        pickerState?.toggle(
-                            EInkActivePicker(
-                                id = pickerId,
-                                title = "Book Status",
-                                items = statuses.map { status ->
-                                    EInkPickerItem(
-                                        key = status.name,
-                                        label = status.label,
-                                        trailingSampleText = "",
-                                    )
-                                },
-                                selectedIndex = statuses.indexOf(currentStatus).coerceAtLeast(0),
-                                columns = 1,
-                                pageSize = statuses.size,
-                                onSelectIndex = { idx ->
-                                    statuses.getOrNull(idx)?.let(onSetBookStatus)
-                                },
-                            ),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
+            ) {
+                if (hasToc) {
+                    EInkIconButton(
+                        contentDescription = "Table of contents",
+                        onClick = onOpenToc,
+                        buttonSize = buttonSize,
+                        modifier = Modifier.size(buttonSize),
+                    ) { fgColor ->
+                        TocListGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
                         )
-                    },
+                    }
+                }
+                EInkButton(
+                    text = "Aa",
+                    contentDescription = "Formatting options",
+                    onClick = onToggleFormatting,
+                    filled = showFormattingSheet,
+                    minHeight = buttonSize,
+                    contentPadding = PaddingValues(0.dp),
+                    textStyle = EInkTypography.button.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.size(buttonSize),
                 )
-            } else {
                 EInkIconButton(
-                    contentDescription = when {
-                        doc?.isArchived == true -> "Move article to Later"
-                        else -> "Archive article"
-                    },
-                    onClick = onRequestConfirm,
+                    contentDescription = if (doc?.isFavorite == true) "Remove from favorites" else "Add to favorites",
+                    onClick = onToggleFavorite,
                     enabled = doc != null,
-                    buttonSize = 40.dp,
-                    modifier = Modifier.size(40.dp),
+                    buttonSize = buttonSize,
+                    modifier = Modifier.size(buttonSize),
                 ) { fgColor ->
-                    CheckmarkGlyph(
-                        color = fgColor,
-                        modifier = Modifier.size(18.dp),
+                    HeartGlyph(
+                        filled = doc?.isFavorite == true,
+                        color = if (doc?.isFavorite == true) colors.accent else fgColor,
+                        modifier = Modifier.size(16.dp),
                     )
+                }
+                if (showFetchButton) {
+                    EInkIconButton(
+                        contentDescription = "Fetch full article",
+                        onClick = onFetchFullArticle,
+                        enabled = !isFetchingFullArticle,
+                        buttonSize = buttonSize,
+                        modifier = Modifier.size(buttonSize),
+                    ) { fgColor ->
+                        FullTextDownloadGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (isFeedDoc) {
+                    EInkIconButton(
+                        contentDescription = "Save to Later",
+                        onClick = onSaveFeedToLater,
+                        buttonSize = buttonSize,
+                        modifier = Modifier.size(buttonSize),
+                    ) { fgColor ->
+                        ClockGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    EInkIconButton(
+                        contentDescription = "Mark Unseen",
+                        onClick = onMarkFeedUnseen,
+                        buttonSize = buttonSize,
+                        modifier = Modifier.size(buttonSize),
+                    ) { fgColor ->
+                        EyeOffGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                } else if (doc?.isBook == true) {
+                    val pickerState = LocalEInkPickerState.current
+                    val currentStatus = doc.resolvedBookStatus
+                    val pickerId = "reader_book_status"
+                    val isOpen = pickerState?.activePicker?.id == pickerId
+                    EInkSelectButton(
+                        selectedLabel = currentStatus.shortLabel,
+                        isOpen = isOpen,
+                        minHeight = buttonSize,
+                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                        pickerId = pickerId,
+                        contentDescription = "Book status: ${currentStatus.label}",
+                        onClick = {
+                            if (!isOpen) {
+                                onOpenBookStatusPicker()
+                            }
+                            val statuses = BookStatus.entries
+                            pickerState?.toggle(
+                                EInkActivePicker(
+                                    id = pickerId,
+                                    title = "Book Status",
+                                    items = statuses.map { status ->
+                                        EInkPickerItem(
+                                            key = status.name,
+                                            label = status.label,
+                                            trailingSampleText = "",
+                                        )
+                                    },
+                                    selectedIndex = statuses.indexOf(currentStatus).coerceAtLeast(0),
+                                    columns = 1,
+                                    pageSize = statuses.size,
+                                    onSelectIndex = { idx ->
+                                        statuses.getOrNull(idx)?.let(onSetBookStatus)
+                                    },
+                                ),
+                            )
+                        },
+                    )
+                } else {
+                    EInkIconButton(
+                        contentDescription = when {
+                            doc?.isArchived == true -> "Move article to Later"
+                            else -> "Archive article"
+                        },
+                        onClick = onRequestConfirm,
+                        enabled = doc != null,
+                        buttonSize = buttonSize,
+                        modifier = Modifier.size(buttonSize),
+                    ) { fgColor ->
+                        CheckmarkGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
+    }
+    if (showBottomDivider) {
+        EInkDivider(thickness = style.barDividerWidth)
+    } else {
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(style.barDividerWidth)
+                .background(colors.background),
+        )
     }
 }
 
@@ -1074,9 +1027,9 @@ private fun FinalPageInlineActionBarKompaktPreview() {
     }
 }
 
-@Preview(widthDp = 320, heightDp = 56, showBackground = true)
+@Preview(name = "Top Bar · Feed 6 Actions · Kompakt", widthDp = 320, heightDp = 56, showBackground = true)
 @Composable
-private fun ReaderTopOverlayBarExternalLinkKompaktPreview() {
+private fun ReaderTopOverlayBarFeedSixActionsKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         Column(
             modifier = Modifier
@@ -1084,26 +1037,34 @@ private fun ReaderTopOverlayBarExternalLinkKompaktPreview() {
                 .background(EInkTheme.colors.background),
         ) {
             ReaderTopOverlayBar(
-                title = "Why E-Ink Typography Still Matters for Deep Reading",
-                showExternalLinkIndicator = true,
-                onTitleClick = {},
+                doc = ReaderDocumentEntity(
+                    id = "preview_feed",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Why E-Ink Typography Still Matters for Deep Reading",
+                    isFavorite = true,
+                ),
+                hasToc = true,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                showFetchFullArticle = true,
                 onBack = {},
             )
         }
     }
 }
 
-@Preview(widthDp = 320, heightDp = 64, showBackground = true)
+@Preview(name = "Top Bar · Book Status · Kompakt", widthDp = 320, heightDp = 56, showBackground = true)
 @Composable
-private fun ReaderBottomOverlayBarBookStatusKompaktPreview() {
+private fun ReaderTopOverlayBarBookStatusKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         EInkPickerHost {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(EInkTheme.colors.background),
             ) {
-                ReaderBottomOverlayBar(
+                ReaderTopOverlayBar(
                     doc = ReaderDocumentEntity(
                         id = "preview_book",
                         kind = DocumentKinds.BOOK,
@@ -1115,17 +1076,34 @@ private fun ReaderBottomOverlayBarBookStatusKompaktPreview() {
                     hasToc = true,
                     showFormattingSheet = false,
                     confirmAction = ConfirmAction.NONE,
-                    onOpenToc = {},
-                    onToggleFormatting = {},
-                    onRequestConfirm = {},
-                    onConfirm = {},
-                    onCancel = {},
-                    onSaveFeedToLater = {},
-                    onMarkFeedUnseen = {},
-                    onToggleFavorite = {},
-                    onSetBookStatus = {},
+                    onBack = {},
                 )
             }
+        }
+    }
+}
+
+@Preview(name = "Top Bar · Confirm · Kompakt", widthDp = 320, heightDp = 56, showBackground = true)
+@Composable
+private fun ReaderTopOverlayBarConfirmKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(EInkTheme.colors.background),
+        ) {
+            ReaderTopOverlayBar(
+                doc = ReaderDocumentEntity(
+                    id = "preview_article",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Archive This Article",
+                ),
+                hasToc = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.ARCHIVE_ARTICLE,
+                onBack = {},
+            )
         }
     }
 }

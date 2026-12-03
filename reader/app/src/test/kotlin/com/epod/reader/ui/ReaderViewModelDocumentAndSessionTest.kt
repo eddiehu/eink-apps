@@ -64,11 +64,12 @@ import com.epod.reader.ui.screens.computeArticleItemsPerPage
 import com.epod.reader.ui.screens.computeArticleRowLayout
 import com.epod.reader.ui.screens.computeReaderSettingsEstimatedContentHeightDp
 import com.epod.reader.ui.screens.computeReaderSettingsGapCount
+import com.epod.reader.ui.screens.READER_TOP_BAR_BUTTON_SIZE_DP
 import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
-import com.epod.reader.ui.screens.countReaderBottomBarActions
+import com.epod.reader.ui.screens.countReaderTopBarActions
 import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
-import com.epod.reader.ui.screens.resolveReaderBottomBarButtonSpacingDp
+import com.epod.reader.ui.screens.resolveReaderTopBarActionSpacingDp
 import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.DeterministicTestMeasurer
@@ -2020,18 +2021,30 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun readerBottomOverlayBar_sixIconsFitInside320dpAndUnconfiguredTabVolumeKeysAreNoOps() = runTest(testDispatcher) {
-        val visibleCount = countReaderBottomBarActions(
+    fun readerTopOverlayBar_actionsAndBackButtonFitInside320dpAndUnconfiguredTabVolumeKeysAreNoOps() = runTest(testDispatcher) {
+        val visibleCount = countReaderTopBarActions(
             hasToc = true,
             isFeedDoc = true,
             isBook = false,
             showFetchFullArticle = true,
         )
         assertEquals(6, visibleCount)
-        val spacingDp = resolveReaderBottomBarButtonSpacingDp(visibleCount)
-        assertEquals(8, spacingDp)
-        val barWidthDp = visibleCount * 40 + (visibleCount - 1) * spacingDp + 20
-        assertTrue("Expected 6-icon overlay bar <= 320dp, was $barWidthDp", barWidthDp <= 320)
+        val spacingDp = resolveReaderTopBarActionSpacingDp(visibleCount)
+        assertEquals(6, spacingDp)
+        val minimumSpacerDp = 6
+        val barWidthDp = READER_TOP_BAR_BUTTON_SIZE_DP + minimumSpacerDp +
+            visibleCount * READER_TOP_BAR_BUTTON_SIZE_DP +
+            (visibleCount - 1) * spacingDp + 20
+        assertTrue("Expected unified 6-action + Back top bar <= 320dp, was $barWidthDp", barWidthDp <= 320)
+
+        val defaultArticleCount = countReaderTopBarActions(
+            hasToc = false,
+            isFeedDoc = false,
+            isBook = false,
+            showFetchFullArticle = false,
+        )
+        assertEquals(3, defaultArticleCount)
+        assertEquals(8, resolveReaderTopBarActionSpacingDp(defaultArticleCount))
 
         // Unconfigured Feed tab must ignore volume-key page turns cleanly
         val unconfiguredHarness = createHarness(accountStore = InMemoryAccountStore.empty())
