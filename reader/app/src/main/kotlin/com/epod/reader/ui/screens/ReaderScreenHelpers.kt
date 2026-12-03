@@ -22,7 +22,6 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.TableRenderMode
-import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.PageTapHit
@@ -453,28 +452,6 @@ internal fun computeContinuousScrollPage0CutoutTrimPx(
     return cutoutExtraPx.coerceAtMost(maxSafeTrimPx)
 }
 
-internal fun computeContinuousScrollArticleTitleBottomInItemPx(
-    page0: RenderedPage?,
-    page0Metrics: ContinuousScrollPageMetrics?,
-    isBook: Boolean,
-): Int? {
-    if (isBook || page0 == null || page0Metrics == null) return null
-    var maxBottomYPx = -1
-    for (slice in page0.items) {
-        if (slice is PageSlice.TextSlice &&
-            slice.blockIndex == 0 &&
-            (slice.role == TextSliceRole.HEADING || slice.isHeading)
-        ) {
-            val sliceBottom = slice.yPx + slice.heightPx
-            if (sliceBottom > maxBottomYPx) {
-                maxBottomYPx = sliceBottom
-            }
-        }
-    }
-    if (maxBottomYPx < 0) return null
-    return (maxBottomYPx - page0Metrics.trimTopPx + page0Metrics.topGapPx).coerceAtLeast(1)
-}
-
 internal fun isContinuousReaderTopHeaderDocked(
     enableScrollOverlayChrome: Boolean,
     firstVisibleItemIndex: Int?,
@@ -488,29 +465,15 @@ internal fun isContinuousReaderTopHeaderDocked(
     return firstVisibleItemIndex == 0 && (firstVisibleItemOffsetPx + beforeContentPaddingPx) > 0
 }
 
-internal fun shouldShowContinuousTopBarTitle(
-    enableScrollOverlayChrome: Boolean,
-    articleTitleBottomInItemPx: Int?,
-    firstVisibleItemIndex: Int,
-    firstVisibleItemScrollOffsetPx: Int,
-    isContentLoaded: Boolean = true,
-): Boolean {
-    if (!enableScrollOverlayChrome) return true
-    if (!isContentLoaded) return false
-    if (articleTitleBottomInItemPx == null) return true
-    return firstVisibleItemIndex > 0 ||
-        firstVisibleItemScrollOffsetPx >= articleTitleBottomInItemPx
-}
-
 internal fun shouldShowContinuousTopBarDivider(
-    showTopBarTitle: Boolean,
     enableScrollOverlayChrome: Boolean,
     firstVisibleItemIndex: Int,
     firstVisibleItemScrollOffsetPx: Int,
     page0TopMarginPx: Int,
     isContentLoaded: Boolean = true,
+    forceElevatedSurface: Boolean = false,
 ): Boolean {
-    if (!enableScrollOverlayChrome || showTopBarTitle) return true
+    if (!enableScrollOverlayChrome || forceElevatedSurface) return true
     if (!isContentLoaded) return false
     return firstVisibleItemIndex > 0 ||
         firstVisibleItemScrollOffsetPx > page0TopMarginPx.coerceAtLeast(0)

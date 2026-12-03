@@ -64,10 +64,8 @@ import com.epod.reader.ui.screens.computeArticleRowLayout
 import com.epod.reader.ui.screens.computeReaderSettingsEstimatedContentHeightDp
 import com.epod.reader.ui.screens.computeReaderSettingsGapCount
 import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
-import com.epod.reader.ui.screens.countReaderBottomBarActions
 import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
-import com.epod.reader.ui.screens.resolveReaderBottomBarButtonSpacingDp
 import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.DeterministicTestMeasurer

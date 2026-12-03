@@ -50,7 +50,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
-import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
@@ -66,7 +65,6 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
@@ -211,9 +209,6 @@ fun ReaderScreen(
             .toDp()
     }
     val canOpenExternalUrls = remember(context, isLifecycleResumed) { canResolveHttpViewIntent(context) }
-    val articleOriginalUrl = remember(doc?.isBook, doc?.sourceUrl) {
-        if (doc != null && !doc.isBook) resolveExternalHttpUrl(doc.sourceUrl) else null
-    }
     val linkHorizontalSlopPx = with(density) { 8.dp.toPx() }
     val linkVerticalSlopPx = with(density) { 4.dp.toPx() }
     val footnoteHorizontalSlopPx = with(density) { 14.dp.toPx() }
@@ -349,17 +344,6 @@ fun ReaderScreen(
                 (continuousListState.canScrollForward || continuousListState.canScrollBackward)
         }
     }.value
-    val articleTitleBottomInItemPx = remember(
-        activeContinuousPaginated,
-        continuousPageMetrics,
-        doc?.isBook,
-    ) {
-        computeContinuousScrollArticleTitleBottomInItemPx(
-            page0 = activeContinuousPaginated?.pages?.firstOrNull(),
-            page0Metrics = continuousPageMetrics.firstOrNull(),
-            isBook = doc?.isBook == true,
-        )
-    }
     val page0TopMarginPx = ((page0FirstSliceYPx ?: userVerticalMarginPx) -
         (continuousPageMetrics.firstOrNull()?.trimTopPx ?: 0)).coerceAtLeast(0)
     val latestCurrentPageForTopHeader by rememberUpdatedState(currentPage)
@@ -379,37 +363,22 @@ fun ReaderScreen(
             )
         }
     }.value
-    val showTopBarTitle = remember(
-        isContinuousReader,
-        isContinuousContentLoaded,
-        continuousListState,
-        articleTitleBottomInItemPx,
-    ) {
-        derivedStateOf {
-            shouldShowContinuousTopBarTitle(
-                enableScrollOverlayChrome = isContinuousReader,
-                articleTitleBottomInItemPx = articleTitleBottomInItemPx,
-                firstVisibleItemIndex = continuousListState?.firstVisibleItemIndex ?: 0,
-                firstVisibleItemScrollOffsetPx = continuousListState?.firstVisibleItemScrollOffset ?: 0,
-                isContentLoaded = isContinuousContentLoaded,
-            )
-        }
-    }.value
+    val forceElevatedTopBarSurface = showFormattingSheet || confirmAction != ConfirmAction.NONE
     val showTopBarDivider = remember(
         isContinuousReader,
         isContinuousContentLoaded,
         continuousListState,
-        showTopBarTitle,
         page0TopMarginPx,
+        forceElevatedTopBarSurface,
     ) {
         derivedStateOf {
             shouldShowContinuousTopBarDivider(
-                showTopBarTitle = showTopBarTitle,
                 enableScrollOverlayChrome = isContinuousReader,
                 firstVisibleItemIndex = continuousListState?.firstVisibleItemIndex ?: 0,
                 firstVisibleItemScrollOffsetPx = continuousListState?.firstVisibleItemScrollOffset ?: 0,
                 page0TopMarginPx = page0TopMarginPx,
                 isContentLoaded = isContinuousContentLoaded,
+                forceElevatedSurface = forceElevatedTopBarSurface,
             )
         }
     }.value
@@ -442,6 +411,11 @@ fun ReaderScreen(
         expandWhenCannotScroll = false,
         allowBoundaryOverscroll = false,
     )
+    LaunchedEffect(isTopHeaderDocked, lockOverlayExpanded, showOverlay) {
+        if (isTopHeaderDocked && showOverlay && !lockOverlayExpanded) {
+            latestOnSetOverlayVisible(false)
+        }
+    }
     LaunchedEffect(showOverlay, isTonal) {
         if (showOverlay) {
             if (isTonal) barCollapseState.expand() else barCollapseState.snapExpanded()
@@ -479,9 +453,6 @@ fun ReaderScreen(
                 collapseFraction = {
                     if (isTonal) topBarCollapseState.collapseFraction else if (showTopBar) 0f else 1f
                 },
-                bottomCollapseFraction = {
-                    if (isTonal) barCollapseState.collapseFraction else if (showOverlay) 0f else 1f
-                },
                 modifier = Modifier
                     .fillMaxSize()
                     .background(colors.background)
@@ -508,38 +479,23 @@ fun ReaderScreen(
                             )
                         }
                         ReaderTopOverlayBar(
-                            title = doc?.title.orEmpty(),
-                            horizontalCutoutInset = symHorizontalCutoutDp,
-                            showExternalLinkIndicator = articleOriginalUrl != null && canOpenExternalUrls,
-                            showTitle = showTopBarTitle,
-                            showBottomDivider = showTopBarDivider,
-                            onTitleClick = if (articleOriginalUrl != null && canOpenExternalUrls) {
-                                { tryOpenExternalUrl(context, articleOriginalUrl) }
-                            } else {
-                                null
-                            },
-                            onBack = onBack,
-                        )
-                    }
-                },
-                bottomBar = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.surface),
-                    ) {
-                        EInkDivider(thickness = EInkTheme.style.barDividerWidth)
-                        ReaderBottomOverlayBar(
                             doc = doc,
                             hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
                             showFormattingSheet = showFormattingSheet,
                             confirmAction = confirmAction,
                             horizontalCutoutInset = symHorizontalCutoutDp,
+                            showBottomDivider = showTopBarDivider,
                             showFetchFullArticle = showFetchFullArticle,
                             isFetchingFullArticle = isFetchingFullArticle,
+                            onBack = onBack,
                             onOpenToc = onOpenToc,
                             onToggleFormatting = onToggleFormattingSheet,
-                            onRequestConfirm = { onRequestConfirmAction(null) },
+                            onRequestConfirm = {
+                                if (!showOverlay) {
+                                    onSetOverlayVisible(true)
+                                }
+                                onRequestConfirmAction(null)
+                            },
                             onConfirm = onConfirmPendingAction,
                             onCancel = onCancelConfirmAction,
                             onSaveFeedToLater = onSaveFeedToLater,
@@ -888,9 +844,16 @@ fun ReaderScreen(
                         val latestCurrentPage by rememberUpdatedState(currentPage)
                         val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
+                        val latestIsTopHeaderDocked by rememberUpdatedState(isTopHeaderDocked)
+                        val latestLockOverlayExpanded by rememberUpdatedState(lockOverlayExpanded)
                         val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
                         val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+                        val toggleOverlayUnlessDockedCollapsed = {
+                            if (!latestIsTopHeaderDocked || latestShowOverlay || latestLockOverlayExpanded) {
+                                latestOnToggleOverlay()
+                            }
+                        }
                         val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
                         val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
                         val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
@@ -964,7 +927,7 @@ fun ReaderScreen(
                                 .fillMaxSize()
                                 .pointerInput(Unit) {
                                     detectTapGestures {
-                                        latestOnToggleOverlay()
+                                        toggleOverlayUnlessDockedCollapsed()
                                     }
                                 },
                         ) {
@@ -1046,7 +1009,7 @@ fun ReaderScreen(
                                                                     null -> Unit
                                                                 }
                                                             }
-                                                            latestOnToggleOverlay()
+                                                            toggleOverlayUnlessDockedCollapsed()
                                                         }
                                                     },
                                             ) {
@@ -1065,7 +1028,7 @@ fun ReaderScreen(
                                                     wideTableScrollOffsets = wideTableScrollOffsets,
                                                     showOverlay = latestShowOverlay,
                                                     allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
-                                                    onToggleOverlay = latestOnToggleOverlay,
+                                                    onToggleOverlay = toggleOverlayUnlessDockedCollapsed,
                                                     onOpenTableViewer = latestOnOpenTableViewer,
                                                     onOpenFootnote = latestOnOpenFootnote,
                                                     onJumpToBacklink = latestOnJumpToBacklink,
@@ -1243,12 +1206,7 @@ fun ReaderScreen(
                         )
                 )
             val returnPillBottomPad = when {
-                !toastMessage.isNullOrBlank() -> when {
-                    showOverlay -> 110.dp
-                    isFinalPageActionBarVisible -> 136.dp
-                    else -> 90.dp
-                }
-                showOverlay -> 64.dp
+                !toastMessage.isNullOrBlank() -> if (isFinalPageActionBarVisible) 136.dp else 90.dp
                 isFinalPageActionBarVisible -> 96.dp
                 else -> 44.dp
             }
@@ -1343,7 +1301,7 @@ fun ReaderScreen(
         }
 
         if (!toastMessage.isNullOrBlank()) {
-            val toastBottomPad = if (showOverlay) 64.dp else 44.dp
+            val toastBottomPad = 44.dp
             EInkToastBanner(
                 text = toastMessage,
                 maxLines = 2,
